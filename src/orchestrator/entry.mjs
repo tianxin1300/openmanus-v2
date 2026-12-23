@@ -2,7 +2,7 @@ import { PROVIDERS, getProvider } from "../providers/index.mjs";
 import { parseModelJson } from "../providers/keys.mjs";
 import { evaluatePolicy } from "../policy/index.mjs";
 import { bindExecutionContext } from "../contracts/v1/execution-context.mjs";
-import { createTaskRecord, scheduleTask, getTaskRecord, updateTaskRecord } from "../workflow/task-store.mjs";
+import { createTaskRecord, scheduleTask, getTaskRecord, updateTaskRecord, removeTaskIndexEntry } from "../workflow/task-store.mjs";
 import { auditFor } from "../audit/index.mjs";
 import { json, readJson } from "../shared/http.mjs";
 import { sanitizePlan, serverSteps } from "./plan.mjs";
@@ -121,7 +121,27 @@ export async function handleChat(request, env, user) {
   const providerOrder = Array.isArray(userSettings.providerOrder) ? userSettings.providerOrder : undefined;
   const rotateKeysOn429 = typeof userSettings.rotateKeysOn429 === "boolean" ? userSettings.rotateKeysOn429 : true;
 
-  const chatId = crypto.randomUUID(), chatTask = { taskId: "chat-" + chatId, userId: user.userId, repo: repo || "chat", correlationId: chatId };
+  const requestedThreadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
+  const canPersistChat = Boolean(env?.TASKS && repo && repoAllowed(repo, env));
+  let existingThread = null;
+  if (requestedThreadId) {
+    if (!canPersistChat) return json({ error: "repository_not_allowlisted" }, 403);
+    const tRes = { tenantId: user.userId, projectId: repo, resourceId: requestedThreadId };
+    if (!authorize(user, "chat:send", tRes).allowed || !authorize(user, "task:read", tRes).allowed) {
+      return json({ error: "policy_denied" }, 403);
+    }
+    const loaded = await getTaskRecord(env, user.userId, repo, requestedThreadId);
+    if (!loaded || loaded.userId !== user.userId || loaded.repo !== repo) return json({ error: "thread_not_found" }, 404);
+    if (loaded.threadType !== "chat" && loaded.status !== "CHAT") return json({ error: "thread_not_chat" }, 409);
+    existingThread = loaded;
+  }
+  const chatId = existingThread?.correlationId || crypto.randomUUID();
+  const chatTask = {
+    taskId: existingThread?.taskId || ("chat-" + chatId),
+    userId: user.userId,
+    repo: repo || "chat",
+    correlationId: chatId,
+  };
   const resource = { tenantId: user.userId, projectId: repo || "chat", resourceId: chatTask.taskId };
   const decision = authorize(user, "chat:send", resource);
   if (!decision.allowed) return json({ error: "policy_denied", reason: decision.reason }, 403);
@@ -138,8 +158,10 @@ export async function handleChat(request, env, user) {
     rotateKeysOn429,
   });
   const userPrompt = message + formatAttachmentSummary(parsedAtt.items);
+  const historyMsgs = formatHistoryMessages(existingThread?.messages);
   const output = await provider.complete([
     { role: "system", content: "Classify the user's intent strictly by semantics. Return JSON only: {kind:'chat'|'work'|'clarify',reply?:string,question?:string}. Choose 'chat' for questions, explanations, summaries, code review discussion, or casual conversation that should NOT modify the repository. Choose 'work' ONLY when the user explicitly requests creating, modifying, fixing, deleting, or deploying repository code/docs/tests/config with clear scope. Choose 'clarify' when intent or target scope is ambiguous or incomplete; provide a concise clarifying question in question (never assume or start modifying files). For 'chat', include a clear Markdown answer in reply." },
+    ...historyMsgs,
     { role: "user", content: userPrompt },
   ]);
   let result;
@@ -149,18 +171,21 @@ export async function handleChat(request, env, user) {
     const question = typeof result.question === "string" && result.question.trim()
       ? result.question.trim()
       : (typeof result.reply === "string" && result.reply.trim() ? result.reply.trim() : "请明确说明你要修改的目标文件、具体改动内容，或你希望先只做分析还是直接执行改动？");
-    return json({ kind: "clarify", reply: question, question, modelUsed });
+    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply: question, kind: "clarify", attachments: parsedAtt.items, modelUsed, canPersistChat });
+    return json({ kind: "clarify", reply: question, question, modelUsed, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo } : {}) });
   }
   if (result.kind !== "work") {
     let reply = typeof result.reply === "string" ? result.reply.trim() : "";
     if (!reply) {
       reply = await provider.complete([
         { role: "system", content: "You are a concise engineering assistant. Reply in clear Markdown with fenced code blocks and inline code where helpful." },
+        ...historyMsgs,
         { role: "user", content: userPrompt },
       ]);
       modelUsed = provider.lastUsed || modelUsed;
     }
-    return json({ kind: "chat", reply, modelUsed });
+    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply, kind: "chat", attachments: parsedAtt.items, modelUsed, canPersistChat });
+    return json({ kind: "chat", reply, modelUsed, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo } : {}) });
   }
   if (!repo) {
     const question = "请先选择要操作的目标仓库，再继续执行这项改动。";
@@ -174,23 +199,91 @@ export async function handleChat(request, env, user) {
     rotateKeysOn429,
     approvalMode,
     attachments: parsedAtt.items,
+    priorThread: existingThread,
   });
+}
+
+function formatHistoryMessages(messages) {
+  if (!Array.isArray(messages) || !messages.length) return [];
+  const picked = [];
+  let chars = 0;
+  for (let i = messages.length - 1; i >= 0 && picked.length < 12; i--) {
+    const m = messages[i];
+    if (!m || typeof m.content !== "string" || !m.content.trim()) continue;
+    const content = m.content.slice(0, 4000);
+    if (chars + content.length > 24000) break;
+    chars += content.length;
+    picked.unshift({ role: m.role === "assistant" ? "assistant" : "user", content });
+  }
+  return picked;
+}
+
+function formatConversationContext(messages) {
+  const hist = formatHistoryMessages(messages);
+  if (!hist.length) return "";
+  return "\n\nPrior conversation context:\n" + hist.map((m) => (m.role === "assistant" ? "Assistant: " : "User: ") + m.content).join("\n");
+}
+
+async function persistChatTurn({ env, user, repo, chatTask, existingThread, instruction, userPrompt, reply, kind, attachments, modelUsed, canPersistChat }) {
+  if (!canPersistChat) return null;
+  const now = new Date().toISOString();
+  const nextTurns = [
+    { role: "user", content: userPrompt, at: now },
+    { role: "assistant", content: reply, kind, modelUsed, at: now },
+  ];
+  if (existingThread) {
+    const mergedAtt = [...(existingThread.attachments || []), ...attachments].slice(-8);
+    return updateTaskRecord(env, existingThread, null, {
+      messages: [...(existingThread.messages || []), ...nextTurns],
+      attachments: mergedAtt,
+      modelUsed,
+      updatedAt: now,
+    });
+  }
+  const thread = {
+    taskId: chatTask.taskId,
+    threadType: "chat",
+    userId: user.userId,
+    repo,
+    correlationId: chatTask.correlationId,
+    status: "CHAT",
+    version: 1,
+    instruction: instruction.slice(0, 140),
+    messages: nextTurns,
+    attachments,
+    steps: [],
+    diff: [],
+    branch: null,
+    pr: null,
+    error: null,
+    modelUsed,
+    createdAt: now,
+    updatedAt: now,
+  };
+  return createTaskRecord(env, thread);
 }
 
 async function startTask(instruction, repo, env, user, provider, options = {}) {
   if (!repoAllowed(repo, env)) return json({ error: "repository_not_allowlisted" }, 403);
   const id = crypto.randomUUID().replace(/-/g, "");
-  const attachments = Array.isArray(options.attachments) ? options.attachments : [];
+  const priorThread = options.priorThread || null;
+  const priorMessages = Array.isArray(priorThread?.messages) ? priorThread.messages : [];
+  const priorAttachments = Array.isArray(priorThread?.attachments) ? priorThread.attachments : [];
+  const newAttachments = Array.isArray(options.attachments) ? options.attachments : [];
+  const attachments = [...priorAttachments, ...newAttachments].slice(-8);
+  const userTurnContent = instruction + formatAttachmentSummary(newAttachments);
   const task = {
     taskId: id,
+    threadType: "work",
     userId: user.userId,
     repo,
-    correlationId: crypto.randomUUID(),
+    correlationId: priorThread?.correlationId || crypto.randomUUID(),
     status: "RECEIVED",
     version: 1,
     instruction,
-    messages: [{ role: "user", content: instruction }],
+    messages: [...priorMessages, { role: "user", content: userTurnContent, at: new Date().toISOString() }],
     attachments,
+    ...(priorThread?.taskId ? { upgradedFromThreadId: priorThread.taskId } : {}),
     preferredProvider: options.preferredProvider || null,
     preferredModel: options.preferredModel || null,
     providerOrder: Array.isArray(options.providerOrder) ? options.providerOrder : null,
@@ -221,11 +314,15 @@ async function startTask(instruction, repo, env, user, provider, options = {}) {
   if (!providerDecision.allowed) return json({ error: "policy_denied", reason: providerDecision.reason }, 403);
   const plan = parseModelJson(await provider.complete([
     { role: "system", content: "Return JSON {steps:[{id,title}]} using lowercase hyphenated slug ids (e.g. add-smoke-note). Make a concrete ordered implementation plan. Each step should be independently executable as a small code change. Never include verification, CI, PR, approval, merge or deployment steps." },
-    { role: "user", content: instruction + formatAttachmentSummary(attachments) },
+    { role: "user", content: instruction + formatConversationContext(priorMessages) + formatAttachmentSummary(attachments) },
   ]));
   task.steps = serverSteps(sanitizePlan(plan));
   await audit(env, task, "task.context_bound", { repo, contextVersion: "v1", modelStepCount: task.steps.filter((s) => s.source === "model").length });
   await createTaskRecord(env, task);
+  if (priorThread?.taskId) {
+    await updateTaskRecord(env, priorThread, null, { upgradedToTaskId: id }).catch(() => {});
+    await removeTaskIndexEntry(env, user.userId, repo, priorThread.taskId);
+  }
   const advanceDecision = authorize(user, "task:advance", resource);
   if (!advanceDecision.allowed) return json({ error: "policy_denied", reason: advanceDecision.reason }, 403);
   const modelUsed = provider.lastUsed || { provider: provider.provider, model: provider.model };
@@ -240,5 +337,5 @@ async function startTask(instruction, repo, env, user, provider, options = {}) {
   const scheduleDecision = authorize(user, "workflow:schedule", resource);
   if (!scheduleDecision.allowed) return json({ error: "policy_denied", reason: scheduleDecision.reason }, 403);
   await scheduleTask(env, bound);
-  return json({ kind: "work", taskId: id, status: "CONTEXT_BOUND", steps: task.steps, modelUsed }, 202);
+  return json({ kind: "work", taskId: id, status: "CONTEXT_BOUND", steps: task.steps, modelUsed, ...(priorThread?.taskId ? { upgradedFromThreadId: priorThread.taskId } : {}) }, 202);
 }

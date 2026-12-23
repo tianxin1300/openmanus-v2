@@ -14,6 +14,7 @@ export function summarizeTask(task) {
   return {
     taskId: task.taskId,
     repo: task.repo,
+    threadType: task.threadType === "chat" || task.status === "CHAT" ? "chat" : "work",
     status: task.status,
     instruction: String(task.instruction || "").slice(0, 140),
     customTitle: typeof task.customTitle === "string" && task.customTitle ? task.customTitle : null,

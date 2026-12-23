@@ -35,6 +35,7 @@ export const api = {
         message,
         repo,
         ...(taskId ? { taskId } : {}),
+        ...(options.threadId ? { threadId: options.threadId } : {}),
         ...(options.preferredProvider ? { preferredProvider: options.preferredProvider } : {}),
         ...(options.preferredModel ? { preferredModel: options.preferredModel } : {}),
         ...(options.approvalMode ? { approvalMode: options.approvalMode } : {}),

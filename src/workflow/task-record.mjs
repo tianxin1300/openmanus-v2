@@ -1,6 +1,7 @@
 import { assertTransition } from "./state-machine.mjs";
 
 const ALARM_SKIP_STATUSES = new Set([
+  "CHAT",
   "AWAITING_APPROVAL",
   "CANCELLED",
   "FAILED",

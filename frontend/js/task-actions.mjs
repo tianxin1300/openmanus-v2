@@ -64,12 +64,33 @@ export function clearTaskNotifiedStates(notifiedStates, taskId) {
   }
 }
 
+export function isChatThread(task) {
+  return Boolean(task && (task.threadType === "chat" || task.status === "CHAT"));
+}
+
+export function syncThreadUrl(targetRepo, id) {
+  const params = new URLSearchParams(location.search);
+  if (targetRepo) params.set("repo", targetRepo);
+  if (id) params.set("taskId", id);
+  else params.delete("taskId");
+  history.replaceState(null, "", params.toString() ? "?" + params : location.pathname);
+}
+
 export function restoreTaskThread({ task, notifiedStates, addMessage, api, onDiffReady }) {
   if (!task?.taskId) return;
   clearTaskNotifiedStates(notifiedStates, task.taskId);
   const messages = Array.isArray(task.messages)
     ? task.messages.filter((m) => m && typeof m.content === "string" && m.content.trim())
     : [];
+  if (isChatThread(task)) {
+    messages.forEach((msg, idx) => {
+      const meta = msg.role === "assistant"
+        ? { modelUsed: msg.modelUsed || task.modelUsed, at: msg.at || task.updatedAt || task.createdAt }
+        : (idx === 0 ? { at: msg.at || task.createdAt } : {});
+      addMessage(msg.role === "assistant" ? "assistant" : "user", msg.content, meta);
+    });
+    return;
+  }
   const diff = Array.isArray(task.diff) ? task.diff : [];
   const hasAssistantMsg = messages.some((m) => m.role === "assistant");
   const lastAssistantIdx = hasAssistantMsg
@@ -186,5 +207,22 @@ export async function runTaskApprove({ api, task, approveBtn, approveCancelBtn, 
     addMessage("assistant", "PR 合并失败，任务仍停留在等待审批：" + error.message);
   } finally {
     approveBtn.disabled = false;
+  }
+}
+
+export async function runTaskDeploy({ api, task, deployBtn, addMessage, paint }) {
+  if (!task || !deployBtn) return;
+  deployBtn.disabled = true;
+  const prev = deployBtn.textContent;
+  deployBtn.textContent = "部署中…";
+  try {
+    const result = await api.deploy(task.taskId, task.repo);
+    addMessage("assistant", result.message || (result.versionId ? "已部署：" + result.versionId : "已触发部署。"));
+    paint(await api.task(task.taskId, task.repo));
+  } catch (error) {
+    addMessage("assistant", "部署失败：" + error.message);
+  } finally {
+    deployBtn.disabled = false;
+    deployBtn.textContent = prev;
   }
 }
