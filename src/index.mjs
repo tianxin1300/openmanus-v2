@@ -18,7 +18,10 @@ export default {
     try {
       const principal = await authenticate(request, env);
       if (!principal) return json({ error: "unauthorized" }, 401);
-      if (request.method === "GET" && url.pathname === "/api/session") return json({ authenticated: true, user: { id: principal.userId, email: principal.email } });
+      if (request.method === "GET" && url.pathname === "/api/session") {
+        const allowedRepos = String(env.AUTH_ALLOWED_REPOS || "").split(",").map((x) => x.trim()).filter(Boolean);
+        return json({ authenticated: true, user: { id: principal.userId, email: principal.email }, allowedRepos });
+      }
       if (request.method === "POST" && url.pathname === "/api/chat") return await handleChat(request, env, principal);
       const parts = url.pathname.split("/").filter(Boolean);
       if (parts[0] === "api" && parts[1] === "tasks" && parts[2] && parts.length <= 4) {
