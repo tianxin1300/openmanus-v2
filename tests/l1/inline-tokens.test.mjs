@@ -125,11 +125,12 @@ test("app.css locks inline annotation color tokens and forbids rainbow or green/
   assert.match(css, /--tok-link:\s*#60a5fa/i);
   assert.match(css, /--tok-pr-awaiting:\s*#eab308/i);
   assert.match(css, /--tok-pr-merged:\s*#a855f7/i);
-  assert.match(css, /--tok-pr-closed:\s*#737373/i);
-  assert.match(css, /--tok-repo-bg:\s*#262626/i);
+  assert.match(css, /--tok-pr-closed:\s*#858585/i);
+  assert.match(css, /--tok-repo-bg:\s*#2f2f2f/i);
   assert.match(css, /--tok-repo-fg:\s*#f5f5f5/i);
-  assert.match(css, /--tok-ref-fg:\s*#a3a3a3/i);
-  assert.match(css, /--code-chip-bg:\s*#1c2430/i);
+  assert.match(css, /--tok-ref-bg:\s*#262626/i);
+  assert.match(css, /--tok-ref-fg:\s*#b8b8b8/i);
+  assert.match(css, /--code-chip-bg:\s*#243040/i);
   assert.match(css, /\.inline-file\s*\{[^}]*color:\s*var\(--tok-file\)/i);
   assert.match(css, /\.inline-link\s*\{[^}]*color:\s*var\(--tok-link\)[^}]*text-decoration:\s*underline/i);
   assert.match(css, /\.md-strong\s*\{[^}]*color:\s*#ffffff[^}]*font-weight:\s*600/i);
