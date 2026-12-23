@@ -40,7 +40,7 @@ async function cloudflareRequest(path, token, options = {}) {
   return body;
 }
 
-export async function preflight({ token, accountId, provider }) {
+export async function preflight({ token, accountId, provider, appId }) {
   if (!token) throw new Error("Missing GitHub Actions secret CLOUDFLARE_API_TOKEN.");
   const verified = await cloudflareRequest("/user/tokens/verify", token);
   if (verified.result?.status !== "active") throw new Error(`Cloudflare API token status is ${verified.result?.status || "unknown"}.`);
@@ -54,8 +54,10 @@ export async function preflight({ token, accountId, provider }) {
   );
   if (!hasPermission("Workers Scripts Read")) throw new Error("Cloudflare token lacks Workers Scripts Read for the target account.");
   if (!hasPermission("Workers Scripts Write")) throw new Error("Cloudflare token lacks Workers Scripts Write for the target account.");
-  if (!hasPermission("Access: Service Tokens Write")) throw new Error("Cloudflare token lacks Access: Service Tokens Write for the target account.");
-  if (!hasPermission("Access: Apps and Policies Write")) throw new Error("Cloudflare token lacks Access: Apps and Policies Write for the target account.");
+  if (!hasPermission("Access: Apps and Policies Read")) throw new Error("Cloudflare token lacks Access: Apps and Policies Read for the target account.");
+  if (!appId) throw new Error("Missing CF_ACCESS_APP_ID.");
+  const app = await cloudflareRequest(`/accounts/${accountId}/access/apps/${appId}`, token);
+  if (app.result?.id !== appId) throw new Error("Cloudflare Access application lookup did not return the expected application.");
   const settings = await cloudflareRequest(`/accounts/${accountId}/workers/scripts/openmanus-gateway/settings`, token);
   const bindingName = LEGACY_PROVIDER_BINDINGS[provider];
   if (!bindingName) throw new Error(`No legacy credential mapping exists for provider '${provider}'.`);
@@ -67,8 +69,8 @@ export async function preflight({ token, accountId, provider }) {
     tokenStatus: verified.result.status,
     readPermission: "granted",
     writePermission: "granted",
-    serviceTokenPermission: "granted",
-    accessPolicyPermission: "granted",
+    accessReadPermission: "granted",
+    accessApplication: "verified",
     provider,
     sourceBinding: bindingName,
     sourceLength: Buffer.byteLength(binding.text, "utf8"),
@@ -102,11 +104,12 @@ async function main() {
     token: process.env.CLOUDFLARE_API_TOKEN,
     accountId: process.env.CF_ACCOUNT_ID,
     provider,
+    appId: process.env.CF_ACCESS_APP_ID,
   };
   if (!input.accountId) throw new Error("Missing CF_ACCOUNT_ID.");
   if (mode === "preflight") {
     const result = await preflight(input);
-    console.log(`credential_preflight=success token=present provider=${result.provider} source=${result.sourceBinding} length=${result.sourceLength} read_permission=${result.readPermission} write_permission=${result.writePermission} service_token_permission=${result.serviceTokenPermission} access_policy_permission=${result.accessPolicyPermission}`);
+    console.log(`credential_preflight=success token=present provider=${result.provider} source=${result.sourceBinding} length=${result.sourceLength} workers_read=${result.readPermission} workers_write=${result.writePermission} access_read=${result.accessReadPermission} access_application=${result.accessApplication}`);
     return;
   }
   if (mode === "transfer") {
