@@ -1,6 +1,7 @@
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 const ICON_PATHS = {
+  cloud: ["M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9z"],
   plug: ["M12 22v-5", "M9 8V2", "M15 8V2", "M18 8v5a6 6 0 0 1-12 0V8z"],
   remote: ["M5 12.55a11 11 0 0 1 14.08 0", "M1.42 9a16 16 0 0 1 21.16 0", "M8.53 16.11a6 6 0 0 1 6.95 0", "M12 20h.01"],
   file: ["M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z", "M14 2v6h6"],
@@ -107,4 +108,15 @@ export function shortModelName(model) {
   const afterDot = raw.includes("·") ? raw.split("·").pop().trim() : raw;
   const parts = afterDot.split("/").filter(Boolean);
   return parts.length ? parts[parts.length - 1] : afterDot;
+}
+
+export function shortRepoName(repo) {
+  const raw = String(repo || "").trim();
+  if (!raw) return "";
+  const parts = raw.split("/").filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : raw;
+}
+
+export function uniqueRepos(repos) {
+  return [...new Set((Array.isArray(repos) ? repos : []).map((r) => String(r || "").trim()).filter(Boolean))];
 }

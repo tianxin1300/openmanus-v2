@@ -191,8 +191,10 @@ export function renderFixtureView({
   }
   if (fixture === "settings") {
     showHomeView();
-    document.querySelector("#home-plugins-badge").textContent = "54";
-    document.querySelector("#home-remote-badge").textContent = "在线";
+    const pDot = document.querySelector("#home-plugins-dot");
+    const rDot = document.querySelector("#home-remote-dot");
+    if (pDot) { pDot.hidden = false; pDot.dataset.state = "online"; }
+    if (rDot) { rDot.hidden = false; rDot.dataset.state = "online"; }
     settingsSheet?.setSeedData({
       settings: {
         providerOrder: ["groq", "openrouter", "gemini", "zhipu", "nvidia", "deepseek"],

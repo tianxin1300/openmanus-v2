@@ -121,16 +121,16 @@ test("markdown renderer emits locked token DOM classes, clickable files, PR dots
 
 test("app.css locks inline annotation color tokens and forbids rainbow or green/red plain text leaks", async () => {
   const css = await readFile(new URL("../../frontend/styles/app.css", import.meta.url), "utf8");
-  assert.match(css, /--tok-file:\s*#60a5fa/i);
-  assert.match(css, /--tok-link:\s*#60a5fa/i);
+  assert.match(css, /--tok-file:\s*#6ea8fe/i);
+  assert.match(css, /--tok-link:\s*#6ea8fe/i);
   assert.match(css, /--tok-pr-awaiting:\s*#eab308/i);
   assert.match(css, /--tok-pr-merged:\s*#a855f7/i);
   assert.match(css, /--tok-pr-closed:\s*#858585/i);
-  assert.match(css, /--tok-repo-bg:\s*#2f2f2f/i);
-  assert.match(css, /--tok-repo-fg:\s*#f5f5f5/i);
-  assert.match(css, /--tok-ref-bg:\s*#262626/i);
-  assert.match(css, /--tok-ref-fg:\s*#b8b8b8/i);
-  assert.match(css, /--code-chip-bg:\s*#243040/i);
+  assert.match(css, /--tok-repo-bg:\s*#1e222a/i);
+  assert.match(css, /--tok-repo-fg:\s*#9eb9db/i);
+  assert.match(css, /--tok-ref-bg:\s*#1e222a/i);
+  assert.match(css, /--tok-ref-fg:\s*#9eb9db/i);
+  assert.match(css, /--code-chip-bg:\s*#1e222a/i);
   assert.match(css, /\.inline-file\s*\{[^}]*color:\s*var\(--tok-file\)/i);
   assert.match(css, /\.inline-link\s*\{[^}]*color:\s*var\(--tok-link\)[^}]*text-decoration:\s*underline/i);
   assert.match(css, /\.md-strong\s*\{[^}]*color:\s*#ffffff[^}]*font-weight:\s*600/i);

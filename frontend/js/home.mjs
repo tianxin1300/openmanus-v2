@@ -1,3 +1,5 @@
+import { createIcon, shortRepoName, uniqueRepos } from "./icons.mjs";
+
 export function formatRelativeTime(iso) {
   const ms = Date.parse(iso || "");
   if (!Number.isFinite(ms)) return "";
@@ -5,7 +7,7 @@ export function formatRelativeTime(iso) {
   if (diffSec < 60) return "刚刚";
   if (diffSec < 3600) return Math.floor(diffSec / 60) + "分钟前";
   if (diffSec < 86400) return Math.floor(diffSec / 3600) + "小时前";
-  return Math.floor(diffSec / 86400) + "天前";
+  return Math.floor(diffSec / 86400) + "天";
 }
 
 export function statusColorKey(task) {
@@ -36,15 +38,24 @@ export function createHomeView({
   const searchInput = document.querySelector("#home-search-input");
   const settingsBtn = document.querySelector("#home-settings-btn");
   const refreshBtn = document.querySelector("#home-refresh-btn");
-  const pluginsBadge = document.querySelector("#home-plugins-badge");
-  const remoteBadge = document.querySelector("#home-remote-badge");
+  const pluginsDot = document.querySelector("#home-plugins-dot");
+  const remoteDot = document.querySelector("#home-remote-dot");
   const groupsRoot = document.querySelector("#project-groups");
 
   let selectedRepoFilter = "";
   let cachedTasks = [];
+  let projectsExpanded = true;
+  let chatsExpanded = true;
+
+  function setStatusDot(dotEl, active) {
+    if (!dotEl) return;
+    dotEl.hidden = !active;
+    if (active) dotEl.dataset.state = "online";
+    else delete dotEl.dataset.state;
+  }
 
   function renderRepoMenu() {
-    const repos = getAllowedRepos();
+    const repos = uniqueRepos(getAllowedRepos());
     repoMenu.replaceChildren();
     const allBtn = document.createElement("button");
     allBtn.type = "button";
@@ -54,31 +65,78 @@ export function createHomeView({
       selectedRepoFilter = "";
       repoLabel.textContent = "全部仓库";
       repoMenu.hidden = true;
+      repoBtn.setAttribute("aria-expanded", "false");
       renderGroups();
     });
     repoMenu.append(allBtn);
+
     for (const r of repos) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "popover-item" + (selectedRepoFilter === r ? " active" : "");
-      btn.textContent = r;
+      btn.textContent = shortRepoName(r) || r;
+      btn.title = r;
+      btn.dataset.repo = r;
       btn.addEventListener("click", () => {
         selectedRepoFilter = r;
-        repoLabel.textContent = r;
+        repoLabel.textContent = shortRepoName(r) || r;
         repoMenu.hidden = true;
+        repoBtn.setAttribute("aria-expanded", "false");
         renderGroups();
       });
       repoMenu.append(btn);
     }
   }
 
+  function makeGroupHeader(title, isExpanded, onToggle, onAdd) {
+    const head = document.createElement("div");
+    head.className = "home-group-head repo-group-head";
+
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "home-group-toggle";
+    toggleBtn.setAttribute("aria-expanded", String(isExpanded));
+    const label = document.createElement("span");
+    label.className = "repo-group-name";
+    label.textContent = title;
+    toggleBtn.append(label, createIcon(isExpanded ? "chevronDown" : "chevronRight", 13));
+    toggleBtn.addEventListener("click", onToggle);
+
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "home-group-add";
+    addBtn.setAttribute("aria-label", "在" + title + "新建");
+    addBtn.append(createIcon("plus", 15));
+    addBtn.addEventListener("click", onAdd);
+
+    head.append(toggleBtn, addBtn);
+    return head;
+  }
+
+  function buildProjectRow(repoName) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "home-project-row" + (selectedRepoFilter === repoName ? " active" : "");
+    btn.title = repoName;
+    const icon = document.createElement("span");
+    icon.className = "home-project-icon";
+    icon.append(createIcon("folder", 15));
+    const name = document.createElement("span");
+    name.className = "home-project-name";
+    name.textContent = shortRepoName(repoName) || repoName;
+    btn.append(icon, name);
+    btn.addEventListener("click", () => onNewChat(repoName));
+    return btn;
+  }
+
   function renderGroups() {
-    const repos = selectedRepoFilter ? [selectedRepoFilter] : getAllowedRepos();
+    const allRepos = uniqueRepos(getAllowedRepos());
+    const visibleRepos = selectedRepoFilter ? [selectedRepoFilter] : allRepos;
     const query = searchInput.value.trim().toLowerCase();
     const showArchived = getShowArchived();
     groupsRoot.replaceChildren();
 
-    if (!repos.length) {
+    if (!allRepos.length) {
       const empty = document.createElement("p");
       empty.className = "sheet-empty";
       empty.textContent = "暂无已授权仓库，请先完成登录。";
@@ -86,42 +144,50 @@ export function createHomeView({
       return;
     }
 
-    for (const repoName of repos) {
-      const section = document.createElement("section");
-      section.className = "repo-group";
-
-      const head = document.createElement("div");
-      head.className = "repo-group-head";
-      const nameEl = document.createElement("strong");
-      nameEl.className = "repo-group-name";
-      nameEl.textContent = repoName;
-      const addBtn = document.createElement("button");
-      addBtn.type = "button";
-      addBtn.className = "repo-new-btn";
-      addBtn.setAttribute("aria-label", "在 " + repoName + " 新建对话");
-      addBtn.textContent = "+";
-      addBtn.addEventListener("click", () => onNewChat(repoName));
-      head.append(nameEl, addBtn);
-      section.append(head);
-
-      const items = cachedTasks.filter((t) => {
-        if (t.repo !== repoName) return false;
-        if (!showArchived && t.archived) return false;
-        if (!query) return true;
-        const text = ((t.customTitle || "") + " " + (t.instruction || "") + " " + t.taskId + " " + (t.prNumber || "")).toLowerCase();
-        return text.includes(query);
-      });
-
-      if (items.length) {
-        const list = document.createElement("div");
-        list.className = "conv-list";
-        for (const item of items) {
-          list.append(buildConvRow(item));
-        }
-        section.append(list);
-      }
-      groupsRoot.append(section);
+    const projectSection = document.createElement("section");
+    projectSection.className = "home-group repo-group";
+    projectSection.append(
+      makeGroupHeader(
+        "项目",
+        projectsExpanded,
+        () => { projectsExpanded = !projectsExpanded; renderGroups(); },
+        () => onNewChat(selectedRepoFilter || allRepos[0])
+      )
+    );
+    if (projectsExpanded) {
+      const projList = document.createElement("div");
+      projList.className = "home-project-list";
+      for (const r of visibleRepos) projList.append(buildProjectRow(r));
+      projectSection.append(projList);
     }
+    groupsRoot.append(projectSection);
+
+    const items = cachedTasks.filter((t) => {
+      if (selectedRepoFilter && t.repo !== selectedRepoFilter) return false;
+      if (!selectedRepoFilter && !allRepos.includes(t.repo)) return false;
+      if (!showArchived && t.archived) return false;
+      if (!query) return true;
+      const text = ((t.customTitle || "") + " " + (t.instruction || "") + " " + t.taskId + " " + (t.prNumber || "")).toLowerCase();
+      return text.includes(query);
+    });
+
+    const convSection = document.createElement("section");
+    convSection.className = "home-group repo-group";
+    convSection.append(
+      makeGroupHeader(
+        "对话",
+        chatsExpanded,
+        () => { chatsExpanded = !chatsExpanded; renderGroups(); },
+        () => onNewChat(selectedRepoFilter || allRepos[0])
+      )
+    );
+    if (chatsExpanded && items.length) {
+      const list = document.createElement("div");
+      list.className = "conv-list";
+      for (const item of items) list.append(buildConvRow(item));
+      convSection.append(list);
+    }
+    groupsRoot.append(convSection);
   }
 
   function buildConvRow(item) {
@@ -156,22 +222,24 @@ export function createHomeView({
       pin.textContent = "置顶";
       titleRow.append(pin);
     }
+
     const meta = document.createElement("div");
     meta.className = "conv-meta";
     const rel = formatRelativeTime(item.updatedAt || item.createdAt);
-    meta.append(document.createTextNode(rel));
+    const repoShort = shortRepoName(item.repo);
+    meta.append(document.createTextNode([repoShort, rel].filter(Boolean).join(" · ")));
     if (item.prNumber) {
       meta.append(document.createTextNode(" · "));
       const prWrap = document.createElement("span");
       prWrap.className = "inline-pr-wrap";
-      const dot = document.createElement("span");
-      dot.className = "pr-status-dot";
-      dot.dataset.status = item.mergeSha || item.prMerged ? "merged" : item.status === "CANCELLED" ? "closed" : "awaiting";
-      dot.setAttribute("aria-hidden", "true");
+      const prDot = document.createElement("span");
+      prDot.className = "pr-status-dot";
+      prDot.dataset.status = item.mergeSha || item.prMerged ? "merged" : item.status === "CANCELLED" ? "closed" : "awaiting";
+      prDot.setAttribute("aria-hidden", "true");
       const prText = document.createElement("span");
       prText.className = "inline-link inline-pr";
       prText.textContent = "PR #" + item.prNumber;
-      prWrap.append(dot, prText);
+      prWrap.append(prDot, prText);
       meta.append(prWrap);
     }
     copy.append(titleRow, meta);
@@ -219,12 +287,8 @@ export function createHomeView({
         api.runtimeStatus().catch(() => null),
       ]);
       cachedTasks = Array.isArray(tasksRes?.tasks) ? tasksRes.tasks : [];
-      if (pluginsRes?.mcp) {
-        pluginsBadge.textContent = pluginsRes.mcp.connected ? String(pluginsRes.mcp.toolCount || 0) : "离线";
-      }
-      if (runtimeRes) {
-        remoteBadge.textContent = "在线";
-      }
+      setStatusDot(pluginsDot, Boolean(pluginsRes?.mcp?.connected));
+      setStatusDot(remoteDot, Boolean(runtimeRes));
       renderRepoMenu();
       renderGroups();
     } finally {
@@ -261,8 +325,8 @@ export function createHomeView({
 
   function setSeedData({ tasks = [], pluginsCount = "", remoteOnline = false } = {}) {
     cachedTasks = Array.isArray(tasks) ? tasks : [];
-    if (pluginsCount !== "") pluginsBadge.textContent = String(pluginsCount);
-    if (remoteOnline) remoteBadge.textContent = "在线";
+    setStatusDot(pluginsDot, Number(pluginsCount) > 0);
+    setStatusDot(remoteDot, Boolean(remoteOnline));
     renderRepoMenu();
     renderGroups();
   }
@@ -274,8 +338,31 @@ export function createHomeView({
     renderGroups,
     openRepoMenu,
     setSeedData,
+    getSelectedRepo() { return selectedRepoFilter; },
     setDefaultRepoLabel() {
       if (!selectedRepoFilter) repoLabel.textContent = "全部仓库";
     },
   };
+}
+
+export function bindComposerInputs({ form, textarea, openContextBtn, onOpenContext, onSubmitText }) {
+  if (!form || !textarea) return;
+  openContextBtn?.addEventListener("click", () => onOpenContext("main"));
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = textarea.value.trim();
+    if (!text) return;
+    textarea.value = "";
+    textarea.style.height = "auto";
+    onSubmitText(text);
+  });
+  textarea.addEventListener("input", () => {
+    textarea.style.height = "auto";
+    textarea.style.height = Math.min(140, textarea.scrollHeight) + "px";
+    if (textarea.value === "/") { textarea.value = ""; onOpenContext("actions"); }
+    else if (/(?:^|\s)@$/.test(textarea.value)) { textarea.value = textarea.value.replace(/@$/, ""); onOpenContext("mention"); }
+  });
+  textarea.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); form.requestSubmit(); }
+  });
 }

@@ -1,3 +1,4 @@
+import { appendHighlightedLine } from "./syntax.mjs";
 import {
   buildPrDot,
   classifyBacktickToken,
@@ -10,11 +11,12 @@ function copyText(text, btn) {
   const value = String(text || "");
   const done = () => {
     if (!btn) return;
-    const prev = btn.textContent;
-    btn.textContent = "已复制";
+    const label = btn.querySelector?.(".code-copy-label") || btn;
+    const prev = label.textContent;
+    label.textContent = "Copied";
     btn.classList.add("copied");
     setTimeout(() => {
-      btn.textContent = prev;
+      label.textContent = prev;
       btn.classList.remove("copied");
     }, 1400);
   };
@@ -132,22 +134,28 @@ function appendInline(parent, text, ctx = {}) {
 }
 
 function makeCodeBlock(lang, codeText) {
+  const cleanLang = (lang || "text").trim() || "text";
   const wrap = document.createElement("div");
   wrap.className = "code-card";
   const head = document.createElement("div");
   head.className = "code-card-head";
   const tag = document.createElement("span");
   tag.className = "code-lang";
-  tag.textContent = (lang || "text").trim() || "text";
+  tag.textContent = cleanLang;
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "code-copy-btn";
-  btn.textContent = "复制";
+  btn.setAttribute("aria-label", "Copy code");
+  btn.textContent = "Copy";
   btn.addEventListener("click", () => copyText(codeText, btn));
   head.append(tag, btn);
   const pre = document.createElement("pre");
   const code = document.createElement("code");
-  code.textContent = codeText;
+  const lines = String(codeText ?? "").split("\n");
+  lines.forEach((line, idx) => {
+    appendHighlightedLine(code, line, "code." + cleanLang);
+    if (idx < lines.length - 1) code.append(document.createTextNode("\n"));
+  });
   pre.append(code);
   wrap.append(head, pre);
   return wrap;

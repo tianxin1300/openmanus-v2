@@ -1,4 +1,4 @@
-import { shortModelName } from "./icons.mjs";
+import { shortModelName, shortRepoName, uniqueRepos } from "./icons.mjs";
 
 export function createMenuControllers({
   getAllowedRepos,
@@ -14,6 +14,9 @@ export function createMenuControllers({
   const modelPicker = document.querySelector("#model-picker");
   const modelLabel = document.querySelector("#model-label");
   const modelMenu = document.querySelector("#model-menu");
+  const homeModelPicker = document.querySelector("#home-model-picker");
+  const homeModelLabel = document.querySelector("#home-model-label");
+  const homeModelMenu = document.querySelector("#home-model-menu");
 
   let configured = { defaultProvider: "", defaultModel: "", providers: [] };
   let selected = { provider: "", model: "" };
@@ -22,32 +25,38 @@ export function createMenuControllers({
     const used = override || selected;
     const model = used?.model || configured.defaultModel;
     const shortName = shortModelName(model);
-    modelLabel.textContent = shortName;
-    modelPicker.title = model || "自动";
+    if (modelLabel) modelLabel.textContent = shortName;
+    if (homeModelLabel) homeModelLabel.textContent = shortName;
+    if (modelPicker) modelPicker.title = model || "自动";
+    if (homeModelPicker) homeModelPicker.title = model || "自动";
   }
 
-  function renderModelMenu() {
-    modelMenu.replaceChildren();
+  function populateModelMenu(menuEl, pickerEl) {
+    if (!menuEl) return;
+    menuEl.replaceChildren();
     const providers = Array.isArray(configured.providers) ? configured.providers : [];
+    const closeAll = () => {
+      for (const m of [modelMenu, homeModelMenu]) if (m) m.hidden = true;
+      for (const p of [modelPicker, homeModelPicker]) p?.setAttribute("aria-expanded", "false");
+    };
     const autoBtn = document.createElement("button");
     autoBtn.type = "button";
     autoBtn.className = "popover-item" + (!selected.provider ? " active" : "");
     autoBtn.textContent = "自动";
     autoBtn.addEventListener("click", () => {
       selected = { provider: "", model: "" };
-      modelMenu.hidden = true;
-      modelPicker.setAttribute("aria-expanded", "false");
+      closeAll();
       renderModelLabel();
-      renderModelMenu();
+      renderModelMenus();
       onSelectModel(selected);
     });
-    modelMenu.append(autoBtn);
+    menuEl.append(autoBtn);
 
     for (const group of providers) {
       const label = document.createElement("div");
       label.className = "popover-section-label";
       label.textContent = group.provider + " · " + group.keyCount;
-      modelMenu.append(label);
+      menuEl.append(label);
       for (const model of group.models || []) {
         const active = selected.provider === group.provider && selected.model === model;
         const item = document.createElement("button");
@@ -57,24 +66,30 @@ export function createMenuControllers({
         item.title = model;
         item.addEventListener("click", () => {
           selected = { provider: group.provider, model };
-          modelMenu.hidden = true;
-          modelPicker.setAttribute("aria-expanded", "false");
+          closeAll();
           renderModelLabel();
-          renderModelMenu();
+          renderModelMenus();
           onSelectModel(selected);
         });
-        modelMenu.append(item);
+        menuEl.append(item);
       }
     }
+    if (pickerEl) pickerEl.setAttribute("aria-expanded", String(!menuEl.hidden));
+  }
+
+  function renderModelMenus() {
+    populateModelMenu(modelMenu, modelPicker);
+    populateModelMenu(homeModelMenu, homeModelPicker);
   }
 
   function renderTopbarRepos() {
     topbarRepoList.replaceChildren();
-    for (const r of getAllowedRepos()) {
+    for (const r of uniqueRepos(getAllowedRepos())) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "popover-item" + (getRepo() === r ? " active" : "");
-      btn.textContent = r;
+      btn.textContent = shortRepoName(r) || r;
+      btn.title = r;
       btn.addEventListener("click", () => {
         onSelectRepo(r);
         topbarMenu.hidden = true;
@@ -85,16 +100,22 @@ export function createMenuControllers({
     }
   }
 
-  modelPicker.addEventListener("click", () => {
+  modelPicker?.addEventListener("click", () => {
     const open = modelMenu.hidden;
     topbarMenu.hidden = true;
     modelMenu.hidden = !open;
     modelPicker.setAttribute("aria-expanded", String(open));
   });
 
+  homeModelPicker?.addEventListener("click", () => {
+    const open = homeModelMenu.hidden;
+    homeModelMenu.hidden = !open;
+    homeModelPicker.setAttribute("aria-expanded", String(open));
+  });
+
   topbarTitleBtn.addEventListener("click", () => {
     const open = topbarMenu.hidden;
-    modelMenu.hidden = true;
+    if (modelMenu) modelMenu.hidden = true;
     topbarMenu.hidden = !open;
     topbarTitleBtn.setAttribute("aria-expanded", String(open));
   });
@@ -111,8 +132,10 @@ export function createMenuControllers({
 
   document.addEventListener("click", (event) => {
     if (!event.target.closest(".model-wrap")) {
-      modelMenu.hidden = true;
-      modelPicker.setAttribute("aria-expanded", "false");
+      if (modelMenu) modelMenu.hidden = true;
+      if (homeModelMenu) homeModelMenu.hidden = true;
+      modelPicker?.setAttribute("aria-expanded", "false");
+      homeModelPicker?.setAttribute("aria-expanded", "false");
     }
     if (!event.target.closest(".topbar-center")) {
       topbarMenu.hidden = true;
@@ -124,7 +147,7 @@ export function createMenuControllers({
     setConfiguredProviders(next) {
       if (next) configured = next;
       renderModelLabel();
-      renderModelMenu();
+      renderModelMenus();
     },
     renderModelLabel,
     renderTopbarRepos,

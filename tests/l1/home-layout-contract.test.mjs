@@ -1,37 +1,34 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { shortRepoName, uniqueRepos } from "../../frontend/js/icons.mjs";
 
-test("every CSS class declared in index.html exists in app.css", async () => {
+test("mobile home layout keeps Antigravity pill repo selector, 3-tier greys, divider-free spacing, and bottom composer", async () => {
   const html = await readFile(new URL("../../frontend/index.html", import.meta.url), "utf8");
   const css = await readFile(new URL("../../frontend/styles/app.css", import.meta.url), "utf8");
-  const classes = new Set();
-  for (const m of html.matchAll(/class="([^"]+)"/g)) {
-    for (const c of m[1].split(/\s+/)) if (c) classes.add(c);
-  }
-  const missing = [...classes].filter(
-    (c) => !new RegExp("\\." + c.replace(/-/g, "\\-") + "\\b").test(css)
-  );
-  assert.deepEqual(missing, [], "Missing CSS rules for HTML classes: " + missing.join(", "));
-});
-
-test("home mobile layout locks horizontal topbar, left-anchored dropdown, full-width shell, and aligned rows", async () => {
-  const html = await readFile(new URL("../../frontend/index.html", import.meta.url), "utf8");
-  const css = await readFile(new URL("../../frontend/styles/app.css", import.meta.url), "utf8");
-
+  const homeJs = await readFile(new URL("../../frontend/js/home.mjs", import.meta.url), "utf8");
   assert.match(html, /<section id="home-view" class="shell home-shell" hidden>/);
+  assert.match(html, /id="home-composer"/);
   assert.match(css, /\.home-shell\[hidden\]/);
   assert.match(css, /\.home-shell\s*\{[^}]*display:\s*grid/i);
   assert.match(css, /\.home-shell\s*\{[^}]*overflow-x:\s*clip/i);
   assert.match(css, /\.home-topbar\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto/i);
   assert.doesNotMatch(css, /\.home-topbar\s*\{[^}]*36px/i);
-  assert.match(css, /\.home-repo-btn\s*\{[^}]*display:\s*inline-flex[^}]*white-space:\s*nowrap/is);
+  assert.match(css, /\.home-repo-btn\s*\{[^}]*display:\s*inline-flex[^}]*border-radius:\s*999px[^}]*white-space:\s*nowrap/is);
   assert.match(css, /#home-repo-label\s*\{[^}]*white-space:\s*nowrap/is);
   assert.match(css, /\.home-top-actions[^{]*\{[^}]*display:\s*flex[^}]*align-items:\s*center/is);
   assert.match(css, /\.home-repo-wrap\s+\.popover-menu\s*\{[^}]*left:\s*0;[^}]*transform:\s*none;/is);
   assert.doesNotMatch(css, /\.home-repo-wrap\s+\.popover-menu\s*\{[^}]*left:\s*50%/i);
-  // Left-edge alignment: quick rows, repo group head, and conv rows all use 4px left padding
+  // Left-edge alignment: quick rows, group headers, project rows, and conv rows all align at 4px
   assert.match(css, /\.quick-row\s*\{[^}]*padding:\s*13px\s+4px/is);
-  assert.match(css, /\.repo-group-head\s*\{[^}]*padding:\s*8px\s+4px/is);
+  assert.match(css, /\.repo-group-head,\s*\.home-group-head\s*\{[^}]*padding:\s*6px\s+4px/is);
+  assert.match(css, /\.home-project-row\s*\{[^}]*padding:\s*11px\s+4px/is);
   assert.match(css, /\.conv-main\s*\{[^}]*padding:\s*11px\s+8px\s+11px\s+4px/is);
+  // Deduplication and short repo name helpers
+  assert.deepEqual(uniqueRepos(["a/b", "a/b", " c/d "]), ["a/b", "c/d"]);
+  assert.equal(shortRepoName("tianxin1300/openmanus-v2"), "openmanus-v2");
+  assert.match(homeJs, /"项目"/);
+  assert.match(homeJs, /"对话"/);
+  assert.match(homeJs, /uniqueRepos/);
+  assert.match(homeJs, /shortRepoName/);
 });

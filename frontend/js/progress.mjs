@@ -137,7 +137,13 @@ export function renderProgress(panel, task, expanded) {
   const elapsed = formatElapsedSeconds(task);
   const stepEl = panel.querySelector("#progress-step");
   if (stepEl) {
-    stepEl.textContent = "已工作 " + elapsed + "s";
+    stepEl.textContent = awaiting
+      ? "等待审批"
+      : merged
+        ? "已合并"
+        : failed
+          ? (current?.title || STATUS_LABELS[status] || "失败")
+          : (current?.title || STATUS_LABELS[status] || "执行中");
   }
 
   const badgeEl = panel.querySelector("#progress-badge");
@@ -154,10 +160,7 @@ export function renderProgress(panel, task, expanded) {
 
   const countEl = panel.querySelector("#progress-count");
   if (countEl) {
-    const activeSuffix = !expanded && current?.title && !awaiting && !failed && !merged
-      ? " · " + current.title
-      : "";
-    countEl.textContent = done + " / " + steps.length + " 步" + activeSuffix;
+    countEl.textContent = done + "/" + steps.length;
   }
 
   const details = panel.querySelector("#progress-details");
@@ -165,8 +168,11 @@ export function renderProgress(panel, task, expanded) {
 
   const taskIdEl = panel.querySelector("#progress-task-id");
   if (taskIdEl) {
-    if (task.taskId) {
-      taskIdEl.textContent = "ID " + task.taskId.slice(0, 8);
+    const parts = [];
+    if (task.taskId) parts.push("ID " + task.taskId.slice(0, 8));
+    if (elapsed > 0) parts.push("已工作 " + elapsed + "s");
+    if (parts.length) {
+      taskIdEl.textContent = parts.join(" · ");
       taskIdEl.hidden = false;
     } else {
       taskIdEl.hidden = true;
