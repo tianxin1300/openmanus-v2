@@ -18,8 +18,19 @@ export class TaskRecord {
     if (request.method === "GET" && url.pathname.endsWith("/index/list")) {
       return Response.json({ tasks: (await this.state.storage.get("index")) ?? [] });
     }
-    if (request.method === "GET") return Response.json(await this.state.storage.get("task") ?? null);
+    if (request.method === "GET" && url.pathname.endsWith("/settings/read")) {
+      return Response.json((await this.state.storage.get("settings")) ?? null);
+    }
+    if (request.method === "GET") return Response.json((await this.state.storage.get("task")) ?? null);
     if (request.method !== "POST") return Response.json({ error: "method_not_allowed" }, { status: 405 });
+    if (url.pathname.endsWith("/settings/write")) {
+      const next = await request.json();
+      if (!next || typeof next !== "object" || Array.isArray(next)) {
+        return Response.json({ error: "invalid_settings" }, { status: 400 });
+      }
+      await this.state.storage.put("settings", next);
+      return Response.json(next);
+    }
     if (url.pathname.endsWith("/index/upsert")) {
       const entry = await request.json();
       if (!entry || typeof entry.taskId !== "string" || !entry.taskId) {
@@ -83,6 +94,8 @@ export class TaskRecord {
       getProvider(this.env, {
         preferredProvider: task.preferredProvider || undefined,
         preferredModel: task.preferredModel || undefined,
+        providerOrder: Array.isArray(task.providerOrder) ? task.providerOrder : undefined,
+        rotateKeysOn429: typeof task.rotateKeysOn429 === "boolean" ? task.rotateKeysOn429 : true,
       })
     );
   }

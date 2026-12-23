@@ -247,10 +247,30 @@ export async function listAllRepositoryBlobs(env, repo, commitSha) {
   return repositoryTree(env, repo, commitSha);
 }
 
-export async function readRepositoryFileContent(env, repo, commitSha, path) {
+export async function readRepositoryFileContent(env, repo, commitSha, path, options = {}) {
   validRepo(repo);
   validPath(path);
   const content = await readFile(env, repo, commitSha, path);
-  if (content.length > 160000) fail("file_context_limit_exceeded:" + path);
-  return { repo, ref: commitSha, path, content };
+  const hasPaging = options && (Number.isFinite(options.offset) || Number.isFinite(options.limit));
+  if (!hasPaging && content.length > 160000) fail("file_context_limit_exceeded:" + path);
+  const totalBytes = new TextEncoder().encode(content).length;
+  if (!hasPaging) {
+    return { repo, ref: commitSha, path, content, totalBytes, totalChars: content.length, offset: 0, limit: content.length, truncated: false };
+  }
+  const offset = Math.max(0, Math.floor(Number(options.offset) || 0));
+  const limit = Math.min(200000, Math.max(1, Math.floor(Number(options.limit) || 64000)));
+  const sliced = content.slice(offset, offset + limit);
+  const truncated = offset + sliced.length < content.length;
+  return {
+    repo,
+    ref: commitSha,
+    path,
+    content: sliced,
+    totalBytes,
+    totalChars: content.length,
+    offset,
+    limit,
+    nextOffset: truncated ? offset + sliced.length : null,
+    truncated,
+  };
 }

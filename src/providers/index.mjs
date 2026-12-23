@@ -120,7 +120,10 @@ export function buildProviderGroups(env = {}, options = {}) {
       ? options.preferredModel.trim()
       : "";
 
-  const order = unique([preferredProvider, primary, ...FAILOVER_ORDER].filter(Boolean));
+  const customOrder = Array.isArray(options.providerOrder)
+    ? options.providerOrder.map((p) => String(p || "").trim().toLowerCase()).filter((p) => Object.hasOwn(PROVIDERS, p))
+    : [];
+  const order = unique([preferredProvider, ...customOrder, primary, ...FAILOVER_ORDER].filter(Boolean));
   const groups = [];
   for (const name of order) {
     const keys = keysForProvider(env, name, primary);
@@ -140,9 +143,9 @@ export function buildProviderGroups(env = {}, options = {}) {
   return { primary, groups };
 }
 
-export function listConfiguredProviders(env = {}) {
+export function listConfiguredProviders(env = {}, options = {}) {
   try {
-    const { primary, groups } = buildProviderGroups(env);
+    const { primary, groups } = buildProviderGroups(env, options);
     return {
       defaultProvider: groups[0]?.provider || primary,
       defaultModel: groups[0]?.models?.[0] || "",
@@ -167,7 +170,7 @@ export function getProvider(env = {}, options = {}) {
   );
   const singlePrimaryKey =
     groups.length === 1 && groups[0].provider === primary && groups[0].keys.length === 1;
-  if (singlePrimaryKey && !hasPoolEnv && !options.forceRouter && !options.preferredProvider) {
+  if (singlePrimaryKey && !hasPoolEnv && !options.forceRouter && !options.preferredProvider && options.rotateKeysOn429 !== false && !Array.isArray(options.providerOrder)) {
     const model =
       typeof options.preferredModel === "string" && options.preferredModel.trim()
         ? options.preferredModel.trim()

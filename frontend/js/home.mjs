@@ -112,12 +112,7 @@ export function createHomeView({
         return text.includes(query);
       });
 
-      if (!items.length) {
-        const empty = document.createElement("p");
-        empty.className = "repo-empty";
-        empty.textContent = "暂无历史对话，点右上角 + 开始新任务";
-        section.append(empty);
-      } else {
+      if (items.length) {
         const list = document.createElement("div");
         list.className = "conv-list";
         for (const item of items) {
@@ -212,16 +207,10 @@ export function createHomeView({
       ]);
       cachedTasks = Array.isArray(tasksRes?.tasks) ? tasksRes.tasks : [];
       if (pluginsRes?.mcp) {
-        pluginsBadge.textContent = pluginsRes.mcp.connected
-          ? "已连接 · " + pluginsRes.mcp.toolCount + " 工具"
-          : "未连接";
-        pluginsBadge.dataset.ok = String(Boolean(pluginsRes.mcp.connected));
+        pluginsBadge.textContent = pluginsRes.mcp.connected ? String(pluginsRes.mcp.toolCount || 0) : "离线";
       }
       if (runtimeRes) {
-        remoteBadge.textContent = runtimeRes.versionId
-          ? "在线 · " + runtimeRes.versionId.slice(0, 8)
-          : "在线";
-        remoteBadge.dataset.ok = "true";
+        remoteBadge.textContent = "在线";
       }
       renderRepoMenu();
       renderGroups();

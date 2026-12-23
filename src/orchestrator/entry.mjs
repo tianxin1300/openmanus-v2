@@ -6,6 +6,7 @@ import { createTaskRecord, scheduleTask, getTaskRecord, updateTaskRecord } from 
 import { auditFor } from "../audit/index.mjs";
 import { json, readJson } from "../shared/http.mjs";
 import { sanitizePlan, serverSteps } from "./plan.mjs";
+import { normalizeApprovalMode, readUserSettings } from "./settings.mjs";
 
 function repoAllowed(repo, env) {
   const parts = (repo || "").split("/");
@@ -106,12 +107,19 @@ export async function handleChat(request, env, user) {
   const message = body.message.trim(), repo = typeof body.repo === "string" ? body.repo : "";
   if (body.taskId) return continueTask({ ...body, repo, message }, env, user, parsedAtt.items);
 
-  const preferredProvider = typeof body.preferredProvider === "string" ? body.preferredProvider.trim().toLowerCase() : "";
-  const preferredModel = typeof body.preferredModel === "string" ? body.preferredModel.trim().slice(0, 120) : "";
+  const userSettings = await readUserSettings(env, user.userId);
+  const preferredProvider = typeof body.preferredProvider === "string" && body.preferredProvider.trim()
+    ? body.preferredProvider.trim().toLowerCase()
+    : (userSettings.defaultProvider || "");
+  const preferredModel = typeof body.preferredModel === "string" && body.preferredModel.trim()
+    ? body.preferredModel.trim().slice(0, 120)
+    : (userSettings.defaultModel || "");
   if (preferredProvider && !Object.hasOwn(PROVIDERS, preferredProvider)) {
     return json({ error: "provider_unsupported" }, 400);
   }
-  const approvalMode = body.approvalMode === "direct_approve" ? "direct_approve" : "confirm_each";
+  const approvalMode = normalizeApprovalMode(body.approvalMode || userSettings.approvalMode || "confirm_each");
+  const providerOrder = Array.isArray(userSettings.providerOrder) ? userSettings.providerOrder : undefined;
+  const rotateKeysOn429 = typeof userSettings.rotateKeysOn429 === "boolean" ? userSettings.rotateKeysOn429 : true;
 
   const chatId = crypto.randomUUID(), chatTask = { taskId: "chat-" + chatId, userId: user.userId, repo: repo || "chat", correlationId: chatId };
   const resource = { tenantId: user.userId, projectId: repo || "chat", resourceId: chatTask.taskId };
@@ -126,15 +134,23 @@ export async function handleChat(request, env, user) {
   const provider = getProvider(env, {
     ...(preferredProvider ? { preferredProvider } : {}),
     ...(preferredModel ? { preferredModel } : {}),
+    ...(providerOrder ? { providerOrder } : {}),
+    rotateKeysOn429,
   });
   const userPrompt = message + formatAttachmentSummary(parsedAtt.items);
   const output = await provider.complete([
-    { role: "system", content: "Classify message. JSON only {kind:'chat'|'work',reply?:string}. Work means a concrete repository code/test/docs/config change. For chat, include a helpful Markdown reply in reply." },
+    { role: "system", content: "Classify the user's intent strictly by semantics. Return JSON only: {kind:'chat'|'work'|'clarify',reply?:string,question?:string}. Choose 'chat' for questions, explanations, summaries, code review discussion, or casual conversation that should NOT modify the repository. Choose 'work' ONLY when the user explicitly requests creating, modifying, fixing, deleting, or deploying repository code/docs/tests/config with clear scope. Choose 'clarify' when intent or target scope is ambiguous or incomplete; provide a concise clarifying question in question (never assume or start modifying files). For 'chat', include a clear Markdown answer in reply." },
     { role: "user", content: userPrompt },
   ]);
   let result;
   try { result = parseModelJson(output); } catch { throw new Error("provider_invalid_classification_json"); }
   let modelUsed = provider.lastUsed || { provider: provider.provider, model: provider.model };
+  if (result.kind === "clarify") {
+    const question = typeof result.question === "string" && result.question.trim()
+      ? result.question.trim()
+      : (typeof result.reply === "string" && result.reply.trim() ? result.reply.trim() : "请明确说明你要修改的目标文件、具体改动内容，或你希望先只做分析还是直接执行改动？");
+    return json({ kind: "clarify", reply: question, question, modelUsed });
+  }
   if (result.kind !== "work") {
     let reply = typeof result.reply === "string" ? result.reply.trim() : "";
     if (!reply) {
@@ -146,10 +162,16 @@ export async function handleChat(request, env, user) {
     }
     return json({ kind: "chat", reply, modelUsed });
   }
+  if (!repo) {
+    const question = "请先选择要操作的目标仓库，再继续执行这项改动。";
+    return json({ kind: "clarify", reply: question, question, modelUsed });
+  }
 
   return startTask(message, repo, env, user, provider, {
     preferredProvider,
     preferredModel,
+    providerOrder,
+    rotateKeysOn429,
     approvalMode,
     attachments: parsedAtt.items,
   });
@@ -171,7 +193,9 @@ async function startTask(instruction, repo, env, user, provider, options = {}) {
     attachments,
     preferredProvider: options.preferredProvider || null,
     preferredModel: options.preferredModel || null,
-    approvalMode: options.approvalMode || "confirm_each",
+    providerOrder: Array.isArray(options.providerOrder) ? options.providerOrder : null,
+    rotateKeysOn429: typeof options.rotateKeysOn429 === "boolean" ? options.rotateKeysOn429 : true,
+    approvalMode: normalizeApprovalMode(options.approvalMode || "confirm_each"),
     steps: [],
     diff: [],
     branch: null,

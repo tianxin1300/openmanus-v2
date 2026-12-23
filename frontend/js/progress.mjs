@@ -43,7 +43,7 @@ function setVisible(el, show) {
 }
 
 export function renderIdleProgress(panel) {
-  panel.hidden = false;
+  panel.hidden = true;
   panel.dataset.state = "idle";
   panel.dataset.expanded = "false";
   delete panel.dataset.taskId;
@@ -76,7 +76,7 @@ export function renderIdleProgress(panel) {
   const track = panel.querySelector(".progress-track");
   if (track) track.setAttribute("aria-valuenow", "0");
 
-  setVisible(panel.querySelector("#progress-idle-hint"), true);
+  setVisible(panel.querySelector("#progress-idle-hint"), false);
   const errEl = panel.querySelector("#progress-error");
   if (errEl) {
     errEl.hidden = true;

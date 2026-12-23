@@ -10,12 +10,22 @@ async function request(path, options = {}) {
 
 export const api = {
   session: () => request("/api/session"),
+  settings: () => request("/api/settings"),
+  updateSettings: (patch) =>
+    request("/api/settings", { method: "PATCH", body: JSON.stringify(patch) }),
   plugins: () => request("/api/plugins"),
   runtimeStatus: () => request("/api/runtime/status"),
+  manualDeploy: (repo) =>
+    request("/api/runtime/deploy", { method: "POST", body: JSON.stringify({ repo }) }),
   repoFiles: (repo) =>
     request("/api/repo/files?repo=" + encodeURIComponent(repo)),
-  repoFile: (repo, path) =>
-    request("/api/repo/file?repo=" + encodeURIComponent(repo) + "&path=" + encodeURIComponent(path)),
+  repoFile: (repo, path, options = {}) => {
+    const p = new URLSearchParams({ repo, path });
+    if (options.ref) p.set("ref", options.ref);
+    if (Number.isFinite(options.offset)) p.set("offset", String(options.offset));
+    if (Number.isFinite(options.limit)) p.set("limit", String(options.limit));
+    return request("/api/repo/file?" + p.toString());
+  },
   tasks: (repo = "") =>
     request("/api/tasks" + (repo ? "?repo=" + encodeURIComponent(repo) : "")),
   chat: (message, repo, taskId, options = {}) =>

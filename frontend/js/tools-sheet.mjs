@@ -1,3 +1,5 @@
+import { createFileBadge } from "./icons.mjs";
+
 function bindDragClose(handle, sheet, closeFn) {
   let startY = null;
   handle.addEventListener("pointerdown", (e) => {
@@ -27,7 +29,7 @@ function el(tag, className, text) {
   return node;
 }
 
-export function createToolsSheet({ api, getRepo, getTask, onMentionFile }) {
+export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenFileViewer }) {
   const sheet = document.querySelector("#tools-sheet");
   const backdrop = document.querySelector("#sheet-backdrop");
   const handle = document.querySelector("#tools-handle");
@@ -45,14 +47,14 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile }) {
   let logTimer = null;
 
   const TITLES = {
-    main: "工作区工具",
-    review: "审查（当前任务 Diff）",
+    main: "工具",
+    review: "审查",
     files: "打开文件",
-    fileView: "文件内容",
-    terminal: "终端（执行与验证日志）",
+    fileView: "文件",
+    terminal: "终端",
     preview: "预览",
-    plugins: "插件（MCP 工具）",
-    remote: "遥控（Worker 部署状态）",
+    plugins: "插件",
+    remote: "遥控",
   };
 
   function stopLogTimer() {
@@ -101,11 +103,16 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile }) {
     for (const file of list) {
       const btn = el("button", "sheet-subitem");
       btn.type = "button";
+      const left = el("span", "subitem-left");
+      left.append(createFileBadge(file.path), el("span", "subitem-title", file.path));
       btn.append(
-        el("span", "subitem-title", file.path),
-        el("small", "", file.size ? Math.max(1, Math.round(file.size / 1024)) + " KB" : "")
+        left,
+        el("span", "row-status-muted", file.size ? Math.max(1, Math.round(file.size / 1024)) + "KB" : "")
       );
-      btn.addEventListener("click", () => openSingleFile(file.path));
+      btn.addEventListener("click", () => {
+        if (onOpenFileViewer) { close(); onOpenFileViewer(file.path, "full"); }
+        else openSingleFile(file.path);
+      });
       wrap.append(btn);
     }
     subView.append(wrap);
@@ -272,14 +279,14 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile }) {
     const q = searchEl.value.trim().toLowerCase();
     const mcp = pluginsCache?.mcp || { service: "my-github-mcp", connected: false, tools: [] };
     subView.replaceChildren();
-    const statusCard = el("div", "preview-card");
-    statusCard.append(el("strong", "", "MCP 服务：" + mcp.service));
-    statusCard.append(el("small", "", mcp.connected ? "连接状态：已连接（共 " + mcp.tools.length + " 个工具）" : "连接状态：异常（" + (mcp.error || "未知") + "）"));
-    subView.append(statusCard);
+    const statusRow = el("div", "cfg-row");
+    statusRow.append(el("span", "cfg-row-label", mcp.service));
+    statusRow.append(el("span", "row-status-muted", mcp.connected ? String(mcp.tools.length) : "离线"));
+    subView.append(statusRow);
     const list = (mcp.tools || []).filter((t) => !q || (t.name + " " + t.description).toLowerCase().includes(q));
     for (const t of list) {
       const row = el("div", "plugin-item");
-      row.append(el("strong", "", t.name), el("small", "", t.description || "MCP Tool"));
+      row.append(el("strong", "", t.name));
       subView.append(row);
     }
   }
@@ -301,14 +308,14 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile }) {
     try {
       const s = await api.runtimeStatus();
       subView.replaceChildren();
-      const card = el("div", "preview-card");
-      card.append(el("strong", "", "Worker：" + s.workerName));
-      card.append(el("small", "", "部署状态：" + (s.status === "active" ? "运行中" : s.status)));
-      card.append(el("small", "", "Version ID：" + (s.versionId || "未返回")));
-      if (s.deployedAt) card.append(el("small", "", "部署时间：" + new Date(s.deployedAt).toLocaleString()));
-      card.append(el("small", "", "数据来源：" + (s.source || "runtime")));
+      const card = el("div", "cfg-group");
+      const mk = (k, v) => { const r = el("div", "cfg-row"); r.append(el("span", "cfg-row-label", k), el("span", "row-status-muted", v)); return r; };
+      card.append(mk("Worker", s.workerName || "openmanus-v2"));
+      card.append(mk("状态", s.status === "active" ? "在线" : s.status));
+      card.append(mk("Version", s.versionId ? s.versionId.slice(0, 12) : "—"));
       const b = s.bindings || {};
-      card.append(el("small", "", "绑定状态：MCP=" + (b.mcp ? "✓" : "×") + " DO=" + (b.tasksDo && b.auditDo ? "✓" : "×") + " 自动发布凭据=" + (b.deployEnabled ? "✓" : "未配置")));
+      card.append(mk("MCP", b.mcp ? "在线" : "未绑"));
+      card.append(mk("部署凭据", b.deployEnabled ? "已配" : "未配"));
       const refreshBtn = el("button", "secondary-button", "刷新线上部署状态");
       refreshBtn.type = "button";
       refreshBtn.addEventListener("click", openRemote);
@@ -326,7 +333,14 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile }) {
     sheet.setAttribute("aria-hidden", "false");
     if (target === "plugins") return openPlugins();
     if (target === "remote") return openRemote();
-    if (target === "review") return openReview();
+    if (target === "review") {
+      const task = getTask();
+      if (onOpenFileViewer && task && api?.diff) {
+        close();
+        return api.diff(task.taskId, task.repo || getRepo()).then((d) => onOpenFileViewer("", "review", d)).catch(() => openReview());
+      }
+      return openReview();
+    }
     if (target === "files") return openFiles();
     if (target === "terminal") return openTerminal();
     if (target === "preview") return openPreview();

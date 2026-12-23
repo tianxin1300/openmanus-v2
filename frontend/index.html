@@ -5,104 +5,105 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#000000">
   <title>OpenManus V2</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%231c1c1c' stroke='%233a3a3a' stroke-width='2'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-size='34' font-weight='700' fill='%23f5f5f5'%3EO%3C/text%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%23000'/%3E%3Ccircle cx='12' cy='12' r='5' fill='%23fff'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/styles/app.css">
 </head>
 <body>
-  <section id="home-view" class="shell home-shell" hidden>
+  <section id="home-view" class="home-shell" hidden>
     <header class="home-topbar">
-      <div class="home-logo" aria-label="OpenManus V2">O</div>
       <div class="home-repo-wrap">
-        <button id="home-repo-btn" class="topbar-title-btn" type="button" aria-expanded="false" aria-haspopup="menu">
+        <button id="home-repo-btn" class="home-repo-btn" type="button" aria-expanded="false" aria-haspopup="menu">
           <span id="home-repo-label">全部仓库</span>
-          <span class="chevron" aria-hidden="true">⌄</span>
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
         </button>
         <div id="home-repo-menu" class="popover-menu" hidden></div>
       </div>
-      <div class="home-actions">
-        <button id="home-search-btn" class="icon-btn" type="button" aria-label="搜索对话">
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <div class="home-top-actions">
+        <button id="home-search-btn" class="icon-btn" type="button" aria-label="搜索">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
         </button>
         <button id="home-settings-btn" class="icon-btn" type="button" aria-label="设置">
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.2a1.6 1.6 0 0 0-1.5 1z"/></svg>
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
         </button>
-        <button id="home-refresh-btn" class="icon-btn" type="button" aria-label="刷新项目列表">↻</button>
+        <button id="home-refresh-btn" class="icon-btn" type="button" aria-label="刷新">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
         <a id="home-avatar" class="avatar-btn" href="/api/login">登录</a>
       </div>
     </header>
 
     <div id="home-search-wrap" class="home-search-wrap" hidden>
-      <input id="home-search-input" class="sheet-search" type="search" placeholder="搜索对话标题、任务 ID 或 PR 编号…" autocomplete="off">
+      <input id="home-search-input" class="sheet-search" type="search" placeholder="搜索" autocomplete="off">
     </div>
 
     <div class="home-scroll">
-      <section class="home-quick-rows" aria-label="工具与部署入口">
+      <section class="home-quick-rows" aria-label="入口">
         <button id="home-plugins-row" class="quick-row" type="button">
-          <span class="quick-row-icon" aria-hidden="true">🧩</span>
-          <span class="quick-row-body"><strong>插件</strong><small>MCP 工具清单与连接状态</small></span>
-          <span id="home-plugins-badge" class="quick-badge">检测中</span>
+          <span class="quick-row-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a6 6 0 0 1-12 0V8z"/></svg>
+          </span>
+          <span class="quick-row-body"><strong>插件</strong></span>
+          <span id="home-plugins-badge" class="row-status-muted"></span>
           <span class="sheet-row-arrow">›</span>
         </button>
         <button id="home-remote-row" class="quick-row" type="button">
-          <span class="quick-row-icon" aria-hidden="true">📡</span>
-          <span class="quick-row-body"><strong>遥控</strong><small>Worker 部署状态与线上 Version</small></span>
-          <span id="home-remote-badge" class="quick-badge">检测中</span>
+          <span class="quick-row-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><path d="M12 20h.01"/></svg>
+          </span>
+          <span class="quick-row-body"><strong>遥控</strong></span>
+          <span id="home-remote-badge" class="row-status-muted"></span>
           <span class="sheet-row-arrow">›</span>
         </button>
       </section>
 
-      <section id="project-groups" class="project-groups" aria-label="仓库与历史对话"></section>
+      <section id="project-groups" class="project-groups" aria-label="仓库与对话"></section>
     </div>
   </section>
 
   <main id="chat-view" class="shell">
     <header class="topbar">
-      <button id="nav-back" class="icon-btn" type="button" aria-label="返回项目列表" title="返回项目列表">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+      <button id="nav-back" class="icon-btn" type="button" aria-label="返回">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
       </button>
       <div class="topbar-center">
         <button id="topbar-title-btn" class="topbar-title-btn" type="button" aria-expanded="false" aria-haspopup="menu">
           <span id="topbar-title">OpenManus V2</span>
-          <span class="chevron" aria-hidden="true">⌄</span>
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
         </button>
         <div id="topbar-menu" class="popover-menu" hidden>
           <div class="popover-section">
-            <label class="popover-label" for="repo">当前仓库</label>
+            <label class="popover-label" for="repo">仓库</label>
             <input id="repo" aria-label="GitHub 仓库" placeholder="owner/repo" autocomplete="off" spellcheck="false">
             <div id="topbar-repo-list" class="popover-list"></div>
           </div>
           <div class="popover-divider"></div>
-          <button id="topbar-history-btn" class="popover-item" type="button">历史任务</button>
-          <button id="topbar-new-btn" class="popover-item" type="button">新对话 / 清空</button>
+          <button id="topbar-history-btn" class="popover-item" type="button">历史</button>
+          <button id="topbar-new-btn" class="popover-item" type="button">新对话</button>
         </div>
       </div>
       <div class="topbar-right">
-        <span id="topbar-dot" class="topbar-dot" data-state="idle" title="就绪" aria-hidden="true"></span>
-        <button id="chat-tools-btn" class="icon-btn" type="button" aria-label="打开工具折叠单" title="审查 / 文件 / 终端 / 预览 / 插件">
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg>
+        <span id="topbar-dot" class="topbar-dot" data-state="idle" aria-hidden="true"></span>
+        <button id="chat-tools-btn" class="icon-btn" type="button" aria-label="工具">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg>
         </button>
         <a id="session-state" class="avatar-btn" href="/api/login">登录</a>
       </div>
     </header>
 
     <section id="conversation" class="conversation" aria-live="polite">
-      <div id="welcome" class="welcome">
-        <span class="eyebrow">OPENMANUS V2 · TOTAL AGENT</span>
-        <h1>今天要完成什么？</h1>
-        <p>提问、附加文件、@ 提及仓库文件，或直接下发开发任务；运行中随时补充纠偏。</p>
-      </div>
+      <div id="welcome" class="welcome welcome-blank"></div>
     </section>
 
-    <section id="progress-panel" class="progress-panel" data-state="idle" data-expanded="false" aria-label="任务进度">
+    <section id="progress-panel" class="progress-panel" data-state="idle" data-expanded="false" aria-label="任务进度" hidden>
       <div class="progress-summary" role="button" tabindex="0" aria-controls="progress-details">
         <span id="progress-dot" class="progress-dot" aria-hidden="true"></span>
-        <span id="progress-step" class="progress-step">等待任务</span>
+        <span id="progress-step" class="progress-step"></span>
         <span class="progress-sep" aria-hidden="true">›</span>
-        <small id="progress-count" class="progress-count">0 / 0 步</small>
-        <span id="progress-badge" class="status-badge" hidden>就绪</span>
+        <small id="progress-count" class="progress-count"></small>
+        <span id="progress-badge" class="status-badge" hidden></span>
         <div class="progress-controls">
           <button id="cancel-task" class="cancel-button" type="button" hidden>取消</button>
-          <button id="expand-progress" class="expand-chevron" type="button" aria-expanded="false" aria-label="展开进度详情" hidden>⌄</button>
+          <button id="expand-progress" class="expand-chevron" type="button" aria-expanded="false" aria-label="展开" hidden>⌄</button>
         </div>
       </div>
       <div id="progress-details" class="progress-details" hidden>
@@ -113,13 +114,13 @@
         <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
           <span id="progress-fill"></span>
         </div>
-        <p id="progress-idle-hint" class="progress-idle-hint" hidden>输入需求即可启动任务；执行过程将在此实时更新节点进度。</p>
+        <p id="progress-idle-hint" class="progress-idle-hint" hidden></p>
         <div id="progress-error" class="progress-error" hidden></div>
         <ol id="progress-list" class="progress-list" hidden></ol>
         <div id="task-actions" class="task-actions" hidden>
-          <button id="show-diff" class="secondary-button" type="button">查看 Diff</button>
+          <button id="show-diff" class="secondary-button" type="button">Diff</button>
           <button id="approve-task" class="primary-button" type="button">批准此 PR</button>
-          <button id="deploy-task" class="primary-button" type="button" hidden>申请部署</button>
+          <button id="deploy-task" class="primary-button" type="button" hidden>部署</button>
           <button id="approve-cancel" class="quiet-button" type="button" hidden>返回</button>
         </div>
       </div>
@@ -127,24 +128,34 @@
 
     <form id="composer" class="composer">
       <div id="attachment-chips" class="attachment-chips" hidden></div>
-      <textarea id="message" rows="1" placeholder="任何事都可以提问，@ 来提及，或 / 以获取行动" aria-label="消息"></textarea>
+      <textarea id="message" rows="1" placeholder="任何事都可以提问" aria-label="消息"></textarea>
       <div class="composer-toolbar">
         <div class="toolbar-left">
-          <button id="open-context" class="tool-circle" type="button" aria-label="添加上下文" aria-expanded="false">+</button>
+          <button id="open-context" class="tool-circle" type="button" aria-label="添加" aria-expanded="false">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+          </button>
           <div class="model-wrap">
             <button id="model-picker" class="model-picker" type="button" aria-expanded="false" aria-haspopup="menu">
-              <span id="model-label">默认模型</span>
-              <span class="chevron" aria-hidden="true">⌄</span>
+              <span id="model-label">自动</span>
+              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
             </button>
             <div id="model-menu" class="popover-menu model-menu" hidden></div>
           </div>
         </div>
         <div class="toolbar-right">
-          <button id="approval-mode-btn" class="tool-shield" type="button" data-mode="confirm_each" title="审批模式：逐项二次确认" aria-label="切换审批模式">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.5-3 7.7-7 9-4-1.3-7-4.5-7-9V6l7-3z"/><path d="M9.5 12.2l1.8 1.8 3.4-3.6"/></svg>
-            <span id="approval-mode-text" class="shield-label">确认</span>
+          <div class="shield-wrap">
+            <button id="approval-mode-btn" class="tool-shield" type="button" data-mode="confirm_each" aria-label="审批模式" aria-expanded="false" aria-haspopup="menu">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.5-3 7.7-7 9-4-1.3-7-4.5-7-9V6l7-3z"/><path d="M9.5 12.2l1.8 1.8 3.4-3.6"/></svg>
+            </button>
+            <div id="approval-mode-menu" class="popover-menu shield-menu" hidden>
+              <button type="button" class="popover-item" data-mode="confirm_each">每步确认</button>
+              <button type="button" class="popover-item" data-mode="pr_only">只批 PR</button>
+              <button type="button" class="popover-item" data-mode="auto_merge_docs">自动合并文档类</button>
+            </div>
+          </div>
+          <button id="send" class="send-button" type="submit" aria-label="发送">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
           </button>
-          <button id="send" class="send-button" type="submit" aria-label="发送">↑</button>
         </div>
       </div>
     </form>
@@ -152,59 +163,59 @@
 
   <div id="sheet-backdrop" class="sheet-backdrop" hidden></div>
 
-  <section id="context-sheet" class="context-sheet" aria-label="添加上下文" aria-hidden="true" hidden>
-    <div id="sheet-handle" class="sheet-handle" role="button" tabindex="0" aria-label="下拉收起"><span></span></div>
+  <section id="context-sheet" class="context-sheet" aria-label="添加" aria-hidden="true" hidden>
+    <div id="sheet-handle" class="sheet-handle" role="button" tabindex="0" aria-label="收起"><span></span></div>
     <div class="sheet-header">
-      <button id="sheet-back" class="quiet-button" type="button" hidden>← 返回</button>
-      <strong id="sheet-title">添加上下文</strong>
+      <button id="sheet-back" class="quiet-button" type="button" hidden>返回</button>
+      <strong id="sheet-title">添加</strong>
       <button id="sheet-close" class="quiet-button" type="button">关闭</button>
     </div>
     <div id="sheet-main" class="sheet-rows">
       <button id="ctx-row-file" class="sheet-row" type="button">
-        <span class="sheet-row-icon" aria-hidden="true">📄</span>
-        <span class="sheet-row-copy"><strong>文件</strong><small>上传本地代码或文档进入任务上下文</small></span>
+        <span class="sheet-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg></span>
+        <span class="sheet-row-copy"><strong>文件</strong></span>
         <span class="sheet-row-arrow">›</span>
       </button>
       <button id="ctx-row-folder" class="sheet-row" type="button">
-        <span class="sheet-row-icon" aria-hidden="true">📁</span>
-        <span class="sheet-row-copy"><strong>文件夹</strong><small>批量读取目录内源码文件作为上下文</small></span>
+        <span class="sheet-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></span>
+        <span class="sheet-row-copy"><strong>文件夹</strong></span>
         <span class="sheet-row-arrow">›</span>
       </button>
       <button id="ctx-row-mention" class="sheet-row" type="button">
-        <span class="sheet-row-icon" aria-hidden="true">@</span>
-        <span class="sheet-row-copy"><strong>提及</strong><small>切换仓库或引用仓库内文件路径</small></span>
+        <span class="sheet-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></svg></span>
+        <span class="sheet-row-copy"><strong>提及</strong></span>
         <span class="sheet-row-arrow">›</span>
       </button>
       <button id="ctx-row-actions" class="sheet-row" type="button">
-        <span class="sheet-row-icon" aria-hidden="true">⚡</span>
-        <span class="sheet-row-copy"><strong>动作</strong><small>历史任务、查看 Diff、取消任务、清空对话</small></span>
+        <span class="sheet-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></span>
+        <span class="sheet-row-copy"><strong>动作</strong></span>
         <span class="sheet-row-arrow">›</span>
       </button>
     </div>
     <div id="sheet-mention" class="sheet-subview" hidden>
       <div class="sheet-repo-bar"><label for="sheet-repo-select">仓库</label><select id="sheet-repo-select"></select></div>
-      <input id="sheet-file-search" class="sheet-search" type="search" placeholder="筛选仓库文件…" autocomplete="off">
+      <input id="sheet-file-search" class="sheet-search" type="search" placeholder="搜索" autocomplete="off">
       <div id="sheet-file-list" class="sheet-sublist"></div>
     </div>
     <div id="sheet-actions" class="sheet-rows" hidden>
       <button id="act-history" class="sheet-row" type="button">
-        <span class="sheet-row-icon" aria-hidden="true">🕘</span>
-        <span class="sheet-row-copy"><strong>历史任务</strong><small>加载当前仓库下已创建的真实任务</small></span>
+        <span class="sheet-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg></span>
+        <span class="sheet-row-copy"><strong>历史任务</strong></span>
         <span class="sheet-row-arrow">›</span>
       </button>
       <button id="act-diff" class="sheet-row" type="button">
-        <span class="sheet-row-icon" aria-hidden="true">±</span>
-        <span class="sheet-row-copy"><strong>查看 Diff</strong><small>查看当前任务的文件改动详情</small></span>
+        <span class="sheet-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v14"/><path d="M5 10h14"/><path d="M5 21h14"/></svg></span>
+        <span class="sheet-row-copy"><strong>审查</strong></span>
         <span class="sheet-row-arrow">›</span>
       </button>
       <button id="act-cancel" class="sheet-row" type="button">
-        <span class="sheet-row-icon" aria-hidden="true">■</span>
-        <span class="sheet-row-copy"><strong>取消任务</strong><small>立即中止当前运行中的任务</small></span>
+        <span class="sheet-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12"/></svg></span>
+        <span class="sheet-row-copy"><strong>取消任务</strong></span>
         <span class="sheet-row-arrow">›</span>
       </button>
       <button id="act-clear" class="sheet-row" type="button">
-        <span class="sheet-row-icon" aria-hidden="true">⌫</span>
-        <span class="sheet-row-copy"><strong>清空对话</strong><small>重置当前对话区，开始新任务</small></span>
+        <span class="sheet-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4H8l-7 8 7 8h13a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z"/><path d="M18 9l-6 6"/><path d="M12 9l6 6"/></svg></span>
+        <span class="sheet-row-copy"><strong>清空对话</strong></span>
         <span class="sheet-row-arrow">›</span>
       </button>
     </div>
@@ -215,39 +226,39 @@
     <input id="folder-picker" type="file" webkitdirectory directory multiple hidden>
   </section>
 
-  <section id="tools-sheet" class="context-sheet" aria-label="工作区工具" aria-hidden="true" hidden>
-    <div id="tools-handle" class="sheet-handle" role="button" tabindex="0" aria-label="下拉收起"><span></span></div>
+  <section id="tools-sheet" class="context-sheet" aria-label="工具" aria-hidden="true" hidden>
+    <div id="tools-handle" class="sheet-handle" role="button" tabindex="0" aria-label="收起"><span></span></div>
     <div class="sheet-header">
-      <button id="tools-back" class="quiet-button" type="button" hidden>← 返回</button>
-      <strong id="tools-title">工作区工具</strong>
+      <button id="tools-back" class="quiet-button" type="button" hidden>返回</button>
+      <strong id="tools-title">工具</strong>
       <button id="tools-close" class="quiet-button" type="button">关闭</button>
     </div>
-    <input id="tools-search" class="sheet-search" type="search" placeholder="搜索审查、文件、日志、预览或插件…" autocomplete="off">
+    <input id="tools-search" class="sheet-search" type="search" placeholder="搜索" autocomplete="off">
     <div id="tools-body" class="tools-body">
       <div id="tools-main" class="sheet-rows">
-        <button id="tool-row-review" class="sheet-row" type="button" data-kw="审查 diff 变更">
-          <span class="sheet-row-icon" aria-hidden="true">±</span>
-          <span class="sheet-row-copy"><strong>审查</strong><small>查看当前任务变更 Diff</small></span>
+        <button id="tool-row-review" class="sheet-row" type="button" data-kw="审查 diff">
+          <span class="sheet-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v14"/><path d="M5 10h14"/><path d="M5 21h14"/></svg></span>
+          <span class="sheet-row-copy"><strong>审查</strong></span>
           <span class="sheet-row-arrow">›</span>
         </button>
-        <button id="tool-row-files" class="sheet-row" type="button" data-kw="打开文件 仓库 目录">
-          <span class="sheet-row-icon" aria-hidden="true">📂</span>
-          <span class="sheet-row-copy"><strong>打开文件</strong><small>浏览仓库文件树并读取文件内容</small></span>
+        <button id="tool-row-files" class="sheet-row" type="button" data-kw="打开文件 仓库">
+          <span class="sheet-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></span>
+          <span class="sheet-row-copy"><strong>打开文件</strong></span>
           <span class="sheet-row-arrow">›</span>
         </button>
-        <button id="tool-row-terminal" class="sheet-row" type="button" data-kw="终端 日志 执行 验证">
-          <span class="sheet-row-icon" aria-hidden="true">&gt;_</span>
-          <span class="sheet-row-copy"><strong>终端</strong><small>实时查看任务执行与验证日志</small></span>
+        <button id="tool-row-terminal" class="sheet-row" type="button" data-kw="终端 日志">
+          <span class="sheet-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-6-6-6"/><path d="M12 19h8"/></svg></span>
+          <span class="sheet-row-copy"><strong>终端</strong></span>
           <span class="sheet-row-arrow">›</span>
         </button>
         <button id="tool-row-preview" class="sheet-row" type="button" data-kw="预览 站点 pr">
-          <span class="sheet-row-icon" aria-hidden="true">👁</span>
-          <span class="sheet-row-copy"><strong>预览</strong><small>站点部署与 Pull Request 预览</small></span>
+          <span class="sheet-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></span>
+          <span class="sheet-row-copy"><strong>预览</strong></span>
           <span class="sheet-row-arrow">›</span>
         </button>
-        <button id="tool-row-plugins" class="sheet-row" type="button" data-kw="插件 mcp 工具">
-          <span class="sheet-row-icon" aria-hidden="true">🧩</span>
-          <span class="sheet-row-copy"><strong>插件</strong><small>MCP 工具清单与连接状态</small></span>
+        <button id="tool-row-plugins" class="sheet-row" type="button" data-kw="插件 mcp">
+          <span class="sheet-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a6 6 0 0 1-12 0V8z"/></svg></span>
+          <span class="sheet-row-copy"><strong>插件</strong></span>
           <span class="sheet-row-arrow">›</span>
         </button>
       </div>
@@ -256,27 +267,57 @@
   </section>
 
   <section id="item-sheet" class="context-sheet" aria-label="对话操作" aria-hidden="true" hidden>
-    <div id="item-sheet-handle" class="sheet-handle" role="button" tabindex="0" aria-label="下拉收起"><span></span></div>
+    <div id="item-sheet-handle" class="sheet-handle" role="button" tabindex="0" aria-label="收起"><span></span></div>
     <div class="sheet-header">
-      <button id="item-sheet-back" class="quiet-button" type="button" hidden>← 返回</button>
-      <strong id="item-sheet-title">对话操作</strong>
+      <button id="item-sheet-back" class="quiet-button" type="button" hidden>返回</button>
+      <strong id="item-sheet-title">操作</strong>
       <button id="item-sheet-close" class="quiet-button" type="button">关闭</button>
     </div>
     <div id="item-sheet-body" class="tools-body"></div>
   </section>
 
-  <section id="settings-sheet" class="context-sheet" aria-label="设置" aria-hidden="true" hidden>
-    <div id="settings-handle" class="sheet-handle" role="button" tabindex="0" aria-label="下拉收起"><span></span></div>
+  <section id="settings-sheet" class="context-sheet settings-full" aria-label="设置" aria-hidden="true" hidden>
+    <div id="settings-handle" class="sheet-handle" role="button" tabindex="0" aria-label="收起"><span></span></div>
     <div class="sheet-header">
-      <strong>工作台设置</strong>
+      <strong>设置</strong>
       <button id="settings-close" class="quiet-button" type="button">关闭</button>
     </div>
-    <div id="settings-body" class="tools-body"></div>
+    <div id="settings-body" class="tools-body settings-body"></div>
   </section>
+
+  <dialog id="file-viewer-dialog" class="file-viewer-dialog">
+    <div class="fv-topbar">
+      <div id="fv-tabs" class="fv-tabs"></div>
+      <div class="fv-actions">
+        <button id="fv-refresh" class="icon-btn" type="button" aria-label="刷新">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
+        <button id="fv-menu-btn" class="icon-btn" type="button" aria-label="菜单">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg>
+        </button>
+        <button id="fv-back" class="icon-btn" type="button" aria-label="返回">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div id="fv-menu" class="fv-menu" hidden></div>
+    </div>
+    <div class="fv-subbar">
+      <div id="fv-breadcrumb" class="fv-breadcrumb"></div>
+      <div id="fv-mode-bar" class="fv-mode-bar" hidden></div>
+    </div>
+    <div id="fv-search-bar" class="fv-search-bar" hidden>
+      <input id="fv-search-input" class="sheet-search" type="search" placeholder="搜索" autocomplete="off">
+      <span id="fv-search-count" class="row-status-muted"></span>
+      <button id="fv-search-prev" class="cfg-mini-btn" type="button" aria-label="上一个">↑</button>
+      <button id="fv-search-next" class="cfg-mini-btn" type="button" aria-label="下一个">↓</button>
+      <button id="fv-search-close" class="cfg-mini-btn" type="button" aria-label="关闭搜索">×</button>
+    </div>
+    <div id="fv-body" class="fv-body"></div>
+  </dialog>
 
   <dialog id="diff-dialog" class="diff-dialog">
     <div class="dialog-head">
-      <div><strong>变更 Diff</strong><small id="diff-summary"></small></div>
+      <div><strong>Diff</strong><small id="diff-summary"></small></div>
       <button id="close-diff" class="quiet-button" type="button">关闭</button>
     </div>
     <div id="diff-content" class="diff-content"></div>

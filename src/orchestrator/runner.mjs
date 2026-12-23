@@ -7,6 +7,8 @@ import {
   patchFiles,
   waitForChecks,
   createPullRequest,
+  mergePullRequest,
+  requiresDeployment,
 } from "../tools/github.mjs";
 import { updateTaskRecord, getTaskRecord } from "../workflow/task-store.mjs";
 import { auditFor } from "../audit/index.mjs";
@@ -235,6 +237,36 @@ export async function executeCodeTask(env, task, provider) {
       }
     }
     const prStep = { ...task.steps.find((s) => s.id === "server-pr"), status: "completed", evidence: { url: pr.html_url, number: pr.number } };
+    const changedPaths = Array.isArray(task.diff) ? task.diff.map((d) => d?.path).filter(Boolean) : [];
+    const docsOnly = changedPaths.length > 0 && !requiresDeployment(changedPaths);
+    if (task.approvalMode === "auto_merge_docs" && docsOnly && ci?.conclusion === "success") {
+      try {
+        authorizeTask(task, "github:pr:merge");
+        const merged = await mergePullRequest(env, task.repo, pr.number, {
+          sha: task.headSha,
+          mergeMethod: "squash",
+          commitTitle: "[V2 Task] " + String(task.instruction || ("PR #" + pr.number)).slice(0, 72),
+        });
+        const at = new Date().toISOString();
+        const approvalDone = { ...task.steps.find((s) => s.id === "server-approval"), status: "completed", evidence: { autoMerged: true, mode: "auto_merge_docs", at, prNumber: pr.number, mergeSha: merged.sha } };
+        task.steps = task.steps.map((s) => (s.id === prStep.id ? prStep : s.id === approvalDone.id ? approvalDone : s));
+        await audit(env, task, "git.pr.merged", { prNumber: pr.number, mergeSha: merged.sha, autoMerged: true, needsDeploy: false });
+        await save(env, task, "DELIVERED", {
+          steps: task.steps,
+          pr: { number: pr.number, url: pr.html_url, merged: true, mergeSha: merged.sha },
+          ci,
+          approvedAt: at,
+          approvedBy: "policy:auto_merge_docs",
+          mergedAt: at,
+          mergeSha: merged.sha,
+          needsDeploy: false,
+          autoMerged: true,
+        });
+        return;
+      } catch (mergeErr) {
+        await audit(env, task, "git.pr.auto_merge_failed", { prNumber: pr.number, error: mergeErr instanceof Error ? mergeErr.message : String(mergeErr) });
+      }
+    }
     const approval = { ...task.steps.find((s) => s.id === "server-approval"), status: "in_progress" };
     task.steps = task.steps.map((s) => (s.id === prStep.id ? prStep : s.id === approval.id ? approval : s));
     await audit(env, task, "task.awaiting_approval", { prNumber: pr.number, headSha: task.headSha, runUrl: ci.runUrl });

@@ -11,6 +11,7 @@ export class ResilientProvider {
     this.maxRetryWaitMs = Number.isFinite(options.maxRetryWaitMs)
       ? Math.max(0, options.maxRetryWaitMs)
       : 4000;
+    this.rotateKeysOn429 = options.rotateKeysOn429 !== false;
     this.lastUsed = null;
     this.history = [];
     this.provider = groups[0]?.provider || "unknown";
@@ -47,6 +48,10 @@ export class ResilientProvider {
             const hasMoreProviders = gIdx + 1 < this.groups.length;
 
             if (status !== null && isRetryableStatus(status)) {
+              if (status === 429 && !this.rotateKeysOn429) {
+                providerStatuses.push(group.provider + "=" + statuses.join(","));
+                throw new Error("provider_rate_limited_no_rotate:" + providerStatuses.join(";"));
+              }
               const waitMs = Math.min(
                 this.maxRetryWaitMs,
                 Number.isFinite(error.retryAfterMs) ? Math.max(0, error.retryAfterMs) : 0

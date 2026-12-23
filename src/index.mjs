@@ -15,7 +15,8 @@ import {
   cancelTask,
   requestDeploy,
 } from "./orchestrator/tasks.mjs";
-import { getRuntimeStatus } from "./orchestrator/deploy.mjs";
+import { getRuntimeStatus, deployRuntimeManual } from "./orchestrator/deploy.mjs";
+import { getSettings, updateSettings, readUserSettings } from "./orchestrator/settings.mjs";
 import { json } from "./shared/http.mjs";
 import { redactAllSecrets } from "./providers/keys.mjs";
 import { listConfiguredProviders } from "./providers/index.mjs";
@@ -41,15 +42,24 @@ export default {
       if (!principal) return json({ error: "unauthorized" }, 401);
       if (request.method === "GET" && url.pathname === "/api/session") {
         const allowedRepos = String(env.AUTH_ALLOWED_REPOS || "").split(",").map((x) => x.trim()).filter(Boolean);
+        const settings = await readUserSettings(env, principal.userId);
         return json({
           authenticated: true,
           user: { id: principal.userId, email: principal.email },
           allowedRepos,
-          configuredProviders: listConfiguredProviders(env),
+          settings,
+          configuredProviders: listConfiguredProviders(env, {
+            providerOrder: settings.providerOrder,
+            preferredProvider: settings.defaultProvider || undefined,
+            preferredModel: settings.defaultModel || undefined,
+          }),
         });
       }
+      if (request.method === "GET" && url.pathname === "/api/settings") return await getSettings(env, principal);
+      if ((request.method === "PATCH" || request.method === "PUT") && url.pathname === "/api/settings") return await updateSettings(request, env, principal);
       if (request.method === "GET" && url.pathname === "/api/plugins") return await listPlugins(env, principal);
       if (request.method === "GET" && url.pathname === "/api/runtime/status") return await getRuntimeStatus(env, principal);
+      if (request.method === "POST" && url.pathname === "/api/runtime/deploy") return await deployRuntimeManual(request, env, principal);
       if (request.method === "GET" && url.pathname === "/api/repo/files") return await listRepoFiles(url, env, principal);
       if (request.method === "GET" && url.pathname === "/api/repo/file") return await readRepoFile(url, env, principal);
       if (request.method === "POST" && url.pathname === "/api/chat") return await handleChat(request, env, principal);

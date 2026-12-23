@@ -40,6 +40,9 @@ jobs:
           npx --yes playwright@1.55.0 install chromium
           npx --yes playwright@1.55.0 screenshot --browser chromium --viewport-size "390,844" "http://127.0.0.1:4173/?fixture=awaiting-approval" artifacts/mobile.png
           npx --yes playwright@1.55.0 screenshot --browser chromium --viewport-size "1440,1000" "http://127.0.0.1:4173/?fixture=diff" artifacts/desktop.png
+          for name in changed-card file-diff file-menu settings plain-chat home empty-chat plus-sheet tools-sheet; do
+            npx --yes playwright@1.55.0 screenshot --browser chromium --viewport-size "390,844" "http://127.0.0.1:4173/?fixture=${name}" "artifacts/${name}.png"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: openmanus-v2-ui-screenshots

@@ -1,90 +1,96 @@
 import { api } from "./api.mjs";
-import { renderIdleProgress, renderProgress, isTerminalStatus } from "./progress.mjs";
 import { showDiff } from "./diff.mjs";
-import { notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove } from "./task-actions.mjs";
+import { isTerminalStatus, renderIdleProgress, renderProgress } from "./progress.mjs";
 import { createContextSheet } from "./context-sheet.mjs";
+import { createHomeView } from "./home.mjs";
 import { createToolsSheet } from "./tools-sheet.mjs";
 import { createItemSheet } from "./item-sheet.mjs";
-import { createHomeView } from "./home.mjs";
 import { createSettingsSheet } from "./settings-sheet.mjs";
-import { createMessageElement, createWelcomeElement } from "./messages.mjs";
+import { createWelcomeElement, createMessageElement } from "./messages.mjs";
 import { createMenuControllers } from "./menus.mjs";
+import { createFileViewer } from "./file-viewer.mjs";
 import { renderFixtureView } from "./fixture.mjs";
-
-const $ = (selector) => document.querySelector(selector);
-const homeShell = $("#home-view");
-const chatShell = $("#chat-view");
+import { notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove } from "./task-actions.mjs";
+const $ = (s) => document.querySelector(s);
+const homeViewEl = $("#home-view");
+const chatViewEl = $("#chat-view");
 const panel = $("#progress-panel");
 const input = $("#message");
 const sendBtn = $("#send");
 const approveBtn = $("#approve-task");
 const approveCancelBtn = $("#approve-cancel");
 const deployBtn = $("#deploy-task");
-const topbarDot = $("#topbar-dot");
-const topbarTitle = $("#topbar-title");
 const approvalModeBtn = $("#approval-mode-btn");
-const approvalModeText = $("#approval-mode-text");
+const approvalModeMenu = $("#approval-mode-menu");
 const attachmentChipsEl = $("#attachment-chips");
-
+const topbarTitleEl = $("#topbar-title");
+const topbarDotEl = $("#topbar-dot");
 let currentTask = null;
+let lastDiffData = null;
 let pollController = null;
 let sending = false;
 let expanded = false;
 let confirmApproveArmed = false;
-let allowedRepos = [];
-let attachments = [];
-let selectedModel = { provider: "", model: "" };
-let approvalMode = localStorage.getItem("v2_approval_mode") === "direct_approve" ? "direct_approve" : "confirm_each";
-let showArchived = localStorage.getItem("v2_show_archived") === "1";
 let lastUserPrompt = "";
+let allowedRepos = [];
+let selectedModel = { provider: "", model: "" };
+let attachments = [];
+let userSettings = {
+  approvalMode: normalizeMode(localStorage.getItem("v2_approval_mode")),
+  showArchived: localStorage.getItem("v2_show_archived") === "1",
+  alertIntensity: localStorage.getItem("v2_alert_intensity") || "normal",
+  fontSize: localStorage.getItem("v2_font_size") || "md",
+  providerOrder: [],
+  defaultProvider: "",
+  defaultModel: "",
+  rotateKeysOn429: true,
+  activeRepo: "",
+};
 const notifiedStates = new Set();
-
+function normalizeMode(m) {
+  if (m === "direct_approve" || m === "pr_only") return "pr_only";
+  if (m === "auto_merge_docs") return "auto_merge_docs";
+  return "confirm_each";
+}
 function repo() { return $("#repo").value.trim(); }
-
-function setRepo(nextRepo) {
-  $("#repo").value = nextRepo;
-  if (nextRepo) {
-    const params = new URLSearchParams(location.search);
-    params.set("repo", nextRepo);
-    history.replaceState(null, "", "?" + params);
-  }
-  syncTopbar();
-}
-
-function showChatView() {
-  homeShell.hidden = true;
-  chatShell.hidden = false;
-}
-
-function showHomeView() {
-  pollController?.abort();
-  chatShell.hidden = true;
-  homeShell.hidden = false;
-  const params = new URLSearchParams(location.search);
-  params.delete("taskId");
-  history.replaceState(null, "", params.toString() ? "?" + params : location.pathname);
-  homeView.refresh();
-}
-
+function setRepo(next) { $("#repo").value = next || ""; syncTopbar(); }
+function showHomeView() { homeViewEl.hidden = false; chatViewEl.hidden = true; homeView.refresh(); }
+function showChatView() { homeViewEl.hidden = true; chatViewEl.hidden = false; }
 function syncTopbar() {
-  if (topbarDot) topbarDot.dataset.state = panel.dataset.state || "idle";
-  if (topbarTitle) {
-    const rawTitle = currentTask?.customTitle || currentTask?.instruction || repo() || "OpenManus V2";
-    topbarTitle.textContent = rawTitle.slice(0, 22) + (rawTitle.length > 22 ? "…" : "");
-  }
+  const r = repo();
+  topbarTitleEl.textContent = r || "OpenManus V2";
+  topbarDotEl.dataset.state = currentTask ? (panel.dataset.state || "active") : "idle";
 }
-
+function applyAppearance() { document.documentElement.dataset.alert = userSettings.alertIntensity || "normal"; document.documentElement.dataset.font = userSettings.fontSize || "md"; }
 function syncApprovalModeUi() {
-  approvalModeBtn.dataset.mode = approvalMode;
-  approvalModeText.textContent = approvalMode === "direct_approve" ? "直批" : "确认";
-  approvalModeBtn.title = approvalMode === "direct_approve"
-    ? "审批模式：点击批准后直接合并 PR"
-    : "审批模式：批准前逐项二次确认";
+  const mode = normalizeMode(userSettings.approvalMode);
+  approvalModeBtn.dataset.mode = mode;
+  approvalModeBtn.title = ({ confirm_each: "每步确认", pr_only: "只批 PR", auto_merge_docs: "自动合并文档类" })[mode] || "审批模式";
+  if (approvalModeMenu) {
+    for (const btn of approvalModeMenu.querySelectorAll(".popover-item")) {
+      btn.classList.toggle("active", btn.dataset.mode === mode);
+    }
+  }
   if (!confirmApproveArmed && approveBtn) {
-    approveBtn.textContent = approvalMode === "direct_approve" ? "批准并合并" : "批准此 PR";
+    approveBtn.textContent = mode === "pr_only" ? "批准并合并" : "批准此 PR";
   }
 }
-
+function applySettings(next, providersObj = null) {
+  if (!next) return;
+  userSettings = {
+    ...userSettings,
+    ...next,
+    approvalMode: normalizeMode(next.approvalMode ?? userSettings.approvalMode),
+  };
+  localStorage.setItem("v2_approval_mode", userSettings.approvalMode);
+  localStorage.setItem("v2_show_archived", userSettings.showArchived ? "1" : "0");
+  localStorage.setItem("v2_alert_intensity", userSettings.alertIntensity || "normal");
+  localStorage.setItem("v2_font_size", userSettings.fontSize || "md");
+  if (userSettings.activeRepo && !repo()) setRepo(userSettings.activeRepo);
+  if (providersObj) menus.setConfiguredProviders(providersObj);
+  applyAppearance();
+  syncApprovalModeUi();
+}
 function renderAttachments() {
   attachmentChipsEl.replaceChildren();
   attachmentChipsEl.hidden = attachments.length === 0;
@@ -92,8 +98,7 @@ function renderAttachments() {
     const chip = document.createElement("span");
     chip.className = "att-chip";
     const text = document.createElement("span");
-    const prefix = att.kind === "mention" ? "@" : att.kind === "folder" ? "📁 " : "📄 ";
-    text.textContent = prefix + (att.path || att.name);
+    text.textContent = (att.kind === "mention" ? "@" : "") + (att.path || att.name);
     const rm = document.createElement("button");
     rm.type = "button";
     rm.setAttribute("aria-label", "移除");
@@ -103,31 +108,25 @@ function renderAttachments() {
     attachmentChipsEl.append(chip);
   });
 }
-
 function addAttachment(item) {
   if (!item) return;
   const key = (item.kind || "") + ":" + (item.path || item.name);
   if (attachments.some((a) => (a.kind || "") + ":" + (a.path || a.name) === key)) return;
-  if (attachments.length >= 8) return addMessage("assistant", "单次最多附加 8 项上下文。");
+  if (attachments.length >= 8) return addMessage("assistant", "单次最多附加 8 项。");
   attachments.push(item);
   renderAttachments();
   input.focus();
 }
-
 function syncComposerMode() {
-  const active = currentTask && !isTerminalStatus(currentTask.status);
-  input.placeholder = active
-    ? "任务执行中：输入补充或纠偏指令…"
-    : "任何事都可以提问，@ 来提及，或 / 以获取行动";
+  const active = currentTask && !isTerminalStatus(currentTask.status) && currentTask.status !== "AWAITING_APPROVAL";
+  input.placeholder = active ? "补充或纠偏" : "任何事都可以提问";
 }
-
-function resetApproveArm() {
-  confirmApproveArmed = false;
-  approveBtn.textContent = approvalMode === "direct_approve" ? "批准并合并" : "批准此 PR";
-  approveBtn.classList.remove("armed");
-  approveCancelBtn.hidden = true;
-}
-
+function resetApproveArm() { confirmApproveArmed = false; approveBtn.textContent = userSettings.approvalMode === "pr_only" ? "批准并合并" : "批准此 PR"; approveBtn.classList.remove("armed"); approveCancelBtn.hidden = true; }
+const fileViewer = createFileViewer({
+  api,
+  getRepo: repo,
+  getTask: () => currentTask,
+});
 const menus = createMenuControllers({
   getAllowedRepos: () => allowedRepos,
   getRepo: repo,
@@ -136,7 +135,6 @@ const menus = createMenuControllers({
   onOpenHistory: () => contextSheet.open("history"),
   onClearChat: clearConversation,
 });
-
 function addMessage(role, text, meta = {}) {
   const conv = $("#conversation");
   $("#welcome")?.remove();
@@ -148,23 +146,38 @@ function addMessage(role, text, meta = {}) {
     fallbackPrompt: lastUserPrompt,
     onRetry: (promptText) => {
       if (sending) return;
-      if (currentTask && isTerminalStatus(currentTask.status)) currentTask = null;
+      if (currentTask && (isTerminalStatus(currentTask.status) || currentTask.status === "AWAITING_APPROVAL")) {
+        currentTask = null;
+      }
       input.value = promptText;
       $("#composer").requestSubmit();
+    },
+    onOpenDiffFile: (file, allFiles) => {
+      const diffPayload = lastDiffData?.diff?.length
+        ? lastDiffData
+        : { branch: currentTask?.branch || "main", headSha: currentTask?.headSha || "", diff: allFiles };
+      fileViewer.openReview(diffPayload, { focusPath: file.path, mode: "diff" });
     },
   });
   conv.append(el);
   conv.scrollTop = conv.scrollHeight;
   return el;
 }
-
 function notifyTransition(task) {
-  notifyTaskTransition({ task, notifiedStates, addMessage });
+  notifyTaskTransition({
+    task,
+    notifiedStates,
+    addMessage,
+    api,
+    onDiffReady: (d) => { lastDiffData = d; },
+  });
 }
-
 function paint(task, { notify = false } = {}) {
   const prevStatus = currentTask?.status;
   currentTask = task;
+  if (Array.isArray(task.diff) && task.diff.length) {
+    lastDiffData = { branch: task.branch || "main", headSha: task.headSha || "", diff: task.diff };
+  }
   if (task.status === "AWAITING_APPROVAL" && prevStatus !== "AWAITING_APPROVAL") expanded = true;
   if (task.status === "FAILED" && prevStatus !== "FAILED") expanded = true;
   if (task.status !== "AWAITING_APPROVAL" && confirmApproveArmed) resetApproveArm();
@@ -174,10 +187,10 @@ function paint(task, { notify = false } = {}) {
   if (!selectedModel.provider && task.modelUsed?.model) menus.renderModelLabel(task.modelUsed);
   if (notify) notifyTransition(task);
 }
-
 function clearConversation() {
   pollController?.abort();
   currentTask = null;
+  lastDiffData = null;
   expanded = false;
   confirmApproveArmed = false;
   attachments = [];
@@ -190,7 +203,6 @@ function clearConversation() {
   params.delete("taskId");
   history.replaceState(null, "", params.toString() ? "?" + params : location.pathname);
 }
-
 async function poll(taskId, targetRepo) {
   pollController?.abort();
   const ctrl = new AbortController();
@@ -205,7 +217,6 @@ async function poll(taskId, targetRepo) {
     await new Promise((resolve) => setTimeout(resolve, 2500));
   }
 }
-
 async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
   showChatView();
   setRepo(targetRepo);
@@ -217,6 +228,7 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
   expanded = true;
   pollController?.abort();
   currentTask = null;
+  lastDiffData = null;
   $("#conversation").replaceChildren();
   if (task.instruction) addMessage("user", task.instruction, { at: task.createdAt });
   paint(task, { notify: false });
@@ -227,17 +239,9 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
   if (!isTerminalStatus(task.status)) poll(id, targetRepo);
   else notifyTransition(task);
 }
-
-function handleCancel() {
-  return runTaskCancel({ api, task: currentTask, pollController, addMessage, paint });
-}
-function handleShowDiff() {
-  return runShowDiff({ api, task: currentTask, addMessage });
-}
-function executeApprove() {
-  return runTaskApprove({ api, task: currentTask, approveBtn, approveCancelBtn, resetApproveArm, notifiedStates, addMessage, paint });
-}
-
+const handleCancel = () => runTaskCancel({ api, task: currentTask, pollController, addMessage, paint });
+const handleShowDiff = () => runShowDiff({ api, task: currentTask, addMessage, fileViewer });
+const executeApprove = () => runTaskApprove({ api, task: currentTask, approveBtn, approveCancelBtn, resetApproveArm, notifiedStates, addMessage, paint });
 const contextSheet = createContextSheet({
   api,
   getRepo: repo,
@@ -250,58 +254,52 @@ const contextSheet = createContextSheet({
   onClearChat: clearConversation,
   onNotice: (msg) => addMessage("assistant", msg),
 });
-
 const toolsSheet = createToolsSheet({
   api,
   getRepo: repo,
   getTask: () => currentTask,
   onMentionFile: (path) => addAttachment({ kind: "mention", name: path, path }),
+  onOpenFileViewer: (path, mode, diffPayload) => {
+    if (diffPayload) fileViewer.openReview(diffPayload);
+    else if (path) fileViewer.openFileTab(path, mode || "full");
+  },
 });
-
 const itemSheet = createItemSheet({
   api,
   getAllowedRepos: () => allowedRepos,
   onChanged: () => homeView.refresh(),
   onNotice: (msg) => addMessage("assistant", msg),
 });
-
 const homeView = createHomeView({
   api,
   getAllowedRepos: () => allowedRepos,
-  getShowArchived: () => showArchived,
+  getShowArchived: () => Boolean(userSettings.showArchived),
   onNewChat: (targetRepo) => { setRepo(targetRepo); clearConversation(); showChatView(); input.focus(); },
   onOpenTask: (item) => loadTaskById(item.taskId, item.repo, { markRead: true }),
   onOpenItemMenu: (item) => itemSheet.open(item),
   onOpenTools: (target) => toolsSheet.open(target),
   onOpenSettings: () => settingsSheet.open(),
 });
-
 const settingsSheet = createSettingsSheet({
-  getApprovalMode: () => approvalMode,
-  setApprovalMode: (next) => {
-    approvalMode = next;
-    localStorage.setItem("v2_approval_mode", approvalMode);
-    syncApprovalModeUi();
-  },
-  getShowArchived: () => showArchived,
-  setShowArchived: (next) => {
-    showArchived = next;
-    localStorage.setItem("v2_show_archived", next ? "1" : "0");
-  },
+  api,
+  getSettings: () => userSettings,
+  applySettings,
+  getAllowedRepos: () => allowedRepos,
+  getRepo: repo,
+  onChangeRepo: (next) => { setRepo(next); menus.renderTopbarRepos(); },
   onRefreshHome: () => homeView.renderGroups(),
 });
-
 $("#open-context").addEventListener("click", () => contextSheet.open("main"));
 $("#chat-tools-btn").addEventListener("click", () => toolsSheet.open("main"));
 $("#nav-back").addEventListener("click", showHomeView);
-
 $("#composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (sending) return;
   const text = input.value.trim();
   const targetRepo = repo();
   if (!text) return;
-  const activeTaskId = currentTask && !isTerminalStatus(currentTask.status) ? currentTask.taskId : null;
+  const activeTaskId = currentTask && !isTerminalStatus(currentTask.status) && currentTask.status !== "AWAITING_APPROVAL"
+    ? currentTask.taskId : null;
   const sentAttachments = [...attachments];
   input.value = "";
   input.style.height = "auto";
@@ -316,12 +314,12 @@ $("#composer").addEventListener("submit", async (event) => {
     const result = await api.chat(text, targetRepo, activeTaskId, {
       preferredProvider: selectedModel.provider || undefined,
       preferredModel: selectedModel.model || undefined,
-      approvalMode,
+      approvalMode: userSettings.approvalMode,
       attachments: sentAttachments,
     });
-    if (result.kind === "chat") {
+    if (result.kind === "chat" || result.kind === "clarify") {
       if (!selectedModel.provider && result.modelUsed?.model) menus.renderModelLabel(result.modelUsed);
-      addMessage("assistant", result.reply, { modelUsed: result.modelUsed, retryText: text });
+      addMessage("assistant", result.reply || result.question || "", { modelUsed: result.modelUsed, retryText: text });
     } else if (!activeTaskId) {
       expanded = false;
       paint({
@@ -348,7 +346,6 @@ $("#composer").addEventListener("submit", async (event) => {
     syncComposerMode();
   }
 });
-
 input.addEventListener("input", () => {
   input.style.height = "auto";
   input.style.height = Math.min(140, input.scrollHeight) + "px";
@@ -358,27 +355,16 @@ input.addEventListener("input", () => {
 input.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); $("#composer").requestSubmit(); }
 });
-
-function toggleProgressExpanded() {
-  if (!currentTask) return;
-  expanded = !expanded;
-  renderProgress(panel, currentTask, expanded);
-}
 panel.querySelector(".progress-summary").addEventListener("click", (e) => {
-  if (!e.target.closest("#cancel-task")) toggleProgressExpanded();
+  if (!e.target.closest("#cancel-task") && currentTask) { expanded = !expanded; renderProgress(panel, currentTask, expanded); }
 });
-panel.querySelector(".progress-summary").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleProgressExpanded(); }
-});
-
 $("#cancel-task").addEventListener("click", handleCancel);
 $("#show-diff").addEventListener("click", handleShowDiff);
-$("#close-diff").addEventListener("click", () => $("#diff-dialog").close());
-approveCancelBtn.addEventListener("click", () => resetApproveArm());
-
+$("#close-diff")?.addEventListener("click", () => $("#diff-dialog")?.close());
+approveCancelBtn.addEventListener("click", resetApproveArm);
 approveBtn.addEventListener("click", async () => {
   if (!currentTask) return;
-  if (approvalMode === "confirm_each" && !confirmApproveArmed) {
+  if (userSettings.approvalMode === "confirm_each" && !confirmApproveArmed) {
     confirmApproveArmed = true;
     approveBtn.textContent = "确认批准";
     approveBtn.classList.add("armed");
@@ -387,7 +373,6 @@ approveBtn.addEventListener("click", async () => {
   }
   await executeApprove();
 });
-
 deployBtn?.addEventListener("click", async () => {
   if (!currentTask) return;
   deployBtn.disabled = true;
@@ -395,7 +380,7 @@ deployBtn?.addEventListener("click", async () => {
   deployBtn.textContent = "部署中…";
   try {
     const result = await api.deploy(currentTask.taskId, currentTask.repo);
-    addMessage("assistant", result.message || (result.versionId ? "部署成功，新 Version ID：`" + result.versionId + "`" : "已触发部署。"));
+    addMessage("assistant", result.message || (result.versionId ? "已部署：" + result.versionId : "已触发部署。"));
     paint(await api.task(currentTask.taskId, currentTask.repo));
   } catch (error) {
     addMessage("assistant", "部署失败：" + error.message);
@@ -404,43 +389,45 @@ deployBtn?.addEventListener("click", async () => {
     deployBtn.textContent = prev;
   }
 });
-
 approvalModeBtn.addEventListener("click", () => {
-  approvalMode = approvalMode === "confirm_each" ? "direct_approve" : "confirm_each";
-  localStorage.setItem("v2_approval_mode", approvalMode);
-  confirmApproveArmed = false;
-  approveCancelBtn.hidden = true;
-  approveBtn.classList.remove("armed");
-  syncApprovalModeUi();
+  approvalModeMenu.hidden = !approvalModeMenu.hidden;
+  approvalModeBtn.setAttribute("aria-expanded", String(!approvalModeMenu.hidden));
 });
-
+approvalModeMenu?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-mode]");
+  if (!btn) return;
+  const next = normalizeMode(btn.dataset.mode);
+  approvalModeMenu.hidden = true;
+  approvalModeBtn.setAttribute("aria-expanded", "false");
+  applySettings({ approvalMode: next });
+  resetApproveArm();
+  api.updateSettings({ approvalMode: next }).catch(() => {});
+});
+document.addEventListener("click", (e) => {
+  if (approvalModeMenu && !e.target.closest(".shield-wrap")) {
+    approvalModeMenu.hidden = true;
+    approvalModeBtn.setAttribute("aria-expanded", "false");
+  }
+});
 setInterval(() => {
   if (currentTask && !isTerminalStatus(currentTask.status)) renderProgress(panel, currentTask, expanded);
 }, 1000);
-
+applyAppearance();
 renderIdleProgress(panel);
 syncApprovalModeUi();
 syncTopbar();
-
 const fixture = new URLSearchParams(location.search).get("fixture");
 if (fixture) {
-  showChatView();
   renderFixtureView({
-    fixture,
-    setRepo,
-    addMessage,
-    paint,
-    showDiff,
-    setExpanded: (v) => { expanded = v; },
-    input,
-    sendBtn,
-    approveBtn,
+    fixture, setRepo, addMessage, paint, fileViewer, contextSheet, toolsSheet, settingsSheet,
+    showHomeView, showChatView, setExpanded: (v) => { expanded = v; }, menus,
   });
 } else {
   try {
     const session = await api.session();
     allowedRepos = Array.isArray(session.allowedRepos) ? session.allowedRepos : [];
-    if (session.configuredProviders) menus.setConfiguredProviders(session.configuredProviders);
+    if (session.settings) applySettings(session.settings, session.configuredProviders);
+    else if (session.configuredProviders) menus.setConfiguredProviders(session.configuredProviders);
     const email = session.user?.email || session.user?.id || "";
     for (const sEl of [$("#session-state"), $("#home-avatar")]) {
       if (!sEl) continue;
@@ -454,15 +441,12 @@ if (fixture) {
     const repository = params.get("repo");
     const viewParam = params.get("view");
     if (repository) setRepo(repository);
+    else if (userSettings.activeRepo && allowedRepos.includes(userSettings.activeRepo)) setRepo(userSettings.activeRepo);
     else if (!repo() && allowedRepos.length) setRepo(allowedRepos[0]);
     menus.renderTopbarRepos();
-    if (id && repo()) {
-      await loadTaskById(id, repo());
-    } else if (viewParam === "chat") {
-      showChatView();
-    } else {
-      showHomeView();
-    }
+    if (id && repo()) await loadTaskById(id, repo());
+    else if (viewParam === "chat") showChatView();
+    else showHomeView();
   } catch {
     $("#session-state").textContent = "登录";
     $("#home-avatar").textContent = "登录";
