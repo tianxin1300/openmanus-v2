@@ -15,4 +15,5 @@ class_name = "AuditRecord"
 tag = "v1"
 new_sqlite_classes = ["TaskRecord", "AuditRecord"]
 [vars]
-OPENAI_MODEL = "gpt-4.1-mini"
+PROVIDER = "gemini"
+AI_MODEL = "gemini-2.5-flash"
