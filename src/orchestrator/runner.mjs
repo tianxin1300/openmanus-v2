@@ -3,6 +3,7 @@ import {updateTaskRecord,getTaskRecord} from "../workflow/task-store.mjs";
 import {auditFor} from "../audit/index.mjs";
 import {mergeModelPlan} from "./plan.mjs";
 import {evaluatePolicy} from "../policy/index.mjs";
+import {parseModelJson} from "../providers/keys.mjs";
 function authorizeTask(task,capability) {
   const context=task.executionContext;
   if(!context?.identity||!context?.authorization?.resourceScope) throw new Error("execution_context_required");
@@ -57,7 +58,7 @@ export async function executeCodeTask(env,task,provider) {
       authorizeTask(task,"github:read");
       const files=await listRepositoryFiles(env,task.repo,branchHead.commit.sha);
       authorizeTask(task,"provider:invoke");
-      const discovery=JSON.parse(await provider.complete([
+      const discovery=parseModelJson(await provider.complete([
         {role:"system",content:"Return JSON {readPaths:[...],steps?:[{id,title}]}. Select up to 8 existing repository files needed for the current implementation step. Use exact paths from the supplied file list. You may revise/add/remove future model-owned plan steps. Never create verification, CI, PR, approval, merge or deployment nodes."},
         {role:"user",content:JSON.stringify({instruction:task.instruction,corrections:corrections(task),currentStep:next,plan:current,repositoryFiles:files})},
       ]));
@@ -70,7 +71,7 @@ export async function executeCodeTask(env,task,provider) {
         if(!latest||latest.status==="CANCELLED") throw new Error("task_cancelled");
         Object.assign(task,latest);
         authorizeTask(task,"provider:invoke");
-        output=JSON.parse(await provider.complete([
+        output=parseModelJson(await provider.complete([
           {role:"system",content:"Implement ONLY the named current step. Return JSON {steps?:[{id,title}],patches:[{action:'create'|'patch',path,content?,search?,replace?}],summary}. Existing files must be patched with exact unique search/replace using supplied source. New files use create. Do not include verification/PR/approval nodes. No secrets, no weakening CI/security. Every file <=500 lines."},
           {role:"user",content:JSON.stringify({instruction:task.instruction,corrections:corrections(task),currentStep:next,plan:task.steps.filter((s)=>s.source==="model"),sourceFiles:context})},
         ]));
@@ -105,7 +106,10 @@ export async function executeCodeTask(env,task,provider) {
       task.steps=completed;
       const priorDiff=task.diff||[];
       await audit(env,task,"task.step.completed",{stepId:next.id,headSha:result.headSha,paths:result.changes.map((x)=>x.path)});
-      await save(env,task,"EXECUTING",{steps:completed,diff:[...priorDiff,...result.changes],headSha:result.headSha,summary:output.summary||task.summary||""});
+      const used=provider.lastUsed||task.modelUsed||null;
+      const prevHist=Array.isArray(task.modelHistory)?task.modelHistory:[];
+      const nextHist=used&&!prevHist.some((m)=>m.provider===used.provider&&m.model===used.model)?[...prevHist,used]:prevHist;
+      await save(env,task,"EXECUTING",{steps:completed,diff:[...priorDiff,...result.changes],headSha:result.headSha,summary:output.summary||task.summary||"",modelUsed:used,modelHistory:nextHist});
     }
     if(!totalChanges) throw new Error("task_produced_no_file_changes");
     if(task.steps.some((s)=>s.source==="model"&&s.status!=="completed")) throw new Error("model_plan_iteration_limit");

@@ -2,10 +2,10 @@ import { authenticate } from "./identity/access.mjs";
 import { handleChat } from "./orchestrator/entry.mjs";
 import { readTask, readDiff, approveTask, cancelTask } from "./orchestrator/tasks.mjs";
 import { json } from "./shared/http.mjs";
+import { redactAllSecrets } from "./providers/keys.mjs";
 export function safeErrorMessage(error, env = {}) {
   const message = error instanceof Error ? error.message : String(error);
-  const key = typeof env.AI_API_KEY === "string" ? env.AI_API_KEY : "";
-  return key ? message.split(key).join("[redacted]") : message;
+  return redactAllSecrets(message, env);
 }
 import { TaskRecord } from "./workflow/task-record.mjs";
 import { AuditRecord } from "./audit/audit-record.mjs";
