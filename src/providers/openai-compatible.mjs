@@ -1,3 +1,5 @@
+import { ProviderHttpError, parseRetryAfterMs } from "./keys.mjs";
+
 const ENDPOINTS = {
   openai: "https://api.openai.com/v1",
   deepseek: "https://api.deepseek.com/v1",
@@ -9,6 +11,7 @@ const ENDPOINTS = {
   zhipu: "https://open.bigmodel.cn/api/paas/v4",
   huggingface: "https://router.huggingface.co/v1",
 };
+
 const DEFAULT_MODELS = {
   openai: "gpt-4.1-mini",
   deepseek: "deepseek-chat",
@@ -20,27 +23,52 @@ const DEFAULT_MODELS = {
   zhipu: "glm-4.5",
   huggingface: "openai/gpt-oss-120b",
 };
+
 export class OpenAICompatibleProvider {
-  constructor(provider, key, model) {
+  constructor(provider, key, model, options = {}) {
     this.provider = provider;
     this.key = key;
     this.model = model || DEFAULT_MODELS[provider];
     this.endpoint = ENDPOINTS[provider];
+    this.jsonMode = options.jsonMode !== false;
+    this.lastUsed = { provider: this.provider, model: this.model };
   }
-  async complete(messages) {
+
+  async #send(messages, withResponseFormat) {
+    const body = { model: this.model, messages, temperature: 0.15 };
+    if (withResponseFormat) body.response_format = { type: "json_object" };
+    if (this.provider === "groq" && /gpt-oss/i.test(this.model)) {
+      body.reasoning_effort = "low";
+    }
     let response;
     try {
       response = await fetch(this.endpoint + "/chat/completions", {
         method: "POST",
-        headers: { authorization: "Bearer " + this.key, "content-type": "application/json" },
-        body: JSON.stringify({ model: this.model, messages, temperature: 0.15, response_format: { type: "json_object" } }),
+        headers: {
+          authorization: "Bearer " + this.key,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(body),
       });
     } catch {
       throw new Error("provider_network_error");
     }
-    if (!response.ok) throw new Error("provider_http_" + response.status);
+    return response;
+  }
+
+  async complete(messages) {
+    let response = await this.#send(messages, this.jsonMode);
+    if (response.status === 400 && this.jsonMode) {
+      response = await this.#send(messages, false);
+    }
+    if (!response.ok) {
+      const retryAfterMs = parseRetryAfterMs(response, 0);
+      throw new ProviderHttpError(response.status, retryAfterMs);
+    }
     const result = await response.json();
+    this.lastUsed = { provider: this.provider, model: this.model };
     return result.choices?.[0]?.message?.content || "";
   }
 }
+
 export { DEFAULT_MODELS as COMPATIBLE_DEFAULT_MODELS };

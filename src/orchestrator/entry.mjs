@@ -1,4 +1,5 @@
 import {getProvider} from "../providers/index.mjs";
+import {parseModelJson} from "../providers/keys.mjs";
 import {evaluatePolicy} from "../policy/index.mjs";
 import {bindExecutionContext} from "../contracts/v1/execution-context.mjs";
 import {createTaskRecord,scheduleTask,getTaskRecord,updateTaskRecord} from "../workflow/task-store.mjs";
@@ -48,7 +49,7 @@ export async function handleChat(request,env,user) {
   const provider=getProvider(env);
   const output=await provider.complete([{role:"system",content:"Classify message. JSON only {kind:'chat'|'work',reply?:string}. Work means a concrete repository code/test/docs/config change. Casual questions are chat."},{role:"user",content:message}]);
   let result;
-  try { result=JSON.parse(output); } catch { throw new Error("provider_invalid_classification_json"); }
+  try { result=parseModelJson(output); } catch { throw new Error("provider_invalid_classification_json"); }
   if(result.kind!=="work") return json({kind:"chat",reply:result.reply||output});
   return startTask(message,repo,env,user,provider);
 }
@@ -70,18 +71,19 @@ async function startTask(instruction,repo,env,user,provider) {
   await audit(env,task,"task.received",{repo,contextVersion:"v1"});
   const providerDecision=authorize(user,"provider:invoke",resource);
   if(!providerDecision.allowed) return json({error:"policy_denied",reason:providerDecision.reason},403);
-  const plan=JSON.parse(await provider.complete([{role:"system",content:"Return JSON {steps:[{id,title}]} using lowercase hyphenated slug ids (e.g. add-smoke-note). Make a concrete ordered implementation plan. Each step should be independently executable as a small code change. Never include verification, CI, PR, approval, merge or deployment steps."},{role:"user",content:instruction}]));
+  const plan=parseModelJson(await provider.complete([{role:"system",content:"Return JSON {steps:[{id,title}]} using lowercase hyphenated slug ids (e.g. add-smoke-note). Make a concrete ordered implementation plan. Each step should be independently executable as a small code change. Never include verification, CI, PR, approval, merge or deployment steps."},{role:"user",content:instruction}]));
   task.steps=serverSteps(sanitizePlan(plan));
   await audit(env,task,"task.context_bound",{repo,contextVersion:"v1",modelStepCount:task.steps.filter((s)=>s.source==="model").length});
   await createTaskRecord(env,task);
   const advanceDecision=authorize(user,"task:advance",resource);
   if(!advanceDecision.allowed) return json({error:"policy_denied",reason:advanceDecision.reason},403);
-  const bound=await updateTaskRecord(env,task,"CONTEXT_BOUND",{steps:task.steps});
+  const modelUsed=provider.lastUsed||null;
+  const bound=await updateTaskRecord(env,task,"CONTEXT_BOUND",{steps:task.steps,modelUsed,modelHistory:modelUsed?[modelUsed]:[]});
   const auditScheduleDecision=authorize(user,"audit:append",resource);
   if(!auditScheduleDecision.allowed) return json({error:"policy_denied",reason:auditScheduleDecision.reason},403);
   await audit(env,bound,"task.execution.scheduled",{});
   const scheduleDecision=authorize(user,"workflow:schedule",resource);
   if(!scheduleDecision.allowed) return json({error:"policy_denied",reason:scheduleDecision.reason},403);
   await scheduleTask(env,bound);
-  return json({kind:"work",taskId:id,status:"CONTEXT_BOUND",steps:task.steps},202);
+  return json({kind:"work",taskId:id,status:"CONTEXT_BOUND",steps:task.steps,modelUsed},202);
 }

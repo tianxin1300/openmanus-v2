@@ -1,8 +1,56 @@
 import { AnthropicProvider } from "./anthropic.mjs";
 import { GeminiProvider } from "./gemini.mjs";
 import { OpenAICompatibleProvider } from "./openai-compatible.mjs";
-const COMPATIBLE = new Set(["openai", "deepseek", "qwen", "openrouter", "groq", "nvidia", "volcano", "zhipu", "huggingface"]);
+import { PROVIDER_KEY_ENV_NAMES, parseKeys } from "./keys.mjs";
+import { ResilientProvider } from "./router.mjs";
+
+const COMPATIBLE = new Set([
+  "openai",
+  "deepseek",
+  "qwen",
+  "openrouter",
+  "groq",
+  "nvidia",
+  "volcano",
+  "zhipu",
+  "huggingface",
+]);
+
 const DEFAULT_PROVIDER = "groq";
+
+const FAILOVER_ORDER = Object.freeze([
+  "groq",
+  "openrouter",
+  "gemini",
+  "zhipu",
+  "nvidia",
+  "volcano",
+  "deepseek",
+  "qwen",
+  "openai",
+  "huggingface",
+  "anthropic",
+]);
+
+const MODEL_CANDIDATES = Object.freeze({
+  groq: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+  openrouter: [
+    "z-ai/glm-5.3:free",
+    "meta/muse-ember-1.1:free",
+    "google/gemma-4-31b:free",
+    "openai/gpt-4o-mini",
+  ],
+  gemini: ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
+  zhipu: ["glm-4.7-flash", "glm-5.4", "glm-4.5"],
+  nvidia: ["meta/llama-3.3-70b-instruct", "nvidia/nemotron-3-ultra-550b-a55b", "moonshotai/kimi-k3.1-pro"],
+  volcano: ["doubao-seed-1.6-flash", "doubao-seed-1-6-251015"],
+  deepseek: ["deepseek-chat"],
+  qwen: ["qwen-plus"],
+  openai: ["gpt-4.1-mini"],
+  huggingface: ["openai/gpt-oss-120b"],
+  anthropic: ["claude-3-5-haiku-latest"],
+});
+
 export const PROVIDERS = Object.freeze({
   openai: "openai-compatible",
   deepseek: "openai-compatible",
@@ -16,15 +64,85 @@ export const PROVIDERS = Object.freeze({
   anthropic: "anthropic",
   gemini: "gemini",
 });
-export function getProvider(env = {}) {
-  const provider = String(env.PROVIDER || DEFAULT_PROVIDER).trim().toLowerCase();
-  if (!Object.hasOwn(PROVIDERS, provider)) throw new Error("provider_unsupported:" + provider);
-  if (typeof env.AI_API_KEY !== "string" || !env.AI_API_KEY.trim()) {
-    throw new Error("provider_key_missing:" + provider + ":AI_API_KEY_required");
+
+function unique(items) {
+  const seen = new Set();
+  const out = [];
+  for (const item of items) {
+    if (!item || seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
   }
-  const model = typeof env.AI_MODEL === "string" && env.AI_MODEL.trim() ? env.AI_MODEL.trim() : undefined;
-  if (COMPATIBLE.has(provider)) return new OpenAICompatibleProvider(provider, env.AI_API_KEY, model);
-  if (provider === "anthropic") return new AnthropicProvider(env.AI_API_KEY, model);
-  return new GeminiProvider(env.AI_API_KEY, model);
+  return out;
 }
-export { DEFAULT_PROVIDER };
+
+function createClientFor(provider, key, model) {
+  if (COMPATIBLE.has(provider)) return new OpenAICompatibleProvider(provider, key, model);
+  if (provider === "anthropic") return new AnthropicProvider(key, model);
+  return new GeminiProvider(key, model);
+}
+
+function keysForProvider(env, provider, primaryProvider) {
+  const pool = [];
+  if (provider === primaryProvider) pool.push(...parseKeys(env.AI_API_KEY));
+  for (const name of PROVIDER_KEY_ENV_NAMES[provider] || []) {
+    pool.push(...parseKeys(env[name]));
+  }
+  return unique(pool);
+}
+
+function modelsForProvider(env, provider, primaryProvider) {
+  const pool = [];
+  if (provider === primaryProvider && typeof env.AI_MODEL === "string" && env.AI_MODEL.trim()) {
+    pool.push(env.AI_MODEL.trim());
+  }
+  if (provider === "volcano") {
+    pool.push(...parseKeys(env.VOLCANO_MODEL));
+  }
+  pool.push(...(MODEL_CANDIDATES[provider] || []));
+  return unique(pool);
+}
+
+export function buildProviderGroups(env = {}) {
+  const primary = String(env.PROVIDER || DEFAULT_PROVIDER).trim().toLowerCase();
+  if (!Object.hasOwn(PROVIDERS, primary)) {
+    throw new Error("provider_unsupported:" + primary);
+  }
+  const order = unique([primary, ...FAILOVER_ORDER]);
+  const groups = [];
+  for (const name of order) {
+    const keys = keysForProvider(env, name, primary);
+    if (!keys.length) continue;
+    const models = modelsForProvider(env, name, primary);
+    if (!models.length) continue;
+    groups.push({
+      provider: name,
+      keys,
+      models,
+      createClient: (key, model) => createClientFor(name, key, model),
+    });
+  }
+  return { primary, groups };
+}
+
+export function getProvider(env = {}, options = {}) {
+  const { primary, groups } = buildProviderGroups(env);
+  if (!groups.length) {
+    throw new Error("provider_key_missing:" + primary + ":AI_API_KEY_required");
+  }
+  const hasPoolEnv = FAILOVER_ORDER.some((name) =>
+    (PROVIDER_KEY_ENV_NAMES[name] || []).some((envName) => parseKeys(env[envName]).length > 0)
+  );
+  const singlePrimaryKey =
+    groups.length === 1 && groups[0].provider === primary && groups[0].keys.length === 1;
+  if (singlePrimaryKey && !hasPoolEnv && !options.forceRouter) {
+    const model =
+      typeof env.AI_MODEL === "string" && env.AI_MODEL.trim()
+        ? env.AI_MODEL.trim()
+        : undefined;
+    return createClientFor(primary, groups[0].keys[0], model);
+  }
+  return new ResilientProvider(groups, options);
+}
+
+export { DEFAULT_PROVIDER, FAILOVER_ORDER, MODEL_CANDIDATES, ResilientProvider };
