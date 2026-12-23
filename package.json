@@ -1,0 +1,1 @@
+{"name":"openmanus-v2","version":"0.1.0","private":true,"type":"module","engines":{"node":">=20"},"scripts":{"test":"node --test tests/l1/*.test.mjs","check:lines":"node scripts/check-line-budget.mjs","scan:secrets":"node scripts/secret-scan.mjs"}}

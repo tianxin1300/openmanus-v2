@@ -1,0 +1,1 @@
+The first real provider is OpenAI Chat Completions. OPENAI_API_KEY is a Worker Secret and is never sent to the browser or persisted. Provider adapters must use HTTPS and explicit host allowlists.

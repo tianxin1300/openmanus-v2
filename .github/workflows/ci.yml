@@ -1,0 +1,47 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main, "code/**"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  l1-guardrails:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test
+      - run: npm run check:lines
+      - run: npm run scan:secrets
+  ui-screenshots:
+    runs-on: ubuntu-24.04
+    needs: l1-guardrails
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Serve frontend
+        run: |
+          mkdir -p artifacts
+          python3 -m http.server 4173 --directory frontend >/tmp/frontend.log 2>&1 &
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:4173/ >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat /tmp/frontend.log
+          exit 1
+      - name: Capture real browser screenshots
+        run: |
+          npx --yes playwright@1.55.0 install chromium
+          npx --yes playwright@1.55.0 screenshot --browser chromium --viewport-size "390,844" http://127.0.0.1:4173/ artifacts/mobile.png
+          npx --yes playwright@1.55.0 screenshot --browser chromium --viewport-size "1440,1000" http://127.0.0.1:4173/ artifacts/desktop.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openmanus-v2-ui-screenshots
+          path: artifacts/*.png
+          if-no-files-found: error

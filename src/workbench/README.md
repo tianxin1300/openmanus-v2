@@ -1,0 +1,1 @@
+Chat is the only work entry surface. Diff and approval are views over the same canonical task record, not a second developer console or task lifecycle.
