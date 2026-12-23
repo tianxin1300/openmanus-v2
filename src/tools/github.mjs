@@ -162,9 +162,40 @@ export async function waitForChecks(env, repo, sha) {
   fail("ci_run_timeout_or_not_found");
 }
 
-export async function createPullRequest(env, repo, branch, title, body) {
+export async function findBranch(env, repo, branch) {
   validRepo(repo);
-  const result = resultObject(await callMcp(env, "create_pr", { repo, title, head: branch, base: "main", body, draft: false }));
+  try {
+    const existing = resultObject(await callMcp(env, "get_branch", { repo, branch }));
+    return existing?.commit?.sha ? existing : null;
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (/404|not found|branch not found/i.test(msg)) return null;
+    throw error;
+  }
+}
+
+export async function findOpenPullRequest(env, repo, branch, base = "main") {
+  validRepo(repo);
+  const owner = repo.split("/")[0];
+  const raw = resultObject(await callMcp(env, "list_prs", {
+    repo, state: "open", head: owner + ":" + branch, base, per_page: 20, page: 1,
+  }));
+  const list = Array.isArray(raw) ? raw : raw?.pull_requests || raw?.items || [];
+  const match = list.find((item) => {
+    if (!item || !Number.isInteger(item.number) || typeof item.html_url !== "string" || !item.html_url) return false;
+    if (item.state && item.state !== "open") return false;
+    if (item.head?.ref && item.head.ref !== branch) return false;
+    if (item.base?.ref && item.base.ref !== base) return false;
+    return true;
+  });
+  return match ? { ...match, reused: true } : null;
+}
+
+export async function createPullRequest(env, repo, branch, title, body, base = "main") {
+  validRepo(repo);
+  const existing = await findOpenPullRequest(env, repo, branch, base);
+  if (existing) return existing;
+  const result = resultObject(await callMcp(env, "create_pr", { repo, title, head: branch, base, body, draft: false }));
   if (!result?.html_url || !Number.isInteger(result.number)) fail("github_mcp_pull_request_response_invalid");
   return result;
 }

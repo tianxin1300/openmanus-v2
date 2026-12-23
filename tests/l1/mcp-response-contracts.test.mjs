@@ -190,6 +190,7 @@ test("list_runs, list_run_jobs (accepting skipped optional jobs, rejecting failu
         { id: 4, name: "deploy", status: "completed", conclusion: "skipped" },
       ],
     }),
+    list_prs: () => [],
     create_pr: () => ({
       number: 99,
       html_url: "https://github.com/" + repo + "/pull/99",
@@ -205,6 +206,18 @@ test("list_runs, list_run_jobs (accepting skipped optional jobs, rejecting failu
   const pr = await createPullRequest(passing.env, repo, "code/task-contract1234", "[V2 Task] sample", "body");
   assert.equal(pr.number, 99);
   assert.equal(pr.html_url, "https://github.com/" + repo + "/pull/99");
+  const existingPr = makeEnv({
+    list_prs: () => [{
+      number: 100,
+      html_url: "https://github.com/" + repo + "/pull/100",
+      state: "open",
+      head: { ref: "code/task-contract1234", sha: patchSha },
+      base: { ref: "main", sha: mainSha },
+    }],
+  });
+  const reused = await createPullRequest(existingPr.env, repo, "code/task-contract1234", "[V2 Task] sample", "body");
+  assert.equal(reused.number, 100);
+  assert.equal(reused.reused, true);
 
   const failedJob = makeEnv({
     list_runs: () => ({ total_count: 1, workflow_runs: [{ id: 10, head_sha: patchSha, status: "completed", conclusion: "success", html_url: runUrl }] }),

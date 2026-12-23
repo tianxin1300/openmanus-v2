@@ -18,6 +18,7 @@ const nextSha = "b".repeat(40);
 function mockEnv() {
   let branchSha = null;
   let file = "before\n";
+  const prs = [];
   const calls = [];
   const env = {
     MCP_DISPATCH_TOKEN: "test-service-token",
@@ -54,16 +55,31 @@ function mockEnv() {
           result = { workflow_runs: [{ id: 42, head_sha: nextSha, status: "completed", conclusion: "success", html_url: "https://github.com/example/run/42" }] };
         } else if (name === "list_run_jobs") {
           result = { jobs: [{ id: 43, status: "completed", conclusion: "success" }] };
+        } else if (name === "list_prs") {
+          const headBranch = String(args.head || "").split(":").pop();
+          result = prs.filter((p) => p.head?.ref === headBranch && (!args.base || p.base?.ref === args.base));
         } else if (name === "create_pr") {
-          result = { number: 55, html_url: "https://github.com/tianxin1300/openmanus-v2/pull/55" };
+          const created = {
+            number: 55 + prs.length,
+            html_url: "https://github.com/tianxin1300/openmanus-v2/pull/" + (55 + prs.length),
+            state: "open",
+            head: { ref: args.head, sha: branchSha || nextSha },
+            base: { ref: args.base || "main", sha: baseSha },
+          };
+          prs.push(created);
+          result = created;
         } else {
           throw new Error("unexpected_tool:" + name);
         }
-        return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: typeof result === "string" ? result : JSON.stringify(result) }] } });
+        return Response.json({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: { content: [{ type: "text", text: typeof result === "string" ? result : JSON.stringify(result) }] },
+        });
       },
     },
   };
-  return { env, calls, getFile: () => file };
+  return { env, calls, prs, getFile: () => file };
 }
 
 test("GitHub operations use the my-github-mcp Service Binding, not a direct GitHub token", async () => {
@@ -82,8 +98,8 @@ test("GitHub operations use the my-github-mcp Service Binding, not a direct GitH
   assert.equal(calls.some((call) => call.name === "patch_file"), true);
 });
 
-test("repository discovery, bounded reads, CI evidence, and PR creation use MCP tools", async () => {
-  const { env, calls } = mockEnv();
+test("repository discovery, bounded reads, CI evidence, and idempotent PR creation use MCP tools", async () => {
+  const { env, calls, prs } = mockEnv();
   const files = await listRepositoryFiles(env, repo, baseSha);
   assert.deepEqual(files, [{ path: "README.md", size: 7 }]);
   const read = await readRepositoryFiles(env, repo, baseSha, ["README.md"]);
@@ -93,11 +109,12 @@ test("repository discovery, bounded reads, CI evidence, and PR creation use MCP 
   assert.equal(ci.runUrl, "https://github.com/example/run/42");
   const pr = await createPullRequest(env, repo, "code/task-1234567890ab", "Test task", "body");
   assert.equal(pr.number, 55);
-  assert.equal(calls.some((call) => call.name === "get_tree"), true);
-  assert.equal(calls.some((call) => call.name === "get_file"), true);
-  assert.equal(calls.some((call) => call.name === "list_runs"), true);
-  assert.equal(calls.some((call) => call.name === "list_run_jobs"), true);
-  assert.equal(calls.some((call) => call.name === "create_pr"), true);
+  const reused = await createPullRequest(env, repo, "code/task-1234567890ab", "Test task", "body");
+  assert.equal(reused.number, 55);
+  assert.equal(reused.reused, true);
+  assert.equal(prs.length, 1);
+  assert.equal(calls.filter((call) => call.name === "create_pr").length, 1);
+  assert.equal(calls.some((call) => call.name === "list_prs"), true);
 });
 
 test("GitHub MCP operations fail closed when the binding or service token is absent", async () => {
