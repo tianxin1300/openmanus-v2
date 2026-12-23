@@ -11,7 +11,7 @@
 ## 唯一交付 PR（最高优先级）
 - **PR #1 是 V2 第一版唯一交付 PR**：[feat(v2): first unified chat-to-code vertical slice](https://github.com/tianxin1300/openmanus-v2/pull/1)。
 - **唯一工作分支：** `code/v2-p0-foundation`。本项目本轮和后续所有修改只能进入这个 PR 分支；禁止另开 PR、禁止复制第二套实现。
-- **Head 跟踪规则：** 每次开始工作必须先读取本文件，再从 GitHub 实时读取 PR #1 的 head branch 和 head SHA；不可依赖本文件中的旧 SHA。最近一次更新前核验的 Head 是 `659fe2a4596e1594aaaa92a43e33d3215f8a4229`；本次任务态截图夹具改进代码 Head 为 `87db60e89f3bb647a2cdf8f9bef15da666541488`；随后记忆同步前已验证的 Head 为 `d60afe1697b02e9ca5675f1da7230c2c40d30b42`。后续仍以 PR API 实时值为准。
+- **Head 跟踪规则：** 每次开始工作必须先读取本文件，再从 GitHub 实时读取 PR #1 的 head branch 和 head SHA；不可依赖本文件中的旧 SHA。当前 PR API 实时 Head：`19557c5c005486ad67ef4c71a21a2ffe9f3cddff`；该 Head 的 PR Run #72 和 Push Run #71 均 success。后续仍以 PR API 实时值为准。
 - PR 保持 OPEN / awaiting user approval；不得合并 main，不得部署。
 - 探针分支 `work/v2-first-delivery-20261223` 的唯一提交 `f05b91a0f8bd7a72259811089a5ab518b817d8b6` 只在初始 README 追加四行临时探针标记，没有产品代码或独立文档成果。PR #1 的 README 已整体替换旧模板，因此探针标记不是应保留的项目内容。删除能力缺陷已通过连接器仓库 PR [openmanus-gateway#2470](https://github.com/tianxin1300/openmanus-gateway/pull/2470) 修复代码；该 PR 尚未合并、部署，待获批部署后删除探针分支并回读 404。
 
@@ -42,14 +42,14 @@
 - PR #1 的 53 个变更文件已通过 GitHub 文件列表回读；上述四份文档均在 PR 文件清单。
 - Worker、聊天入口、任务 API、执行信封、Default Deny Policy、Audit、状态机、Durable Object 任务存储、GitHub 分支/Blob/Git Data 补丁/CI/PR 调用路径均已落仓。
 - 前端包含聊天输入、模型计划进度渲染、服务端状态节点展示、运行时纠偏消息、取消、Diff、审批控件和 task URL 恢复代码。
-- 唯一 CI workflow 有两个 Job：L1/500行/secret scan，以及浏览器截图；已验证实现 Head `d60afe1697b02e9ca5675f1da7230c2c40d30b42` 对应 PR Run [51276049968](https://github.com/tianxin1300/openmanus-v2/actions/runs/51276049968)，`l1-guardrails` 与 `ui-screenshots` 均 success；L1、500行、Secret scan 均 success。
-- 该验证 Run 的 Artifact [17637974659](https://github.com/tianxin1300/openmanus-v2/actions/runs/51276049968/artifacts/17637974659) 已下载并人工打开检查：`mobile.png` (390×844，用户指令、5/6 动态进度、等待审批卡片和审批/Diff 控件)；`desktop.png` (1440×1000，Diff 对话框及底层审批任务态)。
+- 唯一 CI workflow 有两个 Job：L1/500行/secret scan，以及浏览器截图；当前 PR Head `19557c5c005486ad67ef4c71a21a2ffe9f3cddff` 对应 PR Run [51276490903](https://github.com/tianxin1300/openmanus-v2/actions/runs/51276490903) success；同 Head Push Run [51276483301](https://github.com/tianxin1300/openmanus-v2/actions/runs/51276483301) 也 success。
+- 当前 Head 的截图 Artifact [17638062578](https://github.com/tianxin1300/openmanus-v2/actions/runs/51276490903/artifacts/17638062578) 已下载并人工打开检查：`mobile.png` (390×844，用户指令、AWAITING_APPROVAL、5/6 动态进度、审批/Diff 控件)；`desktop.png` (1440×1000，Diff 对话框及底层任务态)。
 
 ### 未完成 / 不得报 PASS
 - 尚无真实 Cloudflare Access 登录环境下，从聊天触发任务并真实执行 GitHub 写入、等待 CI、创建 PR、停在 `AWAITING_APPROVAL` 的端到端运行证据。CI 的 L1 成功不等于真实外部闭环通过。
 - 任务态 UI 夹具截图已完成：`frontend/js/app.mjs` 提供仅用于显式 `?fixture=` 参数的静态 UI fixture，CI 已改为截取 `awaiting-approval` 手机视图与 `diff` 桌面视图；该夹具不调用后端、不执行写操作。Run #68 的 Artifact 已人工检查，确认手机端展示用户消息、5/6 步、等待用户审批和 Diff/批准控件；桌面端展示 Diff 对话框。夹具仅证明 UI 渲染，不代表真实后端运行。
 - 尚无真实 Cloudflare Access 登录环境下的运行态浏览器截图；也尚无真实任务端到端集成运行证据。夹具截图不能替代真实后端执行验收。
-- 探针分支删除尚未完成。已在连接器仓库提交工具修复 PR [openmanus-gateway#2470](https://github.com/tianxin1300/openmanus-gateway/pull/2470)，将统一 repo 参数与 allowlist（含 Gateway/V2）；该 PR 尚未合并、部署，当前线上工具仍未刷新。部署获批后的首项操作是删除 `work/v2-first-delivery-20261223` 并回读 404。在此之前不得声称已删除。
+- 探针分支删除尚未完成。连接器工具修复唯一 PR 为 [openmanus-gateway#2470](https://github.com/tianxin1300/openmanus-gateway/pull/2470)，当前 Head `72a35e5be6076bf6fa6950adc589282ceb10be37`，Run [51276778397](https://github.com/tianxin1300/openmanus-gateway/actions/runs/51276778397) success；尚未合并、部署，线上工具仍未刷新。重复 PR #2473 已关闭，重复分支已删除；审计报告已回收到 PR #2470。部署获批后的首项操作是删除 `work/v2-first-delivery-20261223` 并回读 404。在此之前不得声称已删除。
 - 审批只记录用户意图；PR 合并、生产部署、Secret 变更仍未授权。
 
 ## 每次推进的强制开场
