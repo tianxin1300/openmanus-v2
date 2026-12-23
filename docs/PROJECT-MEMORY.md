@@ -14,25 +14,35 @@
 - PR #2 merged，merge SHA `08a67c1a40bc402994defa57956d0e0de2b277a9`。
 - PR #3 merged，merge SHA `2b86f232c0dc31b3902644099a3b771ce6cbb5ce`。
 - PR #4 merged，merge SHA `89b2f058448d78f270c5c90eaad1218661a27ac2`。
-- 当前 main HEAD：`89b2f058448d78f270c5c90eaad1218661a27ac2`。
-- 旧版本文件中的“PR #1 OPEN / 唯一 PR / 只允许 code/v2-p0-foundation 分支”等状态已经过期，不再适用。
+- PR #5 merged，merge SHA / main HEAD `c46e8628b82616492aba181f38348a7abb3c4b07`。
+- PR #5 CI：Run [#51297900715](https://github.com/tianxin1300/openmanus-v2/actions/runs/51297900715)，L1 guardrails 与 UI screenshots 成功；credential-preflight/deploy 为有意禁用的 skipped，不计为通过。
+- 旧版记忆中的“PR #1 OPEN / 唯一 PR / 只允许 code/v2-p0-foundation 分支”等状态已经过期，不再适用。
 
-## 当前 Cloudflare 实况（已通过 Cloudflare API 读取）
-- 账户：当前连接已授权账户 `09ed899db903b3657d82a62425f6afec`。
-- V2 Worker `openmanus-v2` 尚不存在，尚无 Worker Version ID，尚未部署。
-- V2 专属 Cloudflare Access 应用已创建：ID `6fdabd5d-369c-49e1-83b1-b7d54f9a806f`，域名 `openmanus-v2.tianxinyuan881.workers.dev`。
-- Access 应用目前只有邮箱 allow 策略；尚无 Service Token 或 Service Auth 策略。
+## 当前 Cloudflare 实况（Cloudflare API 回读）
+- 账户：`09ed899db903b3657d82a62425f6afec`。
+- V2 Worker `openmanus-v2` 已直接部署，来源 main SHA `c46e8628b82616492aba181f38348a7abb3c4b07`。
+- Worker Version ID：`f383a07e-7f7c-4bda-94e9-7cf676b3e243`。
+- 上传内容：24 个 ES modules、6 个静态资源；6/6 资产上传完成。
+- Durable Object：`TASKS` → `TaskRecord`、`AUDIT` → `AuditRecord`，migration tag `v1`，`new_sqlite_classes` 已随版本上传。
+- 运行绑定已回读：`ASSETS`、`TASKS`、`AUDIT`、`MY_GITHUB_MCP`；Vars 包含 `PROVIDER=groq`、`AI_MODEL=openai/gpt-oss-120b`、Access Team Domain/AUD、`AUTH_ALLOWED_REPOS=tianxin1300/openmanus-v2`。
+- V2 专属 Cloudflare Access 应用：ID `6fdabd5d-369c-49e1-83b1-b7d54f9a806f`，域名 `openmanus-v2.tianxinyuan881.workers.dev`。当前仍只有邮箱 allow policy，尚无 Service Token/Service Auth policy。
 - 旧 Worker `openmanus-gateway` 的 `GROQ_KEYS` 是可读 `plain_text` binding，UTF-8 长度 56；尚未转移到 V2，禁止记录或输出明文。
-- `my-github-mcp` Worker 已部署；当前观察版本 ID `6358280a-50f2-478a-b62f-5d448db876af`。其 MCP HTTP 入口为 `/mcp`，使用 `MCP_DISPATCH_TOKEN` 做服务认证，内部使用其服务端 GitHub 凭据执行工具。
-- GitHub Actions 原部署路径曾因 production Environment Secrets 不可写/不可见而失败。不得重复触发该路径。
+- V2 Worker 当前 Secret 列表为空；`AI_API_KEY` 与 MCP 调用所需 `MCP_DISPATCH_TOKEN` 均未写入。
+- `my-github-mcp` Worker 仍为已核查的现有生产 Worker；其原 `MCP_DISPATCH_TOKEN` 和旧 Gateway 连接未修改。不能从 Cloudflare API 读取其 secret 明文。
+- V2 的 `MY_GITHUB_MCP` Service Binding 已部署，但 V2 尚无可用的 MCP dispatch secret，真实 MCP 工具调用尚未验证。
 
-## 当前实施 PR（临时任务分支）
-- 当前实施 PR #5 分支：`work/v2-mcp-service-binding-20261223`，基于 main SHA `89b2f058448d78f270c5c90eaad1218661a27ac2`。
-- 目标：V2 Worker GitHub 分支/文件/CI/PR 操作统一经 `MY_GITHUB_MCP` Service Binding 调用 `my-github-mcp` MCP 工具；V2 不保存或读取 GitHub API Token，不直连 GitHub REST API。
-- 同一 PR 同步将 GitHub Actions Cloudflare credential-preflight/deploy jobs 标记为禁用，保留工作流定义；L1/UI CI 继续运行。
-- 同一 PR 更新 README 与本文件，清除旧版 GitHub Token 配置说明。
-- PR #5 已创建并保持 OPEN：[feat(v2): route GitHub execution through my-github-mcp Service Binding](https://github.com/tianxin1300/openmanus-v2/pull/5)。当前 Head：`7fa2c1d6ff5d9f38e695973577efe637fd54c0dc`；等待该 Head 的 PR CI 全绿后按本条授权 squash 合并。
-- 生产部署采用 Cloudflare API 直接上传 V2 main 对应构建产物，不经 GitHub Actions 部署 Job。部署前先完成 PR 合并，再部署合并后的 main SHA。
+## GitHub MCP Service Binding 实施
+- PR #5 [feat(v2): route GitHub execution through my-github-mcp Service Binding](https://github.com/tianxin1300/openmanus-v2/pull/5) 已合并。
+- V2 `src/tools/github.mjs` 的直接 GitHub REST/token 实现已替换为 MCP `tools/call`：`get_branch`、`get_commit`、`get_tree`、`get_file`、`create_branch`、`patch_file`、`create_file`、`list_runs`、`list_run_jobs`、`create_pr`。
+- `wrangler.toml` 的 `MY_GITHUB_MCP` Service Binding 指向 `my-github-mcp` production environment。
+- V2 不再读取 `GITHUB_TOKEN`，不再直连 GitHub REST API；旧实现函数和读写路径已删除，不留兼容层。
+- `tests/l1/github-mcp.test.mjs` 覆盖 MCP Service Binding 调用、分支/补丁/CI/PR 流程和 fail-closed。
+- README 已说明 V2 GitHub 操作走 MCP Service Binding。
+
+## GitHub Actions 部署路径
+- Actions 继续运行 L1 tests、行数检查、secret scan 和 UI screenshots。
+- `credential-preflight` 与 `deploy` jobs 在 PR #5 中显式设置 `if: false` 并保留说明，避免 GitHub Environment Secrets 写入通道未恢复时反复失败。
+- 生产部署由已授权的 Cloudflare API 直接执行，不经过 GitHub Actions deploy job。
 
 ## 唯一执行链与安全约束
 - 聊天是唯一用户工作入口；聊天、执行、审批共用同一执行信封、Policy、Audit、任务状态机和 Durable Object 任务记录。
@@ -44,32 +54,23 @@
 - GitHub 操作只允许经 `MY_GITHUB_MCP` Service Binding 和 MCP 工具完成；V2 中禁止 `GITHUB_TOKEN`、直连 GitHub API 和平行旧实现。
 - `MCP_DISPATCH_TOKEN`、`AI_API_KEY`、Access Service Token Secret 只能作为 Cloudflare Worker Secrets，不得进源码、Vars、日志、PR、Artifact 或用户可见输出。
 
-## 前端与验证要求
-- 输入框上方展示模型动态生成的计划节点；节点数量与标题随任务变化，不得写死步骤或伪造百分比。
-- 验证、PR、审批节点由服务端注入。
-- 任务运行中输入框保持可用，允许纠偏；提供取消。
-- 同一任务显示 Diff、验证证据、PR 和审批状态；刷新后从服务端恢复 task。
-- fixture 截图只证明 UI 渲染，不能替代真实后端运行态证据。
-- 端到端验收必须由真实 Access 登录后的聊天接口发起，真实创建 task_id、临时分支、文件修改、CI、PR，并终止于 `AWAITING_APPROVAL`；禁止夹具冒充。
-
 ## 当前未完成（不得报 PASS）
-- V2 Worker 部署、Worker Version ID、静态资源、Durable Object 绑定和 Vars 的 Cloudflare API 部署证据。
-- `GROQ_KEYS` → V2 `AI_API_KEY` Secret 转移；只允许报告长度，不得输出明文。
-- 为 V2 Access 应用创建 Service Token 和 Service Auth 策略；实测未登录拦截与 Service Token 登录后的 `/api/session` 状态码。
-- V2 Service Binding 的生产连通性及 MCP GitHub 工具真实调用。
-- 真实聊天端到端任务、CI Run、PR 链接和 `AWAITING_APPROVAL` 状态轨迹。
-- 当前实施 PR 的 CI 结果与合并 SHA。
+- Cloudflare 工具安全检查拦截了本轮将 MCP dispatch token 与旧 `GROQ_KEYS` 转写为 Worker Secrets 的组合写入操作；调用在执行前被拦截，未产生任何 Secret 写入。不得绕过该拦截。
+- `AI_API_KEY` 未设置；旧 `GROQ_KEYS` 长度 56 仍在旧 Worker。
+- V2 `MCP_DISPATCH_TOKEN` 未设置，V2 → `my-github-mcp` 的真实 MCP 工具调用未验证。
+- Access Service Token 与 `non_identity`/Service Auth policy 尚未创建。
+- 匿名请求拦截状态码、Service Token 请求的 `/api/session` 状态码尚未实测。
+- 真实聊天端到端任务尚未运行；没有 task_id、临时分支、任务 CI Run、测试 PR 或 `AWAITING_APPROVAL` 状态轨迹。
+- 当前 Worker 已部署但尚不能作为已验收的可用 V2 服务。
 
 ## 后续顺序
-1. 完成本 PR：MCP Service Binding 替换直连 GitHub Token 路径；禁用 GitHub Actions 部署 Job；更新文档和测试。
-2. 运行 PR CI；所有必需 Job 必须真实 success，SKIPPED/BLOCKED/NOT_RUN 不算 PASS。
-3. 在用户本条授权范围内 squash 合并 PR。
-4. 使用 Cloudflare API 直接部署合并后的 main：模块、静态资源、Durable Object SQLite classes/migrations、Vars、Service Binding。
-5. 从旧 Worker 读取 `GROQ_KEYS`，直接写入 V2 `AI_API_KEY` Secret；仅报告长度。
-6. 创建 Access Service Token 和对应 Service Auth policy；凭据只通过 Cloudflare Secret 安全保存，不打印；验证匿名请求被拦截、Service Token 请求成功。
-7. 用真实 Access 登录聊天接口发起小任务，验证 MCP 分支/补丁/CI/PR 调用，最终停在 `AWAITING_APPROVAL`，不合并测试 PR。
-8. 回读 Cloudflare Worker Version、Secret binding 名称、Access policy、HTTP 状态码、task_id、分支、PR、Run 与状态轨迹；按真实证据更新本文件。
+1. 通过受支持且安全的 Cloudflare Secret 写入操作，写入 `AI_API_KEY`（来源 `GROQ_KEYS`，只报告长度）及独立的 V2 MCP dispatch secret；不得更改或暴露现有 host connector/旧 Gateway token。
+2. 验证 V2 → `my-github-mcp` Service Binding 的 MCP 工具调用；必要时使用独立 V2 服务认证凭据，保留现有连接器认证不变。
+3. 创建 V2 Access Service Token 和对应 Service Auth policy；Secret 只存 Cloudflare Secret，不打印。
+4. 实测匿名请求被 Access 拦截、Service Token 请求的 `/api/session` 返回 200，并回读 Worker Version/绑定/策略。
+5. 用真实 Access 登录聊天接口发起小任务，验证 MCP 分支/补丁/CI/PR 调用，最终停在 `AWAITING_APPROVAL`，不合并测试 PR。
+6. 按真实证据更新本文件，列出 task_id、分支、PR、Run、状态轨迹和所有未完成项。
 
 ## 授权边界
-- 本轮用户已批准：本实施 PR CI 全绿后 squash 合并；随后 Cloudflare API 直接部署、AI Key Secret 转移、Access Service Token 建立/实测及真实端到端小任务。
-- 测试 PR 必须保持未合并。除本条明确授权外，不得扩大到旧仓库代码修改、其他生产 Worker 代码改造、生产数据清理或架构范围扩张。
+- 本轮用户已批准：PR #5 CI 全绿后 squash 合并；Cloudflare API 直接部署 V2；读取旧 `GROQ_KEYS` 并写入 V2 `AI_API_KEY` Secret；配置 MCP Service Binding；创建/实测 Access Service Token；真实端到端小任务。
+- 测试 PR 必须保持未合并。除本条明确授权外，不得扩大到旧仓库代码修改、旧 Gateway/MCP 原有认证 Secret 轮换、生产数据清理或架构范围扩张。
