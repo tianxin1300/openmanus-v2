@@ -67,6 +67,8 @@ export async function preflight({ token, accountId, provider }) {
     tokenStatus: verified.result.status,
     readPermission: "granted",
     writePermission: "granted",
+    serviceTokenPermission: "granted",
+    accessPolicyPermission: "granted",
     provider,
     sourceBinding: bindingName,
     sourceLength: Buffer.byteLength(binding.text, "utf8"),
@@ -104,7 +106,7 @@ async function main() {
   if (!input.accountId) throw new Error("Missing CF_ACCOUNT_ID.");
   if (mode === "preflight") {
     const result = await preflight(input);
-    console.log(`credential_preflight=success provider=${result.provider} source=${result.sourceBinding} length=${result.sourceLength} read_permission=${result.readPermission} write_permission=${result.writePermission}`);
+    console.log(`credential_preflight=success token=present provider=${result.provider} source=${result.sourceBinding} length=${result.sourceLength} read_permission=${result.readPermission} write_permission=${result.writePermission} service_token_permission=${result.serviceTokenPermission} access_policy_permission=${result.accessPolicyPermission}`);
     return;
   }
   if (mode === "transfer") {
