@@ -29,7 +29,7 @@ const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)
 export async function postdeploySmoke() {
   if (!token || !accountId || !appId || !domain) throw new Error("Missing Cloudflare deployment or Access configuration.");
   const versions = await cf(`/accounts/${accountId}/workers/scripts/openmanus-v2/versions?per_page=1`);
-  const version = versions.result?.[0]?.id;
+  const version = versions.result?.items?.[0]?.id;
   if (!version) throw new Error("Cloudflare did not return a deployed Worker version ID.");
   const origin = `https://${domain}`;
   const anonymous = await fetch(`${origin}/api/session`, { redirect: "manual" });
@@ -83,8 +83,16 @@ export async function postdeploySmoke() {
     if (payload.authenticated !== true || !payload.user) throw new Error("Authenticated API health response did not confirm a principal.");
     return { version, anonymousStatus, authenticatedStatus: lastStatus, authenticated: true };
   } finally {
-    if (policyId) await cf(`/accounts/${accountId}/access/apps/${appId}/policies/${policyId}`, { method: "DELETE" });
-    if (serviceTokenId) await cf(`/accounts/${accountId}/access/service_tokens/${serviceTokenId}`, { method: "DELETE" });
+    const cleanupErrors = [];
+    if (policyId) {
+      try { await cf(`/accounts/${accountId}/access/apps/${appId}/policies/${policyId}`, { method: "DELETE" }); }
+      catch (error) { cleanupErrors.push(`temporary Access policy cleanup failed: ${error.message}`); }
+    }
+    if (serviceTokenId) {
+      try { await cf(`/accounts/${accountId}/access/service_tokens/${serviceTokenId}`, { method: "DELETE" }); }
+      catch (error) { cleanupErrors.push(`temporary Access service-token cleanup failed: ${error.message}`); }
+    }
+    if (cleanupErrors.length) throw new Error(cleanupErrors.join("; "));
   }
 }
 
