@@ -16,6 +16,7 @@ import {
   requestDeploy,
 } from "./orchestrator/tasks.mjs";
 import { getRuntimeStatus, deployRuntimeManual } from "./orchestrator/deploy.mjs";
+import { queryEvidence, readTaskEvidence, recoverAudit } from "./orchestrator/evidence.mjs";
 import { getSettings, updateSettings, readUserSettings } from "./orchestrator/settings.mjs";
 import { json } from "./shared/http.mjs";
 import { redactAllSecrets } from "./providers/keys.mjs";
@@ -59,6 +60,7 @@ export default {
       if ((request.method === "PATCH" || request.method === "PUT") && url.pathname === "/api/settings") return await updateSettings(request, env, principal);
       if (request.method === "GET" && url.pathname === "/api/plugins") return await listPlugins(env, principal);
       if (request.method === "GET" && url.pathname === "/api/runtime/status") return await getRuntimeStatus(env, principal);
+      if (request.method === "GET" && url.pathname === "/api/evidence") return await queryEvidence(url, env, principal);
       if (request.method === "POST" && url.pathname === "/api/runtime/deploy") return await deployRuntimeManual(request, env, principal);
       if (request.method === "GET" && url.pathname === "/api/repo/files") return await listRepoFiles(url, env, principal);
       if (request.method === "GET" && url.pathname === "/api/repo/file") return await readRepoFile(url, env, principal);
@@ -68,12 +70,14 @@ export default {
       if (parts[0] === "api" && parts[1] === "tasks" && parts.length === 2 && request.method === "GET") {
         return await listTasks(url, env, principal);
       }
-      if (parts[0] === "api" && parts[1] === "tasks" && parts[2] && parts.length <= 4) {
+      if (parts[0] === "api" && parts[1] === "tasks" && parts[2] && parts.length <= 5) {
         const [id, action] = parts.slice(2);
         if (request.method === "GET" && !action) return await readTask(id, url, env, principal);
         if (request.method === "PATCH" && !action) return await updateTaskMeta(id, request, url, env, principal);
         if (request.method === "GET" && action === "diff") return await readDiff(id, url, env, principal);
         if (request.method === "GET" && action === "logs") return await readTaskLogs(id, url, env, principal);
+        if (request.method === "GET" && action === "evidence") return await readTaskEvidence(id, url, env, principal);
+        if (request.method === "POST" && action === "audit" && parts[4] === "recover") return await recoverAudit(id, url, env, principal);
         if (request.method === "POST" && action === "approve") return await approveTask(id, url, env, principal);
         if (request.method === "POST" && action === "cancel") return await cancelTask(id, url, env, principal);
         if (request.method === "POST" && action === "deploy") return await requestDeploy(id, url, env, principal);

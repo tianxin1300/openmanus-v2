@@ -1,7 +1,9 @@
 import { getBranch, listAllRepositoryBlobs, readRepositoryFileContent } from "../tools/github.mjs";
 import { updateTaskRecord } from "../workflow/task-store.mjs";
 import { auditFor } from "../audit/index.mjs";
-import { evaluatePolicy } from "../policy/index.mjs";
+import { evaluatePolicy, assertPolicyBinding } from "../policy/index.mjs";
+import { createExecutionEnvelope, updateExecutionOperation } from "../contracts/v1/execution-context.mjs";
+import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
 import { json, readJson } from "../shared/http.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
 
@@ -170,6 +172,24 @@ export async function executeTaskDeploy(task, resource, env, user) {
   const accountId = String(env.CF_ACCOUNT_ID || "09ed899db903b3657d82a62425f6afec");
   const workerName = String(env.CF_WORKER_NAME || "openmanus-v2");
   const at = new Date().toISOString();
+  const deployPolicy = authorize(user, "task:approve", resource);
+  const deployCtx = task.executionContext || createExecutionEnvelope({
+    user: user.userId, repo: task.repo, ref: task.ref || "main", taskId: task.taskId,
+    parentTaskId: task.parentTaskId ?? null, operation: "deploy.cloudflare", policy: deployPolicy,
+  });
+  const bindCheck = assertPolicyBinding({
+    context: deployCtx, policyDecision: deployPolicy,
+    scope: { principal: user.userId, repo: task.repo, ref: deployCtx.ref, task: task.taskId },
+  });
+  if (!bindCheck.ok) return json({ error: "policy_denied", reason: bindCheck.reason }, 403);
+  // Pre-side-effect audit: fail-closed 503 BEFORE Cloudflare deploy
+  try {
+    await auditFor(env, task).write(buildEventEnvelope(task, "task.deploy.requested", {
+      prNumber: task.pr?.number || null, mergeSha: task.mergeSha || null,
+    }));
+  } catch {
+    return json({ error: "audit_unavailable", message: "部署前审计写入失败，已停止部署。" }, 503);
+  }
 
   try {
     const main = await getBranch(env, task.repo, "main");
@@ -224,21 +244,44 @@ export async function executeTaskDeploy(task, resource, env, user) {
     ).catch(() => ({}));
     const versionId = deps?.result?.deployments?.[0]?.versions?.[0]?.version_id || putRes?.result?.id || "";
 
-    await auditFor(env, task).write({
-      eventId: crypto.randomUUID(),
-      type: "task.deployed",
-      occurredAt: at,
-      tenantId: user.userId,
-      taskId: task.taskId,
-      correlationId: task.correlationId,
-      schemaVersion: "v1",
-      payload: { prNumber: task.pr?.number, mergeSha: task.mergeSha, commitSha: mainSha, versionId },
-    });
+    const deployedPayload = { prNumber: task.pr?.number || null, mergeSha: task.mergeSha || null, commitSha: mainSha, versionId };
+    const opPatch = task.executionContext ? { executionContext: updateExecutionOperation(task.executionContext, "deploy.cloudflare.completed") } : {};
+    try {
+      await auditFor(env, task).write(buildEventEnvelope(task, "task.deployed", deployedPayload));
+    } catch (auditErr) {
+      const safeErr = redactAllSecrets(auditErr instanceof Error ? auditErr.message : String(auditErr), env);
+      const recovery = {
+        state: "partial",
+        sideEffect: "deploy",
+        pendingEvents: [{ type: "task.deployed", payload: deployedPayload }],
+        error: safeErr,
+        failedAt: at,
+        attempts: 1,
+        recoverable: true,
+      };
+      await auditFor(env, task).markPartial(recovery);
+      await updateTaskRecord(env, task, "PARTIALLY_DELIVERED", {
+        deployRequestedAt: at, deployedAt: at, deployedVersionId: versionId, deployCommitSha: mainSha,
+        auditState: "partial", auditRecovery: recovery, ...opPatch,
+      });
+      return json({
+        error: "audit_partial",
+        status: "PARTIALLY_DELIVERED",
+        auditState: "partial",
+        recoverable: true,
+        taskId: task.taskId,
+        versionId,
+        auditRecovery: recovery,
+        message: "部署已完成但终态审计写入失败，任务已标记 partial 待恢复。",
+      }, 503);
+    }
     await updateTaskRecord(env, task, "DELIVERED", {
       deployRequestedAt: at,
       deployedAt: at,
       deployedVersionId: versionId,
       deployCommitSha: mainSha,
+      auditState: "complete",
+      ...opPatch,
     });
     return json({
       taskId: task.taskId,
@@ -252,16 +295,7 @@ export async function executeTaskDeploy(task, resource, env, user) {
     });
   } catch (error) {
     const safeError = redactAllSecrets(error instanceof Error ? error.message : String(error), env);
-    await auditFor(env, task).write({
-      eventId: crypto.randomUUID(),
-      type: "task.deploy.failed",
-      occurredAt: at,
-      tenantId: user.userId,
-      taskId: task.taskId,
-      correlationId: task.correlationId,
-      schemaVersion: "v1",
-      payload: { error: safeError },
-    }).catch(() => {});
+    await auditFor(env, task).write(buildEventEnvelope(task, "task.deploy.failed", { error: safeError })).catch(() => {});
     return json({ error: "deploy_failed", message: "部署失败：" + safeError }, 502);
   }
 }

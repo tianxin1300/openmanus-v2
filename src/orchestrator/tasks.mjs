@@ -6,8 +6,10 @@ import {
   summarizeTask,
   updateTaskRecord,
 } from "../workflow/task-store.mjs";
-import { evaluatePolicy } from "../policy/index.mjs";
-import { auditFor } from "../audit/index.mjs";
+import { evaluatePolicy, assertPolicyBinding } from "../policy/index.mjs";
+import { createExecutionEnvelope, updateExecutionOperation } from "../contracts/v1/execution-context.mjs";
+import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
+import { auditFor, registerCorrelationTask } from "../audit/index.mjs";
 import { json, readJson } from "../shared/http.mjs";
 import {
   getBranch,
@@ -205,7 +207,8 @@ export async function duplicateTask(id, url, env, user) {
   const copy = {
     ...structuredClone(r.task),
     taskId: newId,
-    correlationId: crypto.randomUUID(),
+    parentTaskId: null,
+    correlationId: "corr-" + newId,
     status: "DELIVERED",
     version: 1,
     customTitle: (baseTitle + " (副本)").slice(0, 120),
@@ -217,6 +220,7 @@ export async function duplicateTask(id, url, env, user) {
     updatedAt: now,
   };
   await createTaskRecord(env, copy);
+  await registerCorrelationTask(env, copy);
   return json({ task: copy, summary: summarizeTask(copy) }, 201);
 }
 
@@ -251,8 +255,28 @@ export async function approveTask(id, url, env, user) {
   if (!Number.isInteger(prNumber) || prNumber < 1) {
     return json({ error: "pr_missing", message: "未找到关联 PR 编号", status: r.task.status }, 409);
   }
-  if (!authorize(user, "audit:append", r.resource).allowed || !authorize(user, "task:advance", r.resource).allowed || !authorize(user, "github:pr:merge", r.resource).allowed) {
+  const auditPolicy = authorize(user, "audit:append", r.resource);
+  const advancePolicy = authorize(user, "task:advance", r.resource);
+  const mergePolicy = authorize(user, "github:pr:merge", r.resource);
+  if (!auditPolicy.allowed || !advancePolicy.allowed || !mergePolicy.allowed) {
     return json({ error: "policy_denied" }, 403);
+  }
+  const mergeCtx = r.task.executionContext || createExecutionEnvelope({
+    user: user.userId, repo: r.repo, ref: r.task.ref || "main", taskId: id,
+    parentTaskId: r.task.parentTaskId ?? null, operation: "git.pr.merge", policy: mergePolicy,
+  });
+  const bindCheck = assertPolicyBinding({
+    context: mergeCtx, policyDecision: mergePolicy,
+    scope: { principal: user.userId, repo: r.repo, ref: mergeCtx.ref, task: id },
+  });
+  if (!bindCheck.ok) return json({ error: "policy_denied", reason: bindCheck.reason }, 403);
+  // Pre-side-effect audit: fail-closed 503 BEFORE merging PR
+  try {
+    await auditFor(env, r.task).write(buildEventEnvelope(r.task, "git.pr.merge.requested", {
+      prNumber, headSha: r.task.headSha || null, branch: r.task.branch || null,
+    }));
+  } catch {
+    return json({ error: "audit_unavailable", message: "合并前审计写入失败，已停止合并。" }, 503);
   }
   let merged;
   try {
@@ -263,11 +287,7 @@ export async function approveTask(id, url, env, user) {
     });
   } catch (error) {
     const safeError = redactAllSecrets(error instanceof Error ? error.message : String(error), env);
-    await auditFor(env, r.task).write({
-      eventId: crypto.randomUUID(), type: "git.pr.merge_failed", occurredAt: new Date().toISOString(),
-      tenantId: user.userId, taskId: id, correlationId: r.task.correlationId, schemaVersion: "v1",
-      payload: { prNumber, error: safeError },
-    });
+    await auditFor(env, r.task).write(buildEventEnvelope(r.task, "git.pr.merge_failed", { prNumber, error: safeError })).catch(() => {});
     return json({ error: "pr_merge_failed", message: safeError, status: "AWAITING_APPROVAL" }, 409);
   }
   let paths = Array.isArray(r.task.diff) ? r.task.diff.map((d) => d?.path).filter(Boolean) : [];
@@ -276,22 +296,50 @@ export async function approveTask(id, url, env, user) {
   }
   const needsDeploy = requiresDeployment(paths);
   const at = new Date().toISOString();
-  await auditFor(env, r.task).write({
-    eventId: crypto.randomUUID(), type: "task.approved", occurredAt: at,
-    tenantId: user.userId, taskId: id, correlationId: r.task.correlationId, schemaVersion: "v1",
-    payload: { prNumber, mergeSha: merged.sha, needsDeploy },
-  });
-  await auditFor(env, r.task).write({
-    eventId: crypto.randomUUID(), type: "git.pr.merged", occurredAt: at,
-    tenantId: user.userId, taskId: id, correlationId: r.task.correlationId, schemaVersion: "v1",
-    payload: { prNumber, mergeSha: merged.sha, needsDeploy },
-  });
+  const approvedPayload = { prNumber, url: r.task.pr?.url || null, branch: r.task.branch || null, headSha: r.task.headSha || null, mergeSha: merged.sha, needsDeploy };
   const steps = (r.task.steps || []).map((s) =>
     s.id === "server-approval" ? { ...s, status: "completed", evidence: { approvedBy: user.userId, at, prNumber, mergeSha: merged.sha } } : s
   );
+  const opPatch = r.task.executionContext ? { executionContext: updateExecutionOperation(r.task.executionContext, "git.pr.merged") } : {};
+  try {
+    await auditFor(env, r.task).write(buildEventEnvelope(r.task, "task.approved", approvedPayload));
+    await auditFor(env, r.task).write(buildEventEnvelope(r.task, "git.pr.merged", approvedPayload));
+  } catch (auditErr) {
+    const safeErr = redactAllSecrets(auditErr instanceof Error ? auditErr.message : String(auditErr), env);
+    const recovery = {
+      state: "partial",
+      sideEffect: "pr_merge",
+      pendingEvents: [
+        { type: "task.approved", payload: approvedPayload },
+        { type: "git.pr.merged", payload: approvedPayload },
+      ],
+      error: safeErr,
+      failedAt: at,
+      attempts: 1,
+      recoverable: true,
+    };
+    await auditFor(env, r.task).markPartial(recovery);
+    await updateTaskRecord(env, r.task, "PARTIALLY_DELIVERED", {
+      approvedAt: at, approvedBy: user.userId, mergedAt: at, mergeSha: merged.sha,
+      needsDeploy, deployRequestedAt: null, pr: { ...r.task.pr, merged: true, mergeSha: merged.sha }, steps,
+      auditState: "partial", auditRecovery: recovery, ...opPatch,
+    });
+    return json({
+      error: "audit_partial",
+      status: "PARTIALLY_DELIVERED",
+      auditState: "partial",
+      recoverable: true,
+      taskId: id,
+      prNumber,
+      mergeSha: merged.sha,
+      auditRecovery: recovery,
+      message: "PR 已合并但终态审计写入失败，任务已标记 partial 待恢复。",
+    }, 503);
+  }
   const next = await updateTaskRecord(env, r.task, "DELIVERED", {
     approvedAt: at, approvedBy: user.userId, mergedAt: at, mergeSha: merged.sha,
     needsDeploy, deployRequestedAt: null, pr: { ...r.task.pr, merged: true, mergeSha: merged.sha }, steps,
+    auditState: "complete", ...opPatch,
   });
   return json({
     taskId: id, status: next.status, approved: true, merged: true, prNumber, mergeSha: merged.sha, needsDeploy,
@@ -328,10 +376,11 @@ export async function cancelTask(id, url, env, user) {
   if (!authorize(user, "audit:append", r.resource).allowed || !authorize(user, "task:advance", r.resource).allowed) {
     return json({ error: "policy_denied" }, 403);
   }
-  await auditFor(env, r.task).write({
-    eventId: crypto.randomUUID(), type: "task.cancel.requested", occurredAt: new Date().toISOString(),
-    tenantId: user.userId, taskId: id, correlationId: r.task.correlationId, schemaVersion: "v1", payload: {},
-  });
+  try {
+    await auditFor(env, r.task).write(buildEventEnvelope(r.task, "task.cancel.requested", {}));
+  } catch {
+    return json({ error: "audit_unavailable", message: "取消前审计写入失败，已停止。" }, 503);
+  }
   const next = await updateTaskRecord(env, r.task, "CANCELLED", { cancelRequestedAt: new Date().toISOString() });
   return json({ taskId: id, status: next.status });
 }

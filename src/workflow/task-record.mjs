@@ -1,4 +1,5 @@
 import { assertTransition } from "./state-machine.mjs";
+import { assertImmutableTaskPatch, deriveCorrelationId } from "../contracts/v1/execution-context.mjs";
 
 const ALARM_SKIP_STATUSES = new Set([
   "AWAITING_APPROVAL",
@@ -57,18 +58,32 @@ export class TaskRecord {
     if (url.pathname.endsWith("/create")) {
       const task = await request.json();
       if (await this.state.storage.get("task")) return Response.json({ error: "task_already_exists" }, { status: 409 });
-      await this.state.storage.put("task", task);
-      return Response.json(task, { status: 201 });
+      if (!task?.taskId || !task?.userId || !task?.repo) {
+        return Response.json({ error: "invalid_task_identity" }, { status: 400 });
+      }
+      const stored = {
+        ...task,
+        ref: task.ref || task.executionContext?.ref || "main",
+        parentTaskId: task.parentTaskId ?? task.executionContext?.parent_task_id ?? null,
+        correlationId: task.correlationId || deriveCorrelationId({ taskId: task.taskId, parentContext: task.executionContext }),
+      };
+      await this.state.storage.put("task", stored);
+      return Response.json(stored, { status: 201 });
     }
     if (url.pathname.endsWith("/start")) {
       await this.state.storage.setAlarm(Date.now() + 1);
       return Response.json({ scheduled: true }, { status: 202 });
     }
     if (url.pathname.endsWith("/update")) {
-      const update = await request.json(), current = await this.state.storage.get("task");
+      const update = await request.json();
+      const current = await this.state.storage.get("task");
       if (!current || current.taskId !== update.taskId) return Response.json({ error: "task_not_found" }, { status: 404 });
       if (current.version !== update.expectedVersion) return Response.json({ error: "version_conflict" }, { status: 409 });
       if (current.status === "CANCELLED" && update.status !== "CANCELLED") return Response.json({ error: "task_cancelled" }, { status: 409 });
+      const immutableCheck = assertImmutableTaskPatch(current, update.patch || {});
+      if (!immutableCheck.ok) {
+        return Response.json({ error: "immutable_context_field", field: immutableCheck.field, reason: immutableCheck.reason }, { status: 409 });
+      }
       if (update.status && update.status !== current.status) assertTransition(current.status, update.status);
       const next = {
         ...current,
