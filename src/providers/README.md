@@ -32,10 +32,17 @@ provider, transfer status, and byte length.
 | `gemini` | `GEMINI_KEYS` |
 
 A provider whose legacy binding is absent or is not exposed as readable `plain_text` fails closed;
-there is no silent fallback to another vendor's key. The manual workflow-dispatch preflight checks
-the GitHub Actions Cloudflare token, verifies its account-scoped Workers Scripts Read/Write
-permission groups, reads the selected legacy binding, and reports only its length. It does not
-deploy or write a Worker Secret.
+there is no silent fallback to another vendor's key. On pushes to `main`, the deployment workflow
+first runs a read-only preflight: it checks that `CLOUDFLARE_API_TOKEN` exists and is active,
+verifies account-scoped Workers Scripts Read/Write plus Access Service Token/Policy permissions,
+and reads the selected legacy binding without printing it. A failed preflight blocks deployment.
+
+After deployment and credential transfer, the workflow verifies that an unauthenticated
+`/api/session` request is blocked by Cloudflare Access. It then creates a 15-minute, narrowly
+scoped Access Service Token and a temporary policy for that exact token, calls `/api/session`
+with the Access service-token headers, verifies the authenticated principal response, and deletes
+both temporary Access resources in a cleanup path. The client ID and secret are masked and never
+logged or persisted as GitHub secrets. Any failed check stops the workflow.
 
 ## Production default
 
