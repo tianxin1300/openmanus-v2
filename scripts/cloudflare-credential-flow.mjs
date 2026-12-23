@@ -17,7 +17,7 @@ export const LEGACY_PROVIDER_BINDINGS = Object.freeze({
 });
 
 export function providerFromWrangler(config) {
-  const match = config.match(/^PROVIDER\\s*=\\s*["']([^"']+)["']/m);
+  const match = config.match(/^PROVIDER\s*=\s*["']([^"']+)["']/m);
   return (match?.[1] || "groq").trim().toLowerCase();
 }
 
@@ -87,7 +87,7 @@ export async function transfer({ token, accountId, provider }) {
     throw new Error(`Legacy binding ${bindingName} is missing, not readable as plain_text, or empty.`);
   }
   const value = binding.text;
-  process.stdout.write(`::add-mask::${value}\\n`);
+  process.stdout.write(`::add-mask::${value}\n`);
   const result = await cloudflareRequest(`/accounts/${accountId}/workers/scripts/openmanus-v2/secrets`, token, {
     method: "PUT",
     body: JSON.stringify({ type: "secret_text", name: "AI_API_KEY", text: value }),
