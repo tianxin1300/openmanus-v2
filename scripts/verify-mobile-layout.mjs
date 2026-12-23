@@ -61,8 +61,18 @@ async function checkHome(page, viewport, fixture, screenshotName) {
       remoteRow: r("#home-remote-row"),
       repoHead: r(".repo-group-head"),
       convMain: r(".conv-main"),
+      bodyBg: getComputedStyle(document.body).backgroundColor,
+      avatarBg: document.querySelector("#home-avatar") ? getComputedStyle(document.querySelector("#home-avatar")).backgroundColor : "",
+      prColor: document.querySelector(".inline-pr") ? getComputedStyle(document.querySelector(".inline-pr")).color : "",
     };
   });
+
+  // 0. Dark-grey background & layering check (no pure black rgb(0, 0, 0))
+  assert.equal(report.bodyBg, "rgb(30, 30, 30)", `${fixture}@${viewport.width}: expected #1e1e1e dark-grey bg, got ${report.bodyBg}`);
+  assert.notEqual(report.avatarBg, "rgb(30, 30, 30)", `${fixture}@${viewport.width}: avatar must stand out from #1e1e1e bg`);
+  if (report.prColor) {
+    assert.equal(report.prColor, "rgb(96, 165, 250)", `${fixture}@${viewport.width}: PR link blue contrast mismatch ${report.prColor}`);
+  }
 
   // 1. No horizontal overflow
   assert.ok(

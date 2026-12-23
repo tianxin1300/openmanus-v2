@@ -204,12 +204,18 @@ test("diff viewer omits empty removed lines for newly added files and handles em
   }
 });
 
-test("theme removes assistant bubbles, uses pure black bg, dark grey user bubbles, blue-grey code chips, white circular send, and alert progress borders", async () => {
+test("theme removes assistant bubbles, uses dark-grey #1E1E1E bg with layered surfaces (no pure black), blue-grey code chips, white circular send, and alert progress borders", async () => {
   const css = await readFile(new URL("../../frontend/styles/app.css", import.meta.url), "utf8");
   const html = await readFile(new URL("../../frontend/index.html", import.meta.url), "utf8");
   assert.doesNotMatch(css, /#b8f36b/i);
-  assert.match(css, /--bg:\s*#000000/i);
-  assert.match(html, /name="theme-color" content="#000000"/i);
+  assert.doesNotMatch(css, /#000000/i);
+  assert.match(css, /--bg:\s*#1e1e1e/i);
+  assert.match(css, /--surface:\s*#252525/i);
+  assert.match(css, /--surface-composer:\s*#282828/i);
+  assert.match(css, /--surface-user:\s*#2f2f2f/i);
+  assert.match(css, /--hairline:\s*#323232/i);
+  assert.match(css, /--border:\s*#383838/i);
+  assert.match(html, /name="theme-color" content="#1e1e1e"/i);
   assert.match(css, /\.message\.assistant\s*\{[^}]*background:\s*transparent/i);
   assert.match(css, /\.message\.user\s*\{[^}]*background:\s*var\(--surface-user\)/i);
   assert.match(css, /\.inline-code\s*\{[^}]*background:\s*var\(--code-chip-bg\)/i);
