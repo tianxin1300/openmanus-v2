@@ -42,8 +42,27 @@ $("#approve-task").addEventListener("click",async()=>{
   try{const result=await api.approve(currentTask.taskId,currentTask.repo);bubble("assistant","审批已记录："+result.status+"。合并和部署仍需单独授权。");paint(await api.task(currentTask.taskId,currentTask.repo));}
   catch(error){bubble("assistant","审批失败："+error.message);}
 });
-try {
-  const session=await api.session(); $("#session-state").textContent=session.user.email||"已登录";
-  const params=new URLSearchParams(location.search),id=params.get("taskId"),repository=params.get("repo");
-  if(id&&repository){$("#repo").value=repository;const task=await api.task(id,repository);paint(task);if(!["AWAITING_APPROVAL","DELIVERED","FAILED","CANCELLED","TIMED_OUT"].includes(task.status))poll(id,repository);}
-} catch { $("#session-state").textContent="Cloudflare Access 登录"; }
+const fixture=new URLSearchParams(location.search).get("fixture");
+if(fixture) {
+  const awaiting=fixture==="awaiting-approval"||fixture==="diff";
+  const task={taskId:"task-fixture-v2-20261223",repo:"tianxin1300/openmanus-v2",status:awaiting?"AWAITING_APPROVAL":"RUNNING",prUrl:"https://github.com/tianxin1300/openmanus-v2/pull/1",steps:[
+    {title:"理解需求并生成动态计划",status:"completed"},
+    {title:"检查项目结构与现有实现",status:"completed"},
+    {title:"实施代码修改",status:awaiting?"completed":"in_progress"},
+    {title:"运行自动化验证",status:awaiting?"completed":"pending"},
+    {title:"创建交付 PR",status:awaiting?"completed":"pending"},
+    {title:"等待用户审批",status:awaiting?"in_progress":"pending"}
+  ]};
+  $("#repo").value=task.repo;
+  $("#session-state").textContent="UI 验收夹具";
+  bubble("assistant","任务已进入 "+task.status+"。此页面为 CI 截图夹具，不会调用后端或执行真实写入。");
+  paint(task);
+  $("#message").disabled=true; $("#send").disabled=true; $("#cancel-task").disabled=true; $("#approve-task").disabled=true;
+  if(fixture==="diff") showDiff($("#diff-dialog"),{diff:[{status:"modified",path:"src/orchestrator/runner.mjs",before:"const task = await store.get(taskId);\nreturn task;",after:"const task = await store.get(taskId);\nawait audit.append(taskId, { type: \"task.restored\" });\nreturn task;"}]});
+} else {
+  try {
+    const session=await api.session(); $("#session-state").textContent=session.user.email||"已登录";
+    const params=new URLSearchParams(location.search),id=params.get("taskId"),repository=params.get("repo");
+    if(id&&repository){$("#repo").value=repository;const task=await api.task(id,repository);paint(task);if(!["AWAITING_APPROVAL","DELIVERED","FAILED","CANCELLED","TIMED_OUT"].includes(task.status))poll(id,repository);}
+  } catch { $("#session-state").textContent="Cloudflare Access 登录"; }
+}
