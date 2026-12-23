@@ -1,4 +1,6 @@
 import { renderMarkdown } from "./markdown.mjs";
+import { createIcon, shortModelName } from "./icons.mjs";
+import { createChangedFilesCard } from "./changed-files-card.mjs";
 
 export function formatTime(iso) {
   const d = iso ? new Date(iso) : new Date();
@@ -9,19 +11,11 @@ export function formatTime(iso) {
 export function createWelcomeElement() {
   const welcome = document.createElement("div");
   welcome.id = "welcome";
-  welcome.className = "welcome";
-  const eyebrow = document.createElement("span");
-  eyebrow.className = "eyebrow";
-  eyebrow.textContent = "OPENMANUS V2 · TOTAL AGENT";
-  const h1 = document.createElement("h1");
-  h1.textContent = "今天要完成什么？";
-  const p = document.createElement("p");
-  p.textContent = "提问、附加文件、@ 提及仓库文件，或直接下发开发任务；运行中随时补充纠偏。";
-  welcome.append(eyebrow, h1, p);
+  welcome.className = "welcome welcome-blank";
   return welcome;
 }
 
-export function createMessageElement({ role, text, meta = {}, fallbackPrompt = "", onRetry }) {
+export function createMessageElement({ role, text, meta = {}, fallbackPrompt = "", onRetry, onOpenDiffFile, onOpenFilePath, knownRepos = [], repo = "", prStatuses = {} }) {
   const raw = String(text ?? "");
   const wrap = document.createElement("article");
   wrap.className = "message " + role;
@@ -29,11 +23,26 @@ export function createMessageElement({ role, text, meta = {}, fallbackPrompt = "
   const body = document.createElement("div");
   body.className = "msg-body";
   if (role === "assistant") {
-    renderMarkdown(body, raw);
+    renderMarkdown(body, raw, {
+      onOpenFilePath: (path) => onOpenFilePath?.(path),
+      knownRepos: Array.isArray(meta.knownRepos) ? meta.knownRepos : knownRepos,
+      repo: meta.repo || repo,
+      prStatuses: { ...(prStatuses || {}), ...(meta.prStatuses || {}) },
+      defaultPrStatus: meta.defaultPrStatus || "",
+    });
   } else {
     body.textContent = raw;
   }
   wrap.append(body);
+
+  if (role === "assistant" && Array.isArray(meta.diff) && meta.diff.length > 0) {
+    const card = createChangedFilesCard({
+      diff: meta.diff,
+      initiallyExpanded: Boolean(meta.expandDiffCard),
+      onOpenFile: (file, allFiles) => onOpenDiffFile?.(file, allFiles),
+    });
+    if (card) wrap.append(card);
+  }
 
   const isLongUser = role === "user" && (raw.length > 220 || raw.split("\n").length > 5);
   if (isLongUser) {
@@ -57,12 +66,12 @@ export function createMessageElement({ role, text, meta = {}, fallbackPrompt = "
   copyBtn.className = "msg-icon-btn";
   copyBtn.title = "复制";
   copyBtn.setAttribute("aria-label", "复制消息");
-  copyBtn.textContent = "❐";
+  copyBtn.append(createIcon("copy", 13));
   copyBtn.addEventListener("click", () => {
     if (navigator?.clipboard?.writeText) {
       navigator.clipboard.writeText(raw).then(() => {
-        copyBtn.textContent = "✓";
-        setTimeout(() => { copyBtn.textContent = "❐"; }, 1200);
+        copyBtn.replaceChildren(createIcon("check", 13));
+        setTimeout(() => { copyBtn.replaceChildren(createIcon("copy", 13)); }, 1200);
       }).catch(() => {});
     }
   });
@@ -72,7 +81,7 @@ export function createMessageElement({ role, text, meta = {}, fallbackPrompt = "
   retryBtn.className = "msg-icon-btn";
   retryBtn.title = "重试";
   retryBtn.setAttribute("aria-label", "重试");
-  retryBtn.textContent = "↻";
+  retryBtn.append(createIcon("refresh", 13));
   retryBtn.addEventListener("click", () => {
     const promptText = role === "user" ? raw : (meta.retryText || fallbackPrompt);
     if (promptText) onRetry?.(promptText);
@@ -86,7 +95,7 @@ export function createMessageElement({ role, text, meta = {}, fallbackPrompt = "
   if (role === "assistant" && meta.modelUsed?.model) {
     const mEl = document.createElement("span");
     mEl.className = "msg-model";
-    mEl.textContent = (meta.modelUsed.provider ? meta.modelUsed.provider + " · " : "") + meta.modelUsed.model;
+    mEl.textContent = shortModelName(meta.modelUsed.model);
     actions.append(mEl);
   }
 

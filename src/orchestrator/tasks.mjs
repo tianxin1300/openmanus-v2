@@ -91,16 +91,27 @@ export async function listRepoFiles(url, env, user) {
 export async function readRepoFile(url, env, user) {
   const repo = url.searchParams.get("repo") || "";
   const path = url.searchParams.get("path") || "";
+  const rawRef = (url.searchParams.get("ref") || url.searchParams.get("branch") || "main").trim();
   if (!repo) return json({ error: "repo_required" }, 400);
   if (!path) return json({ error: "path_required" }, 400);
+  if (!rawRef || rawRef.includes("..") || /[\s\\]/.test(rawRef)) return json({ error: "invalid_ref" }, 400);
   if (!repoAllowed(repo, env)) return json({ error: "repository_not_allowlisted" }, 403);
   const resource = { tenantId: user.userId, projectId: repo, resourceId: "file:" + path };
   if (!authorize(user, "github:read", resource).allowed) return json({ error: "policy_denied" }, 403);
-  const main = await getBranch(env, repo, "main");
-  const headSha = main?.commit?.sha;
-  if (typeof headSha !== "string" || !headSha) return json({ error: "branch_head_missing" }, 502);
-  const data = await readRepositoryFileContent(env, repo, headSha, path);
-  return json(data);
+  let resolvedSha = rawRef;
+  if (!/^[a-f0-9]{40}$/i.test(rawRef)) {
+    const branch = await getBranch(env, repo, rawRef);
+    resolvedSha = branch?.commit?.sha;
+    if (typeof resolvedSha !== "string" || !resolvedSha) return json({ error: "branch_head_missing" }, 502);
+  }
+  const hasOffset = url.searchParams.has("offset");
+  const hasLimit = url.searchParams.has("limit");
+  const options = hasOffset || hasLimit ? {
+    offset: hasOffset ? Number(url.searchParams.get("offset")) : 0,
+    limit: hasLimit ? Number(url.searchParams.get("limit")) : 64000,
+  } : undefined;
+  const data = await readRepositoryFileContent(env, repo, resolvedSha, path, options);
+  return json({ ...data, branch: rawRef });
 }
 
 export async function listPlugins(env, user) {
@@ -122,9 +133,33 @@ export async function readTask(id, url, env, user) {
   return r.error || json(r.task);
 }
 
+function countDiffLines(before, after) {
+  const a = typeof before === "string" && before.length ? before.split("\n") : [];
+  const b = typeof after === "string" && after.length ? after.split("\n") : [];
+  const aSet = new Map();
+  for (const line of a) aSet.set(line, (aSet.get(line) || 0) + 1);
+  let common = 0;
+  for (const line of b) {
+    const c = aSet.get(line) || 0;
+    if (c > 0) { common += 1; aSet.set(line, c - 1); }
+  }
+  return { additions: Math.max(0, b.length - common), deletions: Math.max(0, a.length - common) };
+}
+
 export async function readDiff(id, url, env, user) {
   const r = await owned(id, url, env, user, "task:read");
-  return r.error || json({ taskId: id, diff: r.task.diff || [], headSha: r.task.headSha, pr: r.task.pr });
+  if (r.error) return r.error;
+  const raw = Array.isArray(r.task.diff) ? r.task.diff : [];
+  const diff = raw.map((item) => {
+    const counts = countDiffLines(item?.before, item?.after);
+    return {
+      ...item,
+      additions: Number.isInteger(item?.additions) ? item.additions : counts.additions,
+      deletions: Number.isInteger(item?.deletions) ? item.deletions : counts.deletions,
+    };
+  });
+  const totals = diff.reduce((acc, f) => ({ additions: acc.additions + (f.additions || 0), deletions: acc.deletions + (f.deletions || 0) }), { additions: 0, deletions: 0 });
+  return json({ taskId: id, repo: r.task.repo, branch: r.task.branch || null, diff, totals, headSha: r.task.headSha, pr: r.task.pr });
 }
 
 export async function readTaskLogs(id, url, env, user) {

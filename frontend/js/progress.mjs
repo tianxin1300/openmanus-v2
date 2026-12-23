@@ -43,7 +43,7 @@ function setVisible(el, show) {
 }
 
 export function renderIdleProgress(panel) {
-  panel.hidden = false;
+  panel.hidden = true;
   panel.dataset.state = "idle";
   panel.dataset.expanded = "false";
   delete panel.dataset.taskId;
@@ -76,7 +76,7 @@ export function renderIdleProgress(panel) {
   const track = panel.querySelector(".progress-track");
   if (track) track.setAttribute("aria-valuenow", "0");
 
-  setVisible(panel.querySelector("#progress-idle-hint"), true);
+  setVisible(panel.querySelector("#progress-idle-hint"), false);
   const errEl = panel.querySelector("#progress-error");
   if (errEl) {
     errEl.hidden = true;
@@ -177,8 +177,11 @@ export function renderProgress(panel, task, expanded) {
   const prEl = panel.querySelector("#progress-pr");
   if (prEl) {
     if (prUrl) {
+      const prState = merged || task.pr?.merged ? "merged" : status === "CANCELLED" ? "closed" : "awaiting";
       prEl.href = prUrl;
-      prEl.textContent = task.pr?.number ? "PR #" + task.pr.number : "查看 PR";
+      if (prEl.dataset) prEl.dataset.status = prState;
+      prEl.className = "pr-link inline-link";
+      prEl.textContent = task.pr?.number ? "PR #" + task.pr.number : "PR";
       prEl.hidden = false;
     } else {
       prEl.hidden = true;

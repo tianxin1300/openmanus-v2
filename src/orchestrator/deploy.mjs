@@ -2,7 +2,7 @@ import { getBranch, listAllRepositoryBlobs, readRepositoryFileContent } from "..
 import { updateTaskRecord } from "../workflow/task-store.mjs";
 import { auditFor } from "../audit/index.mjs";
 import { evaluatePolicy } from "../policy/index.mjs";
-import { json } from "../shared/http.mjs";
+import { json, readJson } from "../shared/http.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
 
 const MIME = {
@@ -263,5 +263,81 @@ export async function executeTaskDeploy(task, resource, env, user) {
       payload: { error: safeError },
     }).catch(() => {});
     return json({ error: "deploy_failed", message: "部署失败：" + safeError }, 502);
+  }
+}
+
+export async function deployRuntimeManual(request, env, user) {
+  const body = await readJson(request).catch(() => ({}));
+  const allowed = String(env.AUTH_ALLOWED_REPOS || "").split(",").map((x) => x.trim()).filter(Boolean);
+  const repo = typeof body?.repo === "string" && body.repo.trim() ? body.repo.trim() : (allowed[0] || "tianxin1300/openmanus-v2");
+  if (allowed.length && !allowed.includes(repo)) {
+    return json({ error: "repository_not_allowlisted" }, 403);
+  }
+  const resource = { tenantId: user.userId, projectId: repo, resourceId: "runtime:deploy" };
+  if (!authorize(user, "task:approve", resource).allowed) {
+    return json({ error: "policy_denied" }, 403);
+  }
+  const token = env.CLOUDFLARE_API_TOKEN;
+  if (typeof token !== "string" || !token) {
+    return json({
+      deployed: false,
+      error: "cloudflare_token_missing",
+      message: "未配置 CLOUDFLARE_API_TOKEN，无法执行线上部署。",
+    }, 409);
+  }
+  const accountId = String(env.CF_ACCOUNT_ID || "09ed899db903b3657d82a62425f6afec");
+  const workerName = String(env.CF_WORKER_NAME || "openmanus-v2");
+  const at = new Date().toISOString();
+  try {
+    const main = await getBranch(env, repo, "main");
+    const mainSha = main?.commit?.sha;
+    if (typeof mainSha !== "string" || !mainSha) throw new Error("main_head_missing");
+    const blobs = await listAllRepositoryBlobs(env, repo, mainSha);
+    const srcBlobs = blobs.filter((b) => b.path.startsWith("src/") && b.path.endsWith(".mjs"));
+    const feBlobs = blobs.filter((b) => b.path.startsWith("frontend/"));
+    const [srcFiles, feFiles] = await Promise.all([
+      Promise.all(srcBlobs.map((b) => readRepositoryFileContent(env, repo, mainSha, b.path))),
+      Promise.all(feBlobs.map((b) => readRepositoryFileContent(env, repo, mainSha, b.path))),
+    ]);
+    const assetsJwt = feFiles.length ? await uploadAssets(accountId, workerName, token, feFiles) : null;
+    const plainVars = [
+      "PROVIDER", "AI_MODEL", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD",
+      "AUTH_ALLOWED_REPOS", "CF_ACCOUNT_ID", "CF_WORKER_NAME",
+    ].filter((name) => typeof env[name] === "string" && env[name]).map((name) => ({
+      type: "plain_text", name, text: env[name],
+    }));
+    const metadata = {
+      main_module: "src/index.mjs",
+      compatibility_date: "2026-12-01",
+      keep_bindings: ["secret_text"],
+      bindings: [
+        { type: "durable_object_namespace", name: "TASKS", class_name: "TaskRecord" },
+        { type: "durable_object_namespace", name: "AUDIT", class_name: "AuditRecord" },
+        { type: "service", name: "MY_GITHUB_MCP", service: "my-github-mcp" },
+        { type: "assets", name: "ASSETS" },
+        { type: "version_metadata", name: "CF_VERSION_METADATA" },
+        ...plainVars,
+      ],
+      ...(assetsJwt ? { assets: { jwt: assetsJwt, config: { run_worker_first: ["/api/*"] } } } : {}),
+    };
+    const form = new FormData();
+    form.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
+    for (const file of srcFiles) {
+      form.append(file.path, new Blob([file.content], { type: "application/javascript+module" }), file.path);
+    }
+    const putRes = await cfJson(
+      "https://api.cloudflare.com/client/v4/accounts/" + accountId + "/workers/scripts/" + workerName,
+      token,
+      { method: "PUT", body: form }
+    );
+    const deps = await cfJson(
+      "https://api.cloudflare.com/client/v4/accounts/" + accountId + "/workers/scripts/" + workerName + "/deployments",
+      token
+    ).catch(() => ({}));
+    const versionId = deps?.result?.deployments?.[0]?.versions?.[0]?.version_id || putRes?.result?.id || "";
+    return json({ deployed: true, workerName, versionId, commitSha: mainSha, deployedAt: at, repo });
+  } catch (error) {
+    const safeError = redactAllSecrets(error instanceof Error ? error.message : String(error), env);
+    return json({ deployed: false, error: "deploy_failed", message: safeError }, 502);
   }
 }

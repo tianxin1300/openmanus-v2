@@ -112,12 +112,7 @@ export function createHomeView({
         return text.includes(query);
       });
 
-      if (!items.length) {
-        const empty = document.createElement("p");
-        empty.className = "repo-empty";
-        empty.textContent = "暂无历史对话，点右上角 + 开始新任务";
-        section.append(empty);
-      } else {
+      if (items.length) {
         const list = document.createElement("div");
         list.className = "conv-list";
         for (const item of items) {
@@ -164,8 +159,21 @@ export function createHomeView({
     const meta = document.createElement("div");
     meta.className = "conv-meta";
     const rel = formatRelativeTime(item.updatedAt || item.createdAt);
-    const pr = item.prNumber ? " · PR #" + item.prNumber : "";
-    meta.textContent = rel + pr;
+    meta.append(document.createTextNode(rel));
+    if (item.prNumber) {
+      meta.append(document.createTextNode(" · "));
+      const prWrap = document.createElement("span");
+      prWrap.className = "inline-pr-wrap";
+      const dot = document.createElement("span");
+      dot.className = "pr-status-dot";
+      dot.dataset.status = item.mergeSha || item.prMerged ? "merged" : item.status === "CANCELLED" ? "closed" : "awaiting";
+      dot.setAttribute("aria-hidden", "true");
+      const prText = document.createElement("span");
+      prText.className = "inline-link inline-pr";
+      prText.textContent = "PR #" + item.prNumber;
+      prWrap.append(dot, prText);
+      meta.append(prWrap);
+    }
     copy.append(titleRow, meta);
     mainBtn.append(dot, copy);
 
@@ -212,16 +220,10 @@ export function createHomeView({
       ]);
       cachedTasks = Array.isArray(tasksRes?.tasks) ? tasksRes.tasks : [];
       if (pluginsRes?.mcp) {
-        pluginsBadge.textContent = pluginsRes.mcp.connected
-          ? "已连接 · " + pluginsRes.mcp.toolCount + " 工具"
-          : "未连接";
-        pluginsBadge.dataset.ok = String(Boolean(pluginsRes.mcp.connected));
+        pluginsBadge.textContent = pluginsRes.mcp.connected ? String(pluginsRes.mcp.toolCount || 0) : "离线";
       }
       if (runtimeRes) {
-        remoteBadge.textContent = runtimeRes.versionId
-          ? "在线 · " + runtimeRes.versionId.slice(0, 8)
-          : "在线";
-        remoteBadge.dataset.ok = "true";
+        remoteBadge.textContent = "在线";
       }
       renderRepoMenu();
       renderGroups();

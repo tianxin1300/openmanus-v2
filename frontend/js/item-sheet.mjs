@@ -1,3 +1,12 @@
+import { createIcon } from "./icons.mjs";
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
 function bindDragClose(handle, sheet, closeFn) {
   let startY = null;
   handle.addEventListener("pointerdown", (e) => {
@@ -15,13 +24,9 @@ function bindDragClose(handle, sheet, closeFn) {
     if (dy > 44 || Math.abs(dy) < 5) closeFn();
     else sheet.style.transform = "";
   });
-}
-
-function el(tag, className, text) {
-  const n = document.createElement(tag);
-  if (className) n.className = className;
-  if (text !== undefined) n.textContent = text;
-  return n;
+  handle.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") closeFn();
+  });
 }
 
 export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice }) {
@@ -42,27 +47,30 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice }) {
     sheet.setAttribute("aria-hidden", "true");
   }
 
-  function makeActionRow(icon, label, desc, onClick) {
+  function makeActionRow(iconName, label, statusText, onClick) {
     const btn = el("button", "sheet-row");
     btn.type = "button";
+    const iconWrap = el("span", "sheet-row-icon");
+    iconWrap.append(createIcon(iconName, 16));
     const copy = el("span", "sheet-row-copy");
     copy.append(el("strong", "", label));
-    if (desc) copy.append(el("small", "", desc));
-    btn.append(el("span", "sheet-row-icon", icon), copy, el("span", "sheet-row-arrow", "›"));
+    btn.append(iconWrap, copy);
+    if (statusText) btn.append(el("span", "row-status-muted", statusText));
+    btn.append(el("span", "sheet-row-arrow", "›"));
     btn.addEventListener("click", onClick);
     return btn;
   }
 
   function renderRename() {
     backBtn.hidden = false;
-    titleEl.textContent = "重命名对话";
+    titleEl.textContent = "重命名";
     body.replaceChildren();
     const form = el("form", "item-subform");
     const input = el("input", "sheet-search");
     input.value = activeItem.customTitle || activeItem.instruction || "";
-    input.placeholder = "输入新的对话名称…";
+    input.placeholder = "名称";
     input.maxLength = 120;
-    const saveBtn = el("button", "primary-button", "保存名称");
+    const saveBtn = el("button", "primary-button", "保存");
     saveBtn.type = "submit";
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -85,11 +93,11 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice }) {
 
   function renderMove(otherRepos) {
     backBtn.hidden = false;
-    titleEl.textContent = "移动到其他仓库";
+    titleEl.textContent = "移到仓库";
     body.replaceChildren();
     const list = el("div", "sheet-rows");
     for (const r of otherRepos) {
-      list.append(makeActionRow("📁", r, "将此对话迁移至该仓库", async () => {
+      list.append(makeActionRow("folder", r, "", async () => {
         try {
           await api.moveTask(activeItem.taskId, activeItem.repo, r);
           close();
@@ -104,14 +112,13 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice }) {
 
   async function renderPlugins() {
     backBtn.hidden = false;
-    titleEl.textContent = "配置对话插件";
-    body.replaceChildren(el("p", "sheet-empty", "正在加载 MCP 工具清单…"));
+    titleEl.textContent = "插件";
+    body.replaceChildren(el("p", "sheet-empty", "加载中…"));
     try {
       const data = await api.plugins();
       const mcp = data?.mcp || { connected: false, tools: [] };
       const selected = new Set(Array.isArray(activeItem.enabledPlugins) ? activeItem.enabledPlugins : []);
       body.replaceChildren();
-      body.append(el("p", "sheet-meta-note", mcp.connected ? "选择此对话启用的 MCP 工具并落库保存：" : "MCP 未连接：" + (mcp.error || "")));
       const list = el("div", "sheet-sublist");
       for (const tool of mcp.tools || []) {
         const label = el("label", "plugin-check-row");
@@ -123,11 +130,11 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice }) {
           else selected.delete(tool.name);
         });
         const copy = el("span", "sheet-row-copy");
-        copy.append(el("strong", "", tool.name), el("small", "", tool.description || ""));
+        copy.append(el("strong", "", tool.name));
         label.append(cb, copy);
         list.append(label);
       }
-      const saveBtn = el("button", "primary-button", "保存插件设置");
+      const saveBtn = el("button", "primary-button", "保存");
       saveBtn.type = "button";
       saveBtn.addEventListener("click", async () => {
         saveBtn.disabled = true;
@@ -152,53 +159,34 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice }) {
     titleEl.textContent = label.length > 26 ? label.slice(0, 25) + "…" : label;
     body.replaceChildren();
     const list = el("div", "sheet-rows");
-
-    list.append(makeActionRow("✎", "重命名", "修改并保存此对话标题", renderRename));
-    list.append(makeActionRow(
-      "📌",
-      activeItem.pinned ? "取消置顶" : "置顶",
-      activeItem.pinned ? "恢复按更新时间排序" : "固定在所属仓库顶部",
-      async () => {
-        await api.updateTask(activeItem.taskId, activeItem.repo, { pinned: !activeItem.pinned });
-        close();
-        await onChanged();
-      }
-    ));
-    list.append(makeActionRow(
-      "●",
-      activeItem.unread ? "标为已读" : "标未读",
-      activeItem.unread ? "清除未读圆点标记" : "添加未读圆点以便稍后处理",
-      async () => {
-        await api.updateTask(activeItem.taskId, activeItem.repo, { unread: !activeItem.unread });
-        close();
-        await onChanged();
-      }
-    ));
-    list.append(makeActionRow(
-      "🗄",
-      activeItem.archived ? "取消归档" : "归档",
-      activeItem.archived ? "恢复到仓库活跃对话列表" : "从默认列表折叠归档",
-      async () => {
-        await api.updateTask(activeItem.taskId, activeItem.repo, { archived: !activeItem.archived });
-        close();
-        await onChanged();
-      }
-    ));
-
+    list.append(makeActionRow("edit", "重命名", "", renderRename));
+    list.append(makeActionRow("pin", activeItem.pinned ? "取消置顶" : "置顶", "", async () => {
+      await api.updateTask(activeItem.taskId, activeItem.repo, { pinned: !activeItem.pinned });
+      close();
+      await onChanged();
+    }));
+    list.append(makeActionRow("dot", activeItem.unread ? "标已读" : "标未读", "", async () => {
+      await api.updateTask(activeItem.taskId, activeItem.repo, { unread: !activeItem.unread });
+      close();
+      await onChanged();
+    }));
+    list.append(makeActionRow("archive", activeItem.archived ? "取消归档" : "归档", "", async () => {
+      await api.updateTask(activeItem.taskId, activeItem.repo, { archived: !activeItem.archived });
+      close();
+      await onChanged();
+    }));
     const otherRepos = getAllowedRepos().filter((r) => r !== activeItem.repo);
     if (otherRepos.length > 0) {
-      list.append(makeActionRow("⇄", "移到仓库", "迁移至另一个已授权仓库", () => renderMove(otherRepos)));
+      list.append(makeActionRow("move", "移到仓库", "", () => renderMove(otherRepos)));
     }
-
-    list.append(makeActionRow("❐", "复制", "复制文本并在库中创建对话副本", async () => {
+    list.append(makeActionRow("copy", "复制", "", async () => {
       const text = activeItem.customTitle || activeItem.instruction || activeItem.taskId;
       navigator?.clipboard?.writeText?.(text).catch(() => {});
       await api.duplicateTask(activeItem.taskId, activeItem.repo);
       close();
       await onChanged();
     }));
-
-    list.append(makeActionRow("🧩", "插件", "查看并保存此对话启用的 MCP 工具", renderPlugins));
+    list.append(makeActionRow("plug", "插件", "", renderPlugins));
     body.append(list);
   }
 

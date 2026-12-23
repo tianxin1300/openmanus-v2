@@ -1,3 +1,5 @@
+import { shortModelName } from "./icons.mjs";
+
 export function createMenuControllers({
   getAllowedRepos,
   getRepo,
@@ -18,11 +20,10 @@ export function createMenuControllers({
 
   function renderModelLabel(override) {
     const used = override || selected;
-    const provider = used?.model ? used.provider : configured.defaultProvider;
     const model = used?.model || configured.defaultModel;
-    const label = model ? (provider ? provider + " · " : "") + model : "自动路由模型";
-    modelLabel.textContent = label.length > 26 ? label.slice(0, 25) + "…" : label;
-    modelPicker.title = label;
+    const shortName = shortModelName(model);
+    modelLabel.textContent = shortName;
+    modelPicker.title = model || "自动";
   }
 
   function renderModelMenu() {
@@ -31,7 +32,7 @@ export function createMenuControllers({
     const autoBtn = document.createElement("button");
     autoBtn.type = "button";
     autoBtn.className = "popover-item" + (!selected.provider ? " active" : "");
-    autoBtn.textContent = "自动故障转移（默认）";
+    autoBtn.textContent = "自动";
     autoBtn.addEventListener("click", () => {
       selected = { provider: "", model: "" };
       modelMenu.hidden = true;
@@ -45,14 +46,15 @@ export function createMenuControllers({
     for (const group of providers) {
       const label = document.createElement("div");
       label.className = "popover-section-label";
-      label.textContent = group.provider + " (" + group.keyCount + " 钥匙)";
+      label.textContent = group.provider + " · " + group.keyCount;
       modelMenu.append(label);
       for (const model of group.models || []) {
         const active = selected.provider === group.provider && selected.model === model;
         const item = document.createElement("button");
         item.type = "button";
         item.className = "popover-item" + (active ? " active" : "");
-        item.textContent = model;
+        item.textContent = shortModelName(model);
+        item.title = model;
         item.addEventListener("click", () => {
           selected = { provider: group.provider, model };
           modelMenu.hidden = true;

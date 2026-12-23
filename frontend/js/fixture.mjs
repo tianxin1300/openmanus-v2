@@ -1,52 +1,221 @@
+const SAMPLE_BEFORE = [
+  "import { updateTaskRecord } from \"../workflow/task-store.mjs\";",
+  "import { auditFor } from \"../audit/index.mjs\";",
+  "",
+  "export async function restoreTask(env, taskId, userId, repo) {",
+  "  const task = await env.store.get(taskId);",
+  "  if (!task) return null;",
+  "  if (task.userId !== userId || task.repo !== repo) {",
+  "    throw new Error(\"task_not_found\");",
+  "  }",
+  "  const normalized = {",
+  "    ...task,",
+  "    status: task.status || \"RECEIVED\",",
+  "  };",
+  "  return normalized;",
+  "}",
+  "",
+  "export function isTerminal(status) {",
+  "  return [\"DELIVERED\", \"FAILED\", \"CANCELLED\"].includes(status);",
+  "}",
+].join("\n");
+
+const SAMPLE_AFTER = [
+  "import { updateTaskRecord } from \"../workflow/task-store.mjs\";",
+  "import { auditFor } from \"../audit/index.mjs\";",
+  "",
+  "export async function restoreTask(env, taskId, userId, repo) {",
+  "  const task = await env.store.get(taskId);",
+  "  if (!task) return null;",
+  "  if (task.userId !== userId || task.repo !== repo) {",
+  "    throw new Error(\"task_not_found\");",
+  "  }",
+  "  const normalized = {",
+  "    ...task,",
+  "    status: task.status || \"RECEIVED\",",
+  "    restoredAt: new Date().toISOString(),",
+  "  };",
+  "  await auditFor(env, normalized).write({ type: \"task.restored\", taskId });",
+  "  return normalized;",
+  "}",
+  "",
+  "export function isTerminal(status) {",
+  "  return [\"DELIVERED\", \"FAILED\", \"CANCELLED\"].includes(status);",
+  "}",
+].join("\n");
+
+const SAMPLE_DIFF = [
+  {
+    status: "modified",
+    path: "src/orchestrator/runner.mjs",
+    before: SAMPLE_BEFORE,
+    after: SAMPLE_AFTER,
+  },
+  {
+    status: "added",
+    path: "docs/verify-notes.md",
+    before: "",
+    after: "# Verify\n\nChecks updated cleanly.",
+  },
+];
+
 export function createFixtureTask(fixture) {
-  const awaiting = fixture === "awaiting-approval" || fixture === "diff";
+  const awaiting = fixture !== "running";
   const now = Date.now();
   return {
     task: {
-      taskId: "task-fixture-v2-20261223",
+      taskId: "ui-fixture-task-0001",
       repo: "tianxin1300/openmanus-v2",
-      instruction: "请完成 V2 聊天执行链的第一版交付，并在验证通过后创建 PR。",
+      instruction: "修复任务恢复时缺失的审计记录",
       status: awaiting ? "AWAITING_APPROVAL" : "EXECUTING",
-      prUrl: "https://github.com/tianxin1300/openmanus-v2/pull/1",
+      prUrl: "https://github.com/tianxin1300/openmanus-v2/pull/25",
+      pr: { number: 25, url: "https://github.com/tianxin1300/openmanus-v2/pull/25" },
+      headSha: "7e57607477f79b316403163a381a2a12e05184b1",
+      branch: "code/task-fixture",
+      diff: SAMPLE_DIFF,
       modelUsed: { provider: "groq", model: "openai/gpt-oss-120b" },
       createdAt: new Date(now - 18000).toISOString(),
       updatedAt: new Date(now).toISOString(),
       steps: [
         { title: "理解需求并生成动态计划", status: "completed", source: "model" },
-        { title: "检查项目结构与现有实现", status: "completed", source: "model" },
         { title: "实施代码修改", status: awaiting ? "completed" : "in_progress", source: "model" },
         { title: "运行自动化验证", status: awaiting ? "completed" : "pending", source: "server" },
         { title: "创建交付 PR", status: awaiting ? "completed" : "pending", source: "server" },
         { title: "等待用户审批", status: awaiting ? "in_progress" : "pending", source: "server", id: "server-approval" },
       ],
     },
-    diffData: fixture === "diff" ? {
-      diff: [{
-        status: "modified",
-        path: "src/orchestrator/runner.mjs",
-        before: "const task = await store.get(taskId);\nreturn task;",
-        after: 'const task = await store.get(taskId);\nawait audit.append(taskId, { type: "task.restored" });\nreturn task;',
-      }],
-    } : null,
+    diffData: {
+      branch: "code/task-fixture",
+      headSha: "7e57607477f79b316403163a381a2a12e05184b1",
+      diff: SAMPLE_DIFF,
+    },
   };
 }
 
-export function renderFixtureView({ fixture, setRepo, addMessage, paint, showDiff, setExpanded, input, sendBtn, approveBtn }) {
+export function renderFixtureView({
+  fixture,
+  setRepo,
+  addMessage,
+  paint,
+  fileViewer,
+  contextSheet,
+  toolsSheet,
+  settingsSheet,
+  showHomeView,
+  showChatView,
+  setExpanded,
+  menus,
+}) {
+  setRepo("tianxin1300/openmanus-v2");
+  document.querySelector("#session-state").textContent = "TX";
+  document.querySelector("#home-avatar").textContent = "TX";
+  menus?.setConfiguredProviders?.({
+    defaultProvider: "groq",
+    defaultModel: "openai/gpt-oss-120b",
+    providers: [{ provider: "groq", keyCount: 2, models: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"] }],
+  });
+
+  if (fixture === "home") {
+    showHomeView();
+    document.querySelector("#home-plugins-badge").textContent = "54";
+    document.querySelector("#home-remote-badge").textContent = "在线";
+    return;
+  }
+  if (fixture === "empty-chat") {
+    showChatView();
+    return;
+  }
+  if (fixture === "plus-sheet") {
+    showChatView();
+    contextSheet?.open("main");
+    return;
+  }
+  if (fixture === "tools-sheet") {
+    showChatView();
+    toolsSheet?.open("main");
+    return;
+  }
+  if (fixture === "tokens") {
+    showChatView();
+    addMessage("user", "汇报 PR 状态和改动位置");
+    addMessage(
+      "assistant",
+      "仓库 `tianxin1300/openmanus-v2`，分支 `feat/file-viewer-settings-slim-ui`，SHA `ec9c304a`。\n\n" +
+        "- 修改文件：`src/orchestrator/runner.mjs`、`frontend/js/markdown.mjs`\n" +
+        "- 待审批：PR #24，已合并：PR #23，已关闭：PR #22\n" +
+        "- 链接：https://github.com/tianxin1300/openmanus-v2/pull/26\n" +
+        "- 验证命令：`npm test`，状态：**全部通过**。",
+      {
+        modelUsed: { provider: "groq", model: "openai/gpt-oss-120b" },
+        knownRepos: ["tianxin1300/openmanus-v2"],
+        repo: "tianxin1300/openmanus-v2",
+        prStatuses: { 24: "awaiting", 23: "merged", 22: "closed", 26: "awaiting" },
+      }
+    );
+    return;
+  }
+  if (fixture === "plain-chat") {
+    showChatView();
+    addMessage("user", "解释一下 Durable Object 的 SQLite 存储和普通 KV 有什么区别？");
+    addMessage("assistant", "Durable Object 提供**强一致性**的单实例状态与内置 SQLite 存储，适合任务状态机与并发控制；KV 则是最终一致的分布式键值读取缓存。", {
+      modelUsed: { provider: "groq", model: "openai/gpt-oss-120b" },
+    });
+    return;
+  }
+  if (fixture === "settings") {
+    showHomeView();
+    document.querySelector("#home-plugins-badge").textContent = "54";
+    document.querySelector("#home-remote-badge").textContent = "在线";
+    settingsSheet?.setSeedData({
+      settings: {
+        providerOrder: ["groq", "openrouter", "gemini", "zhipu", "nvidia", "deepseek"],
+        defaultProvider: "groq",
+        defaultModel: "openai/gpt-oss-120b",
+        rotateKeysOn429: true,
+        approvalMode: "confirm_each",
+        activeRepo: "tianxin1300/openmanus-v2",
+        alertIntensity: "normal",
+        fontSize: "md",
+        showArchived: false,
+      },
+      providers: {
+        defaultProvider: "groq",
+        defaultModel: "openai/gpt-oss-120b",
+        providers: [
+          { provider: "groq", keyCount: 2, models: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"] },
+          { provider: "openrouter", keyCount: 1, models: ["z-ai/glm-5.3:free"] },
+        ],
+      },
+      keyBindings: [
+        { provider: "groq", envName: "GROQ_KEYS", configured: true, keyCount: 2, lengths: [56, 56] },
+        { provider: "openrouter", envName: "OPENROUTER_API_KEY", configured: true, keyCount: 1, lengths: [73] },
+        { provider: "infra", envName: "CLOUDFLARE_API_TOKEN", configured: true, keyCount: 1, lengths: [53] },
+      ],
+      runtime: { versionId: "419f5b27-2270-45f4-8e7e-fe641d1eb45c", workerName: "openmanus-v2" },
+      plugins: { mcp: { service: "my-github-mcp", connected: true, toolCount: 54 } },
+    });
+    settingsSheet?.open();
+    return;
+  }
+
+  // awaiting-approval | changed-card | diff | file-diff | file-menu
+  showChatView();
   const { task, diffData } = createFixtureTask(fixture);
-  setRepo(task.repo);
-  document.querySelector("#session-state").textContent = "UI";
   addMessage("user", task.instruction);
   addMessage(
     "assistant",
-    "任务已进入 `" + task.status + "`。已完成代码修改、自动化验证并创建交付 PR，当前等待用户审批。\n\n" +
-      "```bash\ngh pr view " + task.prUrl + "\n```\n\n此页面为 CI 截图夹具，不会调用后端或执行真实写入。",
-    { modelUsed: task.modelUsed }
+    "已完成代码修改与验证，PR 待审批：\n" + task.prUrl,
+    {
+      modelUsed: task.modelUsed,
+      diff: diffData.diff,
+      expandDiffCard: fixture === "changed-card" || fixture === "awaiting-approval",
+    }
   );
-  setExpanded(true);
+  setExpanded(fixture === "awaiting-approval");
   paint(task);
-  input.disabled = true;
-  sendBtn.disabled = true;
-  document.querySelector("#cancel-task").disabled = true;
-  approveBtn.disabled = true;
-  if (diffData) showDiff(document.querySelector("#diff-dialog"), diffData);
+  if (fixture === "diff" || fixture === "file-diff") {
+    fileViewer?.openReview(diffData, { focusPath: "src/orchestrator/runner.mjs", mode: "diff" });
+  } else if (fixture === "file-menu") {
+    fileViewer?.openReview(diffData, { focusPath: "src/orchestrator/runner.mjs", mode: "diff", openMenu: true });
+  }
 }

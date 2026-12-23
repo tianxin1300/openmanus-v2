@@ -67,16 +67,17 @@ test("index.html renders Antigravity topbar, 1-line progress, 2-tier composer (n
   assert.match(html, /id="nav-back"/);
   assert.match(html, /id="topbar-title-btn"/);
   assert.match(html, /id="progress-panel"[^>]*>/);
-  assert.doesNotMatch(html, /id="progress-panel"[^>]*\bhidden\b/);
+  assert.match(html, /id="progress-panel"[^>]*\bhidden\b/);
   assert.match(html, /id="composer"/);
-  assert.match(html, /placeholder="任何事都可以提问，@ 来提及，或 \/ 以获取行动"/);
+  assert.match(html, /placeholder="任何事都可以提问"/);
   assert.match(html, /id="open-context"/);
   assert.match(html, /id="model-picker"/);
   assert.match(html, /id="approval-mode-btn"/);
   assert.match(html, /id="send"/);
   assert.doesNotMatch(html, /mic|语音|microphone/i);
   assert.match(html, /id="context-sheet"/);
-  assert.match(html, /添加上下文/);
+  assert.match(html, /id="file-viewer-dialog"/);
+  assert.doesNotMatch(html, /OPENMANUS V2 · TOTAL AGENT|今天要完成什么/);
   assert.match(html, /id="ctx-row-file"/);
   assert.match(html, /id="ctx-row-folder"/);
   assert.match(html, /id="ctx-row-mention"/);
@@ -95,6 +96,7 @@ test("progress renderer formats elapsed seconds, collapses to 1 row, and expands
   try {
     const panel = makePanelStub();
     renderIdleProgress(panel);
+    assert.equal(panel.hidden, true);
     assert.equal(panel.dataset.state, "idle");
     assert.equal(panel.dataset.expanded, "false");
     assert.equal(panel.get("#progress-details").hidden, true);
@@ -162,12 +164,14 @@ test("markdown renderer creates dark code cards with language headers and blue-g
   };
   try {
     const root = makeEl("div");
-    renderMarkdown(root, "查看 `src/index.mjs` 文件：\n\n```bash\nnpm test\n```");
+    renderMarkdown(root, "查看 `src/index.mjs` 文件并运行 `npm test`：\n\n```bash\nnpm test\n```");
     assert.equal(root.children.length, 2);
     const p = root.children[0];
     assert.equal(p.tagName, "P");
+    const fileBtn = p.children.find((c) => c.className === "inline-file");
+    assert.equal(fileBtn.textContent, "src/index.mjs");
     const chip = p.children.find((c) => c.className === "inline-code");
-    assert.equal(chip.textContent, "src/index.mjs");
+    assert.equal(chip.textContent, "npm test");
     const card = root.children[1];
     assert.equal(card.className, "code-card");
     assert.equal(card.children[0].children[0].textContent, "bash");
