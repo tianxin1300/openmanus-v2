@@ -51,31 +51,35 @@ jobs:
           name: openmanus-v2-ui-screenshots
           path: artifacts/*.png
           if-no-files-found: error
-  # Disabled: production deployment is performed directly through the Cloudflare API until the GitHub Environment Secrets write channel is restored.
   credential-preflight:
-    if: false
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: production
     needs: [l1-guardrails, ui-screenshots]
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID || '09ed899db903b3657d82a62425f6afec' }}
-      CF_ACCESS_APP_ID: "6fdabd5d-369c-49e1-83b1-b7d54f9a806f"
-      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Read-only Cloudflare preflight
-        run: node scripts/cloudflare-credential-flow.mjs preflight
-  # Disabled with credential-preflight; never retry the known-missing GitHub Environment Secrets path.
+      - name: Verify CLOUDFLARE_API_TOKEN is configured and active
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN}" ]; then
+            echo "::error::Missing GitHub secret CLOUDFLARE_API_TOKEN (configure in Settings -> Environments -> production -> Environment secrets)."
+            exit 1
+          fi
+          status=$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/user/tokens/verify" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.result?.status || '');")
+          if [ "${status}" != "active" ]; then
+            echo "::error::Cloudflare API token status is ${status:-unknown}."
+            exit 1
+          fi
+          echo "Cloudflare token verified active for account ${CF_ACCOUNT_ID}."
   deploy:
-    if: false
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    needs: [credential-preflight]
+    needs: [l1-guardrails, ui-screenshots, credential-preflight]
     environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID || '09ed899db903b3657d82a62425f6afec' }}
@@ -89,9 +93,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Deploy Worker
-        run: npx --yes wrangler@4 deploy --name openmanus-v2
-      - name: Transfer selected legacy provider key into V2 Worker Secret
-        run: node scripts/cloudflare-credential-flow.mjs transfer
-      - name: Verify unauthenticated block and authenticated API health
+      - name: Deploy Worker (preserve existing secrets and vars)
+        run: npx --yes wrangler@4 deploy --name openmanus-v2 --keep-vars
+      - name: Verify anonymous Access block
+        run: |
+          code=$(curl -sS -o /dev/null -w "%{http_code}" "https://${CF_ACCESS_APP_DOMAIN}/api/session")
+          echo "Anonymous /api/session HTTP ${code}"
+          test "${code}" = "302" -o "${code}" = "403"
+      - name: Run authenticated smoke check (when Access service token secrets exist)
+        if: env.CF_ACCESS_CLIENT_ID != '' && env.CF_ACCESS_CLIENT_SECRET != ''
         run: node scripts/cloudflare-postdeploy-smoke.mjs
