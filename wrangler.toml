@@ -1,5 +1,6 @@
 name = "openmanus-v2"
 main = "src/index.mjs"
+account_id = "09ed899db903b3657d82a62425f6afec"
 compatibility_date = "2026-12-01"
 [assets]
 directory = "./frontend"
@@ -18,5 +19,5 @@ new_sqlite_classes = ["TaskRecord", "AuditRecord"]
 PROVIDER = "groq"
 AI_MODEL = "openai/gpt-oss-120b"
 CF_ACCESS_TEAM_DOMAIN = "https://juheti-open-pages.cloudflareaccess.com"
-CF_ACCESS_AUD = "6cb6df7723a244899404c087eb84e3b39f5e8e8205370905210c35e002f0efa7"
+CF_ACCESS_AUD = "1bf28d1a790b54098eee437b7627654076ce51445eb830852cc31eb390ef7021"
 AUTH_ALLOWED_REPOS = "tianxin1300/openmanus-v2"
