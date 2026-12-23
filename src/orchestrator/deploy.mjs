@@ -135,7 +135,7 @@ async function uploadAssets(accountId, workerName, token, assetFiles) {
     }
     const up = await cfJson(
       "https://api.cloudflare.com/client/v4/accounts/" + accountId + "/workers/assets/upload?base64=true",
-      token,
+      jwt,
       { method: "POST", body: form }
     );
     if (up?.result?.jwt) jwt = up.result.jwt;
