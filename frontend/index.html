@@ -57,6 +57,13 @@
 
       <section id="project-groups" class="project-groups" aria-label="仓库与对话"></section>
     </div>
+    <div class="home-composer-dock">
+      <div class="home-repo-pick-bar">
+        <button id="home-repo-pick-btn" class="home-repo-pick-btn" type="button" aria-haspopup="dialog" aria-expanded="false">
+          <span id="home-repo-pick-label">选择仓库</span>
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
+      </div>
     <form id="home-composer" class="composer home-composer">
       <div id="home-attachment-chips" class="attachment-chips" hidden></div>
       <textarea id="home-message" rows="1" placeholder="任何事都可以提问" aria-label="消息"></textarea>
@@ -90,6 +97,7 @@
         </div>
       </div>
     </form>
+    </div>
   </section>
 
   <main id="chat-view" class="shell">
@@ -308,6 +316,15 @@
       <button id="item-sheet-close" class="quiet-button" type="button">关闭</button>
     </div>
     <div id="item-sheet-body" class="tools-body"></div>
+  </section>
+
+  <section id="repo-sheet" class="context-sheet" aria-label="选择仓库" aria-hidden="true" hidden>
+    <div id="repo-sheet-handle" class="sheet-handle" role="button" tabindex="0" aria-label="收起"><span></span></div>
+    <div class="sheet-header">
+      <strong id="repo-sheet-title">选择仓库</strong>
+      <button id="repo-sheet-close" class="quiet-button" type="button">关闭</button>
+    </div>
+    <div id="repo-sheet-list" class="sheet-rows"></div>
   </section>
 
   <section id="settings-sheet" class="context-sheet settings-full" aria-label="设置" aria-hidden="true" hidden>

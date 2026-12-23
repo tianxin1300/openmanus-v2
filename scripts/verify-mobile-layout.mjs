@@ -1,20 +1,16 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { createRequire } from "node:module";
+import { chromium } from "playwright";
 
-const require = createRequire(import.meta.url);
-const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
+const BASE_URL = process.env.UI_BASE_URL || "http://127.0.0.1:3000";
+const OUT_DIR = process.env.UI_SHOT_DIR || "/tmp/ci-screenshots";
 
-const BASE_URL = process.env.FRONTEND_URL || "http://127.0.0.1:4173";
-const OUT_DIR = process.env.SCREENSHOT_DIR || "artifacts";
-fs.mkdirSync(OUT_DIR, { recursive: true });
+await mkdir(OUT_DIR, { recursive: true });
 
 async function checkHome(page, viewport, fixture, screenshotName) {
   await page.setViewportSize(viewport);
   await page.goto(`${BASE_URL}/?fixture=${fixture}`, { waitUntil: "networkidle" });
-  await page.waitForSelector("#home-view:not([hidden])");
-  await page.waitForSelector("#home-repo-btn");
 
   const report = await page.evaluate(() => {
     const r = (sel) => {
@@ -22,36 +18,43 @@ async function checkHome(page, viewport, fixture, screenshotName) {
       if (!el) return null;
       const b = el.getBoundingClientRect();
       return {
-        left: b.left,
-        right: b.right,
-        top: b.top,
-        bottom: b.bottom,
-        width: b.width,
-        height: b.height,
-        cx: b.left + b.width / 2,
-        cy: b.top + b.height / 2,
+        left: b.left, right: b.right, top: b.top, bottom: b.bottom,
+        width: b.width, height: b.height,
+        cx: (b.left + b.right) / 2, cy: (b.top + b.bottom) / 2,
         hidden: el.hidden,
-        text: (el.textContent || "").trim(),
+        text: el.textContent?.trim() || "",
       };
     };
     const labelEl = document.querySelector("#home-repo-label");
-    let labelLines = 0;
-    if (labelEl && labelEl.firstChild) {
-      const range = document.createRange();
-      range.selectNodeContents(labelEl);
-      labelLines = range.getClientRects().length;
-    }
+    const labelLineHeight = labelEl ? parseFloat(getComputedStyle(labelEl).lineHeight) || 18 : 18;
+    const labelLines = labelEl ? Math.round(labelEl.getBoundingClientRect().height / labelLineHeight) : 0;
     const home = document.querySelector("#home-view");
     const repoBtnEl = document.querySelector("#home-repo-btn");
     const composerEl = document.querySelector("#home-composer");
-    const quickTexts = [...document.querySelectorAll(".quick-row")].map((x) => x.textContent.trim());
-    const groupTitles = [...document.querySelectorAll(".home-group-toggle .repo-group-name")].map((x) => x.textContent.trim());
-    const projectTexts = [...document.querySelectorAll(".home-project-name")].map((x) => x.textContent.trim());
-    const menuItems = [...document.querySelectorAll("#home-repo-menu .popover-item")].map((x) => x.textContent.trim());
-    const dividers = [".quick-row", ".home-group-head", ".conv-row"].map((sel) => {
-      const el = document.querySelector(sel);
-      return el ? getComputedStyle(el).borderBottomWidth : "0px";
+    const quickTexts = [...document.querySelectorAll(".quick-row-body strong")].map((x) => x.textContent.trim());
+    const groupTitles = [...document.querySelectorAll(".repo-group-name")].map((x) => x.textContent.trim());
+    const projectRows = [...document.querySelectorAll(".home-project-row")];
+    const projectTexts = projectRows.map((x) => x.querySelector(".home-project-name")?.textContent.trim() || "");
+    const projectHasNestedBtn = projectRows.some((x) => Boolean(x.querySelector("button, .home-group-add")));
+    const groupHeads = [...document.querySelectorAll(".home-group-head")].map((h) => ({
+      title: h.querySelector(".repo-group-name")?.textContent.trim(),
+      hasAdd: Boolean(h.querySelector(".home-group-add")),
+    }));
+    const plusButtons = [
+      document.querySelector("#home-open-context"),
+      document.querySelector("#open-context"),
+      document.querySelector(".home-group-add"),
+    ].filter(Boolean).map((el) => {
+      const s = getComputedStyle(el);
+      return { id: el.id || el.className, border: s.borderTopWidth, radius: s.borderTopLeftRadius, bg: s.backgroundColor };
     });
+    const menuItems = [...document.querySelectorAll("#home-repo-menu .popover-item")].map((x) => x.textContent.trim());
+    const dividers = [
+      document.querySelector(".quick-row"),
+      document.querySelector(".home-project-row"),
+      document.querySelector(".conv-row"),
+    ].filter(Boolean).map((el) => getComputedStyle(el).borderBottomWidth);
+
     return {
       vw: window.innerWidth,
       vh: window.innerHeight,
@@ -65,6 +68,14 @@ async function checkHome(page, viewport, fixture, screenshotName) {
       labelLines,
       repoRadius: repoBtnEl ? parseFloat(getComputedStyle(repoBtnEl).borderTopLeftRadius) : 0,
       repoMenu: r("#home-repo-menu"),
+      repoPickBtn: r("#home-repo-pick-btn"),
+      repoPickLabel: document.querySelector("#home-repo-pick-label")?.textContent?.trim(),
+      repoSheet: r("#repo-sheet"),
+      repoSheetItems: [...document.querySelectorAll("#repo-sheet-list .repo-sheet-row")].map((row) => ({
+        text: row.querySelector(".home-project-name")?.textContent?.trim(),
+        selected: row.classList.contains("is-selected"),
+        hasCheck: Boolean(row.querySelector(".repo-sheet-check svg")),
+      })),
       searchBtn: r("#home-search-btn"),
       settingsBtn: r("#home-settings-btn"),
       refreshBtn: r("#home-refresh-btn"),
@@ -81,7 +92,10 @@ async function checkHome(page, viewport, fixture, screenshotName) {
       prColor: document.querySelector(".inline-pr") ? getComputedStyle(document.querySelector(".inline-pr")).color : "",
       quickTexts,
       groupTitles,
+      groupHeads,
       projectTexts,
+      projectHasNestedBtn,
+      plusButtons,
       menuItems,
       dividers,
     };
@@ -99,7 +113,7 @@ async function checkHome(page, viewport, fixture, screenshotName) {
   assert.ok(report.docScrollW <= report.vw + 1, `${fixture}@${viewport.width}: doc overflow ${report.docScrollW} > ${report.vw}`);
   assert.ok(report.homeScrollW <= report.homeClientW + 1, `${fixture}@${viewport.width}: home overflow ${report.homeScrollW} > ${report.homeClientW}`);
 
-  // 2. Full-width home view on mobile (or centered desktop shell <= 780px)
+  // 2. Full-width home view on mobile
   if (viewport.width <= 780) {
     assert.ok(Math.abs(report.homeRect.left) <= 1, `${fixture}@${viewport.width}: home shifted left=${report.homeRect.left}`);
     assert.ok(Math.abs(report.homeRect.right - report.vw) <= 1, `${fixture}@${viewport.width}: home right=${report.homeRect.right} != ${report.vw}`);
@@ -122,13 +136,31 @@ async function checkHome(page, viewport, fixture, screenshotName) {
   const spreadY = Math.max(...cys) - Math.min(...cys);
   assert.ok(spreadY <= 4, `${fixture}@${viewport.width}: topbar icons misaligned (spreadY=${spreadY})`);
 
-  // 5. Home redesign invariants: no 54/在线/›, divider-free, short repo names, bottom composer
+  // 5. Home redesign invariants + bare plus icons + repo picker bar
   assert.deepEqual(report.quickTexts, ["插件", "遥控"]);
   assert.deepEqual(report.groupTitles, ["项目", "对话"]);
+  assert.deepEqual(report.groupHeads, [
+    { title: "项目", hasAdd: false },
+    { title: "对话", hasAdd: true },
+  ], `only 对话 row may host + button: ${JSON.stringify(report.groupHeads)}`);
+  assert.equal(report.projectHasNestedBtn, false, "project rows must not host trailing + or button");
+  for (const pb of report.plusButtons) {
+    assert.equal(pb.border, "0px", `plus icon ${pb.id} must have zero border`);
+    assert.equal(pb.radius, "0px", `plus icon ${pb.id} must have zero border-radius`);
+    assert.equal(pb.bg, "rgba(0, 0, 0, 0)", `plus icon ${pb.id} must have transparent bg`);
+  }
   assert.ok(report.projectTexts.includes("openmanus-v2") && !report.projectTexts.some((t) => t.includes("/")), `short repo names required: ${JSON.stringify(report.projectTexts)}`);
   assert.deepEqual(report.dividers, ["0px", "0px", "0px"], `home rows must have zero dividers: ${JSON.stringify(report.dividers)}`);
+  assert.ok(report.repoPickBtn && report.repoPickBtn.bottom <= report.homeComposer.top + 2, "repo picker row must sit above #home-composer");
   assert.ok(report.homeComposer && report.homeComposer.hidden === false && report.homeComposer.height >= 70, "home bottom composer missing");
   assert.ok(report.homeComposer.bottom <= report.vh + 2, `home composer overflows bottom ${report.homeComposer.bottom} > ${report.vh}`);
+  if (fixture !== "home-repo-sheet") {
+    assert.equal(report.repoPickLabel, "选择仓库", `initial home repo picker should be unselected: ${report.repoPickLabel}`);
+  } else {
+    assert.equal(report.repoPickLabel, "openmanus-v2");
+    assert.equal(report.repoSheet?.hidden, false, "repo-sheet should be visible");
+    assert.ok(report.repoSheetItems.some((x) => x.text === "openmanus-v2" && x.selected && x.hasCheck), "selected repo must show checkmark");
+  }
 
   // 6. Left-edge alignment
   const leftEdges = [
@@ -149,7 +181,45 @@ async function checkHome(page, viewport, fixture, screenshotName) {
   }
 
   await page.screenshot({ path: path.join(OUT_DIR, screenshotName), fullPage: false });
-  console.log(`PASS ${fixture}@${viewport.width}x${viewport.height} -> ${screenshotName} | bg=${report.bodyBg} composer=${report.composerBg} spreadX=${spreadX.toFixed(1)}`);
+  console.log(`PASS ${fixture}@${viewport.width}x${viewport.height} -> ${screenshotName} | bg=${report.bodyBg} spreadX=${spreadX.toFixed(1)}`);
+}
+
+async function checkHomeSendRepoGuard(page) {
+  let chatCalls = 0;
+  let lastPayload = null;
+  await page.route("**/api/chat", async (route) => {
+    chatCalls += 1;
+    lastPayload = route.request().postDataJSON();
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ kind: "chat", reply: "已收到", modelUsed: { provider: "groq", model: "openai/gpt-oss-120b" } }),
+    });
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${BASE_URL}/?fixture=home`, { waitUntil: "networkidle" });
+  await page.fill("#home-message", "检查首页选仓拦截");
+  await page.click("#home-send");
+
+  // Unselected repo must open #repo-sheet instead of defaulting or sending
+  const sheetOpen = await page.evaluate(() => ({
+    sheetHidden: document.querySelector("#repo-sheet")?.hidden,
+    homeHidden: document.querySelector("#home-view")?.hidden,
+    msgVal: document.querySelector("#home-message")?.value,
+  }));
+  assert.equal(sheetOpen.sheetHidden, false, "sending without repo must open #repo-sheet");
+  assert.equal(sheetOpen.homeHidden, false, "must stay on home while choosing repo");
+  assert.equal(sheetOpen.msgVal, "检查首页选仓拦截", "typed prompt must be preserved");
+  assert.equal(chatCalls, 0, "must not call /api/chat before repo is picked");
+
+  await page.click('#repo-sheet-list .repo-sheet-row[data-repo="tianxin1300/openmanus-v2"]');
+  await page.waitForSelector("#chat-view:not([hidden])");
+  assert.equal(chatCalls, 1, "picking repo from sheet should create thread via /api/chat");
+  assert.equal(lastPayload?.repo, "tianxin1300/openmanus-v2");
+  assert.equal(lastPayload?.message, "检查首页选仓拦截");
+  assert.equal(lastPayload?.taskId ?? null, null);
+  console.log(`PASS home-send-guard@390x844 | repo=${lastPayload?.repo}`);
 }
 
 async function checkChatStates(page) {
@@ -182,9 +252,11 @@ try {
   const page = await browser.newPage();
   await checkHome(page, { width: 390, height: 844 }, "home", "home.png");
   await checkHome(page, { width: 390, height: 844 }, "home-menu", "home-menu.png");
+  await checkHome(page, { width: 390, height: 844 }, "home-repo-sheet", "home-repo-sheet.png");
   await checkHome(page, { width: 375, height: 812 }, "home", "home-375.png");
   await checkHome(page, { width: 375, height: 812 }, "home-menu", "home-menu-375.png");
   await checkHome(page, { width: 1440, height: 900 }, "home", "home-desktop.png");
+  await checkHomeSendRepoGuard(page);
   await checkChatStates(page);
 } finally {
   await browser.close();

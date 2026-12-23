@@ -41,8 +41,17 @@ export function createHomeView({
   const pluginsDot = document.querySelector("#home-plugins-dot");
   const remoteDot = document.querySelector("#home-remote-dot");
   const groupsRoot = document.querySelector("#project-groups");
+  const repoPickBtn = document.querySelector("#home-repo-pick-btn");
+  const repoPickLabel = document.querySelector("#home-repo-pick-label");
+  const repoSheet = document.querySelector("#repo-sheet");
+  const repoSheetList = document.querySelector("#repo-sheet-list");
+  const repoSheetClose = document.querySelector("#repo-sheet-close");
+  const repoSheetHandle = document.querySelector("#repo-sheet-handle");
+  const backdrop = document.querySelector("#sheet-backdrop");
 
   let selectedRepoFilter = "";
+  let selectedComposerRepo = "";
+  let pendingPickCallback = null;
   let cachedTasks = [];
   let projectsExpanded = true;
   let chatsExpanded = true;
@@ -52,6 +61,83 @@ export function createHomeView({
     dotEl.hidden = !active;
     if (active) dotEl.dataset.state = "online";
     else delete dotEl.dataset.state;
+  }
+
+  function setComposerRepo(nextRepo) {
+    selectedComposerRepo = String(nextRepo || "").trim();
+    if (repoPickLabel) {
+      repoPickLabel.textContent = selectedComposerRepo ? (shortRepoName(selectedComposerRepo) || selectedComposerRepo) : "选择仓库";
+    }
+    if (repoPickBtn) {
+      repoPickBtn.dataset.selected = selectedComposerRepo ? "true" : "false";
+      repoPickBtn.title = selectedComposerRepo || "选择仓库";
+    }
+    renderGroups();
+  }
+
+  function closeComposerRepoSheet() {
+    pendingPickCallback = null;
+    if (!repoSheet) return;
+    repoSheet.hidden = true;
+    repoSheet.style.transform = "";
+    repoSheet.setAttribute("aria-hidden", "true");
+    repoPickBtn?.setAttribute("aria-expanded", "false");
+    if (backdrop) backdrop.hidden = true;
+  }
+
+  function renderRepoSheet() {
+    if (!repoSheetList) return;
+    const repos = uniqueRepos(getAllowedRepos());
+    repoSheetList.replaceChildren();
+    if (!repos.length) {
+      const empty = document.createElement("p");
+      empty.className = "sheet-empty";
+      empty.textContent = "暂无已授权仓库，请先完成登录。";
+      repoSheetList.append(empty);
+      return;
+    }
+    for (const r of repos) {
+      const selected = selectedComposerRepo === r;
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "repo-sheet-row" + (selected ? " is-selected" : "");
+      row.dataset.repo = r;
+      row.setAttribute("role", "menuitemradio");
+      row.setAttribute("aria-checked", String(selected));
+      row.title = r;
+
+      const icon = document.createElement("span");
+      icon.className = "sheet-row-icon";
+      icon.append(createIcon("folder", 16));
+
+      const name = document.createElement("span");
+      name.className = "home-project-name";
+      name.textContent = shortRepoName(r) || r;
+
+      const check = document.createElement("span");
+      check.className = "repo-sheet-check";
+      if (selected) check.append(createIcon("check", 16));
+
+      row.append(icon, name, check);
+      row.addEventListener("click", () => {
+        const cb = pendingPickCallback;
+        pendingPickCallback = null;
+        setComposerRepo(r);
+        closeComposerRepoSheet();
+        cb?.(r);
+      });
+      repoSheetList.append(row);
+    }
+  }
+
+  function openComposerRepoSheet({ onPicked } = {}) {
+    if (!repoSheet) return;
+    pendingPickCallback = typeof onPicked === "function" ? onPicked : null;
+    renderRepoSheet();
+    if (backdrop) backdrop.hidden = false;
+    repoSheet.hidden = false;
+    repoSheet.setAttribute("aria-hidden", "false");
+    repoPickBtn?.setAttribute("aria-expanded", "true");
   }
 
   function renderRepoMenu() {
@@ -82,13 +168,13 @@ export function createHomeView({
         repoLabel.textContent = shortRepoName(r) || r;
         repoMenu.hidden = true;
         repoBtn.setAttribute("aria-expanded", "false");
-        renderGroups();
+        setComposerRepo(r);
       });
       repoMenu.append(btn);
     }
   }
 
-  function makeGroupHeader(title, isExpanded, onToggle, onAdd) {
+  function makeGroupHeader(title, isExpanded, onToggle, onAdd = null) {
     const head = document.createElement("div");
     head.className = "home-group-head repo-group-head";
 
@@ -102,21 +188,24 @@ export function createHomeView({
     toggleBtn.append(label, createIcon(isExpanded ? "chevronDown" : "chevronRight", 13));
     toggleBtn.addEventListener("click", onToggle);
 
-    const addBtn = document.createElement("button");
-    addBtn.type = "button";
-    addBtn.className = "home-group-add";
-    addBtn.setAttribute("aria-label", "在" + title + "新建");
-    addBtn.append(createIcon("plus", 15));
-    addBtn.addEventListener("click", onAdd);
-
-    head.append(toggleBtn, addBtn);
+    head.append(toggleBtn);
+    if (typeof onAdd === "function") {
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "home-group-add";
+      addBtn.setAttribute("aria-label", "在" + title + "新建");
+      addBtn.append(createIcon("plus", 15));
+      addBtn.addEventListener("click", onAdd);
+      head.append(addBtn);
+    }
     return head;
   }
 
   function buildProjectRow(repoName) {
+    const active = (selectedComposerRepo || selectedRepoFilter) === repoName;
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "home-project-row" + (selectedRepoFilter === repoName ? " active" : "");
+    btn.className = "home-project-row" + (active ? " active" : "");
     btn.title = repoName;
     const icon = document.createElement("span");
     icon.className = "home-project-icon";
@@ -125,7 +214,10 @@ export function createHomeView({
     name.className = "home-project-name";
     name.textContent = shortRepoName(repoName) || repoName;
     btn.append(icon, name);
-    btn.addEventListener("click", () => onNewChat(repoName));
+    btn.addEventListener("click", () => {
+      setComposerRepo(repoName);
+      onNewChat?.();
+    });
     return btn;
   }
 
@@ -151,7 +243,7 @@ export function createHomeView({
         "项目",
         projectsExpanded,
         () => { projectsExpanded = !projectsExpanded; renderGroups(); },
-        () => onNewChat(selectedRepoFilter || allRepos[0])
+        null
       )
     );
     if (projectsExpanded) {
@@ -178,7 +270,7 @@ export function createHomeView({
         "对话",
         chatsExpanded,
         () => { chatsExpanded = !chatsExpanded; renderGroups(); },
-        () => onNewChat(selectedRepoFilter || allRepos[0])
+        () => onNewChat?.()
       )
     );
     if (chatsExpanded && items.length) {
@@ -307,6 +399,10 @@ export function createHomeView({
       repoBtn.setAttribute("aria-expanded", "false");
     }
   });
+  repoPickBtn?.addEventListener("click", () => openComposerRepoSheet());
+  repoSheetClose?.addEventListener("click", closeComposerRepoSheet);
+  repoSheetHandle?.addEventListener("click", closeComposerRepoSheet);
+  backdrop?.addEventListener("click", () => { if (repoSheet && !repoSheet.hidden) closeComposerRepoSheet(); });
   searchBtn.addEventListener("click", () => {
     searchWrap.hidden = !searchWrap.hidden;
     if (!searchWrap.hidden) searchInput.focus();
@@ -339,6 +435,10 @@ export function createHomeView({
     openRepoMenu,
     setSeedData,
     getSelectedRepo() { return selectedRepoFilter; },
+    getComposerRepo() { return selectedComposerRepo; },
+    setComposerRepo,
+    openComposerRepoSheet,
+    closeComposerRepoSheet,
     setDefaultRepoLabel() {
       if (!selectedRepoFilter) repoLabel.textContent = "全部仓库";
     },
@@ -352,9 +452,9 @@ export function bindComposerInputs({ form, textarea, openContextBtn, onOpenConte
     event.preventDefault();
     const text = textarea.value.trim();
     if (!text) return;
+    if (onSubmitText(text) === false) return;
     textarea.value = "";
     textarea.style.height = "auto";
-    onSubmitText(text);
   });
   textarea.addEventListener("input", () => {
     textarea.style.height = "auto";

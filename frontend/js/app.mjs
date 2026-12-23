@@ -137,11 +137,7 @@ function syncComposerMode() {
   input.placeholder = active ? "补充或纠偏" : "任何事都可以提问";
 }
 function resetApproveArm() { confirmApproveArmed = false; approveBtn.textContent = userSettings.approvalMode === "pr_only" ? "批准并合并" : "批准此 PR"; approveBtn.classList.remove("armed"); approveCancelBtn.hidden = true; }
-const fileViewer = createFileViewer({
-  api,
-  getRepo: repo,
-  getTask: () => currentTask,
-});
+const fileViewer = createFileViewer({ api, getRepo: repo, getTask: () => currentTask });
 const menus = createMenuControllers({
   getAllowedRepos: () => allowedRepos,
   getRepo: repo,
@@ -297,7 +293,7 @@ const homeView = createHomeView({
   api,
   getAllowedRepos: () => allowedRepos,
   getShowArchived: () => Boolean(userSettings.showArchived),
-  onNewChat: (targetRepo) => { setRepo(targetRepo); clearConversation(); showChatView(); input.focus(); },
+  onNewChat: () => { homeInput?.focus(); },
   onOpenTask: (item) => loadTaskById(item.taskId, item.repo, { markRead: true }),
   onOpenItemMenu: (item) => itemSheet.open(item),
   onOpenTools: (target) => toolsSheet.open(target),
@@ -366,24 +362,21 @@ async function submitPrompt(text, explicitRepo) {
     syncComposerMode();
   }
 }
-bindComposerInputs({
-  form: $("#composer"),
-  textarea: input,
-  openContextBtn: $("#open-context"),
-  onOpenContext: (tab) => contextSheet.open(tab),
-  onSubmitText: (text) => submitPrompt(text),
-});
+bindComposerInputs({ form: $("#composer"), textarea: input, openContextBtn: $("#open-context"), onOpenContext: (t) => contextSheet.open(t), onSubmitText: (t) => submitPrompt(t) });
+function enterRepoThread(text, target) { clearConversation(); setRepo(target); showChatView(); submitPrompt(text, target); }
 bindComposerInputs({
   form: $("#home-composer"),
   textarea: homeInput,
   openContextBtn: $("#home-open-context"),
   onOpenContext: (tab) => contextSheet.open(tab),
   onSubmitText: (text) => {
-    const target = homeView.getSelectedRepo() || repo() || allowedRepos[0] || "";
-    clearConversation();
-    if (target) setRepo(target);
-    showChatView();
-    submitPrompt(text, target);
+    if (sending) return false;
+    const target = homeView.getComposerRepo();
+    if (target) return enterRepoThread(text, target);
+    homeView.openComposerRepoSheet({
+      onPicked: (picked) => { homeInput.value = ""; homeInput.style.height = "auto"; enterRepoThread(text, picked); },
+    });
+    return false;
   },
 });
 panel.querySelector(".progress-summary").addEventListener("click", (e) => {

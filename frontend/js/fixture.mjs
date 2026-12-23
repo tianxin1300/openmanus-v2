@@ -118,7 +118,7 @@ export function renderFixtureView({
     providers: [{ provider: "groq", keyCount: 2, models: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"] }],
   });
 
-  if (fixture === "home" || fixture === "home-menu") {
+  if (fixture === "home" || fixture === "home-menu" || fixture === "home-repo-sheet") {
     showHomeView({ skipRefresh: true });
     homeView?.setSeedData({
       pluginsCount: 54,
@@ -143,8 +143,10 @@ export function renderFixtureView({
         },
       ],
     });
-    if (fixture === "home-menu") {
-      homeView?.openRepoMenu();
+    if (fixture === "home-menu") homeView?.openRepoMenu();
+    if (fixture === "home-repo-sheet") {
+      homeView?.setComposerRepo("tianxin1300/openmanus-v2");
+      homeView?.openComposerRepoSheet();
     }
     return;
   }
