@@ -109,7 +109,7 @@ async function main() {
   if (!input.accountId) throw new Error("Missing CF_ACCOUNT_ID.");
   if (mode === "preflight") {
     const result = await preflight(input);
-    console.log(`credential_preflight=success token=present provider=${result.provider} source=${result.sourceBinding} length=${result.sourceLength} read_permission=${result.readPermission} write_permission=${result.writePermission} service_token_permission=${result.serviceTokenPermission} access_policy_permission=${result.accessPolicyPermission}`);
+    console.log(`credential_preflight=success token=present provider=${result.provider} source=${result.sourceBinding} length=${result.sourceLength} workers_read=${result.readPermission} workers_write=${result.writePermission} access_read=${result.accessReadPermission} access_application=${result.accessApplication}`);
     return;
   }
   if (mode === "transfer") {
