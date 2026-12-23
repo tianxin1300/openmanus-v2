@@ -7,7 +7,6 @@ const ENDPOINTS = {
   nvidia: "https://integrate.api.nvidia.com/v1",
   volcano: "https://ark.cn-beijing.volces.com/api/v3",
   zhipu: "https://open.bigmodel.cn/api/paas/v4",
-  "github-models": "https://models.inference.ai.azure.com",
   huggingface: "https://router.huggingface.co/v1",
 };
 const DEFAULT_MODELS = {
@@ -19,7 +18,6 @@ const DEFAULT_MODELS = {
   nvidia: "meta/llama-3.3-70b-instruct",
   volcano: "doubao-seed-1-6-251015",
   zhipu: "glm-4.5",
-  "github-models": "gpt-4o-mini",
   huggingface: "openai/gpt-oss-120b",
 };
 export class OpenAICompatibleProvider {
