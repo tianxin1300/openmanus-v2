@@ -15,7 +15,7 @@ export function createWelcomeElement() {
   return welcome;
 }
 
-export function createMessageElement({ role, text, meta = {}, fallbackPrompt = "", onRetry, onOpenDiffFile }) {
+export function createMessageElement({ role, text, meta = {}, fallbackPrompt = "", onRetry, onOpenDiffFile, onOpenFilePath, knownRepos = [], repo = "", prStatuses = {} }) {
   const raw = String(text ?? "");
   const wrap = document.createElement("article");
   wrap.className = "message " + role;
@@ -23,7 +23,13 @@ export function createMessageElement({ role, text, meta = {}, fallbackPrompt = "
   const body = document.createElement("div");
   body.className = "msg-body";
   if (role === "assistant") {
-    renderMarkdown(body, raw);
+    renderMarkdown(body, raw, {
+      onOpenFilePath: (path) => onOpenFilePath?.(path),
+      knownRepos: Array.isArray(meta.knownRepos) ? meta.knownRepos : knownRepos,
+      repo: meta.repo || repo,
+      prStatuses: { ...(prStatuses || {}), ...(meta.prStatuses || {}) },
+      defaultPrStatus: meta.defaultPrStatus || "",
+    });
   } else {
     body.textContent = raw;
   }

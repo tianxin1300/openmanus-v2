@@ -159,8 +159,21 @@ export function createHomeView({
     const meta = document.createElement("div");
     meta.className = "conv-meta";
     const rel = formatRelativeTime(item.updatedAt || item.createdAt);
-    const pr = item.prNumber ? " · PR #" + item.prNumber : "";
-    meta.textContent = rel + pr;
+    meta.append(document.createTextNode(rel));
+    if (item.prNumber) {
+      meta.append(document.createTextNode(" · "));
+      const prWrap = document.createElement("span");
+      prWrap.className = "inline-pr-wrap";
+      const dot = document.createElement("span");
+      dot.className = "pr-status-dot";
+      dot.dataset.status = item.mergeSha || item.prMerged ? "merged" : item.status === "CANCELLED" ? "closed" : "awaiting";
+      dot.setAttribute("aria-hidden", "true");
+      const prText = document.createElement("span");
+      prText.className = "inline-link inline-pr";
+      prText.textContent = "PR #" + item.prNumber;
+      prWrap.append(dot, prText);
+      meta.append(prWrap);
+    }
     copy.append(titleRow, meta);
     mainBtn.append(dot, copy);
 

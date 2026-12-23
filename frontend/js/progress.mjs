@@ -177,8 +177,11 @@ export function renderProgress(panel, task, expanded) {
   const prEl = panel.querySelector("#progress-pr");
   if (prEl) {
     if (prUrl) {
+      const prState = merged || task.pr?.merged ? "merged" : status === "CANCELLED" ? "closed" : "awaiting";
       prEl.href = prUrl;
-      prEl.textContent = task.pr?.number ? "PR #" + task.pr.number : "查看 PR";
+      if (prEl.dataset) prEl.dataset.status = prState;
+      prEl.className = "pr-link inline-link";
+      prEl.textContent = task.pr?.number ? "PR #" + task.pr.number : "PR";
       prEl.hidden = false;
     } else {
       prEl.hidden = true;

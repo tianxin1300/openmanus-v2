@@ -164,12 +164,14 @@ test("markdown renderer creates dark code cards with language headers and blue-g
   };
   try {
     const root = makeEl("div");
-    renderMarkdown(root, "查看 `src/index.mjs` 文件：\n\n```bash\nnpm test\n```");
+    renderMarkdown(root, "查看 `src/index.mjs` 文件并运行 `npm test`：\n\n```bash\nnpm test\n```");
     assert.equal(root.children.length, 2);
     const p = root.children[0];
     assert.equal(p.tagName, "P");
+    const fileBtn = p.children.find((c) => c.className === "inline-file");
+    assert.equal(fileBtn.textContent, "src/index.mjs");
     const chip = p.children.find((c) => c.className === "inline-code");
-    assert.equal(chip.textContent, "src/index.mjs");
+    assert.equal(chip.textContent, "npm test");
     const card = root.children[1];
     assert.equal(card.className, "code-card");
     assert.equal(card.children[0].children[0].textContent, "bash");

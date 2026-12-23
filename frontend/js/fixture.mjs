@@ -135,6 +135,25 @@ export function renderFixtureView({
     toolsSheet?.open("main");
     return;
   }
+  if (fixture === "tokens") {
+    showChatView();
+    addMessage("user", "汇报 PR 状态和改动位置");
+    addMessage(
+      "assistant",
+      "仓库 `tianxin1300/openmanus-v2`，分支 `feat/file-viewer-settings-slim-ui`，SHA `ec9c304a`。\n\n" +
+        "- 修改文件：`src/orchestrator/runner.mjs`、`frontend/js/markdown.mjs`\n" +
+        "- 待审批：PR #24，已合并：PR #23，已关闭：PR #22\n" +
+        "- 链接：https://github.com/tianxin1300/openmanus-v2/pull/26\n" +
+        "- 验证命令：`npm test`，状态：**全部通过**。",
+      {
+        modelUsed: { provider: "groq", model: "openai/gpt-oss-120b" },
+        knownRepos: ["tianxin1300/openmanus-v2"],
+        repo: "tianxin1300/openmanus-v2",
+        prStatuses: { 24: "awaiting", 23: "merged", 22: "closed", 26: "awaiting" },
+      }
+    );
+    return;
+  }
   if (fixture === "plain-chat") {
     showChatView();
     addMessage("user", "解释一下 Durable Object 的 SQLite 存储和普通 KV 有什么区别？");

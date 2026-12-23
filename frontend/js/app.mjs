@@ -158,6 +158,14 @@ function addMessage(role, text, meta = {}) {
         : { branch: currentTask?.branch || "main", headSha: currentTask?.headSha || "", diff: allFiles };
       fileViewer.openReview(diffPayload, { focusPath: file.path, mode: "diff" });
     },
+    onOpenFilePath: (filePath) => {
+      const inDiff = lastDiffData?.diff?.some((f) => f.path === filePath);
+      if (inDiff) fileViewer.openReview(lastDiffData, { focusPath: filePath, mode: "diff" });
+      else fileViewer.openFileTab(filePath, "full");
+    },
+    knownRepos: allowedRepos,
+    repo: repo(),
+    prStatuses: currentTask?.pr?.number ? { [currentTask.pr.number]: currentTask.mergeSha || currentTask.pr?.merged ? "merged" : currentTask.status === "CANCELLED" ? "closed" : "awaiting" } : {},
   });
   conv.append(el);
   conv.scrollTop = conv.scrollHeight;
