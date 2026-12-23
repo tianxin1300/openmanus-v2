@@ -48,6 +48,7 @@ jobs:
   credential-preflight:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    environment: production
     needs: [l1-guardrails, ui-screenshots]
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -70,6 +71,8 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID || '09ed899db903b3657d82a62425f6afec' }}
       CF_ACCESS_APP_ID: "6fdabd5d-369c-49e1-83b1-b7d54f9a806f"
       CF_ACCESS_APP_DOMAIN: "openmanus-v2.tianxinyuan881.workers.dev"
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
