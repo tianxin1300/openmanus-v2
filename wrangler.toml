@@ -23,9 +23,6 @@ class_name = "AuditRecord"
 binding = "MY_GITHUB_MCP"
 service = "my-github-mcp"
 
-[[migrations]]
-tag = "v1"
-new_sqlite_classes = ["TaskRecord", "AuditRecord"]
 
 [vars]
 PROVIDER = "groq"
