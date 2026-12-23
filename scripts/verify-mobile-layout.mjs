@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
+import fs from "node:fs";
 import path from "node:path";
-import { chromium } from "playwright";
+import { createRequire } from "node:module";
 
-const BASE_URL = process.env.UI_BASE_URL || "http://127.0.0.1:3000";
-const OUT_DIR = process.env.UI_SHOT_DIR || "/tmp/ci-screenshots";
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
 
-await mkdir(OUT_DIR, { recursive: true });
+const BASE_URL = process.env.FRONTEND_URL || "http://127.0.0.1:4173";
+const OUT_DIR = process.env.SCREENSHOT_DIR || "artifacts";
+fs.mkdirSync(OUT_DIR, { recursive: true });
 
 async function checkHome(page, viewport, fixture, screenshotName) {
   await page.setViewportSize(viewport);
