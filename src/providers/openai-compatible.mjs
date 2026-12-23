@@ -15,7 +15,7 @@ const DEFAULT_MODELS = {
   deepseek: "deepseek-chat",
   qwen: "qwen-plus",
   openrouter: "openai/gpt-4o-mini",
-  groq: "llama-3.3-70b-versatile",
+  groq: "openai/gpt-oss-120b",
   nvidia: "meta/llama-3.3-70b-instruct",
   volcano: "doubao-seed-1-6-251015",
   zhipu: "glm-4.5",
