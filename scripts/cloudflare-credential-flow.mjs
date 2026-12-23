@@ -40,7 +40,7 @@ async function cloudflareRequest(path, token, options = {}) {
   return body;
 }
 
-export async function preflight({ token, accountId, provider, appId }) {
+export async function preflight({ token, accountId, provider, appId, accessClientId, accessClientSecret }) {
   if (!token) throw new Error("Missing GitHub Actions secret CLOUDFLARE_API_TOKEN.");
   const verified = await cloudflareRequest("/user/tokens/verify", token);
   if (verified.result?.status !== "active") throw new Error(`Cloudflare API token status is ${verified.result?.status || "unknown"}.`);
@@ -55,9 +55,17 @@ export async function preflight({ token, accountId, provider, appId }) {
   if (!hasPermission("Workers Scripts Read")) throw new Error("Cloudflare token lacks Workers Scripts Read for the target account.");
   if (!hasPermission("Workers Scripts Write")) throw new Error("Cloudflare token lacks Workers Scripts Write for the target account.");
   if (!hasPermission("Access: Apps and Policies Read")) throw new Error("Cloudflare token lacks Access: Apps and Policies Read for the target account.");
+  if (!hasPermission("Access: Service Tokens Read")) throw new Error("Cloudflare token lacks Access: Service Tokens Read for the target account.");
   if (!appId) throw new Error("Missing CF_ACCESS_APP_ID.");
+  if (!accessClientId || !accessClientSecret) throw new Error("Missing production Access service-token secrets CF_ACCESS_CLIENT_ID or CF_ACCESS_CLIENT_SECRET.");
   const app = await cloudflareRequest(`/accounts/${accountId}/access/apps/${appId}`, token);
   if (app.result?.id !== appId) throw new Error("Cloudflare Access application lookup did not return the expected application.");
+  const serviceTokens = await cloudflareRequest(`/accounts/${accountId}/access/service_tokens`, token);
+  const serviceToken = (serviceTokens.result || []).find((item) => item.client_id === accessClientId);
+  if (!serviceToken) throw new Error("Production Access service-token Client ID does not match an active Cloudflare service token.");
+  const policies = await cloudflareRequest(`/accounts/${accountId}/access/apps/${appId}/policies`, token);
+  const policy = (policies.result || []).find((item) => item.decision === "allow" && (item.include || []).some((rule) => rule.service_token?.token_id === serviceToken.id));
+  if (!policy) throw new Error("V2 Access application has no allow policy for the configured production service token.");
   const settings = await cloudflareRequest(`/accounts/${accountId}/workers/scripts/openmanus-gateway/settings`, token);
   const bindingName = LEGACY_PROVIDER_BINDINGS[provider];
   if (!bindingName) throw new Error(`No legacy credential mapping exists for provider '${provider}'.`);
@@ -70,7 +78,10 @@ export async function preflight({ token, accountId, provider, appId }) {
     readPermission: "granted",
     writePermission: "granted",
     accessReadPermission: "granted",
+    serviceTokenReadPermission: "granted",
     accessApplication: "verified",
+    serviceToken: "verified",
+    serviceTokenPolicy: "verified",
     provider,
     sourceBinding: bindingName,
     sourceLength: Buffer.byteLength(binding.text, "utf8"),
@@ -105,6 +116,8 @@ async function main() {
     accountId: process.env.CF_ACCOUNT_ID,
     provider,
     appId: process.env.CF_ACCESS_APP_ID,
+    accessClientId: process.env.CF_ACCESS_CLIENT_ID,
+    accessClientSecret: process.env.CF_ACCESS_CLIENT_SECRET,
   };
   if (!input.accountId) throw new Error("Missing CF_ACCOUNT_ID.");
   if (mode === "preflight") {
