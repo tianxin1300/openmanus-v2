@@ -1,6 +1,7 @@
 import { assertTransition } from "./state-machine.mjs";
 
 const ALARM_SKIP_STATUSES = new Set([
+  "CHAT",
   "AWAITING_APPROVAL",
   "CANCELLED",
   "FAILED",
@@ -43,7 +44,7 @@ export class TaskRecord {
           if (pinDiff !== 0) return pinDiff;
           return String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
         })
-        .slice(0, 60);
+        .slice(0, 200);
       await this.state.storage.put("index", merged);
       return Response.json({ ok: true, count: merged.length });
     }

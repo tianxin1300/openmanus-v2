@@ -260,6 +260,230 @@ try {
   await checkHome(page, { width: 1440, height: 900 }, "home", "home-desktop.png");
   await checkHomeSendRepoGuard(page);
   await checkChatStates(page);
+  await checkTaskRestore(page);
 } finally {
   await browser.close();
+}
+
+
+async function checkTaskRestore(page) {
+  const repoA = "tianxin1300/openmanus-v2";
+  const repoB = "tianxin1300/second-repo";
+  const awaitingTask = {
+    taskId: "restore-awaiting-001",
+    repo: repoA,
+    instruction: "修复历史任务恢复",
+    status: "AWAITING_APPROVAL",
+    branch: "code/restore-001",
+    headSha: "a".repeat(40),
+    pr: { number: 31, url: "https://github.com/tianxin1300/openmanus-v2/pull/31" },
+    prNumber: 31,
+    prUrl: "https://github.com/tianxin1300/openmanus-v2/pull/31",
+    messages: [
+      { role: "user", content: "修复历史任务恢复" },
+      { role: "user", content: "补充：确保消息和文件卡完整恢复" },
+    ],
+    diff: [{ path: "frontend/js/task-actions.mjs", status: "modified", before: "old", after: "new", additions: 1, deletions: 1 }],
+    createdAt: new Date(Date.now() - 180000).toISOString(),
+    updatedAt: new Date(Date.now() - 30000).toISOString(),
+    steps: [
+      { id: "fix", title: "修复恢复链路", status: "completed", source: "model" },
+      { id: "server-verification", title: "运行验证", status: "completed", source: "server" },
+      { id: "server-pr", title: "创建 PR", status: "completed", source: "server" },
+      { id: "server-approval", title: "等待用户审批", status: "in_progress", source: "server" },
+    ],
+  };
+  const mergedTask = {
+    taskId: "restore-merged-002",
+    repo: repoA,
+    instruction: "验证任务恢复测试",
+    status: "DELIVERED",
+    mergeSha: "c".repeat(40),
+    prMerged: true,
+    pr: { number: 26, url: "https://github.com/tianxin1300/openmanus-v2/pull/26", merged: true },
+    prNumber: 26,
+    prUrl: "https://github.com/tianxin1300/openmanus-v2/pull/26",
+    diff: [{ path: "frontend/js/home.mjs", status: "modified", before: "a", after: "b", additions: 1, deletions: 1 }],
+    createdAt: new Date(Date.now() - 360000).toISOString(),
+    updatedAt: new Date(Date.now() - 60000).toISOString(),
+    steps: [{ id: "server-verification", title: "验证任务恢复", status: "completed", source: "server" }],
+  };
+  const chatThread = {
+    taskId: "chat-restore-004",
+    threadType: "chat",
+    repo: repoA,
+    instruction: "解释一下任务状态机",
+    status: "CHAT",
+    modelUsed: { provider: "groq", model: "openai/gpt-oss-120b" },
+    createdAt: new Date(Date.now() - 500000).toISOString(),
+    updatedAt: new Date(Date.now() - 90000).toISOString(),
+    messages: [
+      { role: "user", content: "解释一下任务状态机" },
+      { role: "assistant", content: "状态机保证任务按受控转移推进。", kind: "chat", modelUsed: { provider: "groq", model: "openai/gpt-oss-120b" } },
+      { role: "user", content: "需要改代码吗？" },
+      { role: "assistant", content: "纯问答不会建分支、PR 或进度卡。", kind: "clarify", modelUsed: { provider: "groq", model: "openai/gpt-oss-120b" } },
+    ],
+    steps: [],
+    diff: [],
+    branch: null,
+    pr: null,
+  };
+  const otherRepoTask = {
+    taskId: "restore-other-003",
+    repo: repoB,
+    instruction: "另一仓库历史任务",
+    status: "DELIVERED",
+    createdAt: new Date(Date.now() - 720000).toISOString(),
+    updatedAt: new Date(Date.now() - 120000).toISOString(),
+    steps: [],
+  };
+  let chatCalls = 0;
+  const routeApi = async (route) => {
+    const u = new URL(route.request().url());
+    const p = u.pathname;
+    if (p === "/api/session") {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ authenticated: true, user: { id: "u1", email: "dev@example.com" }, allowedRepos: [repoA] }) });
+    }
+    if (p === "/api/plugins") {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ mcp: { connected: true, toolCount: 10 } }) });
+    }
+    if (p === "/api/runtime/status") {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ versionId: "ver-1" }) });
+    }
+    if (p === "/api/tasks") {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ tasks: [awaitingTask, mergedTask, chatThread, otherRepoTask] }) });
+    }
+    if (p === "/api/tasks/" + awaitingTask.taskId) {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(awaitingTask) });
+    }
+    if (p === "/api/tasks/" + awaitingTask.taskId + "/diff") {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ diff: awaitingTask.diff, branch: awaitingTask.branch, headSha: awaitingTask.headSha }) });
+    }
+    if (p === "/api/tasks/" + mergedTask.taskId) {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(mergedTask) });
+    }
+    if (p === "/api/tasks/" + mergedTask.taskId + "/diff") {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ diff: mergedTask.diff, branch: "main", headSha: mergedTask.mergeSha }) });
+    }
+    if (p === "/api/tasks/" + chatThread.taskId) {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(chatThread) });
+    }
+    if (p === "/api/chat") { chatCalls += 1; }
+    return route.continue();
+  };
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/**", routeApi);
+  await page.goto(`${BASE_URL}/`, { waitUntil: "networkidle" });
+  await page.waitForSelector(".conv-title");
+  const titles = await page.locator(".conv-title").allTextContents();
+  assert.ok(titles.includes(awaitingTask.instruction), "awaiting task must appear in home list");
+  assert.ok(titles.includes(mergedTask.instruction), "merged task must appear in home list");
+  assert.ok(titles.includes(otherRepoTask.instruction), "server-returned task from second repo must remain visible");
+  assert.equal(await page.locator(".conv-repo-subhead").count(), 2, "multi-repo tasks must group by repo");
+  assert.equal(await page.locator(".conv-row", { hasText: mergedTask.instruction }).locator(".pr-status-dot").getAttribute("data-status"), "merged", "merged PR dot must render merged status");
+
+  // Focus home input only: must not navigate, call /api/chat, or hide old threads
+  await page.click("#home-message");
+  assert.equal(chatCalls, 0, "focusing home input must not call /api/chat");
+  assert.equal(await page.locator("#home-view").isVisible(), true, "focusing home input must stay on home");
+  assert.equal(await page.locator(".conv-title").count(), 4, "focusing home input must not hide historical threads");
+  assert.ok(titles.includes(chatThread.instruction), "persisted chat thread must appear in home list");
+
+  // Selector picks composer repo ONLY; it must NOT enter repo workspace filter
+  await page.click("#home-repo-pick-btn");
+  await page.waitForSelector("#repo-sheet:not([hidden])");
+  await page.click("#repo-sheet-list .repo-sheet-row[data-repo=\"" + repoA + "\"]");
+  assert.equal((await page.locator("#home-repo-label").textContent()).trim(), "全部仓库", "selector pick must not enter workspace filter");
+  assert.equal(await page.locator(".conv-title").count(), 4, "selector pick must keep all repos visible");
+
+  // Clicking repo row enters that repo workspace (shows all its threads, does NOT force-focus input)
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.click(".home-project-row[data-repo=\"" + repoA + "\"]");
+  await page.waitForFunction((label) => document.querySelector("#home-repo-label")?.textContent?.trim() === label, "openmanus-v2");
+  assert.equal(await page.locator("#home-view").isVisible(), true, "clicking repo row must stay on repo workspace view");
+  const focusedId = await page.evaluate(() => document.activeElement?.id || "");
+  assert.notEqual(focusedId, "home-message", "clicking repo row must not only focus input");
+  const wsTitles = await page.locator(".conv-title").allTextContents();
+  assert.equal(wsTitles.length, 3, "repo workspace must show all 3 threads for repoA (2 work + 1 chat)");
+  assert.ok(!wsTitles.includes(otherRepoTask.instruction), "repo workspace must filter out other repos");
+
+  // Open persisted chat/clarify thread: zero progress bar, zero files card, zero PR; survives full reload
+  await Promise.all([
+    page.waitForResponse((res) => res.url().includes("/api/tasks/" + chatThread.taskId) && !res.url().includes("/diff")),
+    page.locator(".conv-row", { hasText: chatThread.instruction }).locator(".conv-main").click(),
+  ]);
+  await page.waitForSelector("#chat-view:not([hidden])");
+  await page.waitForFunction(() => (document.querySelector("#conversation")?.textContent || "").includes("纯问答不会建分支"));
+  assert.equal(await page.locator("#progress-panel").isVisible(), false, "chat thread must not render progress panel");
+  assert.equal(await page.locator(".changed-files-card").count(), 0, "chat thread must not render files card");
+  await Promise.all([
+    page.waitForResponse((res) => res.url().includes("/api/tasks/" + chatThread.taskId) && !res.url().includes("/diff")),
+    page.reload({ waitUntil: "networkidle" }),
+  ]);
+  await page.waitForSelector("#chat-view:not([hidden])");
+  await page.waitForFunction(() => (document.querySelector("#conversation")?.textContent || "").includes("纯问答不会建分支"));
+  assert.ok((await page.locator("#conversation").textContent()).includes("状态机保证任务按受控转移推进"), "reloaded chat thread must restore assistant message");
+  assert.equal(await page.locator("#progress-panel").isVisible(), false, "reloaded chat thread must still hide progress panel");
+  assert.equal(await page.locator(".changed-files-card").count(), 0, "reloaded chat thread must still have zero files card");
+  await page.click("#nav-back");
+  await page.waitForSelector("#home-view:not([hidden])");
+  await page.waitForSelector(".conv-title");
+
+  // Open merged task and wait for server TaskRecord + diff hydration
+  await Promise.all([
+    page.waitForResponse((res) => res.url().includes("/api/tasks/" + mergedTask.taskId) && !res.url().includes("/diff")),
+    page.locator(".conv-row", { hasText: mergedTask.instruction }).locator(".conv-main").click(),
+  ]);
+  await page.waitForSelector("#chat-view:not([hidden])");
+  await page.waitForFunction(() => document.querySelector("#progress-step")?.textContent?.trim() === "已合并");
+  assert.equal((await page.locator("#progress-step").textContent()).trim(), "已合并");
+  assert.ok((await page.locator("#progress-list").textContent()).includes("验证任务恢复"));
+  assert.ok((await page.locator("#progress-pr").getAttribute("href")).includes("/pull/26"));
+  await page.waitForSelector(".changed-files-card");
+  assert.ok(await page.locator(".changed-files-card").isVisible());
+
+  // Go back, open awaiting task (1st time), verify multi-turn messages + approval + PR + files card
+  await page.click("#nav-back");
+  await page.waitForSelector("#home-view:not([hidden])");
+  await Promise.all([
+    page.waitForResponse((res) => res.url().includes("/api/tasks/" + awaitingTask.taskId) && !res.url().includes("/diff")),
+    page.locator(".conv-row", { hasText: awaitingTask.instruction }).locator(".conv-main").click(),
+  ]);
+  await page.waitForSelector("#chat-view:not([hidden])");
+  await page.waitForFunction(() => (document.querySelector("#conversation")?.textContent || "").includes("PR 待审批"));
+  assert.ok((await page.locator("#conversation").textContent()).includes("补充：确保消息和文件卡完整恢复"));
+  assert.ok((await page.locator("#conversation").textContent()).includes("PR 待审批"));
+  assert.equal(await page.locator("#approve-task").isVisible(), true);
+  await page.waitForSelector(".changed-files-card");
+  assert.ok(await page.locator(".changed-files-card").isVisible());
+
+  // Return home and reopen the SAME task (2nd time): regression for notifiedStates blocking re-render
+  await page.click("#nav-back");
+  await page.waitForSelector("#home-view:not([hidden])");
+  await Promise.all([
+    page.waitForResponse((res) => res.url().includes("/api/tasks/" + awaitingTask.taskId) && !res.url().includes("/diff")),
+    page.locator(".conv-row", { hasText: awaitingTask.instruction }).locator(".conv-main").click(),
+  ]);
+  await page.waitForSelector("#chat-view:not([hidden])");
+  await page.waitForFunction(() => (document.querySelector("#conversation")?.textContent || "").includes("PR 待审批"));
+  assert.ok((await page.locator("#conversation").textContent()).includes("PR 待审批"), "reopening same task must re-render assistant PR message");
+  await page.waitForSelector(".changed-files-card");
+  assert.ok(await page.locator(".changed-files-card").isVisible(), "reopening same task must re-render changed files card");
+
+  // Full page reload recovery on /?repo=...&taskId=...
+  await Promise.all([
+    page.waitForResponse((res) => res.url().includes("/api/tasks/" + awaitingTask.taskId) && !res.url().includes("/diff")),
+    page.reload({ waitUntil: "networkidle" }),
+  ]);
+  await page.waitForSelector("#chat-view:not([hidden])");
+  await page.waitForFunction(() => (document.querySelector("#conversation")?.textContent || "").includes("补充：确保消息和文件卡完整恢复"));
+  assert.ok((await page.locator("#conversation").textContent()).includes("补充：确保消息和文件卡完整恢复"), "reload must restore task.messages");
+  assert.equal(await page.locator("#approve-task").isVisible(), true, "reload must restore approval state");
+  assert.ok((await page.locator("#progress-pr").getAttribute("href")).includes("/pull/31"), "reload must restore PR link");
+  await page.waitForSelector(".changed-files-card");
+  assert.ok(await page.locator(".changed-files-card").isVisible(), "reload must restore changed files card");
+  await page.screenshot({ path: path.join(OUT_DIR, "task-restore.png"), fullPage: false });
+  await page.unroute("**/api/**", routeApi);
+  console.log("PASS task-restore-verification | repo-workspace=true chat-reload=true multi-repo=true reopen=true reload=true");
 }

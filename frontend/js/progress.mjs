@@ -22,6 +22,7 @@ const STATUS_LABELS = {
   BLOCKED: "已阻塞",
   CANCELLED: "已取消",
   TIMED_OUT: "已超时",
+  PARTIALLY_DELIVERED: "部分完成",
 };
 
 export function isTerminalStatus(status) {

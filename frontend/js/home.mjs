@@ -1,5 +1,4 @@
 import { createIcon, shortRepoName, uniqueRepos } from "./icons.mjs";
-
 export function formatRelativeTime(iso) {
   const ms = Date.parse(iso || "");
   if (!Number.isFinite(ms)) return "";
@@ -9,8 +8,8 @@ export function formatRelativeTime(iso) {
   if (diffSec < 86400) return Math.floor(diffSec / 3600) + "小时前";
   return Math.floor(diffSec / 86400) + "天";
 }
-
 export function statusColorKey(task) {
+  if (task?.threadType === "chat" || task?.status === "CHAT") return "chat";
   const status = task?.status || "";
   if (status === "AWAITING_APPROVAL") return "awaiting";
   if (["FAILED", "BLOCKED", "TIMED_OUT"].includes(status)) return "failed";
@@ -18,12 +17,12 @@ export function statusColorKey(task) {
   if (status === "CANCELLED") return "cancelled";
   return "active";
 }
-
 export function createHomeView({
   api,
   getAllowedRepos,
   getShowArchived,
   onNewChat,
+  onEnterRepo,
   onOpenTask,
   onOpenItemMenu,
   onOpenTools,
@@ -48,21 +47,19 @@ export function createHomeView({
   const repoSheetClose = document.querySelector("#repo-sheet-close");
   const repoSheetHandle = document.querySelector("#repo-sheet-handle");
   const backdrop = document.querySelector("#sheet-backdrop");
-
   let selectedRepoFilter = "";
   let selectedComposerRepo = "";
   let pendingPickCallback = null;
   let cachedTasks = [];
+  let tasksLoadError = "";
   let projectsExpanded = true;
   let chatsExpanded = true;
-
   function setStatusDot(dotEl, active) {
     if (!dotEl) return;
     dotEl.hidden = !active;
     if (active) dotEl.dataset.state = "online";
     else delete dotEl.dataset.state;
   }
-
   function setComposerRepo(nextRepo) {
     selectedComposerRepo = String(nextRepo || "").trim();
     if (repoPickLabel) {
@@ -74,7 +71,6 @@ export function createHomeView({
     }
     renderGroups();
   }
-
   function closeComposerRepoSheet() {
     pendingPickCallback = null;
     if (!repoSheet) return;
@@ -84,7 +80,6 @@ export function createHomeView({
     repoPickBtn?.setAttribute("aria-expanded", "false");
     if (backdrop) backdrop.hidden = true;
   }
-
   function renderRepoSheet() {
     if (!repoSheetList) return;
     const repos = uniqueRepos(getAllowedRepos());
@@ -105,19 +100,15 @@ export function createHomeView({
       row.setAttribute("role", "menuitemradio");
       row.setAttribute("aria-checked", String(selected));
       row.title = r;
-
       const icon = document.createElement("span");
       icon.className = "sheet-row-icon";
       icon.append(createIcon("folder", 16));
-
       const name = document.createElement("span");
       name.className = "home-project-name";
       name.textContent = shortRepoName(r) || r;
-
       const check = document.createElement("span");
       check.className = "repo-sheet-check";
       if (selected) check.append(createIcon("check", 16));
-
       row.append(icon, name, check);
       row.addEventListener("click", () => {
         const cb = pendingPickCallback;
@@ -129,7 +120,6 @@ export function createHomeView({
       repoSheetList.append(row);
     }
   }
-
   function openComposerRepoSheet({ onPicked } = {}) {
     if (!repoSheet) return;
     pendingPickCallback = typeof onPicked === "function" ? onPicked : null;
@@ -139,9 +129,8 @@ export function createHomeView({
     repoSheet.setAttribute("aria-hidden", "false");
     repoPickBtn?.setAttribute("aria-expanded", "true");
   }
-
   function renderRepoMenu() {
-    const repos = uniqueRepos(getAllowedRepos());
+    const repos = uniqueRepos([...getAllowedRepos(), ...cachedTasks.map((t) => t.repo).filter(Boolean)]);
     repoMenu.replaceChildren();
     const allBtn = document.createElement("button");
     allBtn.type = "button";
@@ -155,7 +144,6 @@ export function createHomeView({
       renderGroups();
     });
     repoMenu.append(allBtn);
-
     for (const r of repos) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -173,11 +161,9 @@ export function createHomeView({
       repoMenu.append(btn);
     }
   }
-
   function makeGroupHeader(title, isExpanded, onToggle, onAdd = null) {
     const head = document.createElement("div");
     head.className = "home-group-head repo-group-head";
-
     const toggleBtn = document.createElement("button");
     toggleBtn.type = "button";
     toggleBtn.className = "home-group-toggle";
@@ -187,7 +173,6 @@ export function createHomeView({
     label.textContent = title;
     toggleBtn.append(label, createIcon(isExpanded ? "chevronDown" : "chevronRight", 13));
     toggleBtn.addEventListener("click", onToggle);
-
     head.append(toggleBtn);
     if (typeof onAdd === "function") {
       const addBtn = document.createElement("button");
@@ -200,12 +185,23 @@ export function createHomeView({
     }
     return head;
   }
-
+  function enterRepoWorkspace(repoName) {
+    const next = String(repoName || "").trim();
+    if (!next) return;
+    selectedRepoFilter = next;
+    repoLabel.textContent = shortRepoName(next) || next;
+    repoMenu.hidden = true;
+    repoBtn.setAttribute("aria-expanded", "false");
+    setComposerRepo(next);
+    onEnterRepo?.(next);
+    refresh();
+  }
   function buildProjectRow(repoName) {
-    const active = (selectedComposerRepo || selectedRepoFilter) === repoName;
+    const active = selectedRepoFilter === repoName;
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "home-project-row" + (active ? " active" : "");
+    btn.dataset.repo = repoName;
     btn.title = repoName;
     const icon = document.createElement("span");
     icon.className = "home-project-icon";
@@ -214,20 +210,15 @@ export function createHomeView({
     name.className = "home-project-name";
     name.textContent = shortRepoName(repoName) || repoName;
     btn.append(icon, name);
-    btn.addEventListener("click", () => {
-      setComposerRepo(repoName);
-      onNewChat?.();
-    });
+    btn.addEventListener("click", () => enterRepoWorkspace(repoName));
     return btn;
   }
-
   function renderGroups() {
     const allRepos = uniqueRepos(getAllowedRepos());
     const visibleRepos = selectedRepoFilter ? [selectedRepoFilter] : allRepos;
     const query = searchInput.value.trim().toLowerCase();
     const showArchived = getShowArchived();
     groupsRoot.replaceChildren();
-
     if (!allRepos.length) {
       const empty = document.createElement("p");
       empty.className = "sheet-empty";
@@ -235,7 +226,6 @@ export function createHomeView({
       groupsRoot.append(empty);
       return;
     }
-
     const projectSection = document.createElement("section");
     projectSection.className = "home-group repo-group";
     projectSection.append(
@@ -253,16 +243,13 @@ export function createHomeView({
       projectSection.append(projList);
     }
     groupsRoot.append(projectSection);
-
     const items = cachedTasks.filter((t) => {
       if (selectedRepoFilter && t.repo !== selectedRepoFilter) return false;
-      if (!selectedRepoFilter && !allRepos.includes(t.repo)) return false;
       if (!showArchived && t.archived) return false;
       if (!query) return true;
       const text = ((t.customTitle || "") + " " + (t.instruction || "") + " " + t.taskId + " " + (t.prNumber || "")).toLowerCase();
       return text.includes(query);
     });
-
     const convSection = document.createElement("section");
     convSection.className = "home-group repo-group";
     convSection.append(
@@ -273,27 +260,44 @@ export function createHomeView({
         () => onNewChat?.()
       )
     );
-    if (chatsExpanded && items.length) {
-      const list = document.createElement("div");
-      list.className = "conv-list";
-      for (const item of items) list.append(buildConvRow(item));
-      convSection.append(list);
+    if (chatsExpanded) {
+      if (tasksLoadError) {
+        const err = document.createElement("p");
+        err.className = "sheet-empty";
+        err.textContent = "读取历史任务失败：" + tasksLoadError;
+        convSection.append(err);
+      }
+      if (items.length) {
+        const taskRepos = uniqueRepos(items.map((t) => t.repo).filter(Boolean));
+        const grouped = !selectedRepoFilter && taskRepos.length > 1;
+        const list = document.createElement("div");
+        list.className = "conv-list";
+        if (grouped) {
+          for (const repoName of taskRepos) {
+            const sub = document.createElement("div");
+            sub.className = "conv-repo-subhead";
+            sub.textContent = shortRepoName(repoName) || repoName;
+            list.append(sub);
+            for (const item of items.filter((t) => t.repo === repoName)) list.append(buildConvRow(item));
+          }
+          for (const item of items.filter((t) => !t.repo)) list.append(buildConvRow(item));
+        } else {
+          for (const item of items) list.append(buildConvRow(item));
+        }
+        convSection.append(list);
+      }
     }
     groupsRoot.append(convSection);
   }
-
   function buildConvRow(item) {
     const row = document.createElement("div");
     row.className = "conv-row" + (item.archived ? " archived" : "");
-
     const mainBtn = document.createElement("button");
     mainBtn.type = "button";
     mainBtn.className = "conv-main";
-
     const dot = document.createElement("span");
     dot.className = "conv-dot";
     dot.dataset.state = statusColorKey(item);
-
     const copy = document.createElement("div");
     copy.className = "conv-copy";
     const titleRow = document.createElement("div");
@@ -314,7 +318,6 @@ export function createHomeView({
       pin.textContent = "置顶";
       titleRow.append(pin);
     }
-
     const meta = document.createElement("div");
     meta.className = "conv-meta";
     const rel = formatRelativeTime(item.updatedAt || item.createdAt);
@@ -336,7 +339,6 @@ export function createHomeView({
     }
     copy.append(titleRow, meta);
     mainBtn.append(dot, copy);
-
     let pressTimer = null;
     let longPressed = false;
     mainBtn.addEventListener("pointerdown", () => {
@@ -355,7 +357,6 @@ export function createHomeView({
     mainBtn.addEventListener("click", () => {
       if (!longPressed) onOpenTask(item);
     });
-
     const moreBtn = document.createElement("button");
     moreBtn.type = "button";
     moreBtn.className = "conv-more-btn";
@@ -365,20 +366,23 @@ export function createHomeView({
       e.stopPropagation();
       onOpenItemMenu(item);
     });
-
     row.append(mainBtn, moreBtn);
     return row;
   }
-
   async function refresh() {
     refreshBtn.disabled = true;
     try {
       const [tasksRes, pluginsRes, runtimeRes] = await Promise.all([
-        api.tasks().catch(() => ({ tasks: [] })),
+        api.tasks().then((data) => ({ ok: true, data })).catch((err) => ({ ok: false, error: err })),
         api.plugins().catch(() => null),
         api.runtimeStatus().catch(() => null),
       ]);
-      cachedTasks = Array.isArray(tasksRes?.tasks) ? tasksRes.tasks : [];
+      if (tasksRes.ok) {
+        cachedTasks = Array.isArray(tasksRes.data?.tasks) ? tasksRes.data.tasks : [];
+        tasksLoadError = "";
+      } else {
+        tasksLoadError = tasksRes.error?.message || "加载失败";
+      }
       setStatusDot(pluginsDot, Boolean(pluginsRes?.mcp?.connected));
       setStatusDot(remoteDot, Boolean(runtimeRes));
       renderRepoMenu();
@@ -387,7 +391,6 @@ export function createHomeView({
       refreshBtn.disabled = false;
     }
   }
-
   repoBtn.addEventListener("click", () => {
     if (repoMenu.hidden) renderRepoMenu();
     repoMenu.hidden = !repoMenu.hidden;
@@ -412,13 +415,11 @@ export function createHomeView({
   refreshBtn.addEventListener("click", refresh);
   document.querySelector("#home-plugins-row").addEventListener("click", () => onOpenTools("plugins"));
   document.querySelector("#home-remote-row").addEventListener("click", () => onOpenTools("remote"));
-
   function openRepoMenu() {
     renderRepoMenu();
     repoMenu.hidden = false;
     repoBtn.setAttribute("aria-expanded", "true");
   }
-
   function setSeedData({ tasks = [], pluginsCount = "", remoteOnline = false } = {}) {
     cachedTasks = Array.isArray(tasks) ? tasks : [];
     setStatusDot(pluginsDot, Number(pluginsCount) > 0);
@@ -426,7 +427,6 @@ export function createHomeView({
     renderRepoMenu();
     renderGroups();
   }
-
   return {
     show() { homeView.hidden = false; },
     hide() { homeView.hidden = true; },
@@ -435,6 +435,7 @@ export function createHomeView({
     openRepoMenu,
     setSeedData,
     getSelectedRepo() { return selectedRepoFilter; },
+    enterRepoWorkspace,
     getComposerRepo() { return selectedComposerRepo; },
     setComposerRepo,
     openComposerRepoSheet,
@@ -444,7 +445,6 @@ export function createHomeView({
     },
   };
 }
-
 export function bindComposerInputs({ form, textarea, openContextBtn, onOpenContext, onSubmitText }) {
   if (!form || !textarea) return;
   openContextBtn?.addEventListener("click", () => onOpenContext("main"));

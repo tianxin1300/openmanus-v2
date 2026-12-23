@@ -11,7 +11,7 @@ import { createWelcomeElement, createMessageElement } from "./messages.mjs";
 import { createMenuControllers } from "./menus.mjs";
 import { createFileViewer } from "./file-viewer.mjs";
 import { renderFixtureView } from "./fixture.mjs";
-import { notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove } from "./task-actions.mjs";
+import { isChatThread, syncThreadUrl, restoreTaskThread, notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove, runTaskDeploy } from "./task-actions.mjs";
 const $ = (s) => document.querySelector(s);
 const homeViewEl = $("#home-view");
 const chatViewEl = $("#chat-view");
@@ -32,10 +32,12 @@ const homeSendBtn = $("#home-send");
 const topbarTitleEl = $("#topbar-title");
 const topbarDotEl = $("#topbar-dot");
 let currentTask = null;
+let activeChatThreadId = null;
 let lastDiffData = null;
 let pollController = null;
 let sending = false;
 let expanded = false;
+let loadSeq = 0;
 let confirmApproveArmed = false;
 let lastUserPrompt = "";
 let allowedRepos = [];
@@ -209,6 +211,7 @@ function paint(task, { notify = false } = {}) {
 function clearConversation() {
   pollController?.abort();
   currentTask = null;
+  activeChatThreadId = null;
   lastDiffData = null;
   expanded = false;
   confirmApproveArmed = false;
@@ -218,9 +221,7 @@ function clearConversation() {
   renderIdleProgress(panel);
   syncComposerMode();
   syncTopbar();
-  const params = new URLSearchParams(location.search);
-  params.delete("taskId");
-  history.replaceState(null, "", params.toString() ? "?" + params : location.pathname);
+  syncThreadUrl(repo(), "");
 }
 async function poll(taskId, targetRepo) {
   pollController?.abort();
@@ -237,26 +238,44 @@ async function poll(taskId, targetRepo) {
   }
 }
 async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
+  const seq = ++loadSeq;
   showChatView();
   setRepo(targetRepo);
-  const task = await api.task(id, targetRepo);
+  let task;
+  try {
+    task = await api.task(id, targetRepo);
+  } catch (error) {
+    if (seq !== loadSeq) return;
+    $("#conversation").replaceChildren();
+    addMessage("assistant", "读取任务失败：" + (error?.message || "未知错误"));
+    return;
+  }
+  if (seq !== loadSeq) return;
   if (markRead && task.unread) {
     api.updateTask(id, targetRepo, { unread: false }).catch(() => {});
     task.unread = false;
   }
-  expanded = true;
   pollController?.abort();
   currentTask = null;
   lastDiffData = null;
   $("#conversation").replaceChildren();
-  if (task.instruction) addMessage("user", task.instruction, { at: task.createdAt });
+  if (isChatThread(task)) {
+    activeChatThreadId = task.taskId;
+    expanded = false;
+    renderIdleProgress(panel);
+    syncComposerMode();
+    syncTopbar();
+    if (!selectedModel.provider && task.modelUsed?.model) menus.renderModelLabel(task.modelUsed);
+    restoreTaskThread({ task, notifiedStates, addMessage, api });
+    syncThreadUrl(targetRepo, task.taskId);
+    return;
+  }
+  activeChatThreadId = null;
+  expanded = true;
   paint(task, { notify: false });
-  const params = new URLSearchParams(location.search);
-  params.set("repo", targetRepo);
-  params.set("taskId", id);
-  history.replaceState(null, "", "?" + params);
+  restoreTaskThread({ task, notifiedStates, addMessage, api, onDiffReady: (d) => { lastDiffData = d; } });
+  syncThreadUrl(targetRepo, id);
   if (!isTerminalStatus(task.status)) poll(id, targetRepo);
-  else notifyTransition(task);
 }
 const handleCancel = () => runTaskCancel({ api, task: currentTask, pollController, addMessage, paint });
 const handleShowDiff = () => runShowDiff({ api, task: currentTask, addMessage, fileViewer });
@@ -294,6 +313,7 @@ const homeView = createHomeView({
   getAllowedRepos: () => allowedRepos,
   getShowArchived: () => Boolean(userSettings.showArchived),
   onNewChat: () => { homeInput?.focus(); },
+  onEnterRepo: (nextRepo) => { setRepo(nextRepo); menus.renderTopbarRepos(); },
   onOpenTask: (item) => loadTaskById(item.taskId, item.repo, { markRead: true }),
   onOpenItemMenu: (item) => itemSheet.open(item),
   onOpenTools: (target) => toolsSheet.open(target),
@@ -327,25 +347,26 @@ async function submitPrompt(text, explicitRepo) {
   if (homeSendBtn) homeSendBtn.disabled = true;
   try {
     const result = await api.chat(text, targetRepo, activeTaskId, {
+      threadId: !activeTaskId && activeChatThreadId ? activeChatThreadId : undefined,
       preferredProvider: selectedModel.provider || undefined,
       preferredModel: selectedModel.model || undefined,
       approvalMode: userSettings.approvalMode,
       attachments: sentAttachments,
     });
     if (result.kind === "chat" || result.kind === "clarify") {
+      if (result.threadId) { activeChatThreadId = result.threadId; syncThreadUrl(targetRepo, result.threadId); }
+      renderIdleProgress(panel);
       if (!selectedModel.provider && result.modelUsed?.model) menus.renderModelLabel(result.modelUsed);
       addMessage("assistant", result.reply || result.question || "", { modelUsed: result.modelUsed, retryText: text });
     } else if (!activeTaskId) {
+      activeChatThreadId = null;
       expanded = false;
       paint({
         taskId: result.taskId, repo: targetRepo, status: result.status, instruction: text,
         steps: result.steps, modelUsed: result.modelUsed,
         createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
       });
-      const params = new URLSearchParams(location.search);
-      params.set("repo", targetRepo);
-      params.set("taskId", result.taskId);
-      history.replaceState(null, "", "?" + params);
+      syncThreadUrl(targetRepo, result.taskId);
       poll(result.taskId, targetRepo);
     } else {
       addMessage("assistant", "已将补充纠偏指令加入当前任务。");
@@ -397,22 +418,7 @@ approveBtn.addEventListener("click", async () => {
   }
   await executeApprove();
 });
-deployBtn?.addEventListener("click", async () => {
-  if (!currentTask) return;
-  deployBtn.disabled = true;
-  const prev = deployBtn.textContent;
-  deployBtn.textContent = "部署中…";
-  try {
-    const result = await api.deploy(currentTask.taskId, currentTask.repo);
-    addMessage("assistant", result.message || (result.versionId ? "已部署：" + result.versionId : "已触发部署。"));
-    paint(await api.task(currentTask.taskId, currentTask.repo));
-  } catch (error) {
-    addMessage("assistant", "部署失败：" + error.message);
-  } finally {
-    deployBtn.disabled = false;
-    deployBtn.textContent = prev;
-  }
-});
+deployBtn?.addEventListener("click", () => runTaskDeploy({ api, task: currentTask, deployBtn, addMessage, paint }));
 for (const [btn, menu] of [[approvalModeBtn, approvalModeMenu], [homeApprovalBtn, homeApprovalMenu]]) {
   btn?.addEventListener("click", () => {
     if (!menu) return;
