@@ -105,20 +105,47 @@ export function renderFixtureView({
   showChatView,
   setExpanded,
   menus,
+  homeView,
+  setAllowedRepos,
 }) {
   setRepo("tianxin1300/openmanus-v2");
-  document.querySelector("#session-state").textContent = "TX";
-  document.querySelector("#home-avatar").textContent = "TX";
+  setAllowedRepos?.(["tianxin1300/openmanus-v2", "tianxin1300/openmanus-gateway"]);
+  document.querySelector("#session-state").textContent = "TI";
+  document.querySelector("#home-avatar").textContent = "TI";
   menus?.setConfiguredProviders?.({
     defaultProvider: "groq",
     defaultModel: "openai/gpt-oss-120b",
     providers: [{ provider: "groq", keyCount: 2, models: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"] }],
   });
 
-  if (fixture === "home") {
-    showHomeView();
-    document.querySelector("#home-plugins-badge").textContent = "54";
-    document.querySelector("#home-remote-badge").textContent = "在线";
+  if (fixture === "home" || fixture === "home-menu") {
+    showHomeView({ skipRefresh: true });
+    homeView?.setSeedData({
+      pluginsCount: 54,
+      remoteOnline: true,
+      tasks: [
+        {
+          taskId: "ui-home-001",
+          repo: "tianxin1300/openmanus-v2",
+          instruction: "修复首页手机端顶栏与下拉菜单布局",
+          status: "AWAITING_APPROVAL",
+          prNumber: 27,
+          updatedAt: new Date(Date.now() - 120000).toISOString(),
+        },
+        {
+          taskId: "ui-home-002",
+          repo: "tianxin1300/openmanus-v2",
+          instruction: "文件详情面板与标注色标统一",
+          status: "DELIVERED",
+          mergeSha: "bfa149f2366736395ecb7c300736abacea827200",
+          prNumber: 26,
+          updatedAt: new Date(Date.now() - 3600000).toISOString(),
+        },
+      ],
+    });
+    if (fixture === "home-menu") {
+      homeView?.openRepoMenu();
+    }
     return;
   }
   if (fixture === "empty-chat") {
