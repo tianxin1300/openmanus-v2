@@ -1,60 +1,75 @@
 # PROJECT-MEMORY — OpenManus V2
 
-本文件是 V2 项目的长期协作与交付记忆。架构规范以 [ARCHITECTURE.md](./ARCHITECTURE.md) 为准；发生冲突时，以用户最新明确指令为准。
+本文件记录 V2 当前事实与后续交付边界。架构规范以 [ARCHITECTURE.md](./ARCHITECTURE.md) 为准；发生冲突时，以用户最新明确指令为准。历史状态必须用 GitHub/Cloudflare 实时证据复核，不能把旧记录当作当前事实。
 
 ## 项目身份与范围
-- 仓库：`tianxin1300/openmanus-v2`。旧仓库 `openmanus-gateway` 已冻结，只作历史取证，不开发、不搬运、不引用其实现作为 V2 基础。
+- 唯一开发仓库：`tianxin1300/openmanus-v2`；长期收敛分支为 `main`。
+- 旧仓库 `openmanus-gateway` 已冻结，只作历史取证与必要的旧凭据读取，不开发、不搬运、不回收其分支。
 - BYOA：用户连接自己有权使用的 AI 账户/API Key/本地 Runtime，由唯一 Total Agent 统筹规划、分工、交接、互审、验证、交付。
 - 不转售 Token、不池化用户 Key；网页订阅不等于 API 权限；禁止 Cookie、浏览器会话和登录态抓取。
 - ACP、Agent Network、Marketplace、Agent Store 本版不做，排到 P7 再议。
 
-## 唯一交付 PR（最高优先级）
-- **PR #1 是 V2 第一版唯一交付 PR**：[feat(v2): first unified chat-to-code vertical slice](https://github.com/tianxin1300/openmanus-v2/pull/1)。
-- **唯一工作分支：** `code/v2-p0-foundation`。本项目本轮和后续所有修改只能进入这个 PR 分支；禁止另开 PR、禁止复制第二套实现。
-- **Head 跟踪规则：** 每次开始工作必须先读取本文件，再从 GitHub 实时读取 PR #1 的 head branch 和 head SHA；不可依赖本文件中的旧 SHA。当前 PR API 实时 Head：`19557c5c005486ad67ef4c71a21a2ffe9f3cddff`；该 Head 的 PR Run #72 和 Push Run #71 均 success。后续仍以 PR API 实时值为准。
-- PR 保持 OPEN / awaiting user approval；不得合并 main，不得部署。
-- 探针分支 `work/v2-first-delivery-20261223` 的唯一提交 `f05b91a0f8bd7a72259811089a5ab518b817d8b6` 只在初始 README 追加四行临时探针标记，没有产品代码或独立文档成果。PR #1 的 README 已整体替换旧模板，因此探针标记不是应保留的项目内容。删除能力缺陷已通过连接器仓库 PR [openmanus-gateway#2470](https://github.com/tianxin1300/openmanus-gateway/pull/2470) 修复代码；该 PR 尚未合并、部署，待获批部署后删除探针分支并回读 404。
+## 已合并基线（GitHub 实时核验：2026-12-23）
+- PR #1 merged，merge SHA `dc988c41adc6bf3dac9d16521f3d074ed41932cf`。
+- PR #2 merged，merge SHA `08a67c1a40bc402994defa57956d0e0de2b277a9`。
+- PR #3 merged，merge SHA `2b86f232c0dc31b3902644099a3b771ce6cbb5ce`。
+- PR #4 merged，merge SHA `89b2f058448d78f270c5c90eaad1218661a27ac2`。
+- 当前 main HEAD：`89b2f058448d78f270c5c90eaad1218661a27ac2`。
+- 旧版本文件中的“PR #1 OPEN / 唯一 PR / 只允许 code/v2-p0-foundation 分支”等状态已经过期，不再适用。
+
+## 当前 Cloudflare 实况（已通过 Cloudflare API 读取）
+- 账户：当前连接已授权账户 `09ed899db903b3657d82a62425f6afec`。
+- V2 Worker `openmanus-v2` 尚不存在，尚无 Worker Version ID，尚未部署。
+- V2 专属 Cloudflare Access 应用已创建：ID `6fdabd5d-369c-49e1-83b1-b7d54f9a806f`，域名 `openmanus-v2.tianxinyuan881.workers.dev`。
+- Access 应用目前只有邮箱 allow 策略；尚无 Service Token 或 Service Auth 策略。
+- 旧 Worker `openmanus-gateway` 的 `GROQ_KEYS` 是可读 `plain_text` binding，UTF-8 长度 56；尚未转移到 V2，禁止记录或输出明文。
+- `my-github-mcp` Worker 已部署；当前观察版本 ID `6358280a-50f2-478a-b62f-5d448db876af`。其 MCP HTTP 入口为 `/mcp`，使用 `MCP_DISPATCH_TOKEN` 做服务认证，内部使用其服务端 GitHub 凭据执行工具。
+- GitHub Actions 原部署路径曾因 production Environment Secrets 不可写/不可见而失败。不得重复触发该路径。
+
+## 当前实施 PR（临时任务分支）
+- 当前实施分支：`work/v2-mcp-service-binding-20261223`，基于 main SHA `89b2f058448d78f270c5c90eaad1218661a27ac2`。
+- 目标：V2 Worker GitHub 分支/文件/CI/PR 操作统一经 `MY_GITHUB_MCP` Service Binding 调用 `my-github-mcp` MCP 工具；V2 不保存或读取 GitHub API Token，不直连 GitHub REST API。
+- 同一 PR 同步将 GitHub Actions Cloudflare credential-preflight/deploy jobs 标记为禁用，保留工作流定义；L1/UI CI 继续运行。
+- 同一 PR 更新 README 与本文件，清除旧版 GitHub Token 配置说明。
+- 该 PR 尚未创建/合并；当前代码 CI 尚未验证。合并须等本条授权下的 PR CI 全绿。
+- 生产部署采用 Cloudflare API 直接上传 V2 main 对应构建产物，不经 GitHub Actions 部署 Job。部署前先完成 PR 合并，再部署合并后的 main SHA。
 
 ## 唯一执行链与安全约束
-- 聊天是唯一用户工作入口；聊天、执行、审批共用同一 UEAP 执行信封、Policy、Audit、任务状态机和 Durable Object 任务记录。
-- 主链目标：认证身份 → task_id → 绑定项目/仓库与执行信封 → Default Deny Policy → Audit → 临时分支 → 精确文件补丁 → 验证 → PR → `AWAITING_APPROVAL`。
+- 聊天是唯一用户工作入口；聊天、执行、审批共用同一执行信封、Policy、Audit、任务状态机和 Durable Object 任务记录。
+- 主链：Access 身份 → task_id → 项目/仓库绑定与执行信封 → Default Deny Policy → Audit → 临时分支 → 精确文件补丁 → CI 验证 → PR → `AWAITING_APPROVAL`。
 - `POST /api/tasks` 只能是同一 orchestrator 的 API 别名，不得形成第二执行器。
 - 任务按 authenticated user + repo + task_id 隔离；禁止单槽覆盖。
 - 服务端独占验证、PR、审批节点状态写入权。模型只能生成和调整普通计划节点。
-- 合并和生产部署分别需要用户明确授权。
+- 合并与生产部署分别需要用户明确授权；真实验收 PR 不得自行合并。
+- GitHub 操作只允许经 `MY_GITHUB_MCP` Service Binding 和 MCP 工具完成；V2 中禁止 `GITHUB_TOKEN`、直连 GitHub API 和平行旧实现。
+- `MCP_DISPATCH_TOKEN`、`AI_API_KEY`、Access Service Token Secret 只能作为 Cloudflare Worker Secrets，不得进源码、Vars、日志、PR、Artifact 或用户可见输出。
 
-## 前端要求
+## 前端与验证要求
 - 输入框上方展示模型动态生成的计划节点；节点数量与标题随任务变化，不得写死步骤或伪造百分比。
 - 验证、PR、审批节点由服务端注入。
 - 任务运行中输入框保持可用，允许纠偏；提供取消。
 - 同一任务显示 Diff、验证证据、PR 和审批状态；刷新后从服务端恢复 task。
-- 真浏览器截图必须覆盖手机和桌面；空白欢迎页截图不能证明任务进度、Diff 或审批交互。
+- fixture 截图只证明 UI 渲染，不能替代真实后端运行态证据。
+- 端到端验收必须由真实 Access 登录后的聊天接口发起，真实创建 task_id、临时分支、文件修改、CI、PR，并终止于 `AWAITING_APPROVAL`；禁止夹具冒充。
 
-## 已落仓项目文件
-- 四份文档：`README.md`、`AGENTS.md`、`docs/ARCHITECTURE.md`、`docs/PROJECT-MEMORY.md`。
-- Worker/身份/契约：`src/index.mjs`、`src/identity/`、`src/contracts/v1/`、`src/shared/`。
-- 唯一后端链：`src/policy/`、`src/audit/`、`src/workflow/`、`src/orchestrator/`、`src/tools/`、`src/providers/`。
-- 前端：`frontend/index.html`、`frontend/js/api.mjs`、`frontend/js/app.mjs`、`frontend/js/progress.mjs`、`frontend/js/diff.mjs`、`frontend/styles/app.css`。
-- CI 与测试：唯一 workflow `.github/workflows/ci.yml`；`tests/l1/`；`scripts/check-line-budget.mjs`；`scripts/secret-scan.mjs`。
+## 当前未完成（不得报 PASS）
+- V2 Worker 部署、Worker Version ID、静态资源、Durable Object 绑定和 Vars 的 Cloudflare API 部署证据。
+- `GROQ_KEYS` → V2 `AI_API_KEY` Secret 转移；只允许报告长度，不得输出明文。
+- 为 V2 Access 应用创建 Service Token 和 Service Auth 策略；实测未登录拦截与 Service Token 登录后的 `/api/session` 状态码。
+- V2 Service Binding 的生产连通性及 MCP GitHub 工具真实调用。
+- 真实聊天端到端任务、CI Run、PR 链接和 `AWAITING_APPROVAL` 状态轨迹。
+- 当前实施 PR 的 CI 结果与合并 SHA。
 
-## 当前实况：已完成与未完成
-### 已完成（仓库文件/当前已观察证据）
-- PR #1 的 53 个变更文件已通过 GitHub 文件列表回读；上述四份文档均在 PR 文件清单。
-- Worker、聊天入口、任务 API、执行信封、Default Deny Policy、Audit、状态机、Durable Object 任务存储、GitHub 分支/Blob/Git Data 补丁/CI/PR 调用路径均已落仓。
-- 前端包含聊天输入、模型计划进度渲染、服务端状态节点展示、运行时纠偏消息、取消、Diff、审批控件和 task URL 恢复代码。
-- 唯一 CI workflow 有两个 Job：L1/500行/secret scan，以及浏览器截图；当前 PR Head `19557c5c005486ad67ef4c71a21a2ffe9f3cddff` 对应 PR Run [51276490903](https://github.com/tianxin1300/openmanus-v2/actions/runs/51276490903) success；同 Head Push Run [51276483301](https://github.com/tianxin1300/openmanus-v2/actions/runs/51276483301) 也 success。
-- 当前 Head 的截图 Artifact [17638062578](https://github.com/tianxin1300/openmanus-v2/actions/runs/51276490903/artifacts/17638062578) 已下载并人工打开检查：`mobile.png` (390×844，用户指令、AWAITING_APPROVAL、5/6 动态进度、审批/Diff 控件)；`desktop.png` (1440×1000，Diff 对话框及底层任务态)。
+## 后续顺序
+1. 完成本 PR：MCP Service Binding 替换直连 GitHub Token 路径；禁用 GitHub Actions 部署 Job；更新文档和测试。
+2. 运行 PR CI；所有必需 Job 必须真实 success，SKIPPED/BLOCKED/NOT_RUN 不算 PASS。
+3. 在用户本条授权范围内 squash 合并 PR。
+4. 使用 Cloudflare API 直接部署合并后的 main：模块、静态资源、Durable Object SQLite classes/migrations、Vars、Service Binding。
+5. 从旧 Worker 读取 `GROQ_KEYS`，直接写入 V2 `AI_API_KEY` Secret；仅报告长度。
+6. 创建 Access Service Token 和对应 Service Auth policy；凭据只通过 Cloudflare Secret 安全保存，不打印；验证匿名请求被拦截、Service Token 请求成功。
+7. 用真实 Access 登录聊天接口发起小任务，验证 MCP 分支/补丁/CI/PR 调用，最终停在 `AWAITING_APPROVAL`，不合并测试 PR。
+8. 回读 Cloudflare Worker Version、Secret binding 名称、Access policy、HTTP 状态码、task_id、分支、PR、Run 与状态轨迹；按真实证据更新本文件。
 
-### 未完成 / 不得报 PASS
-- 尚无真实 Cloudflare Access 登录环境下，从聊天触发任务并真实执行 GitHub 写入、等待 CI、创建 PR、停在 `AWAITING_APPROVAL` 的端到端运行证据。CI 的 L1 成功不等于真实外部闭环通过。
-- 任务态 UI 夹具截图已完成：`frontend/js/app.mjs` 提供仅用于显式 `?fixture=` 参数的静态 UI fixture，CI 已改为截取 `awaiting-approval` 手机视图与 `diff` 桌面视图；该夹具不调用后端、不执行写操作。Run #68 的 Artifact 已人工检查，确认手机端展示用户消息、5/6 步、等待用户审批和 Diff/批准控件；桌面端展示 Diff 对话框。夹具仅证明 UI 渲染，不代表真实后端运行。
-- 尚无真实 Cloudflare Access 登录环境下的运行态浏览器截图；也尚无真实任务端到端集成运行证据。夹具截图不能替代真实后端执行验收。
-- 探针分支删除尚未完成。连接器工具修复唯一 PR 为 [openmanus-gateway#2470](https://github.com/tianxin1300/openmanus-gateway/pull/2470)，当前 Head `72a35e5be6076bf6fa6950adc589282ceb10be37`，Run [51276778397](https://github.com/tianxin1300/openmanus-gateway/actions/runs/51276778397) success；尚未合并、部署，线上工具仍未刷新。重复 PR #2473 已关闭，重复分支已删除；审计报告已回收到 PR #2470。部署获批后的首项操作是删除 `work/v2-first-delivery-20261223` 并回读 404。在此之前不得声称已删除。
-- 审批只记录用户意图；PR 合并、生产部署、Secret 变更仍未授权。
-
-## 每次推进的强制开场
-1. 先读本文件。
-2. 读取 PR #1，核实当前 head branch、Head SHA、状态。
-3. 核对 PR 文件清单与最新 Head 的 CI Run，不使用旧 SHA 证据。
-4. 只在 `code/v2-p0-foundation` 修改；不新建 PR/分支，不复制实现。
-5. 修改后重跑当前 Head 的 CI，更新本文件与 PR 描述；报告已实现、已提交、已验证、未完成。
+## 授权边界
+- 本轮用户已批准：本实施 PR CI 全绿后 squash 合并；随后 Cloudflare API 直接部署、AI Key Secret 转移、Access Service Token 建立/实测及真实端到端小任务。
+- 测试 PR 必须保持未合并。除本条明确授权外，不得扩大到旧仓库代码修改、其他生产 Worker 代码改造、生产数据清理或架构范围扩张。
