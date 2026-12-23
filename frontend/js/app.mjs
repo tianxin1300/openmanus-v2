@@ -1,171 +1,347 @@
 import { api } from "./api.mjs";
-import { isTerminalStatus, renderIdleProgress, renderProgress } from "./progress.mjs";
+import { renderIdleProgress, renderProgress, isTerminalStatus } from "./progress.mjs";
 import { showDiff } from "./diff.mjs";
+import { notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove } from "./task-actions.mjs";
+import { createContextSheet } from "./context-sheet.mjs";
+import { createToolsSheet } from "./tools-sheet.mjs";
+import { createItemSheet } from "./item-sheet.mjs";
+import { createHomeView } from "./home.mjs";
+import { createSettingsSheet } from "./settings-sheet.mjs";
+import { createMessageElement, createWelcomeElement } from "./messages.mjs";
+import { createMenuControllers } from "./menus.mjs";
+import { renderFixtureView } from "./fixture.mjs";
 
-const $ = (s) => document.querySelector(s);
-const conversation = $("#conversation");
+const $ = (selector) => document.querySelector(selector);
+const homeShell = $("#home-view");
+const chatShell = $("#chat-view");
 const panel = $("#progress-panel");
 const input = $("#message");
 const sendBtn = $("#send");
-const composerHint = $("#composer-hint");
 const approveBtn = $("#approve-task");
 const approveCancelBtn = $("#approve-cancel");
 const deployBtn = $("#deploy-task");
+const topbarDot = $("#topbar-dot");
+const topbarTitle = $("#topbar-title");
+const approvalModeBtn = $("#approval-mode-btn");
+const approvalModeText = $("#approval-mode-text");
+const attachmentChipsEl = $("#attachment-chips");
 
 let currentTask = null;
-let expanded = false;
-let sending = false;
-let confirmApproveArmed = false;
 let pollController = null;
+let sending = false;
+let expanded = false;
+let confirmApproveArmed = false;
+let allowedRepos = [];
+let attachments = [];
+let selectedModel = { provider: "", model: "" };
+let approvalMode = localStorage.getItem("v2_approval_mode") === "direct_approve" ? "direct_approve" : "confirm_each";
+let showArchived = localStorage.getItem("v2_show_archived") === "1";
+let lastUserPrompt = "";
 const notifiedStates = new Set();
 
-function bubble(role, content) {
-  $(".welcome")?.remove();
-  const el = document.createElement("div");
-  el.className = "bubble " + role;
-  el.textContent = content;
-  conversation.append(el);
-  conversation.scrollTop = conversation.scrollHeight;
+function repo() { return $("#repo").value.trim(); }
+
+function setRepo(nextRepo) {
+  $("#repo").value = nextRepo;
+  if (nextRepo) {
+    const params = new URLSearchParams(location.search);
+    params.set("repo", nextRepo);
+    history.replaceState(null, "", "?" + params);
+  }
+  syncTopbar();
 }
 
-function repo() {
-  return $("#repo").value.trim();
+function showChatView() {
+  homeShell.hidden = true;
+  chatShell.hidden = false;
+}
+
+function showHomeView() {
+  pollController?.abort();
+  chatShell.hidden = true;
+  homeShell.hidden = false;
+  const params = new URLSearchParams(location.search);
+  params.delete("taskId");
+  history.replaceState(null, "", params.toString() ? "?" + params : location.pathname);
+  homeView.refresh();
+}
+
+function syncTopbar() {
+  if (topbarDot) topbarDot.dataset.state = panel.dataset.state || "idle";
+  if (topbarTitle) {
+    const rawTitle = currentTask?.customTitle || currentTask?.instruction || repo() || "OpenManus V2";
+    topbarTitle.textContent = rawTitle.slice(0, 22) + (rawTitle.length > 22 ? "…" : "");
+  }
+}
+
+function syncApprovalModeUi() {
+  approvalModeBtn.dataset.mode = approvalMode;
+  approvalModeText.textContent = approvalMode === "direct_approve" ? "直批" : "确认";
+  approvalModeBtn.title = approvalMode === "direct_approve"
+    ? "审批模式：点击批准后直接合并 PR"
+    : "审批模式：批准前逐项二次确认";
+  if (!confirmApproveArmed && approveBtn) {
+    approveBtn.textContent = approvalMode === "direct_approve" ? "批准并合并" : "批准此 PR";
+  }
+}
+
+function renderAttachments() {
+  attachmentChipsEl.replaceChildren();
+  attachmentChipsEl.hidden = attachments.length === 0;
+  attachments.forEach((att, idx) => {
+    const chip = document.createElement("span");
+    chip.className = "att-chip";
+    const text = document.createElement("span");
+    const prefix = att.kind === "mention" ? "@" : att.kind === "folder" ? "📁 " : "📄 ";
+    text.textContent = prefix + (att.path || att.name);
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.setAttribute("aria-label", "移除");
+    rm.textContent = "×";
+    rm.addEventListener("click", () => { attachments.splice(idx, 1); renderAttachments(); });
+    chip.append(text, rm);
+    attachmentChipsEl.append(chip);
+  });
+}
+
+function addAttachment(item) {
+  if (!item) return;
+  const key = (item.kind || "") + ":" + (item.path || item.name);
+  if (attachments.some((a) => (a.kind || "") + ":" + (a.path || a.name) === key)) return;
+  if (attachments.length >= 8) return addMessage("assistant", "单次最多附加 8 项上下文。");
+  attachments.push(item);
+  renderAttachments();
+  input.focus();
 }
 
 function syncComposerMode() {
-  const active = Boolean(currentTask && !isTerminalStatus(currentTask.status));
-  if (active) {
-    input.placeholder = "任务运行中，发送消息可直接补充或纠偏…";
-    composerHint.textContent = "纠偏模式 · 当前任务运行中，可直接补充指令";
-  } else {
-    input.placeholder = "发送消息，或描述要完成的代码任务…";
-    composerHint.textContent = "Enter 发送 · Shift + Enter 换行";
-  }
+  const active = currentTask && !isTerminalStatus(currentTask.status);
+  input.placeholder = active
+    ? "任务执行中：输入补充或纠偏指令…"
+    : "任何事都可以提问，@ 来提及，或 / 以获取行动";
 }
 
 function resetApproveArm() {
   confirmApproveArmed = false;
-  approveBtn.textContent = "批准此 PR";
+  approveBtn.textContent = approvalMode === "direct_approve" ? "批准并合并" : "批准此 PR";
   approveBtn.classList.remove("armed");
   approveCancelBtn.hidden = true;
 }
 
+const menus = createMenuControllers({
+  getAllowedRepos: () => allowedRepos,
+  getRepo: repo,
+  onSelectRepo: (next) => setRepo(next),
+  onSelectModel: (m) => { selectedModel = m; },
+  onOpenHistory: () => contextSheet.open("history"),
+  onClearChat: clearConversation,
+});
+
+function addMessage(role, text, meta = {}) {
+  const conv = $("#conversation");
+  $("#welcome")?.remove();
+  if (role === "user") lastUserPrompt = String(text ?? "");
+  const el = createMessageElement({
+    role,
+    text,
+    meta,
+    fallbackPrompt: lastUserPrompt,
+    onRetry: (promptText) => {
+      if (sending) return;
+      if (currentTask && isTerminalStatus(currentTask.status)) currentTask = null;
+      input.value = promptText;
+      $("#composer").requestSubmit();
+    },
+  });
+  conv.append(el);
+  conv.scrollTop = conv.scrollHeight;
+  return el;
+}
+
 function notifyTransition(task) {
-  if (!task?.taskId || !task.status) return;
-  const key = task.taskId + ":" + task.status + ":" + (task.approvedAt ? "approved" : "");
-  if (notifiedStates.has(key)) return;
-  if (task.status === "AWAITING_APPROVAL" && !task.approvedAt) {
-    notifiedStates.add(key);
-    const prUrl = task.pr?.url || task.prUrl || "";
-    const ciUrl = task.ci?.runUrl || "";
-    const lines = ["任务已完成修改与验证，当前等待审批。"];
-    if (prUrl) lines.push("PR：" + prUrl);
-    if (ciUrl) lines.push("CI：" + ciUrl);
-    bubble("assistant", lines.join("\n"));
-  } else if (task.status === "DELIVERED" && task.mergeSha) {
-    notifiedStates.add(key);
-    const prText = task.pr?.number ? "PR #" + task.pr.number : "PR";
-    const lines = [prText + " 已合并，合并 SHA：" + task.mergeSha];
-    lines.push(
-      task.needsDeploy
-        ? "提示：此次合并涉及 V2 自身代码，需要单独部署新版本才能生效。可点击下方「申请部署」按钮或直接发送部署指令。"
-        : "此次仅为文档变更，无需部署。"
-    );
-    bubble("assistant", lines.join("\n"));
-  } else if (["FAILED", "BLOCKED", "TIMED_OUT"].includes(task.status)) {
-    notifiedStates.add(key);
-    bubble("assistant", "任务终止（" + task.status + "）：" + (task.error || "未知错误"));
-  } else if (task.status === "CANCELLED") {
-    notifiedStates.add(key);
-    bubble("assistant", "任务已取消。");
-  }
+  notifyTaskTransition({ task, notifiedStates, addMessage });
 }
 
 function paint(task, { notify = false } = {}) {
+  const prevStatus = currentTask?.status;
   currentTask = task;
-  if (!task) {
-    renderIdleProgress(panel);
-  } else {
-    renderProgress(panel, task, expanded);
-    if (notify) notifyTransition(task);
-  }
+  if (task.status === "AWAITING_APPROVAL" && prevStatus !== "AWAITING_APPROVAL") expanded = true;
+  if (task.status === "FAILED" && prevStatus !== "FAILED") expanded = true;
+  if (task.status !== "AWAITING_APPROVAL" && confirmApproveArmed) resetApproveArm();
+  renderProgress(panel, task, expanded);
   syncComposerMode();
+  syncTopbar();
+  if (!selectedModel.provider && task.modelUsed?.model) menus.renderModelLabel(task.modelUsed);
+  if (notify) notifyTransition(task);
 }
 
-function sleep(ms, signal) {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        resolve();
-      },
-      { once: true }
-    );
-  });
-}
-
-async function poll(id, repository) {
+function clearConversation() {
   pollController?.abort();
-  const controller = new AbortController();
-  pollController = controller;
-  let errors = 0;
-  while (!controller.signal.aborted) {
+  currentTask = null;
+  expanded = false;
+  confirmApproveArmed = false;
+  attachments = [];
+  renderAttachments();
+  $("#conversation").replaceChildren(createWelcomeElement());
+  renderIdleProgress(panel);
+  syncComposerMode();
+  syncTopbar();
+  const params = new URLSearchParams(location.search);
+  params.delete("taskId");
+  history.replaceState(null, "", params.toString() ? "?" + params : location.pathname);
+}
+
+async function poll(taskId, targetRepo) {
+  pollController?.abort();
+  const ctrl = new AbortController();
+  pollController = ctrl;
+  while (!ctrl.signal.aborted) {
     try {
-      const task = await api.task(id, repository);
-      errors = 0;
+      const task = await api.task(taskId, targetRepo);
+      if (ctrl.signal.aborted) return;
       paint(task, { notify: true });
-      if (isTerminalStatus(task.status)) break;
-    } catch (error) {
-      errors += 1;
-      if (errors >= 3) {
-        bubble("assistant", "状态读取失败：" + error.message);
-        break;
-      }
-    }
-    await sleep(1600, controller.signal);
+      if (isTerminalStatus(task.status)) return;
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 2500));
   }
 }
+
+async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
+  showChatView();
+  setRepo(targetRepo);
+  const task = await api.task(id, targetRepo);
+  if (markRead && task.unread) {
+    api.updateTask(id, targetRepo, { unread: false }).catch(() => {});
+    task.unread = false;
+  }
+  expanded = true;
+  pollController?.abort();
+  currentTask = null;
+  $("#conversation").replaceChildren();
+  if (task.instruction) addMessage("user", task.instruction, { at: task.createdAt });
+  paint(task, { notify: false });
+  const params = new URLSearchParams(location.search);
+  params.set("repo", targetRepo);
+  params.set("taskId", id);
+  history.replaceState(null, "", "?" + params);
+  if (!isTerminalStatus(task.status)) poll(id, targetRepo);
+  else notifyTransition(task);
+}
+
+function handleCancel() {
+  return runTaskCancel({ api, task: currentTask, pollController, addMessage, paint });
+}
+function handleShowDiff() {
+  return runShowDiff({ api, task: currentTask, addMessage });
+}
+function executeApprove() {
+  return runTaskApprove({ api, task: currentTask, approveBtn, approveCancelBtn, resetApproveArm, notifiedStates, addMessage, paint });
+}
+
+const contextSheet = createContextSheet({
+  api,
+  getRepo: repo,
+  getAllowedRepos: () => allowedRepos,
+  onChangeRepo: (next) => { setRepo(next); menus.renderTopbarRepos(); },
+  onAddAttachment: addAttachment,
+  onSelectTask: (item) => loadTaskById(item.taskId, item.repo || repo(), { markRead: true }),
+  onShowDiff: handleShowDiff,
+  onCancelTask: handleCancel,
+  onClearChat: clearConversation,
+  onNotice: (msg) => addMessage("assistant", msg),
+});
+
+const toolsSheet = createToolsSheet({
+  api,
+  getRepo: repo,
+  getTask: () => currentTask,
+  onMentionFile: (path) => addAttachment({ kind: "mention", name: path, path }),
+});
+
+const itemSheet = createItemSheet({
+  api,
+  getAllowedRepos: () => allowedRepos,
+  onChanged: () => homeView.refresh(),
+  onNotice: (msg) => addMessage("assistant", msg),
+});
+
+const homeView = createHomeView({
+  api,
+  getAllowedRepos: () => allowedRepos,
+  getShowArchived: () => showArchived,
+  onNewChat: (targetRepo) => { setRepo(targetRepo); clearConversation(); showChatView(); input.focus(); },
+  onOpenTask: (item) => loadTaskById(item.taskId, item.repo, { markRead: true }),
+  onOpenItemMenu: (item) => itemSheet.open(item),
+  onOpenTools: (target) => toolsSheet.open(target),
+  onOpenSettings: () => settingsSheet.open(),
+});
+
+const settingsSheet = createSettingsSheet({
+  getApprovalMode: () => approvalMode,
+  setApprovalMode: (next) => {
+    approvalMode = next;
+    localStorage.setItem("v2_approval_mode", approvalMode);
+    syncApprovalModeUi();
+  },
+  getShowArchived: () => showArchived,
+  setShowArchived: (next) => {
+    showArchived = next;
+    localStorage.setItem("v2_show_archived", next ? "1" : "0");
+  },
+  onRefreshHome: () => homeView.renderGroups(),
+});
+
+$("#open-context").addEventListener("click", () => contextSheet.open("main"));
+$("#chat-tools-btn").addEventListener("click", () => toolsSheet.open("main"));
+$("#nav-back").addEventListener("click", showHomeView);
 
 $("#composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (sending) return;
-  const message = input.value.trim();
-  if (!message) return;
+  const text = input.value.trim();
+  const targetRepo = repo();
+  if (!text) return;
+  const activeTaskId = currentTask && !isTerminalStatus(currentTask.status) ? currentTask.taskId : null;
+  const sentAttachments = [...attachments];
+  input.value = "";
+  input.style.height = "auto";
+  attachments = [];
+  renderAttachments();
+  const mentions = sentAttachments.filter((a) => a.kind === "mention" && !text.includes(a.path || a.name))
+    .map((a) => "@" + (a.path || a.name)).join(" ");
+  addMessage("user", mentions ? text + "\n" + mentions : text);
   sending = true;
   sendBtn.disabled = true;
-  input.value = "";
-  bubble("user", message);
-  const active = Boolean(currentTask && !isTerminalStatus(currentTask.status));
-  const currentRepo = repo();
   try {
-    const result = await api.chat(message, currentRepo, active ? currentTask.taskId : null);
+    const result = await api.chat(text, targetRepo, activeTaskId, {
+      preferredProvider: selectedModel.provider || undefined,
+      preferredModel: selectedModel.model || undefined,
+      approvalMode,
+      attachments: sentAttachments,
+    });
     if (result.kind === "chat") {
-      bubble("assistant", result.reply || "收到。");
-    } else if (result.taskId && (!currentTask || result.taskId !== currentTask.taskId)) {
-      resetApproveArm();
-      expanded = true;
-      bubble("assistant", "已接收任务 " + result.taskId + "，正在执行…");
-      const task = { ...result, repo: currentRepo };
-      paint(task);
+      if (!selectedModel.provider && result.modelUsed?.model) menus.renderModelLabel(result.modelUsed);
+      addMessage("assistant", result.reply, { modelUsed: result.modelUsed, retryText: text });
+    } else if (!activeTaskId) {
+      expanded = false;
+      paint({
+        taskId: result.taskId, repo: targetRepo, status: result.status, instruction: text,
+        steps: result.steps, modelUsed: result.modelUsed,
+        createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      });
       const params = new URLSearchParams(location.search);
-      params.set("repo", currentRepo);
+      params.set("repo", targetRepo);
       params.set("taskId", result.taskId);
       history.replaceState(null, "", "?" + params);
-      poll(result.taskId, currentRepo);
+      poll(result.taskId, targetRepo);
     } else {
-      bubble("assistant", "已将补充纠偏指令加入当前任务。");
+      addMessage("assistant", "已将补充纠偏指令加入当前任务。");
       if (currentTask?.taskId && currentTask?.repo) {
-        try {
-          paint(await api.task(currentTask.taskId, currentTask.repo));
-        } catch {
-          /* Polling loop will sync state */
-        }
+        try { paint(await api.task(currentTask.taskId, currentTask.repo)); } catch {}
       }
     }
   } catch (error) {
-    bubble("assistant", "请求失败：" + error.message);
+    addMessage("assistant", "请求失败：" + error.message, { retryText: text });
   } finally {
     sending = false;
     sendBtn.disabled = false;
@@ -173,169 +349,122 @@ $("#composer").addEventListener("submit", async (event) => {
   }
 });
 
+input.addEventListener("input", () => {
+  input.style.height = "auto";
+  input.style.height = Math.min(140, input.scrollHeight) + "px";
+  if (input.value === "/") { input.value = ""; contextSheet.open("actions"); }
+  else if (/(?:^|\s)@$/.test(input.value)) { input.value = input.value.replace(/@$/, ""); contextSheet.open("mention"); }
+});
 input.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey) {
-    event.preventDefault();
-    $("#composer").requestSubmit();
-  }
+  if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); $("#composer").requestSubmit(); }
 });
 
-$("#expand-progress").addEventListener("click", () => {
+function toggleProgressExpanded() {
+  if (!currentTask) return;
   expanded = !expanded;
-  if (currentTask) renderProgress(panel, currentTask, expanded);
+  renderProgress(panel, currentTask, expanded);
+}
+panel.querySelector(".progress-summary").addEventListener("click", (e) => {
+  if (!e.target.closest("#cancel-task")) toggleProgressExpanded();
+});
+panel.querySelector(".progress-summary").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleProgressExpanded(); }
 });
 
-$("#cancel-task").addEventListener("click", async () => {
-  if (!currentTask) return;
-  const btn = $("#cancel-task");
-  btn.disabled = true;
-  try {
-    const result = await api.cancel(currentTask.taskId, currentTask.repo);
-    pollController?.abort();
-    bubble("assistant", "已发送取消请求：" + result.status);
-    paint(await api.task(currentTask.taskId, currentTask.repo), { notify: true });
-  } catch (error) {
-    bubble("assistant", "取消失败：" + error.message);
-  } finally {
-    btn.disabled = false;
-  }
-});
-
-$("#show-diff").addEventListener("click", async () => {
-  if (!currentTask) return;
-  try {
-    showDiff($("#diff-dialog"), await api.diff(currentTask.taskId, currentTask.repo));
-  } catch (error) {
-    bubble("assistant", "Diff 读取失败：" + error.message);
-  }
-});
-
+$("#cancel-task").addEventListener("click", handleCancel);
+$("#show-diff").addEventListener("click", handleShowDiff);
 $("#close-diff").addEventListener("click", () => $("#diff-dialog").close());
-
 approveCancelBtn.addEventListener("click", () => resetApproveArm());
 
 approveBtn.addEventListener("click", async () => {
   if (!currentTask) return;
-  if (!confirmApproveArmed) {
+  if (approvalMode === "confirm_each" && !confirmApproveArmed) {
     confirmApproveArmed = true;
     approveBtn.textContent = "确认批准";
     approveBtn.classList.add("armed");
     approveCancelBtn.hidden = false;
     return;
   }
-  approveBtn.disabled = true;
-  approveCancelBtn.hidden = true;
+  await executeApprove();
+});
+
+deployBtn?.addEventListener("click", async () => {
+  if (!currentTask) return;
+  deployBtn.disabled = true;
+  const prev = deployBtn.textContent;
+  deployBtn.textContent = "部署中…";
   try {
-    const result = await api.approve(currentTask.taskId, currentTask.repo);
-    resetApproveArm();
-    const prText = result.prNumber || currentTask.pr?.number ? "PR #" + (result.prNumber || currentTask.pr?.number) : "PR";
-    const lines = [
-      prText + " 已合并，合并 SHA：" + (result.mergeSha || ""),
-      result.needsDeploy
-        ? "提示：此次合并涉及 V2 自身代码，需要单独部署新版本才能生效。可点击下方「申请部署」按钮或直接发送部署指令。"
-        : "此次仅为文档变更，无需部署。",
-    ];
-    notifiedStates.add(currentTask.taskId + ":" + result.status + ":approved");
-    bubble("assistant", lines.join("\n"));
+    const result = await api.deploy(currentTask.taskId, currentTask.repo);
+    addMessage("assistant", result.message || (result.versionId ? "部署成功，新 Version ID：`" + result.versionId + "`" : "已触发部署。"));
     paint(await api.task(currentTask.taskId, currentTask.repo));
   } catch (error) {
-    resetApproveArm();
-    const latest = await api.task(currentTask.taskId, currentTask.repo).catch(() => currentTask);
-    paint({ ...latest, error: "PR 合并失败：" + error.message });
-    bubble("assistant", "PR 合并失败，任务仍停留在等待审批：" + error.message);
+    addMessage("assistant", "部署失败：" + error.message);
   } finally {
-    approveBtn.disabled = false;
+    deployBtn.disabled = false;
+    deployBtn.textContent = prev;
   }
 });
 
-if (deployBtn) {
-  deployBtn.addEventListener("click", async () => {
-    if (!currentTask) return;
-    deployBtn.disabled = true;
-    try {
-      const result = await api.deploy(currentTask.taskId, currentTask.repo);
-      bubble("assistant", result.message || "已记录部署授权请求。");
-      paint(await api.task(currentTask.taskId, currentTask.repo));
-    } catch (error) {
-      bubble("assistant", "部署申请失败：" + error.message);
-    } finally {
-      deployBtn.disabled = false;
-    }
-  });
-}
+approvalModeBtn.addEventListener("click", () => {
+  approvalMode = approvalMode === "confirm_each" ? "direct_approve" : "confirm_each";
+  localStorage.setItem("v2_approval_mode", approvalMode);
+  confirmApproveArmed = false;
+  approveCancelBtn.hidden = true;
+  approveBtn.classList.remove("armed");
+  syncApprovalModeUi();
+});
 
-// Always paint visible progress shell before async session check.
+setInterval(() => {
+  if (currentTask && !isTerminalStatus(currentTask.status)) renderProgress(panel, currentTask, expanded);
+}, 1000);
+
 renderIdleProgress(panel);
+syncApprovalModeUi();
+syncTopbar();
 
 const fixture = new URLSearchParams(location.search).get("fixture");
 if (fixture) {
-  const awaiting = fixture === "awaiting-approval" || fixture === "diff";
-  const task = {
-    taskId: "task-fixture-v2-20261223",
-    repo: "tianxin1300/openmanus-v2",
-    status: awaiting ? "AWAITING_APPROVAL" : "RUNNING",
-    prUrl: "https://github.com/tianxin1300/openmanus-v2/pull/1",
-    steps: [
-      { title: "理解需求并生成动态计划", status: "completed", source: "model" },
-      { title: "检查项目结构与现有实现", status: "completed", source: "model" },
-      { title: "实施代码修改", status: awaiting ? "completed" : "in_progress", source: "model" },
-      { title: "运行自动化验证", status: awaiting ? "completed" : "pending", source: "server" },
-      { title: "创建交付 PR", status: awaiting ? "completed" : "pending", source: "server" },
-      { title: "等待用户审批", status: awaiting ? "in_progress" : "pending", source: "server", id: "server-approval" },
-    ],
-  };
-  $("#repo").value = task.repo;
-  $("#session-state").textContent = "UI 验收夹具";
-  bubble("user", "请完成 V2 聊天执行链的第一版交付，并在验证通过后创建 PR。");
-  bubble(
-    "assistant",
-    "任务已进入 " + task.status + "。已完成代码修改、自动化验证并创建交付 PR，当前等待用户审批。\n" +
-      task.prUrl +
-      "\n此页面为 CI 截图夹具，不会调用后端或执行真实写入。"
-  );
-  expanded = true;
-  paint(task);
-  input.disabled = true;
-  sendBtn.disabled = true;
-  $("#cancel-task").disabled = true;
-  approveBtn.disabled = true;
-  if (fixture === "diff") {
-    showDiff($("#diff-dialog"), {
-      diff: [
-        {
-          status: "modified",
-          path: "src/orchestrator/runner.mjs",
-          before: "const task = await store.get(taskId);\nreturn task;",
-          after: 'const task = await store.get(taskId);\nawait audit.append(taskId, { type: "task.restored" });\nreturn task;',
-        },
-      ],
-    });
-  }
+  showChatView();
+  renderFixtureView({
+    fixture,
+    setRepo,
+    addMessage,
+    paint,
+    showDiff,
+    setExpanded: (v) => { expanded = v; },
+    input,
+    sendBtn,
+    approveBtn,
+  });
 } else {
   try {
     const session = await api.session();
-    const sEl = $("#session-state");
-    sEl.textContent = session.user?.email || "已登录";
-    sEl.classList.add("signed-in");
+    allowedRepos = Array.isArray(session.allowedRepos) ? session.allowedRepos : [];
+    if (session.configuredProviders) menus.setConfiguredProviders(session.configuredProviders);
+    const email = session.user?.email || session.user?.id || "";
+    for (const sEl of [$("#session-state"), $("#home-avatar")]) {
+      if (!sEl) continue;
+      sEl.textContent = email ? email.slice(0, 2).toUpperCase() : "已登";
+      sEl.title = email || "已登录";
+      sEl.classList.add("signed-in");
+      sEl.removeAttribute("href");
+    }
     const params = new URLSearchParams(location.search);
     const id = params.get("taskId");
     const repository = params.get("repo");
-    if (repository) {
-      $("#repo").value = repository;
-    } else if (!$("#repo").value.trim() && Array.isArray(session.allowedRepos) && session.allowedRepos.length) {
-      $("#repo").value = session.allowedRepos[0];
-    }
+    const viewParam = params.get("view");
+    if (repository) setRepo(repository);
+    else if (!repo() && allowedRepos.length) setRepo(allowedRepos[0]);
+    menus.renderTopbarRepos();
     if (id && repo()) {
-      const task = await api.task(id, repo());
-      expanded = true;
-      paint(task);
-      if (task.instruction) {
-        bubble("user", task.instruction);
-      }
-      if (!isTerminalStatus(task.status)) poll(id, repo());
-      else notifyTransition(task);
+      await loadTaskById(id, repo());
+    } else if (viewParam === "chat") {
+      showChatView();
+    } else {
+      showHomeView();
     }
   } catch {
     $("#session-state").textContent = "登录";
+    $("#home-avatar").textContent = "登录";
   }
 }

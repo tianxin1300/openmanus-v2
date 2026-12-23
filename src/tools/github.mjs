@@ -1,6 +1,6 @@
 function fail(message) { throw new Error(message); }
 
-async function callMcp(env, name, args) {
+async function rpcMcp(env, method, params = {}) {
   if (!env?.MY_GITHUB_MCP || typeof env.MY_GITHUB_MCP.fetch !== "function") fail("github_mcp_service_binding_missing");
   if (typeof env.MCP_DISPATCH_TOKEN !== "string" || !env.MCP_DISPATCH_TOKEN) fail("github_mcp_service_token_missing");
   const id = crypto.randomUUID();
@@ -12,7 +12,7 @@ async function callMcp(env, name, args) {
       "Content-Type": "application/json",
       Accept: "application/json",
     },
-    body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
+    body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
   }));
   if (response.status >= 300 && response.status < 400) fail("github_mcp_redirect_rejected_http_" + response.status);
   if (!response.ok) fail("github_mcp_http_" + response.status);
@@ -20,7 +20,20 @@ async function callMcp(env, name, args) {
   try { payload = await response.json(); } catch { fail("github_mcp_invalid_json"); }
   if (payload?.jsonrpc !== "2.0" || payload.id !== id) fail("github_mcp_rpc_response_mismatch");
   if (payload.error) fail("github_mcp_tool_error:" + String(payload.error.message || "unknown").slice(0, 240));
-  const result = payload.result;
+  return payload.result;
+}
+
+export async function listMcpTools(env) {
+  const result = await rpcMcp(env, "tools/list", {});
+  const tools = Array.isArray(result?.tools) ? result.tools : [];
+  return tools.map((t) => ({
+    name: String(t?.name || ""),
+    description: String(t?.description || "").slice(0, 220),
+  })).filter((t) => t.name);
+}
+
+async function callMcp(env, name, args) {
+  const result = await rpcMcp(env, "tools/call", { name, arguments: args });
   if (!result || result.isError) fail("github_mcp_tool_failed:" + String(result?.content?.[0]?.text || "empty_result").slice(0, 240));
   return result;
 }
@@ -227,4 +240,17 @@ export async function mergePullRequest(env, repo, prNumber, options = {}) {
     fail("github_mcp_pull_request_merge_failed:" + String(result?.message || "not_merged").slice(0, 180));
   }
   return { merged: true, sha: result.sha, message: String(result.message || "Pull Request successfully merged") };
+}
+
+export async function listAllRepositoryBlobs(env, repo, commitSha) {
+  validRepo(repo);
+  return repositoryTree(env, repo, commitSha);
+}
+
+export async function readRepositoryFileContent(env, repo, commitSha, path) {
+  validRepo(repo);
+  validPath(path);
+  const content = await readFile(env, repo, commitSha, path);
+  if (content.length > 160000) fail("file_context_limit_exceeded:" + path);
+  return { repo, ref: commitSha, path, content };
 }

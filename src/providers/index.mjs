@@ -103,17 +103,32 @@ function modelsForProvider(env, provider, primaryProvider) {
   return unique(pool);
 }
 
-export function buildProviderGroups(env = {}) {
+export function buildProviderGroups(env = {}, options = {}) {
   const primary = String(env.PROVIDER || DEFAULT_PROVIDER).trim().toLowerCase();
   if (!Object.hasOwn(PROVIDERS, primary)) {
     throw new Error("provider_unsupported:" + primary);
   }
-  const order = unique([primary, ...FAILOVER_ORDER]);
+  const preferredProvider =
+    typeof options.preferredProvider === "string" && options.preferredProvider.trim()
+      ? options.preferredProvider.trim().toLowerCase()
+      : "";
+  if (preferredProvider && !Object.hasOwn(PROVIDERS, preferredProvider)) {
+    throw new Error("provider_unsupported:" + preferredProvider);
+  }
+  const preferredModel =
+    typeof options.preferredModel === "string" && options.preferredModel.trim()
+      ? options.preferredModel.trim()
+      : "";
+
+  const order = unique([preferredProvider, primary, ...FAILOVER_ORDER].filter(Boolean));
   const groups = [];
   for (const name of order) {
     const keys = keysForProvider(env, name, primary);
     if (!keys.length) continue;
-    const models = modelsForProvider(env, name, primary);
+    let models = modelsForProvider(env, name, primary);
+    if (preferredModel && (name === preferredProvider || (!preferredProvider && models.includes(preferredModel)))) {
+      models = unique([preferredModel, ...models]);
+    }
     if (!models.length) continue;
     groups.push({
       provider: name,
@@ -125,8 +140,25 @@ export function buildProviderGroups(env = {}) {
   return { primary, groups };
 }
 
+export function listConfiguredProviders(env = {}) {
+  try {
+    const { primary, groups } = buildProviderGroups(env);
+    return {
+      defaultProvider: groups[0]?.provider || primary,
+      defaultModel: groups[0]?.models?.[0] || "",
+      providers: groups.map((g) => ({
+        provider: g.provider,
+        models: [...g.models],
+        keyCount: g.keys.length,
+      })),
+    };
+  } catch {
+    return { defaultProvider: DEFAULT_PROVIDER, defaultModel: "", providers: [] };
+  }
+}
+
 export function getProvider(env = {}, options = {}) {
-  const { primary, groups } = buildProviderGroups(env);
+  const { primary, groups } = buildProviderGroups(env, options);
   if (!groups.length) {
     throw new Error("provider_key_missing:" + primary + ":AI_API_KEY_required");
   }
@@ -135,11 +167,13 @@ export function getProvider(env = {}, options = {}) {
   );
   const singlePrimaryKey =
     groups.length === 1 && groups[0].provider === primary && groups[0].keys.length === 1;
-  if (singlePrimaryKey && !hasPoolEnv && !options.forceRouter) {
+  if (singlePrimaryKey && !hasPoolEnv && !options.forceRouter && !options.preferredProvider) {
     const model =
-      typeof env.AI_MODEL === "string" && env.AI_MODEL.trim()
-        ? env.AI_MODEL.trim()
-        : undefined;
+      typeof options.preferredModel === "string" && options.preferredModel.trim()
+        ? options.preferredModel.trim()
+        : typeof env.AI_MODEL === "string" && env.AI_MODEL.trim()
+          ? env.AI_MODEL.trim()
+          : undefined;
     return createClientFor(primary, groups[0].keys[0], model);
   }
   return new ResilientProvider(groups, options);

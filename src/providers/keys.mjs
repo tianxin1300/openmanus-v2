@@ -26,7 +26,7 @@ export function parseKeys(raw) {
 }
 
 export function collectAllProviderSecrets(env = {}) {
-  const secrets = new Set(parseKeys(env.AI_API_KEY));
+  const secrets = new Set([...parseKeys(env.AI_API_KEY), ...parseKeys(env.CLOUDFLARE_API_TOKEN), ...parseKeys(env.MCP_DISPATCH_TOKEN)]);
   for (const names of Object.values(PROVIDER_KEY_ENV_NAMES)) {
     for (const name of names) {
       for (const k of parseKeys(env[name])) secrets.add(k);
