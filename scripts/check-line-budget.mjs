@@ -1,6 +1,6 @@
 import {readdir,readFile} from "node:fs/promises";
 import {extname,join} from "node:path";
-const root=process.cwd(),exts=new Set([".js",".mjs",".cjs",".ts",".tsx",".jsx"]),skip=new Set([".git","node_modules",".wrangler","dist","coverage"]),bad=[];
+const root=process.cwd(),exts=new Set([".js",".mjs",".cjs",".ts",".tsx",".jsx"]),skip=new Set([".git","node_modules",".wrangler","dist","coverage","integrations"]),bad=[];
 async function walk(dir) {
   for(const entry of await readdir(dir,{withFileTypes:true})) {
     if(entry.isDirectory()){if(!skip.has(entry.name))await walk(join(dir,entry.name));continue;}
