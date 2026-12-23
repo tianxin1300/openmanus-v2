@@ -185,7 +185,7 @@ export async function handleChat(request, env, user) {
       modelUsed = provider.lastUsed || modelUsed;
     }
     const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply, kind: "chat", attachments: parsedAtt.items, modelUsed, canPersistChat });
-    return json({ kind: "chat", reply, modelUsed, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo } : {}) });
+    return json({ kind: "chat", reply, modelUsed, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
   }
   if (!repo) {
     const question = "请先选择要操作的目标仓库，再继续执行这项改动。";
@@ -284,6 +284,9 @@ async function startTask(instruction, repo, env, user, provider, options = {}) {
     messages: [...priorMessages, { role: "user", content: userTurnContent, at: new Date().toISOString() }],
     attachments,
     ...(priorThread?.taskId ? { upgradedFromThreadId: priorThread.taskId } : {}),
+    ...(priorThread?.customTitle ? { customTitle: priorThread.customTitle } : {}),
+    ...(priorThread?.pinned ? { pinned: true } : {}),
+    ...(Array.isArray(priorThread?.enabledPlugins) && priorThread.enabledPlugins.length ? { enabledPlugins: priorThread.enabledPlugins } : {}),
     preferredProvider: options.preferredProvider || null,
     preferredModel: options.preferredModel || null,
     providerOrder: Array.isArray(options.providerOrder) ? options.providerOrder : null,

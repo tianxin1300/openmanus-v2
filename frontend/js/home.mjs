@@ -27,6 +27,7 @@ export function createHomeView({
   onOpenItemMenu,
   onOpenTools,
   onOpenSettings,
+  onOpenArchived,
 }) {
   const homeView = document.querySelector("#home-view");
   const repoBtn = document.querySelector("#home-repo-btn");
@@ -243,13 +244,18 @@ export function createHomeView({
       projectSection.append(projList);
     }
     groupsRoot.append(projectSection);
-    const items = cachedTasks.filter((t) => {
+    const matchesQuery = (t) => {
       if (selectedRepoFilter && t.repo !== selectedRepoFilter) return false;
-      if (!showArchived && t.archived) return false;
       if (!query) return true;
       const text = ((t.customTitle || "") + " " + (t.instruction || "") + " " + t.taskId + " " + (t.prNumber || "")).toLowerCase();
       return text.includes(query);
+    };
+    const sortThreads = (list) => [...list].sort((a, b) => {
+      const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+      return pinDiff !== 0 ? pinDiff : String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
     });
+    const archivedItems = sortThreads(cachedTasks.filter((t) => t.archived && matchesQuery(t)));
+    const items = sortThreads(cachedTasks.filter((t) => (showArchived || !t.archived) && matchesQuery(t)));
     const convSection = document.createElement("section");
     convSection.className = "home-group repo-group";
     convSection.append(
@@ -286,12 +292,23 @@ export function createHomeView({
         }
         convSection.append(list);
       }
+      if (!showArchived && archivedItems.length) {
+        const archBtn = document.createElement("button");
+        archBtn.type = "button";
+        archBtn.id = "home-archived-entry";
+        archBtn.className = "home-archived-entry";
+        archBtn.append(createIcon("archive", 14), document.createTextNode("已归档 (" + archivedItems.length + ")"), createIcon("chevronRight", 13));
+        archBtn.addEventListener("click", () => onOpenArchived?.(archivedItems));
+        convSection.append(archBtn);
+      }
     }
     groupsRoot.append(convSection);
   }
   function buildConvRow(item) {
     const row = document.createElement("div");
     row.className = "conv-row" + (item.archived ? " archived" : "");
+    row.dataset.taskId = item.taskId || "";
+    if (item.unread) row.dataset.unread = "true";
     const mainBtn = document.createElement("button");
     mainBtn.type = "button";
     mainBtn.className = "conv-main";
@@ -361,7 +378,7 @@ export function createHomeView({
     moreBtn.type = "button";
     moreBtn.className = "conv-more-btn";
     moreBtn.setAttribute("aria-label", "对话操作菜单");
-    moreBtn.textContent = "⋮";
+    moreBtn.append(createIcon("more", 17));
     moreBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       onOpenItemMenu(item);
@@ -434,6 +451,10 @@ export function createHomeView({
     renderGroups,
     openRepoMenu,
     setSeedData,
+    patchTaskCache(taskId, patch) {
+      cachedTasks = cachedTasks.map((t) => (t.taskId === taskId ? { ...t, ...patch } : t));
+      renderGroups();
+    },
     getSelectedRepo() { return selectedRepoFilter; },
     enterRepoWorkspace,
     getComposerRepo() { return selectedComposerRepo; },

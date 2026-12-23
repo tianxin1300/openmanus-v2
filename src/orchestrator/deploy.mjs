@@ -58,43 +58,54 @@ function authorize(user, capability, resource) {
   });
 }
 
-export async function getRuntimeStatus(env, user) {
+export async function listWorkerDeployments(env) {
   const workerName = String(env.CF_WORKER_NAME || "openmanus-v2");
   const accountId = String(env.CF_ACCOUNT_ID || "09ed899db903b3657d82a62425f6afec");
-  const policy = authorize(user, "task:read", { tenantId: user.userId, projectId: workerName, resourceId: "runtime" });
-  if (!policy.allowed) return json({ error: "policy_denied" }, 403);
-
   let versionId = env.CF_VERSION_METADATA?.id || "";
   let deployedAt = env.CF_VERSION_METADATA?.timestamp || null;
-  let source = versionId ? "version_metadata" : "unknown";
+  let source = versionId ? "version_metadata" : "unavailable";
   let apiError = null;
-
+  let deployments = [];
   if (typeof env.CLOUDFLARE_API_TOKEN === "string" && env.CLOUDFLARE_API_TOKEN) {
     try {
       const data = await cfJson(
         "https://api.cloudflare.com/client/v4/accounts/" + accountId + "/workers/scripts/" + workerName + "/deployments",
         env.CLOUDFLARE_API_TOKEN
       );
-      const latest = data?.result?.deployments?.[0];
-      const vId = latest?.versions?.[0]?.version_id;
-      if (vId) {
-        versionId = vId;
-        deployedAt = latest.created_on || deployedAt;
+      const raw = Array.isArray(data?.result?.deployments) ? data.result.deployments : [];
+      deployments = raw.slice(0, 10).map((d) => ({
+        deploymentId: d?.id || null,
+        versionId: d?.versions?.[0]?.version_id || null,
+        createdOn: d?.created_on || null,
+        source: d?.source || null,
+      }));
+      const latest = deployments[0];
+      if (latest?.versionId) {
+        versionId = latest.versionId;
+        deployedAt = latest.createdOn || deployedAt;
         source = "cloudflare_deployments_api";
       }
     } catch (error) {
       apiError = redactAllSecrets(error instanceof Error ? error.message : String(error), env);
     }
   }
+  return { workerName, accountId, versionId: versionId || null, deployedAt, source, deployments, apiError };
+}
 
+export async function getRuntimeStatus(env, user) {
+  const workerName = String(env.CF_WORKER_NAME || "openmanus-v2");
+  const policy = authorize(user, "task:read", { tenantId: user.userId, projectId: workerName, resourceId: "runtime" });
+  if (!policy.allowed) return json({ error: "policy_denied" }, 403);
+  const dep = await listWorkerDeployments(env);
   return json({
-    workerName,
-    accountId,
+    workerName: dep.workerName,
+    accountId: dep.accountId,
     status: "active",
-    versionId: versionId || null,
-    deployedAt,
-    source,
-    ...(apiError ? { apiError } : {}),
+    versionId: dep.versionId,
+    deployedAt: dep.deployedAt,
+    source: dep.source,
+    deployments: dep.deployments,
+    ...(dep.apiError ? { apiError: dep.apiError } : {}),
     bindings: {
       mcp: Boolean(env.MY_GITHUB_MCP),
       tasksDo: Boolean(env.TASKS),

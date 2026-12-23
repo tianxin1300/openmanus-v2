@@ -8,10 +8,10 @@ import { createToolsSheet } from "./tools-sheet.mjs";
 import { createItemSheet } from "./item-sheet.mjs";
 import { createSettingsSheet } from "./settings-sheet.mjs";
 import { createWelcomeElement, createMessageElement } from "./messages.mjs";
-import { createMenuControllers } from "./menus.mjs";
+import { createMenuControllers, createApprovalMenus, normalizeMode } from "./menus.mjs";
 import { createFileViewer } from "./file-viewer.mjs";
 import { renderFixtureView } from "./fixture.mjs";
-import { isChatThread, syncThreadUrl, restoreTaskThread, notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove, runTaskDeploy } from "./task-actions.mjs";
+import { isChatThread, syncThreadUrl, restoreTaskThread, notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove, runTaskDeploy, showToast } from "./task-actions.mjs";
 const $ = (s) => document.querySelector(s);
 const homeViewEl = $("#home-view");
 const chatViewEl = $("#chat-view");
@@ -33,6 +33,8 @@ const topbarTitleEl = $("#topbar-title");
 const topbarDotEl = $("#topbar-dot");
 let currentTask = null;
 let activeChatThreadId = null;
+let activeChatThread = null;
+const getActiveThread = () => currentTask || activeChatThread;
 let lastDiffData = null;
 let pollController = null;
 let sending = false;
@@ -55,11 +57,6 @@ let userSettings = {
   activeRepo: "",
 };
 const notifiedStates = new Set();
-function normalizeMode(m) {
-  if (m === "direct_approve" || m === "pr_only") return "pr_only";
-  if (m === "auto_merge_docs") return "auto_merge_docs";
-  return "confirm_each";
-}
 function repo() { return $("#repo").value.trim(); }
 function setRepo(next) { $("#repo").value = next || ""; syncTopbar(); }
 function showHomeView(opts = {}) { homeViewEl.hidden = false; chatViewEl.hidden = true; if (!opts.skipRefresh) homeView.refresh(); }
@@ -71,24 +68,6 @@ function syncTopbar() {
   topbarDotEl.dataset.state = currentTask ? (panel.dataset.state || "active") : "idle";
 }
 function applyAppearance() { document.documentElement.dataset.alert = userSettings.alertIntensity || "normal"; document.documentElement.dataset.font = userSettings.fontSize || "md"; }
-function syncApprovalModeUi() {
-  const mode = normalizeMode(userSettings.approvalMode);
-  const title = ({ confirm_each: "每步确认", pr_only: "只批 PR", auto_merge_docs: "自动合并文档类" })[mode] || "审批模式";
-  for (const b of [approvalModeBtn, homeApprovalBtn]) {
-    if (!b) continue;
-    b.dataset.mode = mode;
-    b.title = title;
-  }
-  for (const m of [approvalModeMenu, homeApprovalMenu]) {
-    if (!m) continue;
-    for (const btn of m.querySelectorAll(".popover-item")) {
-      btn.classList.toggle("active", btn.dataset.mode === mode);
-    }
-  }
-  if (!confirmApproveArmed && approveBtn) {
-    approveBtn.textContent = mode === "pr_only" ? "批准并合并" : "批准此 PR";
-  }
-}
 function applySettings(next, providersObj = null) {
   if (!next) return;
   userSettings = {
@@ -103,25 +82,18 @@ function applySettings(next, providersObj = null) {
   if (userSettings.activeRepo && !repo()) setRepo(userSettings.activeRepo);
   if (providersObj) menus.setConfiguredProviders(providersObj);
   applyAppearance();
-  syncApprovalModeUi();
+  approvalMenus.sync();
 }
 function renderAttachments() {
   for (const box of [attachmentChipsEl, homeAttachmentChipsEl]) {
     if (!box) continue;
-    box.replaceChildren();
-    box.hidden = attachments.length === 0;
+    box.replaceChildren(); box.hidden = attachments.length === 0;
     attachments.forEach((att, idx) => {
-      const chip = document.createElement("span");
-      chip.className = "att-chip";
-      const text = document.createElement("span");
-      text.textContent = (att.kind === "mention" ? "@" : "") + (att.path || att.name);
-      const rm = document.createElement("button");
-      rm.type = "button";
-      rm.setAttribute("aria-label", "移除");
-      rm.textContent = "×";
+      const chip = document.createElement("span"); chip.className = "att-chip";
+      const text = document.createElement("span"); text.textContent = (att.kind === "mention" ? "@" : "") + (att.path || att.name);
+      const rm = document.createElement("button"); rm.type = "button"; rm.setAttribute("aria-label", "移除"); rm.textContent = "×";
       rm.addEventListener("click", () => { attachments.splice(idx, 1); renderAttachments(); });
-      chip.append(text, rm);
-      box.append(chip);
+      chip.append(text, rm); box.append(chip);
     });
   }
 }
@@ -212,6 +184,7 @@ function clearConversation() {
   pollController?.abort();
   currentTask = null;
   activeChatThreadId = null;
+  activeChatThread = null;
   lastDiffData = null;
   expanded = false;
   confirmApproveArmed = false;
@@ -252,15 +225,19 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
   }
   if (seq !== loadSeq) return;
   if (markRead && task.unread) {
-    api.updateTask(id, targetRepo, { unread: false }).catch(() => {});
     task.unread = false;
+    homeView.patchTaskCache?.(id, { unread: false });
+    await api.updateTask(id, targetRepo, { unread: false }).catch(() => {});
   }
+  if (seq !== loadSeq) return;
   pollController?.abort();
   currentTask = null;
+  activeChatThread = null;
   lastDiffData = null;
   $("#conversation").replaceChildren();
   if (isChatThread(task)) {
     activeChatThreadId = task.taskId;
+    activeChatThread = task;
     expanded = false;
     renderIdleProgress(panel);
     syncComposerMode();
@@ -271,6 +248,7 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
     return;
   }
   activeChatThreadId = null;
+  activeChatThread = null;
   expanded = true;
   paint(task, { notify: false });
   restoreTaskThread({ task, notifiedStates, addMessage, api, onDiffReady: (d) => { lastDiffData = d; } });
@@ -306,7 +284,21 @@ const itemSheet = createItemSheet({
   api,
   getAllowedRepos: () => allowedRepos,
   onChanged: () => homeView.refresh(),
-  onNotice: (msg) => addMessage("assistant", msg),
+  onNotice: showToast,
+  onOpenTask: (item) => loadTaskById(item.taskId, item.repo, { markRead: true }),
+  onThreadUpdated: (updated) => {
+    if (currentTask?.taskId === updated.taskId) currentTask = { ...currentTask, ...updated };
+    if (activeChatThread?.taskId === updated.taskId) activeChatThread = { ...activeChatThread, ...updated };
+  },
+  onMoved: ({ taskId, repo: nextRepo, task }) => {
+    if (currentTask?.taskId === taskId || activeChatThread?.taskId === taskId) {
+      if (currentTask?.taskId === taskId) currentTask = { ...currentTask, ...(task || {}), repo: nextRepo };
+      if (activeChatThread?.taskId === taskId) activeChatThread = { ...activeChatThread, ...(task || {}), repo: nextRepo };
+      setRepo(nextRepo);
+      menus.renderTopbarRepos();
+      syncThreadUrl(nextRepo, taskId);
+    }
+  },
 });
 const homeView = createHomeView({
   api,
@@ -318,6 +310,7 @@ const homeView = createHomeView({
   onOpenItemMenu: (item) => itemSheet.open(item),
   onOpenTools: (target) => toolsSheet.open(target),
   onOpenSettings: () => settingsSheet.open(),
+  onOpenArchived: (items) => itemSheet.openArchived(items),
 });
 const settingsSheet = createSettingsSheet({
   api,
@@ -327,6 +320,11 @@ const settingsSheet = createSettingsSheet({
   getRepo: repo,
   onChangeRepo: (next) => { setRepo(next); menus.renderTopbarRepos(); },
   onRefreshHome: () => homeView.renderGroups(),
+});
+$("#chat-more-btn")?.addEventListener("click", () => {
+  const thread = getActiveThread();
+  if (thread) itemSheet.open(thread);
+  else showToast("当前暂无可操作的对话记录");
 });
 $("#chat-tools-btn").addEventListener("click", () => toolsSheet.open("main"));
 $("#nav-back").addEventListener("click", showHomeView);
@@ -354,7 +352,11 @@ async function submitPrompt(text, explicitRepo) {
       attachments: sentAttachments,
     });
     if (result.kind === "chat" || result.kind === "clarify") {
-      if (result.threadId) { activeChatThreadId = result.threadId; syncThreadUrl(targetRepo, result.threadId); }
+      if (result.threadId) {
+        activeChatThreadId = result.threadId;
+        activeChatThread = result.task || { taskId: result.threadId, repo: targetRepo, status: "CHAT", threadType: "chat", instruction: text, messages: [{ role: "user", content: text }, { role: "assistant", content: result.reply || "" }], updatedAt: new Date().toISOString() };
+        syncThreadUrl(targetRepo, result.threadId);
+      }
       renderIdleProgress(panel);
       if (!selectedModel.provider && result.modelUsed?.model) menus.renderModelLabel(result.modelUsed);
       addMessage("assistant", result.reply || result.question || "", { modelUsed: result.modelUsed, retryText: text });
@@ -410,51 +412,30 @@ approveCancelBtn.addEventListener("click", resetApproveArm);
 approveBtn.addEventListener("click", async () => {
   if (!currentTask) return;
   if (userSettings.approvalMode === "confirm_each" && !confirmApproveArmed) {
-    confirmApproveArmed = true;
-    approveBtn.textContent = "确认批准";
-    approveBtn.classList.add("armed");
-    approveCancelBtn.hidden = false;
-    return;
+    confirmApproveArmed = true; approveBtn.textContent = "确认批准";
+    approveBtn.classList.add("armed"); approveCancelBtn.hidden = false; return;
   }
   await executeApprove();
 });
 deployBtn?.addEventListener("click", () => runTaskDeploy({ api, task: currentTask, deployBtn, addMessage, paint }));
-for (const [btn, menu] of [[approvalModeBtn, approvalModeMenu], [homeApprovalBtn, homeApprovalMenu]]) {
-  btn?.addEventListener("click", () => {
-    if (!menu) return;
-    menu.hidden = !menu.hidden;
-    btn.setAttribute("aria-expanded", String(!menu.hidden));
-  });
-  menu?.addEventListener("click", (e) => {
-    const item = e.target.closest("[data-mode]");
-    if (!item) return;
-    const next = normalizeMode(item.dataset.mode);
-    menu.hidden = true;
-    btn.setAttribute("aria-expanded", "false");
-    applySettings({ approvalMode: next });
-    resetApproveArm();
-    api.updateSettings({ approvalMode: next }).catch(() => {});
-  });
-}
-document.addEventListener("click", (e) => {
-  if (!e.target.closest(".shield-wrap")) {
-    if (approvalModeMenu) approvalModeMenu.hidden = true;
-    if (homeApprovalMenu) homeApprovalMenu.hidden = true;
-    approvalModeBtn?.setAttribute("aria-expanded", "false");
-    homeApprovalBtn?.setAttribute("aria-expanded", "false");
-  }
+const approvalMenus = createApprovalMenus({
+  getMode: () => userSettings.approvalMode,
+  getArmed: () => confirmApproveArmed,
+  approveBtn,
+  pairs: [[approvalModeBtn, approvalModeMenu], [homeApprovalBtn, homeApprovalMenu]],
+  onSelectMode: (next) => { applySettings({ approvalMode: next }); resetApproveArm(); api.updateSettings({ approvalMode: next }).catch(() => {}); },
 });
 setInterval(() => {
   if (currentTask && !isTerminalStatus(currentTask.status)) renderProgress(panel, currentTask, expanded);
 }, 1000);
 applyAppearance();
 renderIdleProgress(panel);
-syncApprovalModeUi();
+approvalMenus.sync();
 syncTopbar();
 const fixture = new URLSearchParams(location.search).get("fixture");
 if (fixture) {
   renderFixtureView({
-    fixture, setRepo, addMessage, paint, fileViewer, contextSheet, toolsSheet, settingsSheet,
+    fixture, setRepo, addMessage, paint, fileViewer, contextSheet, toolsSheet, settingsSheet, itemSheet,
     showHomeView, showChatView, setExpanded: (v) => { expanded = v; }, menus,
     homeView,
     setAllowedRepos: (repos) => { allowedRepos = uniqueRepos(repos); },

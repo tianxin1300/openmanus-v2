@@ -80,6 +80,23 @@ export async function createTaskRecord(env, task) {
   await indexUpsert(env, created);
   return created;
 }
+export async function upsertTaskRecord(env, task) {
+  const stub = stubFor(env, task.userId, task.repo, task.taskId);
+  let response = await stub.fetch("https://task.internal/upsert", {
+    method: "POST",
+    body: JSON.stringify(task),
+  });
+  if (response.status === 404) {
+    response = await stub.fetch("https://task.internal/create", {
+      method: "POST",
+      body: JSON.stringify(task),
+    });
+  }
+  if (!response.ok) throw new Error("task_upsert_http_" + response.status);
+  const saved = await response.json();
+  await indexUpsert(env, saved);
+  return saved;
+}
 
 export async function scheduleTask(env, task) {
   const response = await stubFor(env, task.userId, task.repo, task.taskId).fetch("https://task.internal/start", {

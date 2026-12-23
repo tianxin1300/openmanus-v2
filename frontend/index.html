@@ -123,6 +123,9 @@
       </div>
       <div class="topbar-right">
         <span id="topbar-dot" class="topbar-dot" data-state="idle" aria-hidden="true"></span>
+        <button id="chat-more-btn" class="icon-btn" type="button" aria-label="对话菜单">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg>
+        </button>
         <button id="chat-tools-btn" class="icon-btn" type="button" aria-label="工具">
           <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg>
         </button>
@@ -310,7 +313,7 @@
 
   <section id="item-sheet" class="context-sheet" aria-label="对话操作" aria-hidden="true" hidden>
     <div id="item-sheet-handle" class="sheet-handle" role="button" tabindex="0" aria-label="收起"><span></span></div>
-    <div class="sheet-header">
+    <div id="item-sheet-header" class="sheet-header">
       <button id="item-sheet-back" class="quiet-button" type="button" hidden>返回</button>
       <strong id="item-sheet-title">操作</strong>
       <button id="item-sheet-close" class="quiet-button" type="button">关闭</button>
@@ -374,6 +377,7 @@
     <div id="diff-content" class="diff-content"></div>
   </dialog>
 
+  <div id="app-toast" class="app-toast" role="status" aria-live="polite" hidden></div>
   <script type="module" src="/js/app.mjs"></script>
 </body>
 </html>

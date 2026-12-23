@@ -1,4 +1,5 @@
-import { createIcon } from "./icons.mjs";
+import { createIcon, shortRepoName, uniqueRepos } from "./icons.mjs";
+import { formatThreadTranscript } from "./task-actions.mjs";
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -29,47 +30,105 @@ function bindDragClose(handle, sheet, closeFn) {
   });
 }
 
-export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice }) {
+function formatIsoTime(iso) {
+  if (!iso) return "暂无";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toLocaleString("zh-CN", { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+
+async function copyText(text) {
+  if (!text) return false;
+  if (navigator?.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {}
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.append(ta);
+    ta.select();
+    const ok = document.execCommand?.("copy");
+    ta.remove();
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+}
+
+export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice, onMoved, onThreadUpdated, onOpenTask }) {
   const sheet = document.querySelector("#item-sheet");
   const backdrop = document.querySelector("#sheet-backdrop");
   const handle = document.querySelector("#item-sheet-handle");
+  const headerEl = document.querySelector("#item-sheet-header") || document.querySelector("#item-sheet .sheet-header");
   const backBtn = document.querySelector("#item-sheet-back");
   const closeBtn = document.querySelector("#item-sheet-close");
   const titleEl = document.querySelector("#item-sheet-title");
   const body = document.querySelector("#item-sheet-body");
-
   let activeItem = null;
+  let currentSubBack = null;
+  let seedPluginsData = null;
 
   function close() {
     sheet.hidden = true;
     backdrop.hidden = true;
     sheet.style.transform = "";
     sheet.setAttribute("aria-hidden", "true");
+    currentSubBack = null;
   }
 
-  function makeActionRow(iconName, label, statusText, onClick) {
-    const btn = el("button", "sheet-row");
+  function setSubheader(title, onBack = null) {
+    if (headerEl) headerEl.hidden = false;
+    titleEl.textContent = title;
+    currentSubBack = onBack || (() => renderMain());
+    backBtn.hidden = false;
+  }
+
+  function makeMenuRow({ iconName, label, hasChevron = false, actionId = "", onClick }) {
+    const btn = el("button", "item-menu-row");
     btn.type = "button";
-    const iconWrap = el("span", "sheet-row-icon");
-    iconWrap.append(createIcon(iconName, 16));
-    const copy = el("span", "sheet-row-copy");
-    copy.append(el("strong", "", label));
+    if (actionId) btn.dataset.action = actionId;
+    const iconWrap = el("span", "item-menu-icon");
+    iconWrap.append(createIcon(iconName, 18));
+    const copy = el("span", "item-menu-label", label);
     btn.append(iconWrap, copy);
-    if (statusText) btn.append(el("span", "row-status-muted", statusText));
-    btn.append(el("span", "sheet-row-arrow", "›"));
+    if (hasChevron) {
+      const arrow = el("span", "item-menu-arrow");
+      arrow.append(createIcon("chevronRight", 15));
+      btn.append(arrow);
+    }
     btn.addEventListener("click", onClick);
     return btn;
   }
 
+  function makeKvRow(label, value, { linkUrl = "", mono = false } = {}) {
+    const row = el("div", "plugins-kv-row");
+    row.append(el("span", "plugins-kv-label", label));
+    if (linkUrl) {
+      const a = el("a", "plugins-kv-link" + (mono ? " plugins-mono" : ""), value);
+      a.href = linkUrl;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      row.append(a);
+    } else {
+      row.append(el("span", "plugins-kv-val" + (mono ? " plugins-mono" : ""), value));
+    }
+    return row;
+  }
+
   function renderRename() {
-    backBtn.hidden = false;
-    titleEl.textContent = "重命名";
+    setSubheader("Rename");
     body.replaceChildren();
     const form = el("form", "item-subform");
     const input = el("input", "sheet-search");
-    input.value = activeItem.customTitle || activeItem.instruction || "";
-    input.placeholder = "名称";
     input.maxLength = 120;
+    input.placeholder = "输入新标题";
+    input.value = activeItem.customTitle || activeItem.instruction || "";
     const saveBtn = el("button", "primary-button", "保存");
     saveBtn.type = "submit";
     form.addEventListener("submit", async (e) => {
@@ -78,9 +137,12 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice }) {
       if (!val) return;
       saveBtn.disabled = true;
       try {
-        await api.updateTask(activeItem.taskId, activeItem.repo, { customTitle: val });
+        const res = await api.updateTask(activeItem.taskId, activeItem.repo, { customTitle: val });
+        activeItem = { ...activeItem, ...(res?.task || {}), customTitle: val };
+        onThreadUpdated?.(activeItem);
         close();
-        await onChanged();
+        await onChanged?.();
+        onNotice?.("已重命名");
       } catch (error) {
         onNotice?.("重命名失败：" + error.message);
         saveBtn.disabled = false;
@@ -91,108 +153,309 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice }) {
     setTimeout(() => input.focus(), 50);
   }
 
-  function renderMove(otherRepos) {
-    backBtn.hidden = false;
-    titleEl.textContent = "移到仓库";
+  function renderMove(fromPlugins = false) {
+    setSubheader(fromPlugins ? "改绑仓库" : "Move to Group", fromPlugins ? () => renderPlugins() : () => renderMain());
     body.replaceChildren();
-    const list = el("div", "sheet-rows");
-    for (const r of otherRepos) {
-      list.append(makeActionRow("folder", r, "", async () => {
+    const repos = uniqueRepos([...(getAllowedRepos?.() || []), activeItem.repo]);
+    const list = el("div", "item-menu-stack");
+    let hasOther = false;
+    for (const r of repos) {
+      const current = r === activeItem.repo;
+      if (!current) hasOther = true;
+      const btn = el("button", "repo-sheet-row" + (current ? " is-selected" : ""));
+      btn.type = "button";
+      btn.dataset.repo = r;
+      const iconWrap = el("span", "sheet-row-icon");
+      iconWrap.append(createIcon("folder", 16));
+      const copy = el("span", "plugins-repo-copy");
+      copy.append(el("strong", "", shortRepoName(r) || r), el("small", "", r));
+      const right = el("span", "repo-sheet-check");
+      if (current) right.append(createIcon("check", 16));
+      btn.append(iconWrap, copy, right);
+      btn.addEventListener("click", async () => {
+        if (current) return;
+        btn.disabled = true;
         try {
-          await api.moveTask(activeItem.taskId, activeItem.repo, r);
-          close();
-          await onChanged();
+          const res = await api.moveTask(activeItem.taskId, activeItem.repo, r);
+          activeItem = { ...activeItem, ...(res?.task || {}), repo: r, movedFromRepo: activeItem.repo };
+          onMoved?.({ taskId: activeItem.taskId, repo: r, task: activeItem, summary: res?.summary });
+          await onChanged?.();
+          onNotice?.("已移至 " + (shortRepoName(r) || r));
+          if (fromPlugins) await renderPlugins();
+          else close();
         } catch (error) {
           onNotice?.("移动失败：" + error.message);
+          btn.disabled = false;
         }
-      }));
+      });
+      list.append(btn);
+    }
+    body.append(list);
+    if (!hasOther) body.append(el("p", "sheet-empty", "当前仅授权一个仓库，暂无其他目标仓库可移动。"));
+  }
+
+  function renderCopyFallback(text) {
+    setSubheader("Copy");
+    body.replaceChildren();
+    const wrap = el("div", "item-subform");
+    const ta = el("textarea", "copy-preview-box");
+    ta.readOnly = true;
+    ta.rows = 8;
+    ta.value = text;
+    const copyBtn = el("button", "primary-button", "复制对话全文");
+    copyBtn.type = "button";
+    copyBtn.addEventListener("click", async () => {
+      const ok = await copyText(text);
+      if (ok) {
+        close();
+        onNotice?.("已复制对话全文");
+      } else {
+        ta.focus();
+        ta.select();
+        onNotice?.("已选中全文，请长按或按 Ctrl/Cmd+C 复制");
+      }
+    });
+    wrap.append(ta, copyBtn);
+    body.append(wrap);
+  }
+
+  async function handleCopy() {
+    let full = activeItem;
+    if (!Array.isArray(full.messages) || !full.messages.length) {
+      try {
+        full = await api.task(activeItem.taskId, activeItem.repo);
+      } catch {}
+    }
+    const text = formatThreadTranscript(full) || activeItem.customTitle || activeItem.instruction || activeItem.taskId;
+    const ok = await copyText(text);
+    if (ok) {
+      close();
+      onNotice?.("已复制对话全文");
+    } else {
+      renderCopyFallback(text);
+    }
+  }
+
+  function renderDeploymentHistory(dep) {
+    setSubheader("部署记录", () => renderPlugins());
+    body.replaceChildren();
+    const list = el("div", "deploy-history-list");
+    const records = Array.isArray(dep?.deployments) ? dep.deployments : [];
+    if (!records.length) {
+      const msg = dep?.apiError
+        ? "部署记录查询受限：" + dep.apiError
+        : "暂无部署记录（未配置 Cloudflare 查询凭据或无历史记录）。";
+      body.append(el("p", "sheet-empty", msg));
+      return;
+    }
+    for (const d of records) {
+      const card = el("div", "plugins-card");
+      card.append(makeKvRow("Version", d.versionId || "—", { mono: true }));
+      card.append(makeKvRow("Deployment", d.deploymentId ? d.deploymentId.slice(0, 14) : "—", { mono: true }));
+      card.append(makeKvRow("部署时间", formatIsoTime(d.createdOn)));
+      if (d.source) card.append(makeKvRow("来源", d.source));
+      list.append(card);
     }
     body.append(list);
   }
 
   async function renderPlugins() {
-    backBtn.hidden = false;
-    titleEl.textContent = "插件";
-    body.replaceChildren(el("p", "sheet-empty", "加载中…"));
+    setSubheader("Plugins");
+    body.replaceChildren(el("p", "sheet-empty", "正在读取仓库与部署真实状态…"));
     try {
-      const data = await api.plugins();
-      const mcp = data?.mcp || { connected: false, tools: [] };
-      const selected = new Set(Array.isArray(activeItem.enabledPlugins) ? activeItem.enabledPlugins : []);
+      const data = seedPluginsData || (await api.taskPlugins(activeItem.taskId, activeItem.repo));
       body.replaceChildren();
-      const list = el("div", "sheet-sublist");
-      for (const tool of mcp.tools || []) {
-        const label = el("label", "plugin-check-row");
-        const cb = document.createElement("input");
-        cb.type = "checkbox";
-        cb.checked = selected.has(tool.name);
-        cb.addEventListener("change", () => {
-          if (cb.checked) selected.add(tool.name);
-          else selected.delete(tool.name);
-        });
-        const copy = el("span", "sheet-row-copy");
-        copy.append(el("strong", "", tool.name));
-        label.append(cb, copy);
-        list.append(label);
+      const wrap = el("div", "plugins-panel");
+      const repoInfo = data?.repository || {};
+      const pr = repoInfo.pr || {};
+      const repoCard = el("div", "plugins-card");
+      repoCard.append(el("div", "plugins-section-title", "仓库外接状态"));
+      repoCard.append(makeKvRow("名称", repoInfo.name || activeItem.repo || "—", { mono: true }));
+      const branchLabel = (repoInfo.branch || "main") + (repoInfo.isDefaultBranch ? " (默认)" : "");
+      repoCard.append(makeKvRow("分支", branchLabel, { mono: true }));
+      if (repoInfo.branchHeadSha) {
+        repoCard.append(makeKvRow("Head SHA", repoInfo.branchHeadSha.slice(0, 10), { mono: true }));
       }
-      const saveBtn = el("button", "primary-button", "保存");
-      saveBtn.type = "button";
-      saveBtn.addEventListener("click", async () => {
-        saveBtn.disabled = true;
-        try {
-          await api.updateTask(activeItem.taskId, activeItem.repo, { enabledPlugins: [...selected] });
-          close();
-          await onChanged();
-        } catch (error) {
-          onNotice?.("保存失败：" + error.message);
-          saveBtn.disabled = false;
-        }
-      });
-      body.append(list, saveBtn);
+      if (repoInfo.branchLiveError) {
+        repoCard.append(el("p", "plugins-note", "分支实时状态：" + repoInfo.branchLiveError));
+      }
+      repoCard.append(makeKvRow("PR 状态", pr.statusLabel || "未创建", { linkUrl: pr.url || "" }));
+      const repoActions = el("div", "plugins-actions");
+      const rebindBtn = el("button", "secondary-button", "改绑仓库");
+      rebindBtn.type = "button";
+      rebindBtn.id = "plugins-rebind-repo-btn";
+      rebindBtn.addEventListener("click", () => renderMove(true));
+      repoActions.append(rebindBtn);
+      repoCard.append(repoActions);
+
+      const dep = data?.deployment || {};
+      const depCard = el("div", "plugins-card");
+      depCard.append(el("div", "plugins-section-title", "部署状态"));
+      depCard.append(makeKvRow("目标", dep.target || "openmanus-v2", { mono: true }));
+      depCard.append(makeKvRow("最近 Version", dep.latestVersionId || "暂无", { mono: true }));
+      depCard.append(makeKvRow("部署时间", formatIsoTime(dep.latestDeployedAt)));
+      if (dep.taskDeployedVersionId) {
+        depCard.append(makeKvRow("本线程 Version", dep.taskDeployedVersionId, { mono: true }));
+      }
+      if (dep.apiError) {
+        depCard.append(el("p", "plugins-note", "部署查询提示：" + dep.apiError));
+      }
+      const depActions = el("div", "plugins-actions");
+      const histBtn = el("button", "secondary-button", "查看部署记录");
+      histBtn.type = "button";
+      histBtn.id = "plugins-deploy-history-btn";
+      histBtn.addEventListener("click", () => renderDeploymentHistory(dep));
+      depActions.append(histBtn);
+      depCard.append(depActions);
+
+      const mcp = data?.mcp || {};
+      const mcpCard = el("div", "plugins-card");
+      mcpCard.append(makeKvRow(mcp.service || "my-github-mcp", mcp.connected ? ("在线 · " + mcp.toolCount + " 工具") : "离线"));
+
+      wrap.append(repoCard, depCard, mcpCard);
+      body.append(wrap);
     } catch (error) {
-      body.replaceChildren(el("p", "sheet-empty", "加载失败：" + error.message));
+      body.replaceChildren(el("p", "sheet-empty", "状态读取失败：" + error.message));
     }
   }
 
   function renderMain() {
+    if (headerEl) headerEl.hidden = true;
     backBtn.hidden = true;
-    const label = activeItem.customTitle || activeItem.instruction || activeItem.taskId;
-    titleEl.textContent = label.length > 26 ? label.slice(0, 25) + "…" : label;
+    currentSubBack = null;
     body.replaceChildren();
-    const list = el("div", "sheet-rows");
-    list.append(makeActionRow("edit", "重命名", "", renderRename));
-    list.append(makeActionRow("pin", activeItem.pinned ? "取消置顶" : "置顶", "", async () => {
-      await api.updateTask(activeItem.taskId, activeItem.repo, { pinned: !activeItem.pinned });
-      close();
-      await onChanged();
+    const root = el("div", "item-menu-root");
+    const stack = el("div", "item-menu-stack");
+    stack.append(makeMenuRow({ iconName: "edit", label: "Rename", actionId: "rename", onClick: renderRename }));
+    stack.append(makeMenuRow({
+      iconName: "pin",
+      label: activeItem.pinned ? "Unpin" : "Pin",
+      actionId: "pin",
+      onClick: async () => {
+        try {
+          const nextVal = !activeItem.pinned;
+          const res = await api.updateTask(activeItem.taskId, activeItem.repo, { pinned: nextVal });
+          activeItem = { ...activeItem, ...(res?.task || {}), pinned: nextVal };
+          onThreadUpdated?.(activeItem);
+          close();
+          await onChanged?.();
+          onNotice?.(nextVal ? "已置顶" : "已取消置顶");
+        } catch (error) {
+          onNotice?.("操作失败：" + error.message);
+        }
+      },
     }));
-    list.append(makeActionRow("dot", activeItem.unread ? "标已读" : "标未读", "", async () => {
-      await api.updateTask(activeItem.taskId, activeItem.repo, { unread: !activeItem.unread });
-      close();
-      await onChanged();
+    stack.append(makeMenuRow({
+      iconName: "markUnread",
+      label: activeItem.unread ? "Mark Read" : "Mark Unread",
+      actionId: "unread",
+      onClick: async () => {
+        try {
+          const nextVal = !activeItem.unread;
+          const res = await api.updateTask(activeItem.taskId, activeItem.repo, { unread: nextVal });
+          activeItem = { ...activeItem, ...(res?.task || {}), unread: nextVal };
+          onThreadUpdated?.(activeItem);
+          close();
+          await onChanged?.();
+          onNotice?.(nextVal ? "已标为未读" : "已标为已读");
+        } catch (error) {
+          onNotice?.("操作失败：" + error.message);
+        }
+      },
     }));
-    list.append(makeActionRow("archive", activeItem.archived ? "取消归档" : "归档", "", async () => {
-      await api.updateTask(activeItem.taskId, activeItem.repo, { archived: !activeItem.archived });
-      close();
-      await onChanged();
+    stack.append(makeMenuRow({
+      iconName: "archive",
+      label: activeItem.archived ? "Unarchive" : "Archive",
+      actionId: "archive",
+      onClick: async () => {
+        try {
+          const nextVal = !activeItem.archived;
+          const res = await api.updateTask(activeItem.taskId, activeItem.repo, { archived: nextVal });
+          activeItem = { ...activeItem, ...(res?.task || {}), archived: nextVal };
+          onThreadUpdated?.(activeItem);
+          close();
+          await onChanged?.();
+          onNotice?.(nextVal ? "已归档" : "已从归档恢复");
+        } catch (error) {
+          onNotice?.("操作失败：" + error.message);
+        }
+      },
     }));
-    const otherRepos = getAllowedRepos().filter((r) => r !== activeItem.repo);
-    if (otherRepos.length > 0) {
-      list.append(makeActionRow("move", "移到仓库", "", () => renderMove(otherRepos)));
-    }
-    list.append(makeActionRow("copy", "复制", "", async () => {
-      const text = activeItem.customTitle || activeItem.instruction || activeItem.taskId;
-      navigator?.clipboard?.writeText?.(text).catch(() => {});
-      await api.duplicateTask(activeItem.taskId, activeItem.repo);
-      close();
-      await onChanged();
+    stack.append(makeMenuRow({
+      iconName: "folder",
+      label: "Move to Group",
+      hasChevron: true,
+      actionId: "move",
+      onClick: () => renderMove(false),
     }));
-    list.append(makeActionRow("plug", "插件", "", renderPlugins));
-    body.append(list);
+    root.append(
+      stack,
+      el("div", "item-menu-divider"),
+      makeMenuRow({ iconName: "copy", label: "Copy", hasChevron: true, actionId: "copy", onClick: handleCopy }),
+      el("div", "item-menu-divider"),
+      makeMenuRow({ iconName: "puzzle", label: "Plugins", hasChevron: true, actionId: "plugins", onClick: renderPlugins }),
+    );
+    body.append(root);
   }
 
-  function open(item) {
+  function openArchived(items = []) {
+    activeItem = null;
+    if (headerEl) headerEl.hidden = false;
+    backBtn.hidden = true;
+    currentSubBack = null;
+    titleEl.textContent = "已归档";
+    const list = [...items];
+    const paintArchived = () => {
+      body.replaceChildren();
+      if (!list.length) {
+        body.append(el("p", "sheet-empty", "暂无已归档对话。"));
+        return;
+      }
+      const box = el("div", "archived-list");
+      for (const item of list) {
+        const row = el("div", "archived-row");
+        const openBtn = el("button", "archived-open-btn");
+        openBtn.type = "button";
+        openBtn.append(
+          el("strong", "", item.customTitle || item.instruction || item.taskId),
+          el("small", "", [shortRepoName(item.repo), formatIsoTime(item.updatedAt || item.createdAt)].filter(Boolean).join(" · "))
+        );
+        openBtn.addEventListener("click", () => {
+          close();
+          onOpenTask?.(item);
+        });
+        const restoreBtn = el("button", "secondary-button archived-restore-btn", "恢复");
+        restoreBtn.type = "button";
+        restoreBtn.addEventListener("click", async () => {
+          restoreBtn.disabled = true;
+          try {
+            await api.updateTask(item.taskId, item.repo, { archived: false });
+            const idx = list.findIndex((x) => x.taskId === item.taskId);
+            if (idx >= 0) list.splice(idx, 1);
+            paintArchived();
+            await onChanged?.();
+            onNotice?.("已恢复对话");
+            if (!list.length) close();
+          } catch (error) {
+            onNotice?.("恢复失败：" + error.message);
+            restoreBtn.disabled = false;
+          }
+        });
+        row.append(openBtn, restoreBtn);
+        box.append(row);
+      }
+      body.append(box);
+    };
+    paintArchived();
+    backdrop.hidden = false;
+    sheet.hidden = false;
+    sheet.setAttribute("aria-hidden", "false");
+  }
+
+  function open(item, options = {}) {
     activeItem = item;
-    renderMain();
+    if (options.view === "plugins") renderPlugins();
+    else renderMain();
     backdrop.hidden = false;
     sheet.hidden = false;
     sheet.setAttribute("aria-hidden", "false");
@@ -200,8 +463,10 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice }) {
 
   backdrop.addEventListener("click", () => { if (!sheet.hidden) close(); });
   closeBtn.addEventListener("click", close);
-  backBtn.addEventListener("click", renderMain);
+  backBtn.addEventListener("click", () => {
+    if (typeof currentSubBack === "function") currentSubBack();
+    else renderMain();
+  });
   bindDragClose(handle, sheet, close);
-
-  return { open, close };
+  return { open, openArchived, close, setSeedPlugins(data) { seedPluginsData = data; } };
 }
