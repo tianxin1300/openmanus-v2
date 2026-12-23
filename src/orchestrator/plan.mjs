@@ -2,15 +2,26 @@ const reserved=new Set(["verification","verify","pr","pull-request","approval","
 export function sanitizePlan(raw) {
   const input=Array.isArray(raw)?raw:raw?.steps;
   if(!Array.isArray(input)) throw new Error("model_plan_must_be_array");
-  return input.slice(0,10).filter((s)=>s&&typeof s.id==="string"&&typeof s.title==="string"&&!reserved.has(s.id.toLowerCase())&&!reserved.has(String(s.kind||"").toLowerCase()))
-    .map((s,i)=>({id:s.id.slice(0,48),title:s.title.slice(0,120),status:i?"pending":"in_progress",source:"model"}));
+  const seen=new Set(),steps=[];
+  for(const item of input) {
+    if(!item||typeof item.id!=="string"||typeof item.title!=="string") continue;
+    const id=item.id.trim().slice(0,48),normalized=id.toLowerCase();
+    if(!/^[a-z0-9][a-z0-9._-]*$/.test(id)||reserved.has(normalized)||seen.has(normalized)) continue;
+    seen.add(normalized);
+    steps.push({id,title:item.title.trim().slice(0,120),status:"pending",source:"model"});
+    if(steps.length===10) break;
+  }
+  if(!steps.length) throw new Error("model_plan_has_no_usable_steps");
+  return steps;
 }
 export function serverSteps(modelSteps) {
-  return [...modelSteps,{id:"server-verification",title:"服务端验证",status:"pending",source:"server"},
+  const steps=modelSteps.map((s,i)=>({...s,status:i===0?"in_progress":"pending"}));
+  return [...steps,{id:"server-verification",title:"服务端验证",status:"pending",source:"server"},
     {id:"server-pr",title:"创建 Pull Request",status:"pending",source:"server"},
     {id:"server-approval",title:"等待审批",status:"pending",source:"server"}];
 }
 export function mergeModelPlan(current,proposed) {
-  const done=new Set(current.filter((s)=>s.source==="model"&&s.status==="completed").map((s)=>s.id));
-  return [...sanitizePlan(proposed).map((s)=>({...s,status:done.has(s.id)?"completed":s.status})),...current.filter((s)=>s.source==="server")];
+  const old=new Map(current.filter((s)=>s.source==="model").map((s)=>[s.id,s]));
+  const next=sanitizePlan(proposed);
+  return [...next.map((s)=>({...s,status:old.get(s.id)?.status==="completed"?"completed":old.get(s.id)?.status==="in_progress"?"in_progress":"pending"})),...current.filter((s)=>s.source==="server")];
 }
