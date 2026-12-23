@@ -11,7 +11,7 @@ import { createWelcomeElement, createMessageElement } from "./messages.mjs";
 import { createMenuControllers } from "./menus.mjs";
 import { createFileViewer } from "./file-viewer.mjs";
 import { renderFixtureView } from "./fixture.mjs";
-import { notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove } from "./task-actions.mjs";
+import { restoreTaskThread, notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove } from "./task-actions.mjs";
 const $ = (s) => document.querySelector(s);
 const homeViewEl = $("#home-view");
 const chatViewEl = $("#chat-view");
@@ -36,6 +36,7 @@ let lastDiffData = null;
 let pollController = null;
 let sending = false;
 let expanded = false;
+let loadSeq = 0;
 let confirmApproveArmed = false;
 let lastUserPrompt = "";
 let allowedRepos = [];
@@ -237,9 +238,19 @@ async function poll(taskId, targetRepo) {
   }
 }
 async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
+  const seq = ++loadSeq;
   showChatView();
   setRepo(targetRepo);
-  const task = await api.task(id, targetRepo);
+  let task;
+  try {
+    task = await api.task(id, targetRepo);
+  } catch (error) {
+    if (seq !== loadSeq) return;
+    $("#conversation").replaceChildren();
+    addMessage("assistant", "读取任务失败：" + (error?.message || "未知错误"));
+    return;
+  }
+  if (seq !== loadSeq) return;
   if (markRead && task.unread) {
     api.updateTask(id, targetRepo, { unread: false }).catch(() => {});
     task.unread = false;
@@ -249,14 +260,13 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
   currentTask = null;
   lastDiffData = null;
   $("#conversation").replaceChildren();
-  if (task.instruction) addMessage("user", task.instruction, { at: task.createdAt });
   paint(task, { notify: false });
+  restoreTaskThread({ task, notifiedStates, addMessage, api, onDiffReady: (d) => { lastDiffData = d; } });
   const params = new URLSearchParams(location.search);
   params.set("repo", targetRepo);
   params.set("taskId", id);
   history.replaceState(null, "", "?" + params);
   if (!isTerminalStatus(task.status)) poll(id, targetRepo);
-  else notifyTransition(task);
 }
 const handleCancel = () => runTaskCancel({ api, task: currentTask, pollController, addMessage, paint });
 const handleShowDiff = () => runShowDiff({ api, task: currentTask, addMessage, fileViewer });

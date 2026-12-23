@@ -26,6 +26,9 @@ export function summarizeTask(task) {
     updatedAt: task.updatedAt || null,
     prNumber: task.pr?.number || null,
     prUrl: task.pr?.url || null,
+    prMerged: Boolean(task.pr?.merged || task.mergeSha),
+    mergeSha: task.mergeSha || null,
+    needsDeploy: Boolean(task.needsDeploy),
     modelUsed: task.modelUsed || null,
     deployedVersionId: task.deployedVersionId || null,
   };

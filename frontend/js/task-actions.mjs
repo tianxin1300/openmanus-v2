@@ -1,45 +1,138 @@
 import { showDiff } from "./diff.mjs";
 
+function prStatusMapForTask(task) {
+  const num = task?.pr?.number;
+  if (!num) return {};
+  const merged = Boolean(task.mergeSha || task.pr?.merged);
+  return { [num]: merged ? "merged" : task.status === "CANCELLED" ? "closed" : "awaiting" };
+}
+
+function buildStatusSummaryText(task) {
+  const pr = task.pr?.url || task.prUrl || "";
+  const prNum = task.pr?.number ? "PR #" + task.pr.number : "PR";
+  if (task.status === "AWAITING_APPROVAL") {
+    return pr ? "已完成修改与验证，PR 待审批：\n" + pr : "已完成修改与验证，等待审批。";
+  }
+  if (task.status === "DELIVERED" && task.mergeSha) {
+    return prNum + " 已合并（`" + task.mergeSha.slice(0, 8) + "`）。" + (pr ? "\n" + pr : "");
+  }
+  if (task.status === "DELIVERED") {
+    return pr ? "任务已完成，关联 " + prNum + "：\n" + pr : (task.summary || "任务已完成。");
+  }
+  if (task.status === "PARTIALLY_DELIVERED") {
+    return "任务部分完成：" + (task.summary || task.error || "请检查变更与状态。") + (pr ? "\n" + pr : "");
+  }
+  if (task.status === "FAILED") return "任务失败：" + (task.error || "未知错误");
+  if (task.status === "BLOCKED") return "任务已阻塞：" + (task.error || "等待解除阻塞");
+  if (task.status === "TIMED_OUT") return "任务已超时：" + (task.error || "超出执行时限");
+  if (task.status === "CANCELLED") return "任务已取消。";
+  return "";
+}
+
+function appendAssistantWithDiff({ task, text, addMessage, api, onDiffReady, expandDiffCard = false }) {
+  const diff = Array.isArray(task.diff) ? task.diff : [];
+  const baseMeta = {
+    modelUsed: task.modelUsed,
+    retryText: task.instruction,
+    at: task.updatedAt || task.createdAt,
+    prStatuses: prStatusMapForTask(task),
+  };
+  if (diff.length) {
+    onDiffReady?.({ branch: task.branch || "main", headSha: task.headSha || "", diff });
+    addMessage("assistant", text, { ...baseMeta, diff, expandDiffCard });
+    return;
+  }
+  const needsDiffFetch = ["AWAITING_APPROVAL", "DELIVERED", "PARTIALLY_DELIVERED", "FAILED"].includes(task.status);
+  if (needsDiffFetch && api?.diff && task.taskId && task.repo) {
+    api.diff(task.taskId, task.repo).then((res) => {
+      const fetched = Array.isArray(res?.diff) ? res.diff : [];
+      if (fetched.length) onDiffReady?.(res);
+      addMessage("assistant", text, { ...baseMeta, ...(fetched.length ? { diff: fetched, expandDiffCard } : {}) });
+    }).catch(() => {
+      addMessage("assistant", text, baseMeta);
+    });
+    return;
+  }
+  addMessage("assistant", text, baseMeta);
+}
+
+export function clearTaskNotifiedStates(notifiedStates, taskId) {
+  if (!notifiedStates || !taskId) return;
+  const prefix = taskId + ":";
+  for (const key of [...notifiedStates]) {
+    if (key.startsWith(prefix)) notifiedStates.delete(key);
+  }
+}
+
+export function restoreTaskThread({ task, notifiedStates, addMessage, api, onDiffReady }) {
+  if (!task?.taskId) return;
+  clearTaskNotifiedStates(notifiedStates, task.taskId);
+  const messages = Array.isArray(task.messages)
+    ? task.messages.filter((m) => m && typeof m.content === "string" && m.content.trim())
+    : [];
+  const diff = Array.isArray(task.diff) ? task.diff : [];
+  const hasAssistantMsg = messages.some((m) => m.role === "assistant");
+  const lastAssistantIdx = hasAssistantMsg
+    ? messages.reduce((last, m, idx) => (m.role === "assistant" ? idx : last), -1)
+    : -1;
+  const prStatuses = prStatusMapForTask(task);
+  if (messages.length) {
+    messages.forEach((msg, idx) => {
+      const isLastAssistant = idx === lastAssistantIdx;
+      const meta = {
+        ...(idx === 0 ? { at: task.createdAt } : {}),
+        ...(isLastAssistant ? { modelUsed: task.modelUsed, retryText: task.instruction, prStatuses } : {}),
+        ...(isLastAssistant && diff.length ? { diff, expandDiffCard: task.status === "AWAITING_APPROVAL" } : {}),
+      };
+      addMessage(msg.role === "assistant" ? "assistant" : "user", msg.content, meta);
+    });
+  } else if (task.instruction) {
+    addMessage("user", task.instruction, { at: task.createdAt });
+  }
+  if (diff.length) {
+    onDiffReady?.({ branch: task.branch || "main", headSha: task.headSha || "", diff });
+  }
+  if (!hasAssistantMsg) {
+    const summaryText = buildStatusSummaryText(task);
+    if (summaryText) {
+      notifiedStates?.add(task.taskId + ":" + task.status);
+      appendAssistantWithDiff({
+        task,
+        text: summaryText,
+        addMessage,
+        api,
+        onDiffReady,
+        expandDiffCard: task.status === "AWAITING_APPROVAL",
+      });
+    } else if (diff.length) {
+      const pr = task.pr?.url || task.prUrl || "";
+      addMessage("assistant", pr ? "当前变更与 PR：\n" + pr : "已恢复任务变更文件。", {
+        modelUsed: task.modelUsed,
+        retryText: task.instruction,
+        at: task.updatedAt || task.createdAt,
+        prStatuses,
+        diff,
+        expandDiffCard: false,
+      });
+    }
+  }
+}
+
 export function notifyTaskTransition({ task, notifiedStates, addMessage, api, onDiffReady }) {
   if (!task?.taskId) return;
   const key = task.taskId + ":" + task.status;
   if (notifiedStates.has(key)) return;
+  const text = buildStatusSummaryText(task);
+  if (!text) return;
   notifiedStates.add(key);
-  if (task.status === "AWAITING_APPROVAL") {
-    const pr = task.pr?.url || task.prUrl || "";
-    const diff = Array.isArray(task.diff) ? task.diff : [];
-    const text = pr ? "已完成修改与验证，PR 待审批：\n" + pr : "已完成修改与验证，等待审批。";
-    if (diff.length) {
-      addMessage("assistant", text, { modelUsed: task.modelUsed, retryText: task.instruction, at: task.updatedAt, diff });
-    } else if (api?.diff) {
-      api.diff(task.taskId, task.repo).then((res) => {
-        const d = Array.isArray(res?.diff) ? res.diff : [];
-        if (d.length) onDiffReady?.(res);
-        addMessage("assistant", text, { modelUsed: task.modelUsed, retryText: task.instruction, at: task.updatedAt, ...(d.length ? { diff: d } : {}) });
-      }).catch(() => {
-        addMessage("assistant", text, { modelUsed: task.modelUsed, retryText: task.instruction, at: task.updatedAt });
-      });
-    } else {
-      addMessage("assistant", text, { modelUsed: task.modelUsed, retryText: task.instruction, at: task.updatedAt });
-    }
-  } else if (task.status === "DELIVERED" && task.mergeSha) {
-    const prText = task.pr?.number ? "PR #" + task.pr.number : "PR";
-    const diff = Array.isArray(task.diff) ? task.diff : [];
-    addMessage("assistant", prText + " 已合并（`" + task.mergeSha.slice(0, 8) + "`）。", {
-      modelUsed: task.modelUsed,
-      retryText: task.instruction,
-      at: task.updatedAt,
-      ...(diff.length ? { diff } : {}),
-    });
-  } else if (task.status === "FAILED") {
-    addMessage("assistant", "任务失败：" + (task.error || "未知错误"), {
-      modelUsed: task.modelUsed,
-      retryText: task.instruction,
-      at: task.updatedAt,
-    });
-  } else if (task.status === "CANCELLED") {
-    addMessage("assistant", "任务已取消。", { retryText: task.instruction, at: task.updatedAt });
-  }
+  appendAssistantWithDiff({
+    task,
+    text,
+    addMessage,
+    api,
+    onDiffReady,
+    expandDiffCard: task.status === "AWAITING_APPROVAL",
+  });
 }
 
 export async function runTaskCancel({ api, task, pollController, addMessage, paint }) {

@@ -53,6 +53,7 @@ export function createHomeView({
   let selectedComposerRepo = "";
   let pendingPickCallback = null;
   let cachedTasks = [];
+  let tasksLoadError = "";
   let projectsExpanded = true;
   let chatsExpanded = true;
 
@@ -141,7 +142,7 @@ export function createHomeView({
   }
 
   function renderRepoMenu() {
-    const repos = uniqueRepos(getAllowedRepos());
+    const repos = uniqueRepos([...getAllowedRepos(), ...cachedTasks.map((t) => t.repo).filter(Boolean)]);
     repoMenu.replaceChildren();
     const allBtn = document.createElement("button");
     allBtn.type = "button";
@@ -256,13 +257,11 @@ export function createHomeView({
 
     const items = cachedTasks.filter((t) => {
       if (selectedRepoFilter && t.repo !== selectedRepoFilter) return false;
-      if (!selectedRepoFilter && allRepos.length && !allRepos.includes(t.repo) && t.repo) return false;
       if (!showArchived && t.archived) return false;
       if (!query) return true;
       const text = ((t.customTitle || "") + " " + (t.instruction || "") + " " + t.taskId + " " + (t.prNumber || "")).toLowerCase();
       return text.includes(query);
     });
-
     const convSection = document.createElement("section");
     convSection.className = "home-group repo-group";
     convSection.append(
@@ -273,11 +272,32 @@ export function createHomeView({
         () => onNewChat?.()
       )
     );
-    if (chatsExpanded && items.length) {
-      const list = document.createElement("div");
-      list.className = "conv-list";
-      for (const item of items) list.append(buildConvRow(item));
-      convSection.append(list);
+    if (chatsExpanded) {
+      if (tasksLoadError) {
+        const err = document.createElement("p");
+        err.className = "sheet-empty";
+        err.textContent = "读取历史任务失败：" + tasksLoadError;
+        convSection.append(err);
+      }
+      if (items.length) {
+        const taskRepos = uniqueRepos(items.map((t) => t.repo).filter(Boolean));
+        const grouped = !selectedRepoFilter && taskRepos.length > 1;
+        const list = document.createElement("div");
+        list.className = "conv-list";
+        if (grouped) {
+          for (const repoName of taskRepos) {
+            const sub = document.createElement("div");
+            sub.className = "conv-repo-subhead";
+            sub.textContent = shortRepoName(repoName) || repoName;
+            list.append(sub);
+            for (const item of items.filter((t) => t.repo === repoName)) list.append(buildConvRow(item));
+          }
+          for (const item of items.filter((t) => !t.repo)) list.append(buildConvRow(item));
+        } else {
+          for (const item of items) list.append(buildConvRow(item));
+        }
+        convSection.append(list);
+      }
     }
     groupsRoot.append(convSection);
   }
@@ -374,11 +394,16 @@ export function createHomeView({
     refreshBtn.disabled = true;
     try {
       const [tasksRes, pluginsRes, runtimeRes] = await Promise.all([
-        api.tasks().catch(() => ({ tasks: [] })),
+        api.tasks().then((data) => ({ ok: true, data })).catch((err) => ({ ok: false, error: err })),
         api.plugins().catch(() => null),
         api.runtimeStatus().catch(() => null),
       ]);
-      cachedTasks = Array.isArray(tasksRes?.tasks) ? tasksRes.tasks : [];
+      if (tasksRes.ok) {
+        cachedTasks = Array.isArray(tasksRes.data?.tasks) ? tasksRes.data.tasks : [];
+        tasksLoadError = "";
+      } else {
+        tasksLoadError = tasksRes.error?.message || "加载失败";
+      }
       setStatusDot(pluginsDot, Boolean(pluginsRes?.mcp?.connected));
       setStatusDot(remoteDot, Boolean(runtimeRes));
       renderRepoMenu();
