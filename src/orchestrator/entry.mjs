@@ -129,13 +129,23 @@ export async function handleChat(request, env, user) {
   });
   const userPrompt = message + formatAttachmentSummary(parsedAtt.items);
   const output = await provider.complete([
-    { role: "system", content: "Classify message. JSON only {kind:'chat'|'work',reply?:string}. Work means a concrete repository code/test/docs/config change. Casual questions are chat." },
+    { role: "system", content: "Classify message. JSON only {kind:'chat'|'work',reply?:string}. Work means a concrete repository code/test/docs/config change. For chat, include a helpful Markdown reply in reply." },
     { role: "user", content: userPrompt },
   ]);
   let result;
   try { result = parseModelJson(output); } catch { throw new Error("provider_invalid_classification_json"); }
-  const modelUsed = provider.lastUsed || { provider: provider.provider, model: provider.model };
-  if (result.kind !== "work") return json({ kind: "chat", reply: result.reply || output, modelUsed });
+  let modelUsed = provider.lastUsed || { provider: provider.provider, model: provider.model };
+  if (result.kind !== "work") {
+    let reply = typeof result.reply === "string" ? result.reply.trim() : "";
+    if (!reply) {
+      reply = await provider.complete([
+        { role: "system", content: "You are a concise engineering assistant. Reply in clear Markdown with fenced code blocks and inline code where helpful." },
+        { role: "user", content: userPrompt },
+      ]);
+      modelUsed = provider.lastUsed || modelUsed;
+    }
+    return json({ kind: "chat", reply, modelUsed });
+  }
 
   return startTask(message, repo, env, user, provider, {
     preferredProvider,
