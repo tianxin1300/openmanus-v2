@@ -2,7 +2,20 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main, "code/**"]
+    branches: [main, "code/**", "work/**"]
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Deploy the V2 Worker (manual only; requires existing credentials)"
+        required: true
+        type: boolean
+        default: false
+      provider:
+        description: "Provider to deploy, or auto-select an existing inventoried credential"
+        required: true
+        type: choice
+        options: [auto, gemini, openrouter, groq, nvidia, volcano, zhipu, github-models, huggingface, openai, deepseek, qwen, anthropic]
+        default: auto
 permissions:
   contents: read
   actions: read
@@ -45,3 +58,110 @@ jobs:
           name: openmanus-v2-ui-screenshots
           path: artifacts/*.png
           if-no-files-found: error
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy
+    runs-on: ubuntu-24.04
+    needs: [l1-guardrails, ui-screenshots]
+    environment: production
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      CF_ACCESS_TEAM_DOMAIN: ${{ vars.CF_ACCESS_TEAM_DOMAIN }}
+      CF_ACCESS_AUD: ${{ vars.CF_ACCESS_AUD }}
+      AUTH_ALLOWED_REPOS: ${{ vars.AUTH_ALLOWED_REPOS }}
+      REQUESTED_PROVIDER: ${{ inputs.provider }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || vars.GEMINI_API_KEY }}
+      GEMINI_KEYS: ${{ secrets.GEMINI_KEYS || vars.GEMINI_KEYS }}
+      OPENROUTER_KEYS: ${{ secrets.OPENROUTER_KEYS || vars.OPENROUTER_KEYS }}
+      GROQ_KEYS: ${{ secrets.GROQ_KEYS || vars.GROQ_KEYS }}
+      NVIDIA_KEYS: ${{ secrets.NVIDIA_KEYS || vars.NVIDIA_KEYS }}
+      VOLCANO_API_KEY: ${{ secrets.VOLCANO_API_KEY || vars.VOLCANO_API_KEY }}
+      ZHIPU_KEYS: ${{ secrets.ZHIPU_KEYS || vars.ZHIPU_KEYS }}
+      GITHUB_MODELS_TOKEN: ${{ secrets.GITHUB_MODELS_TOKEN || vars.GITHUB_MODELS_TOKEN }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN || vars.HF_TOKEN }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY || vars.OPENAI_API_KEY }}
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY || vars.DEEPSEEK_API_KEY }}
+      DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY || vars.DASHSCOPE_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY || vars.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Map an existing provider credential to AI_API_KEY and deploy
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID CF_ACCESS_TEAM_DOMAIN CF_ACCESS_AUD AUTH_ALLOWED_REPOS; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Required existing deployment setting is missing: $name"
+              exit 1
+            fi
+          done
+          normalize_key() {
+            node -e 'let s="";process.stdin.setEncoding("utf8");process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>{s=s.trim();if(!s)process.exit(2);try{const v=JSON.parse(s);if(Array.isArray(v))s=String(v.find(x=>typeof x==="string"&&x.trim())||"");else if(typeof v==="string")s=v;}catch{}if(s.includes(",")||s.includes(";")||s.includes("\n"))s=s.split(/[,;\n]/).map(x=>x.trim()).find(Boolean)||"";if(!s)process.exit(2);process.stdout.write(s);});'
+          }
+          select_credential() {
+            local provider="$1" value=""
+            case "$provider" in
+              gemini) value="${GEMINI_API_KEY:-}"; [[ -n "$value" ]] || value="$(printf '%s' "${GEMINI_KEYS:-}" | normalize_key)" ;;
+              openrouter) value="$(printf '%s' "${OPENROUTER_KEYS:-}" | normalize_key)" ;;
+              groq) value="$(printf '%s' "${GROQ_KEYS:-}" | normalize_key)" ;;
+              nvidia) value="$(printf '%s' "${NVIDIA_KEYS:-}" | normalize_key)" ;;
+              volcano) value="${VOLCANO_API_KEY:-}" ;;
+              zhipu) value="$(printf '%s' "${ZHIPU_KEYS:-}" | normalize_key)" ;;
+              github-models) value="${GITHUB_MODELS_TOKEN:-}" ;;
+              huggingface) value="${HF_TOKEN:-}" ;;
+              openai) value="${OPENAI_API_KEY:-}" ;;
+              deepseek) value="${DEEPSEEK_API_KEY:-}" ;;
+              qwen) value="${DASHSCOPE_API_KEY:-}" ;;
+              anthropic) value="${ANTHROPIC_API_KEY:-}" ;;
+              *) return 1 ;;
+            esac
+            [[ -n "$value" ]] || return 1
+            printf '%s' "$value"
+          }
+          selected_provider="$REQUESTED_PROVIDER"
+          selected_key=""
+          if [[ "$selected_provider" == "auto" ]]; then
+            for candidate in gemini openrouter groq nvidia volcano zhipu github-models huggingface openai deepseek qwen anthropic; do
+              if selected_key="$(select_credential "$candidate" 2>/dev/null)"; then
+                selected_provider="$candidate"
+                break
+              fi
+            done
+          else
+            selected_key="$(select_credential "$selected_provider")" || {
+              echo "::error::No existing credential is configured for provider $selected_provider; no new key will be requested."
+              exit 1
+            }
+          fi
+          if [[ -z "$selected_key" || "$selected_provider" == "auto" ]]; then
+            echo "::error::No inventoried provider credential is available in GitHub Actions Secrets/Vars."
+            exit 1
+          fi
+          echo "::add-mask::$selected_key"
+          case "$selected_provider" in
+            gemini) model="${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}" ;;
+            openrouter) model="${{ vars.OPENROUTER_MODEL || 'openai/gpt-4o-mini' }}" ;;
+            groq) model="${{ vars.GROQ_MODEL || 'llama-3.3-70b-versatile' }}" ;;
+            nvidia) model="${{ vars.NVIDIA_MODEL || 'meta/llama-3.3-70b-instruct' }}" ;;
+            volcano) model="${{ vars.VOLCANO_MODEL || 'doubao-seed-1-6-251015' }}" ;;
+            zhipu) model="${{ vars.ZHIPU_MODEL || 'glm-4.5' }}" ;;
+            github-models) model="${{ vars.GITHUB_MODELS_MODEL || 'gpt-4o-mini' }}" ;;
+            huggingface) model="${{ vars.HF_MODEL || 'openai/gpt-oss-120b' }}" ;;
+            openai) model="${{ vars.OPENAI_MODEL || 'gpt-4.1-mini' }}" ;;
+            deepseek) model="${{ vars.DEEPSEEK_MODEL || 'deepseek-chat' }}" ;;
+            qwen) model="${{ vars.QWEN_MODEL || 'qwen-plus' }}" ;;
+            anthropic) model="${{ vars.ANTHROPIC_MODEL || 'claude-3-5-haiku-latest' }}" ;;
+          esac
+          printf '%s' "$selected_key" | npx --yes wrangler@4 secret put AI_API_KEY --name openmanus-v2
+          unset selected_key
+          echo "PROVIDER=$selected_provider" >> "$GITHUB_ENV"
+          echo "AI_MODEL=$model" >> "$GITHUB_ENV"
+          npx --yes wrangler@4 deploy --name openmanus-v2 \
+            --var "PROVIDER:$selected_provider" \
+            --var "AI_MODEL:$model" \
+            --var "CF_ACCESS_TEAM_DOMAIN:$CF_ACCESS_TEAM_DOMAIN" \
+            --var "CF_ACCESS_AUD:$CF_ACCESS_AUD" \
+            --var "AUTH_ALLOWED_REPOS:$AUTH_ALLOWED_REPOS"
