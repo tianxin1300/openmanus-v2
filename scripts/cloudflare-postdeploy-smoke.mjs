@@ -24,12 +24,16 @@ async function cf(path, options = {}) {
   return body;
 }
 
+export function extractWorkerVersion(response) {
+  return response?.result?.items?.[0]?.id;
+}
+
 const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 
 export async function postdeploySmoke() {
   if (!token || !accountId || !appId || !domain) throw new Error("Missing Cloudflare deployment or Access configuration.");
   const versions = await cf(`/accounts/${accountId}/workers/scripts/openmanus-v2/versions?per_page=1`);
-  const version = versions.result?.items?.[0]?.id;
+  const version = extractWorkerVersion(versions);
   if (!version) throw new Error("Cloudflare did not return a deployed Worker version ID.");
   const origin = `https://${domain}`;
   const anonymous = await fetch(`${origin}/api/session`, { redirect: "manual" });
