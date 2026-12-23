@@ -1,17 +1,31 @@
 const reserved=new Set(["verification","verify","pr","pull-request","approval","awaiting-approval","server-verification","server-pr","server-approval"]);
+function normalizeStepId(value) {
+  return String(value).toLowerCase().replace(/[^a-z0-9._-]+/g,"-").replace(/^[._-]+|[._-]+$/g,"").slice(0,48).replace(/[._-]+$/g,"");
+}
+function summarizeRawPlan(raw) {
+  try {
+    const text=JSON.stringify(raw);
+    return (typeof text==="string"?text:String(raw)).slice(0,240);
+  } catch {
+    return String(raw).slice(0,240);
+  }
+}
 export function sanitizePlan(raw) {
   const input=Array.isArray(raw)?raw:raw?.steps;
-  if(!Array.isArray(input)) throw new Error("model_plan_must_be_array");
+  if(!Array.isArray(input)) throw new Error("model_plan_must_be_array:"+summarizeRawPlan(raw));
   const seen=new Set(),steps=[];
   for(const item of input) {
     if(!item||typeof item.id!=="string"||typeof item.title!=="string") continue;
-    const id=item.id.trim().slice(0,48),normalized=id.toLowerCase();
-    if(!/^[a-z0-9][a-z0-9._-]*$/.test(id)||reserved.has(normalized)||seen.has(normalized)) continue;
-    seen.add(normalized);
-    steps.push({id,title:item.title.trim().slice(0,120),status:"pending",source:"model"});
+    const rawNormalized=item.id.trim().toLowerCase();
+    const id=normalizeStepId(item.id);
+    if(!id||reserved.has(rawNormalized)||reserved.has(id)||seen.has(id)) continue;
+    const title=item.title.trim().slice(0,120);
+    if(!title) continue;
+    seen.add(id);
+    steps.push({id,title,status:"pending",source:"model"});
     if(steps.length===10) break;
   }
-  if(!steps.length) throw new Error("model_plan_has_no_usable_steps");
+  if(!steps.length) throw new Error("model_plan_has_no_usable_steps:"+summarizeRawPlan(raw));
   return steps;
 }
 export function serverSteps(modelSteps) {

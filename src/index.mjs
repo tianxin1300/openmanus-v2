@@ -19,14 +19,14 @@ export default {
       const principal = await authenticate(request, env);
       if (!principal) return json({ error: "unauthorized" }, 401);
       if (request.method === "GET" && url.pathname === "/api/session") return json({ authenticated: true, user: { id: principal.userId, email: principal.email } });
-      if (request.method === "POST" && url.pathname === "/api/chat") return handleChat(request, env, principal);
+      if (request.method === "POST" && url.pathname === "/api/chat") return await handleChat(request, env, principal);
       const parts = url.pathname.split("/").filter(Boolean);
       if (parts[0] === "api" && parts[1] === "tasks" && parts[2] && parts.length <= 4) {
         const [id, action] = parts.slice(2);
-        if (request.method === "GET" && !action) return readTask(id, url, env, principal);
-        if (request.method === "GET" && action === "diff") return readDiff(id, url, env, principal);
-        if (request.method === "POST" && action === "approve") return approveTask(id, url, env, principal);
-        if (request.method === "POST" && action === "cancel") return cancelTask(id, url, env, principal);
+        if (request.method === "GET" && !action) return await readTask(id, url, env, principal);
+        if (request.method === "GET" && action === "diff") return await readDiff(id, url, env, principal);
+        if (request.method === "POST" && action === "approve") return await approveTask(id, url, env, principal);
+        if (request.method === "POST" && action === "cancel") return await cancelTask(id, url, env, principal);
       }
       return json({ error: "not_found" }, 404);
     } catch (error) {
