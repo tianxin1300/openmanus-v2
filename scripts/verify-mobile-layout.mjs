@@ -153,7 +153,7 @@ async function checkHome(page, viewport, fixture, screenshotName) {
   }
   assert.ok(report.projectTexts.includes("openmanus-v2") && !report.projectTexts.some((t) => t.includes("/")), `short repo names required: ${JSON.stringify(report.projectTexts)}`);
   assert.deepEqual(report.dividers, ["0px", "0px", "0px"], `home rows must have zero dividers: ${JSON.stringify(report.dividers)}`);
-  assert.ok(report.repoPickBtn && report.repoPickBtn.bottom <= report.homeComposer.top + 2, "repo picker row must sit above #home-composer");
+  assert.ok(report.repoPickBtn && report.repoPickBtn.bottom <= report.homeComposer.top + 2 && (report.homeComposer.top - report.repoPickBtn.bottom) <= 16, `repo picker row must sit snugly above #home-composer (gap=${report.homeComposer.top - report.repoPickBtn.bottom})`);
   assert.ok(report.homeComposer && report.homeComposer.hidden === false && report.homeComposer.height >= 70, "home bottom composer missing");
   assert.ok(report.homeComposer.bottom <= report.vh + 2, `home composer overflows bottom ${report.homeComposer.bottom} > ${report.vh}`);
   if (fixture !== "home-repo-sheet") {

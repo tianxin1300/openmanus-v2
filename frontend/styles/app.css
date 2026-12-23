@@ -759,7 +759,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
   margin: 0 auto;
   padding: env(safe-area-inset-top, 0px) 12px max(12px, env(safe-area-inset-bottom));
   display: grid;
-  grid-template-rows: 52px auto minmax(0, 1fr) auto;
+  grid-template-rows: 52px minmax(0, 1fr) auto;
   gap: 8px;
   overflow-x: clip;
   min-width: 0;
@@ -1144,6 +1144,7 @@ html, body { font-size: var(--base-font-size); background: var(--bg); }
 .conv-pin { font-size: 10px; color: var(--muted); border: 0; padding: 0; background: transparent; }
 .home-composer-dock {
   display: grid;
+  align-content: end;
   gap: 6px;
   padding-top: 2px;
 }
