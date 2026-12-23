@@ -1,0 +1,18 @@
+name = "openmanus-v2"
+main = "src/index.mjs"
+compatibility_date = "2026-12-01"
+[assets]
+directory = "./frontend"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
+[[durable_objects.bindings]]
+name = "TASKS"
+class_name = "TaskRecord"
+[[durable_objects.bindings]]
+name = "AUDIT"
+class_name = "AuditRecord"
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["TaskRecord", "AuditRecord"]
+[vars]
+OPENAI_MODEL = "gpt-4.1-mini"

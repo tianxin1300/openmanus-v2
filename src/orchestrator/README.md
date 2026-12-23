@@ -1,0 +1,1 @@
+The sole root orchestration path is chat → classify → task → plan → policy/audit → branch → patch → CI verification → PR → awaiting approval. No independent developer console, Code executor, scheduler, or task store exists.
