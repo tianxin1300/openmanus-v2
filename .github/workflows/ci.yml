@@ -45,8 +45,9 @@ jobs:
           name: openmanus-v2-ui-screenshots
           path: artifacts/*.png
           if-no-files-found: error
+  # Disabled: production deployment is performed directly through the Cloudflare API until the GitHub Environment Secrets write channel is restored.
   credential-preflight:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: false
     runs-on: ubuntu-24.04
     environment: production
     needs: [l1-guardrails, ui-screenshots]
@@ -63,8 +64,9 @@ jobs:
           node-version: 22
       - name: Read-only Cloudflare preflight
         run: node scripts/cloudflare-credential-flow.mjs preflight
+  # Disabled with credential-preflight; never retry the known-missing GitHub Environment Secrets path.
   deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: false
     runs-on: ubuntu-24.04
     needs: [credential-preflight]
     environment: production

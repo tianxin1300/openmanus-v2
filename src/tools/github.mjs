@@ -1,104 +1,166 @@
-const API = "https://api.github.com";
-function headers(env) {
-  if (!env.GITHUB_TOKEN) throw new Error("GITHUB_TOKEN_secret_missing");
-  return { authorization: "Bearer " + env.GITHUB_TOKEN, accept: "application/vnd.github+json", "content-type": "application/json", "x-github-api-version": "2022-11-28", "user-agent": "openmanus-v2" };
-}
-async function gh(env, path, init = {}) {
-  const response = await fetch(API + path, { ...init, headers: { ...headers(env), ...init.headers } });
-  if (!response.ok) throw new Error("github_http_" + response.status + ":" + (await response.text()).slice(0, 900));
-  return response.status === 204 ? null : response.json();
-}
-export async function getBranch(env, repo, branch) { return gh(env, "/repos/" + repo + "/branches/" + encodeURIComponent(branch)); }
-async function repositoryTree(env,repo,commitSha) {
-  const commit=await gh(env,"/repos/"+repo+"/git/commits/"+commitSha);
-  const tree=await gh(env,"/repos/"+repo+"/git/trees/"+commit.tree.sha+"?recursive=1");
-  if(tree.truncated) throw new Error("repository_tree_truncated");
-  return tree.tree.filter((item)=>item.type==="blob").map((item)=>({path:item.path,sha:item.sha,size:item.size||0,mode:item.mode}));
-}
-export async function listRepositoryFiles(env,repo,commitSha) {
-  const files=await repositoryTree(env,repo,commitSha);
-  return files.slice(0,500).map(({path,size})=>({path,size}));
-}
-async function readBlobChunks(env, repo, sha) {
-  const blob = await gh(env, "/repos/" + repo + "/git/blobs/" + sha);
-  if(blob.encoding!=="base64"||typeof blob.content!=="string") throw new Error("unsupported_blob_encoding");
-  const encoded=blob.content.replace(/\s/g,""),chunks=[];
-  for(let i=0;i<encoded.length;i+=87380) {
-    const part=encoded.slice(i,i+87380);
-    const bytes=Uint8Array.from(atob(part),c=>c.charCodeAt(0));
-    chunks.push(bytes);
-  }
-  const length=chunks.reduce((n,c)=>n+c.length,0),joined=new Uint8Array(length);
-  let offset=0; for(const chunk of chunks){joined.set(chunk,offset);offset+=chunk.length;}
-  return new TextDecoder("utf-8",{fatal:true}).decode(joined);
-}
-export async function readRepositoryFiles(env,repo,commitSha,paths) {
-  if(!Array.isArray(paths)||paths.length>8) throw new Error("read_path_limit_exceeded");
-  const tree=await repositoryTree(env,repo,commitSha),result=[];
-  for(const path of [...new Set(paths)]) {
-    if(typeof path!=="string"||path.startsWith("/")||path.includes("\\")||path.split("/").includes("..")) throw new Error("invalid_repository_path");
-    const entry=tree.find(item=>item.path===path);
-    if(!entry) throw new Error("file_not_found:"+path);
-    if(entry.size>160000) throw new Error("file_context_limit_exceeded:"+path);
-    result.push({path,content:await readBlobChunks(env,repo,entry.sha)});
-  }
-  if(result.reduce((n,f)=>n+f.content.length,0)>240000) throw new Error("total_context_limit_exceeded");
+function fail(message) { throw new Error(message); }
+
+async function callMcp(env, name, args) {
+  if (!env?.MY_GITHUB_MCP || typeof env.MY_GITHUB_MCP.fetch !== "function") fail("github_mcp_service_binding_missing");
+  if (typeof env.MCP_DISPATCH_TOKEN !== "string" || !env.MCP_DISPATCH_TOKEN) fail("github_mcp_service_token_missing");
+  const id = crypto.randomUUID();
+  const response = await env.MY_GITHUB_MCP.fetch(new Request("https://my-github-mcp.internal/mcp", {
+    method: "POST",
+    redirect: "error",
+    headers: {
+      Authorization: "Bearer " + env.MCP_DISPATCH_TOKEN,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
+  }));
+  if (!response.ok) fail("github_mcp_http_" + response.status);
+  let payload;
+  try { payload = await response.json(); } catch { fail("github_mcp_invalid_json"); }
+  if (payload?.jsonrpc !== "2.0" || payload.id !== id) fail("github_mcp_rpc_response_mismatch");
+  if (payload.error) fail("github_mcp_tool_error:" + String(payload.error.message || "unknown").slice(0, 240));
+  const result = payload.result;
+  if (!result || result.isError) fail("github_mcp_tool_failed:" + String(result?.content?.[0]?.text || "empty_result").slice(0, 240));
   return result;
 }
-export async function createBranch(env, repo, branch, sha) {
-  if(branch==="main"||branch.startsWith("main/")) throw new Error("protected_branch_write_denied");
-  await gh(env, "/repos/" + repo + "/git/refs", { method: "POST", body: JSON.stringify({ ref: "refs/heads/" + branch, sha }) });
+
+function resultObject(result) {
+  if (result.structuredContent && typeof result.structuredContent === "object") return result.structuredContent;
+  const text = result.content?.find((item) => item.type === "text")?.text;
+  if (typeof text !== "string") return result;
+  try { return JSON.parse(text); } catch { return text; }
 }
-export async function patchFiles(env, repo, baseSha, branch, patches) {
-  if(branch==="main"||branch.startsWith("main/")) throw new Error("protected_branch_write_denied");
-  if(!Array.isArray(patches)||patches.length<1||patches.length>20) throw new Error("patch_count_out_of_range");
-  const commit = await gh(env, "/repos/" + repo + "/git/commits/" + baseSha);
-  const tree = await gh(env, "/repos/" + repo + "/git/trees/" + commit.tree.sha + "?recursive=1");
-  if(tree.truncated) throw new Error("repository_tree_truncated");
-  const entries = [], changes = [], seen = new Set();
-  for (const patch of patches) {
-    if(typeof patch.path!=="string"||patch.path.startsWith("/")||patch.path.includes("\\")||patch.path.split("/").includes("..")||seen.has(patch.path)) throw new Error("invalid_or_duplicate_patch_path");
-    seen.add(patch.path);
-    const existing = tree.tree.find((item) => item.path === patch.path && item.type === "blob");
-    if (patch.action === "create" && existing) throw new Error("file_already_exists:" + patch.path);
-    if (patch.action !== "create" && patch.action !== "patch") throw new Error("unsupported_patch_action");
-    if (patch.action === "patch" && !existing) throw new Error("file_not_found:" + patch.path);
-    const before = existing ? await readBlobChunks(env, repo, existing.sha) : "";
-    let after;
-    if (patch.action === "create") after = patch.content;
-    else {
-      if (typeof patch.search !== "string" || !patch.search || typeof patch.replace!=="string") throw new Error("exact_search_and_replace_required:" + patch.path);
-      const count = before.split(patch.search).length - 1;
-      if (count !== 1) throw new Error("patch_match_count_" + count + ":" + patch.path);
-      after = before.replace(patch.search, patch.replace);
-    }
-    if (typeof after !== "string") throw new Error("patch_content_required:" + patch.path);
-    const lines = after ? after.split(/\r?\n/).length - (after.endsWith("\n") ? 1 : 0) : 0;
-    if (lines > 500) throw new Error("file_line_limit_exceeded:" + patch.path + ":" + lines);
-    if (/\bgh[pousr]_[A-Za-z0-9]{30,}\b|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/.test(after)) throw new Error("secret_pattern_detected:" + patch.path);
-    const blob = await gh(env, "/repos/" + repo + "/git/blobs", { method: "POST", body: JSON.stringify({ content: after, encoding: "utf-8" }) });
-    entries.push({ path: patch.path, mode: existing?.mode || "100644", type: "blob", sha: blob.sha });
-    changes.push({ path: patch.path, status: existing ? "modified" : "added", before: before.slice(0, 18000), after: after.slice(0, 18000) });
+
+function resultText(result) {
+  const text = result.content?.find((item) => item.type === "text")?.text;
+  if (typeof text === "string") return text;
+  if (typeof result === "string") return result;
+  return JSON.stringify(result);
+}
+
+function validRepo(repo) {
+  if (typeof repo !== "string" || !/^tianxin1300\/[A-Za-z0-9_.-]+$/.test(repo)) fail("repository_not_allowlisted");
+}
+
+function validPath(path) {
+  if (typeof path !== "string" || !path || path.startsWith("/") || path.includes("\\") || path.split("/").includes("..")) fail("invalid_repository_path");
+}
+
+export async function getBranch(env, repo, branch) {
+  validRepo(repo);
+  return resultObject(await callMcp(env, "get_branch", { repo, branch }));
+}
+
+async function repositoryTree(env, repo, commitSha) {
+  const commit = resultObject(await callMcp(env, "get_commit", { repo, ref: commitSha }));
+  if (!commit?.tree?.sha) fail("github_commit_tree_missing");
+  const tree = resultObject(await callMcp(env, "get_tree", { repo, tree_sha: commit.tree.sha, recursive: true }));
+  if (tree?.truncated) fail("repository_tree_truncated");
+  if (!Array.isArray(tree?.tree)) fail("github_repository_tree_missing");
+  return tree.tree.filter((item) => item.type === "blob").map((item) => ({
+    path: item.path, sha: item.sha, size: item.size || 0, mode: item.mode,
+  }));
+}
+
+export async function listRepositoryFiles(env, repo, commitSha) {
+  validRepo(repo);
+  return (await repositoryTree(env, repo, commitSha)).slice(0, 500).map(({ path, size }) => ({ path, size }));
+}
+
+async function readFile(env, repo, ref, path) {
+  const result = await callMcp(env, "get_file", { repo, path, branch: ref });
+  return resultText(result);
+}
+
+export async function readRepositoryFiles(env, repo, commitSha, paths) {
+  validRepo(repo);
+  if (!Array.isArray(paths) || paths.length > 8) fail("read_path_limit_exceeded");
+  const tree = await repositoryTree(env, repo, commitSha);
+  const result = [];
+  for (const path of [...new Set(paths)]) {
+    validPath(path);
+    const entry = tree.find((item) => item.path === path);
+    if (!entry) fail("file_not_found:" + path);
+    if (entry.size > 160000) fail("file_context_limit_exceeded:" + path);
+    const content = await readFile(env, repo, commitSha, path);
+    result.push({ path, content });
   }
-  const nextTree = await gh(env, "/repos/" + repo + "/git/trees", { method: "POST", body: JSON.stringify({ base_tree: commit.tree.sha, tree: entries }) });
-  const nextCommit = await gh(env, "/repos/" + repo + "/git/commits", { method: "POST", body: JSON.stringify({ message: "feat: implement requested code task", tree: nextTree.sha, parents: [baseSha] }) });
-  const ref = branch.split("/").map(encodeURIComponent).join("/");
-  await gh(env, "/repos/" + repo + "/git/refs/heads/" + ref, { method: "PATCH", body: JSON.stringify({ sha: nextCommit.sha, force: false }) });
-  return { headSha: nextCommit.sha, changes };
+  if (result.reduce((n, file) => n + file.content.length, 0) > 240000) fail("total_context_limit_exceeded");
+  return result;
 }
+
+export async function createBranch(env, repo, branch, sha) {
+  validRepo(repo);
+  if (branch === "main" || branch.startsWith("main/")) fail("protected_branch_write_denied");
+  const main = await getBranch(env, repo, "main");
+  if (main?.commit?.sha !== sha) fail("main_head_changed_before_branch_creation");
+  await callMcp(env, "create_branch", { repo, branch, base_ref: "main" });
+  const created = await getBranch(env, repo, branch);
+  if (created?.commit?.sha !== sha) fail("branch_base_sha_mismatch");
+  return { branch, headSha: created.commit.sha };
+}
+
+export async function patchFiles(env, repo, baseSha, branch, patches) {
+  validRepo(repo);
+  if (branch === "main" || branch.startsWith("main/")) fail("protected_branch_write_denied");
+  if (!Array.isArray(patches) || patches.length < 1 || patches.length > 20) fail("patch_count_out_of_range");
+  const seen = new Set(), changes = [];
+  let expectedSha = baseSha;
+  for (const patch of patches) {
+    validPath(patch.path);
+    if (seen.has(patch.path)) fail("duplicate_patch_path:" + patch.path);
+    seen.add(patch.path);
+    const current = await getBranch(env, repo, branch);
+    if (current?.commit?.sha !== expectedSha) fail("branch_head_conflict:" + branch);
+    const before = patch.action === "create" ? "" : await readFile(env, repo, branch, patch.path);
+    if (patch.action === "create") {
+      if (typeof patch.content !== "string") fail("patch_content_required:" + patch.path);
+      await callMcp(env, "create_file", {
+        repo, path: patch.path, content: patch.content, branch,
+        message: "feat: implement task file change",
+      });
+    } else if (patch.action === "patch") {
+      if (typeof patch.search !== "string" || !patch.search || typeof patch.replace !== "string") fail("exact_search_and_replace_required:" + patch.path);
+      const count = before.split(patch.search).length - 1;
+      if (count !== 1) fail("patch_match_count_" + count + ":" + patch.path);
+      await callMcp(env, "patch_file", {
+        repo, branch, path: patch.path, search: patch.search, replace: patch.replace,
+        message: "feat: implement task file change",
+      });
+    } else fail("unsupported_patch_action");
+    const next = await getBranch(env, repo, branch);
+    if (!next?.commit?.sha || next.commit.sha === expectedSha) fail("github_mcp_write_did_not_advance_branch");
+    const after = await readFile(env, repo, branch, patch.path);
+    const lines = after ? after.split(/\r?\n/).length - (after.endsWith("\n") ? 1 : 0) : 0;
+    if (lines > 500) fail("file_line_limit_exceeded:" + patch.path + ":" + lines);
+    if (/\bgh[pousr]_[A-Za-z0-9]{30,}\b|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/.test(after)) fail("secret_pattern_detected:" + patch.path);
+    changes.push({ path: patch.path, status: patch.action === "create" ? "added" : "modified", before: before.slice(0, 18000), after: after.slice(0, 18000) });
+    expectedSha = next.commit.sha;
+  }
+  return { headSha: expectedSha, changes };
+}
+
 export async function waitForChecks(env, repo, sha) {
-  for (let i = 0; i < 40; i++) {
-    const result = await gh(env, "/repos/" + repo + "/actions/runs?head_sha=" + sha + "&per_page=10");
-    const run = (result.workflow_runs || []).find((item) => item.head_sha === sha);
+  validRepo(repo);
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const listing = resultObject(await callMcp(env, "list_runs", { repo, head_sha: sha, per_page: 10, page: 1 }));
+    const runs = Array.isArray(listing) ? listing : listing.workflow_runs || listing.runs || [];
+    const run = runs.find((item) => item.head_sha === sha);
     if (run?.status === "completed") {
-      if (run.conclusion !== "success") throw new Error("ci_failed:" + run.html_url + ":" + run.conclusion);
-      const artifacts = await gh(env, "/repos/" + repo + "/actions/runs/" + run.id + "/artifacts");
-      return { runId: run.id, runUrl: run.html_url, artifacts: (artifacts.artifacts || []).map((a) => ({ name: a.name, url: "https://github.com/" + repo + "/actions/runs/" + run.id + "/artifacts/" + a.id })) };
+      if (run.conclusion !== "success") fail("ci_failed:" + (run.html_url || "run_url_unavailable") + ":" + run.conclusion);
+      const jobsResult = resultObject(await callMcp(env, "list_run_jobs", { repo, run_id: run.id, filter: "latest", per_page: 100, page: 1 }));
+      const jobs = jobsResult.jobs || [];
+      if (!jobs.length || jobs.some((job) => job.status !== "completed" || job.conclusion !== "success")) fail("ci_jobs_not_all_success:" + (run.html_url || "run_url_unavailable"));
+      return { runId: run.id, runUrl: run.html_url, artifacts: [] };
     }
     await new Promise((resolve) => setTimeout(resolve, 3000));
   }
-  throw new Error("ci_run_timeout_or_not_found");
+  fail("ci_run_timeout_or_not_found");
 }
+
 export async function createPullRequest(env, repo, branch, title, body) {
-  return gh(env, "/repos/" + repo + "/pulls", { method: "POST", body: JSON.stringify({ title, head: branch, base: "main", body, draft: false }) });
+  validRepo(repo);
+  const result = resultObject(await callMcp(env, "create_pr", { repo, title, head: branch, base: "main", body, draft: false }));
+  if (!result?.html_url || !Number.isInteger(result.number)) fail("github_mcp_pull_request_response_invalid");
+  return result;
 }
