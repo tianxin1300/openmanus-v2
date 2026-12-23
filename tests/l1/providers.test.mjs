@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { getProvider, PROVIDERS, DEFAULT_PROVIDER } from "../../src/providers/index.mjs";
+import { safeErrorMessage } from "../../src/index.mjs";
 import { OpenAICompatibleProvider } from "../../src/providers/openai-compatible.mjs";
 import { GeminiProvider } from "../../src/providers/gemini.mjs";
 import { AnthropicProvider } from "../../src/providers/anthropic.mjs";
@@ -25,6 +26,12 @@ test("provider selection fails clearly when its generic key is missing", () => {
 });
 test("unknown provider fails closed without falling back to a different vendor", () => {
   assert.throws(() => getProvider({ PROVIDER: "coze", AI_API_KEY: "test-key" }), /provider_unsupported:coze/);
+});
+test("serialized HTTP errors redact provider credentials", () => {
+  const key = "credential-canary-do-not-leak";
+  const message = safeErrorMessage(new Error("upstream error included " + key), { AI_API_KEY: key });
+  assert.equal(message.includes(key), false);
+  assert.equal(message, "upstream error included [redacted]");
 });
 test("provider HTTP and network errors never include credential or upstream response body", async () => {
   const originalFetch = globalThis.fetch;
