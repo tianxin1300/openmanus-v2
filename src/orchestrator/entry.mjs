@@ -9,7 +9,7 @@ function repoAllowed(repo,env) {
   const parts=(repo||"").split("/");
   return parts.length===2&&parts.every((part)=>/^[A-Za-z0-9_.-]+$/.test(part))&&(env.AUTH_ALLOWED_REPOS||"").split(",").map((x)=>x.trim()).includes(repo);
 }
-function actor(user) { return {tenantId:user.userId,userId:user.userId,actorId:user.actorId,actorType:user.actorType,authnMethod:user.authnMethod,capabilitySet:["chat:send","task:create","task:read","task:approve","task:cancel"]}; }
+function actor(user) { return {tenantId:user.userId,userId:user.userId,actorId:user.actorId,actorType:user.actorType,authnMethod:user.authnMethod,capabilitySet:["chat:send","task:create","task:read","task:approve","task:cancel","task:advance","audit:append","provider:invoke","github:read","github:branch:create","github:file:write","github:checks:read","github:pr:create"]}; }
 function authorize(user,capability,resource) {
   return evaluatePolicy({principal:{...actor(user),resourceScope:resource},capability,resource});
 }
@@ -17,12 +17,12 @@ async function audit(env,task,type,payload) {
   await auditFor(env,task).write({eventId:crypto.randomUUID(),type,occurredAt:new Date().toISOString(),tenantId:task.userId,taskId:task.taskId,correlationId:task.correlationId,schemaVersion:"v1",payload});
 }
 async function continueTask(body,env,user) {
+  const resource={tenantId:user.userId,projectId:body.repo,resourceId:body.taskId};
+  const decision=authorize(user,"chat:send",resource);
+  if(!decision.allowed) return json({error:"policy_denied",reason:decision.reason},403);
   const task=await getTaskRecord(env,user.userId,body.repo,body.taskId);
   if(!task||task.userId!==user.userId||task.repo!==body.repo) return json({error:"task_not_found"},404);
   if(["AWAITING_APPROVAL","DELIVERED","FAILED","CANCELLED","TIMED_OUT"].includes(task.status)) return json({error:"task_not_active"},409);
-  const resource={tenantId:user.userId,projectId:task.repo,resourceId:task.taskId};
-  const decision=authorize(user,"chat:send",resource);
-  if(!decision.allowed) return json({error:"policy_denied",reason:decision.reason},403);
   await audit(env,task,"task.message.received",{messageLength:body.message.length});
   const next=await updateTaskRecord(env,task,null,{messages:[...(task.messages||[]),{role:"user",content:body.message}]});
   return json({kind:"work",taskId:task.taskId,status:next.status,accepted:true},202);
@@ -37,6 +37,8 @@ export async function handleChat(request,env,user) {
   const decision=authorize(user,"chat:send",resource);
   if(!decision.allowed) return json({error:"policy_denied",reason:decision.reason},403);
   await audit(env,chatTask,"chat.message.received",{messageLength:message.length});
+  const providerDecision=authorize(user,"provider:invoke",resource);
+  if(!providerDecision.allowed) return json({error:"policy_denied",reason:providerDecision.reason},403);
   const provider=getProvider(env);
   const output=await provider.complete([{role:"system",content:"Classify message. JSON only {kind:'chat'|'work',reply?:string}. Work means a concrete repository code/test/docs/config change. Casual questions are chat."},{role:"user",content:message}]);
   let result;
@@ -58,6 +60,8 @@ async function startTask(instruction,repo,env,user,provider) {
     evidence:{traceId:crypto.randomUUID(),eventId:crypto.randomUUID(),evidenceRefs:[]},
   });
   await audit(env,task,"task.received",{repo,contextVersion:"v1"});
+  const providerDecision=authorize(user,"provider:invoke",resource);
+  if(!providerDecision.allowed) return json({error:"policy_denied",reason:providerDecision.reason},403);
   const plan=JSON.parse(await provider.complete([{role:"system",content:"Return JSON {steps:[{id,title}]}. Make a concrete ordered implementation plan. Each step should be independently executable as a small code change. Never include verification, CI, PR, approval, merge or deployment steps."},{role:"user",content:instruction}]));
   task.steps=serverSteps(sanitizePlan(plan));
   await audit(env,task,"task.context_bound",{repo,contextVersion:"v1",modelStepCount:task.steps.filter((s)=>s.source==="model").length});
