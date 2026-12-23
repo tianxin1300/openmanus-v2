@@ -26,6 +26,7 @@ async function auditRepositoryChange(env, user, type, repo) {
   });
 }
 
+// GitHub role metadata is a read-back, not proof of a successful write operation.
 async function githubStatus(env, settings) {
   if (!env.MY_GITHUB_MCP || !env.MCP_DISPATCH_TOKEN) {
     return { status: "needs_setup", configured: false, bindingName: "MCP_DISPATCH_TOKEN", bindingLength: 0, repositories: settings.authorizedRepos || [] };
