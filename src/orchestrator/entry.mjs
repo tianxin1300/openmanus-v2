@@ -70,7 +70,7 @@ async function startTask(instruction,repo,env,user,provider) {
   await audit(env,task,"task.received",{repo,contextVersion:"v1"});
   const providerDecision=authorize(user,"provider:invoke",resource);
   if(!providerDecision.allowed) return json({error:"policy_denied",reason:providerDecision.reason},403);
-  const plan=JSON.parse(await provider.complete([{role:"system",content:"Return JSON {steps:[{id,title}]}. Make a concrete ordered implementation plan. Each step should be independently executable as a small code change. Never include verification, CI, PR, approval, merge or deployment steps."},{role:"user",content:instruction}]));
+  const plan=JSON.parse(await provider.complete([{role:"system",content:"Return JSON {steps:[{id,title}]} using lowercase hyphenated slug ids (e.g. add-smoke-note). Make a concrete ordered implementation plan. Each step should be independently executable as a small code change. Never include verification, CI, PR, approval, merge or deployment steps."},{role:"user",content:instruction}]));
   task.steps=serverSteps(sanitizePlan(plan));
   await audit(env,task,"task.context_bound",{repo,contextVersion:"v1",modelStepCount:task.steps.filter((s)=>s.source==="model").length});
   await createTaskRecord(env,task);

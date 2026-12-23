@@ -6,7 +6,7 @@ async function callMcp(env, name, args) {
   const id = crypto.randomUUID();
   const response = await env.MY_GITHUB_MCP.fetch(new Request("https://my-github-mcp.internal/mcp", {
     method: "POST",
-    redirect: "error",
+    redirect: "manual",
     headers: {
       Authorization: "Bearer " + env.MCP_DISPATCH_TOKEN,
       "Content-Type": "application/json",
@@ -14,6 +14,7 @@ async function callMcp(env, name, args) {
     },
     body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
   }));
+  if (response.status >= 300 && response.status < 400) fail("github_mcp_redirect_rejected_http_" + response.status);
   if (!response.ok) fail("github_mcp_http_" + response.status);
   let payload;
   try { payload = await response.json(); } catch { fail("github_mcp_invalid_json"); }
