@@ -67,8 +67,8 @@ export async function listRepositoryFiles(env, repo, commitSha) {
   return (await repositoryTree(env, repo, commitSha)).slice(0, 500).map(({ path, size }) => ({ path, size }));
 }
 
-async function readFile(env, repo, branch, path) {
-  const result = await callMcp(env, "get_file", { repo, path, branch });
+async function readFile(env, repo, ref, path) {
+  const result = await callMcp(env, "get_file", { repo, path, branch: ref });
   return resultText(result);
 }
 
