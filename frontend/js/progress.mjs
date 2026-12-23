@@ -1,23 +1,23 @@
-export const TERMINAL_STATUSES = [
+const TERMINAL_STATUSES = [
   "AWAITING_APPROVAL",
   "DELIVERED",
   "FAILED",
   "BLOCKED",
   "CANCELLED",
   "TIMED_OUT",
+  "PARTIALLY_DELIVERED",
 ];
 
 const STATUS_LABELS = {
   RECEIVED: "已接收",
-  CONTEXT_BOUND: "已绑定上下文",
+  CONTEXT_BOUND: "准备中",
   PLANNED: "已规划",
   AUTHORIZED: "已授权",
-  ASSIGNED: "已分配分支",
+  ASSIGNED: "已分配",
   EXECUTING: "执行中",
-  RUNNING: "执行中",
   VERIFYING: "验证中",
   AWAITING_APPROVAL: "等待审批",
-  DELIVERED: "已交付",
+  DELIVERED: "已完成",
   FAILED: "已失败",
   BLOCKED: "已阻塞",
   CANCELLED: "已取消",
@@ -28,38 +28,75 @@ export function isTerminalStatus(status) {
   return TERMINAL_STATUSES.includes(status);
 }
 
+export function formatElapsedSeconds(task, nowMs = Date.now()) {
+  const startMs = Date.parse(task?.createdAt || "");
+  if (!Number.isFinite(startMs)) return 0;
+  const terminal = isTerminalStatus(task?.status);
+  const endMs = terminal && Number.isFinite(Date.parse(task?.updatedAt || ""))
+    ? Date.parse(task.updatedAt)
+    : nowMs;
+  return Math.max(0, Math.round((endMs - startMs) / 1000));
+}
+
+function setVisible(el, show) {
+  if (el) el.hidden = !show;
+}
+
 export function renderIdleProgress(panel) {
   panel.hidden = false;
   panel.dataset.state = "idle";
+  panel.dataset.expanded = "false";
   delete panel.dataset.taskId;
   delete panel.dataset.repo;
-  panel.querySelector("#progress-step").textContent = "等待任务";
-  panel.querySelector("#progress-badge").textContent = "就绪";
-  panel.querySelector("#progress-count").textContent = "0 / 0";
+
+  const stepEl = panel.querySelector("#progress-step");
+  if (stepEl) stepEl.textContent = "等待任务";
+  const badgeEl = panel.querySelector("#progress-badge");
+  if (badgeEl) {
+    badgeEl.textContent = "就绪";
+    badgeEl.hidden = true;
+  }
+  const countEl = panel.querySelector("#progress-count");
+  if (countEl) countEl.textContent = "0 / 0 步";
+
+  const details = panel.querySelector("#progress-details");
+  setVisible(details, false);
   const taskIdEl = panel.querySelector("#progress-task-id");
-  taskIdEl.hidden = true;
-  taskIdEl.textContent = "";
+  if (taskIdEl) {
+    taskIdEl.hidden = true;
+    taskIdEl.textContent = "";
+  }
   const prEl = panel.querySelector("#progress-pr");
-  prEl.hidden = true;
-  prEl.removeAttribute("href");
-  panel.querySelector("#progress-fill").style.width = "0%";
+  if (prEl) {
+    prEl.hidden = true;
+    prEl.removeAttribute("href");
+  }
+  const fillEl = panel.querySelector("#progress-fill");
+  if (fillEl) fillEl.style.width = "0%";
   const track = panel.querySelector(".progress-track");
   if (track) track.setAttribute("aria-valuenow", "0");
-  panel.querySelector("#progress-idle-hint").hidden = false;
+
+  setVisible(panel.querySelector("#progress-idle-hint"), true);
   const errEl = panel.querySelector("#progress-error");
-  errEl.hidden = true;
-  errEl.textContent = "";
+  if (errEl) {
+    errEl.hidden = true;
+    errEl.textContent = "";
+  }
   const list = panel.querySelector("#progress-list");
-  list.replaceChildren();
-  list.hidden = true;
+  if (list) {
+    list.replaceChildren();
+    list.hidden = true;
+  }
   const expand = panel.querySelector("#expand-progress");
-  expand.hidden = true;
-  expand.setAttribute("aria-expanded", "false");
-  panel.querySelector("#cancel-task").hidden = true;
-  panel.querySelector("#task-actions").hidden = true;
-  panel.querySelector("#approve-cancel").hidden = true;
-  const deployBtn = panel.querySelector("#deploy-task");
-  if (deployBtn) deployBtn.hidden = true;
+  if (expand) {
+    expand.hidden = true;
+    expand.setAttribute("aria-expanded", "false");
+    expand.textContent = "⌄";
+  }
+  setVisible(panel.querySelector("#cancel-task"), false);
+  setVisible(panel.querySelector("#task-actions"), false);
+  setVisible(panel.querySelector("#approve-cancel"), false);
+  setVisible(panel.querySelector("#deploy-task"), false);
 }
 
 export function renderProgress(panel, task, expanded) {
@@ -77,8 +114,7 @@ export function renderProgress(panel, task, expanded) {
   const approved = Boolean(task.approvedAt) && !merged;
   const terminal = isTerminalStatus(status);
 
-  panel.hidden = false;
-  panel.dataset.state = merged
+  const stateName = merged
     ? "done"
     : approved
       ? "approved"
@@ -91,126 +127,156 @@ export function renderProgress(panel, task, expanded) {
             : terminal
               ? "done"
               : "active";
+
+  panel.hidden = false;
+  panel.dataset.state = stateName;
+  panel.dataset.expanded = expanded ? "true" : "false";
   panel.dataset.taskId = task.taskId || "";
   panel.dataset.repo = task.repo || "";
 
-  panel.querySelector("#progress-step").textContent = merged
-    ? (task.pr?.number ? "PR #" + task.pr.number + " 已合并" : "PR 已合并")
-    : awaiting && !approved
-      ? "PR 待审批"
-      : current?.title || STATUS_LABELS[status] || status;
-  panel.querySelector("#progress-badge").textContent = merged
-    ? "已合并"
-    : approved
-      ? "已批准"
-      : STATUS_LABELS[status] || status;
-  panel.querySelector("#progress-count").textContent =
-    done + " / " + steps.length + " · " + pct + "%";
+  const elapsed = formatElapsedSeconds(task);
+  const stepEl = panel.querySelector("#progress-step");
+  if (stepEl) {
+    stepEl.textContent = "已工作 " + elapsed + "s";
+  }
+
+  const badgeEl = panel.querySelector("#progress-badge");
+  if (badgeEl) {
+    badgeEl.hidden = false;
+    badgeEl.textContent = merged
+      ? "已合并"
+      : approved
+        ? "已批准"
+        : awaiting
+          ? "等待审批"
+          : STATUS_LABELS[status] || status;
+  }
+
+  const countEl = panel.querySelector("#progress-count");
+  if (countEl) {
+    const activeSuffix = !expanded && current?.title && !awaiting && !failed && !merged
+      ? " · " + current.title
+      : "";
+    countEl.textContent = done + " / " + steps.length + " 步" + activeSuffix;
+  }
+
+  const details = panel.querySelector("#progress-details");
+  setVisible(details, Boolean(expanded));
 
   const taskIdEl = panel.querySelector("#progress-task-id");
-  if (task.taskId) {
-    taskIdEl.textContent = "ID " + task.taskId.slice(0, 8);
-    taskIdEl.hidden = false;
-  } else {
-    taskIdEl.hidden = true;
+  if (taskIdEl) {
+    if (task.taskId) {
+      taskIdEl.textContent = "ID " + task.taskId.slice(0, 8);
+      taskIdEl.hidden = false;
+    } else {
+      taskIdEl.hidden = true;
+    }
   }
 
   const prUrl = task.pr?.url || task.prUrl || "";
   const prEl = panel.querySelector("#progress-pr");
-  if (prUrl) {
-    prEl.href = prUrl;
-    prEl.textContent = task.pr?.number ? "PR #" + task.pr.number : "查看 PR";
-    prEl.hidden = false;
-  } else {
-    prEl.hidden = true;
-    prEl.removeAttribute("href");
+  if (prEl) {
+    if (prUrl) {
+      prEl.href = prUrl;
+      prEl.textContent = task.pr?.number ? "PR #" + task.pr.number : "查看 PR";
+      prEl.hidden = false;
+    } else {
+      prEl.hidden = true;
+      prEl.removeAttribute("href");
+    }
   }
 
-  panel.querySelector("#progress-fill").style.width = pct + "%";
+  const fillEl = panel.querySelector("#progress-fill");
+  if (fillEl) fillEl.style.width = pct + "%";
   const track = panel.querySelector(".progress-track");
   if (track) track.setAttribute("aria-valuenow", String(pct));
-  panel.querySelector("#progress-idle-hint").hidden = true;
+  setVisible(panel.querySelector("#progress-idle-hint"), false);
 
   const errEl = panel.querySelector("#progress-error");
-  if (task.error) {
-    errEl.textContent = "失败原因：" + task.error;
-    errEl.hidden = false;
-  } else {
-    errEl.textContent = "";
-    errEl.hidden = true;
+  if (errEl) {
+    if (task.error) {
+      errEl.textContent = "失败原因：" + task.error;
+      errEl.hidden = false;
+    } else {
+      errEl.textContent = "";
+      errEl.hidden = true;
+    }
   }
 
   const list = panel.querySelector("#progress-list");
-  list.replaceChildren();
-  for (const step of steps) {
-    const li = document.createElement("li");
-    const isWaitingApprovalStep =
-      awaiting && !approved && step.id === "server-approval" && step.status === "in_progress";
-    const stepState =
-      terminal && !awaiting && step.status === "in_progress"
-        ? "stopped"
-        : isWaitingApprovalStep
-          ? "awaiting"
-          : step.status || "pending";
-    li.className = stepState;
+  if (list) {
+    list.replaceChildren();
+    for (const step of steps) {
+      const li = document.createElement("li");
+      const isWaitingApprovalStep =
+        awaiting && !approved && step.id === "server-approval" && step.status === "in_progress";
+      const stepState =
+        terminal && !awaiting && step.status === "in_progress"
+          ? "stopped"
+          : isWaitingApprovalStep
+            ? "awaiting"
+            : step.status || "pending";
+      li.className = stepState;
 
-    const icon = document.createElement("span");
-    icon.className = "step-icon";
-    icon.textContent =
-      stepState === "completed"
-        ? "✓"
-        : stepState === "failed"
-          ? "!"
-          : stepState === "awaiting"
-            ? "◆"
-            : stepState === "in_progress"
-              ? ""
-              : stepState === "stopped"
-                ? "×"
-                : "·";
+      const icon = document.createElement("span");
+      icon.className = "step-icon";
+      icon.textContent =
+        stepState === "completed"
+          ? "✓"
+          : stepState === "failed"
+            ? "!"
+            : stepState === "awaiting"
+              ? "◆"
+              : stepState === "in_progress"
+                ? ""
+                : stepState === "stopped"
+                  ? "×"
+                  : "·";
 
-    const body = document.createElement("div");
-    body.className = "step-body";
-    const head = document.createElement("div");
-    head.className = "step-head";
-    const label = document.createElement("span");
-    label.className = "step-title";
-    label.textContent = step.title || step.id || "步骤";
-    head.append(label);
-    if (step.source) {
-      const tag = document.createElement("span");
-      tag.className = "step-source";
-      tag.textContent = step.source === "model" ? "动态" : "服务端";
-      head.append(tag);
+      const body = document.createElement("div");
+      body.className = "step-body";
+      const head = document.createElement("div");
+      head.className = "step-head";
+      const label = document.createElement("span");
+      label.className = "step-title";
+      label.textContent = step.title || step.id || "步骤";
+      head.append(label);
+      if (step.source) {
+        const tag = document.createElement("span");
+        tag.className = "step-source";
+        tag.textContent = step.source === "model" ? "动态" : "服务端";
+        head.append(tag);
+      }
+      body.append(head);
+      if (step.error) {
+        const error = document.createElement("pre");
+        error.className = "step-error";
+        error.textContent = step.error;
+        body.append(error);
+      }
+      li.append(icon, body);
+      list.append(li);
     }
-    body.append(head);
-    if (step.error) {
-      const error = document.createElement("pre");
-      error.className = "step-error";
-      error.textContent = step.error;
-      body.append(error);
-    }
-    li.append(icon, body);
-    list.append(li);
+    list.hidden = !expanded;
   }
-  list.hidden = !expanded;
 
   const expand = panel.querySelector("#expand-progress");
-  expand.hidden = steps.length === 0;
-  expand.setAttribute("aria-expanded", String(Boolean(expanded)));
-  expand.textContent = expanded ? "收起" : "展开";
+  if (expand) {
+    expand.hidden = steps.length === 0;
+    expand.setAttribute("aria-expanded", String(Boolean(expanded)));
+    expand.textContent = expanded ? "⌃" : "⌄";
+  }
 
-  panel.querySelector("#cancel-task").hidden = terminal;
+  setVisible(panel.querySelector("#cancel-task"), !terminal);
   const hasDiff = Array.isArray(task.diff) ? task.diff.length > 0 : Boolean(awaiting);
   const showDeploy = merged && Boolean(task.needsDeploy) && !task.deployRequestedAt;
   const showDiffBtn = awaiting || (failed && hasDiff) || (merged && hasDiff);
-  const showActions = showDiffBtn || showDeploy;
-  panel.querySelector("#task-actions").hidden = !showActions;
-  panel.querySelector("#show-diff").hidden = !showDiffBtn;
-  panel.querySelector("#approve-task").hidden = !awaiting || approved;
-  const deployBtn = panel.querySelector("#deploy-task");
-  if (deployBtn) deployBtn.hidden = !showDeploy;
+  const showActions = showDiffBtn || showDeploy || (awaiting && !approved);
+  setVisible(panel.querySelector("#task-actions"), showActions);
+  setVisible(panel.querySelector("#show-diff"), showDiffBtn);
+  setVisible(panel.querySelector("#approve-task"), awaiting && !approved);
+  setVisible(panel.querySelector("#deploy-task"), showDeploy);
   if (!awaiting || approved) {
-    panel.querySelector("#approve-cancel").hidden = true;
+    setVisible(panel.querySelector("#approve-cancel"), false);
   }
 }

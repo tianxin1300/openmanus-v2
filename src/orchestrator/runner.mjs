@@ -70,6 +70,16 @@ function corrections(task) {
   return (task.messages || []).slice(1).map((m) => m.content).join("\n");
 }
 
+function attachmentContext(task) {
+  const items = Array.isArray(task.attachments) ? task.attachments : [];
+  return items.map((a) => ({
+    kind: a.kind || "file",
+    name: a.name || "",
+    ...(a.path ? { path: a.path } : {}),
+    ...(a.content ? { content: String(a.content).slice(0, 16000) } : {}),
+  }));
+}
+
 export async function executeCodeTask(env, task, provider) {
   try {
     if (!task || RESUME_STOP_STATES.has(task.status)) return;
@@ -126,7 +136,7 @@ export async function executeCodeTask(env, task, provider) {
         authorizeTask(task, "provider:invoke");
         const discovery = parseModelJson(await provider.complete([
           { role: "system", content: "Return JSON {readPaths:[...],steps?:[{id,title}]}. Select up to 8 existing repository files needed for the current implementation step. Use exact paths from the supplied file list. You may revise/add/remove future model-owned plan steps. Never create verification, CI, PR, approval, merge or deployment nodes." },
-          { role: "user", content: JSON.stringify({ instruction: task.instruction, corrections: corrections(task), currentStep: next, plan: current, repositoryFiles: files }) },
+          { role: "user", content: JSON.stringify({ instruction: task.instruction, corrections: corrections(task), attachments: attachmentContext(task), currentStep: next, plan: current, repositoryFiles: files }) },
         ]));
         const readPaths = Array.isArray(discovery.readPaths) ? discovery.readPaths.slice(0, 8) : [];
         authorizeTask(task, "github:read");
@@ -139,7 +149,7 @@ export async function executeCodeTask(env, task, provider) {
           authorizeTask(task, "provider:invoke");
           output = parseModelJson(await provider.complete([
             { role: "system", content: "Implement ONLY the named current step. Return JSON {steps?:[{id,title}],patches:[{action:'create'|'patch',path,content?,search?,replace?}],summary}. Existing files must be patched with exact unique search/replace using supplied source. New files use create. Do not include verification/PR/approval nodes. No secrets, no weakening CI/security. Every file <=500 lines." },
-            { role: "user", content: JSON.stringify({ instruction: task.instruction, corrections: corrections(task), currentStep: next, plan: task.steps.filter((s) => s.source === "model"), sourceFiles: context }) },
+            { role: "user", content: JSON.stringify({ instruction: task.instruction, corrections: corrections(task), attachments: attachmentContext(task), currentStep: next, plan: task.steps.filter((s) => s.source === "model"), sourceFiles: context }) },
           ]));
           const after = await readTask(env, task);
           if (!after || after.status === "CANCELLED") throw new Error("task_cancelled");

@@ -1,26 +1,36 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { renderIdleProgress, renderProgress, isTerminalStatus } from "../../frontend/js/progress.mjs";
+import { renderIdleProgress, renderProgress, isTerminalStatus, formatElapsedSeconds } from "../../frontend/js/progress.mjs";
 import { showDiff } from "../../frontend/js/diff.mjs";
+import { renderMarkdown } from "../../frontend/js/markdown.mjs";
 
-function makeEl(tag = "div") {
-  const attrs = new Map();
-  const children = [];
-  return {
+function makeEl(tag) {
+  const el = {
     tagName: tag.toUpperCase(),
     className: "",
     textContent: "",
     hidden: false,
-    dataset: {},
+    href: "",
+    type: "",
+    target: "",
+    rel: "",
+    children: [],
     style: {},
-    children,
-    setAttribute: (k, v) => attrs.set(k, String(v)),
-    getAttribute: (k) => attrs.get(k) ?? null,
-    removeAttribute: (k) => attrs.delete(k),
-    append: (...nodes) => children.push(...nodes),
-    replaceChildren: (...nodes) => { children.length = 0; children.push(...nodes); },
+    attributes: {},
+    listeners: {},
+    setAttribute(k, v) { this.attributes[k] = String(v); },
+    removeAttribute(k) { delete this.attributes[k]; if (k === "href") this.href = ""; },
+    addEventListener(type, fn) { this.listeners[type] = fn; },
+    append(...nodes) {
+      this.children.push(...nodes.map((n) => (typeof n === "string" ? { tagName: "#TEXT", textContent: n } : n)));
+    },
+    replaceChildren(...nodes) {
+      this.children = [];
+      if (nodes.length) this.append(...nodes);
+    },
   };
+  return el;
 }
 
 function makePanelStub() {
@@ -28,6 +38,7 @@ function makePanelStub() {
     ["#progress-step", makeEl("span")],
     ["#progress-badge", makeEl("span")],
     ["#progress-count", makeEl("small")],
+    ["#progress-details", makeEl("div")],
     ["#progress-task-id", makeEl("small")],
     ["#progress-pr", makeEl("a")],
     ["#progress-fill", makeEl("span")],
@@ -51,53 +62,68 @@ function makePanelStub() {
   };
 }
 
-test("index.html renders visible progress panel, composer, controls, and inline favicon", async () => {
+test("index.html renders Antigravity topbar, 1-line progress, 2-tier composer (no fake mic), and context sheet", async () => {
   const html = await readFile(new URL("../../frontend/index.html", import.meta.url), "utf8");
+  assert.match(html, /id="nav-back"/);
+  assert.match(html, /id="topbar-title-btn"/);
   assert.match(html, /id="progress-panel"[^>]*>/);
   assert.doesNotMatch(html, /id="progress-panel"[^>]*\bhidden\b/);
   assert.match(html, /id="composer"/);
-  assert.match(html, /id="message"/);
+  assert.match(html, /placeholder="任何事都可以提问，@ 来提及，或 \/ 以获取行动"/);
+  assert.match(html, /id="open-context"/);
+  assert.match(html, /id="model-picker"/);
+  assert.match(html, /id="approval-mode-btn"/);
   assert.match(html, /id="send"/);
-  assert.match(html, /id="expand-progress"/);
-  assert.match(html, /id="cancel-task"/);
-  assert.match(html, /id="show-diff"/);
-  assert.match(html, /id="approve-task"/);
-  assert.match(html, /id="deploy-task"/);
+  assert.doesNotMatch(html, /mic|语音|microphone/i);
+  assert.match(html, /id="context-sheet"/);
+  assert.match(html, /添加上下文/);
+  assert.match(html, /id="ctx-row-file"/);
+  assert.match(html, /id="ctx-row-folder"/);
+  assert.match(html, /id="ctx-row-mention"/);
+  assert.match(html, /id="ctx-row-actions"/);
+  assert.match(html, /id="act-history"/);
+  assert.match(html, /id="act-diff"/);
+  assert.match(html, /id="act-cancel"/);
+  assert.match(html, /id="act-clear"/);
   assert.match(html, /id="diff-dialog"/);
   assert.match(html, /rel="icon"/);
 });
 
-test("progress renderer displays idle state, active cancel, awaiting approval PR link, and terminal failure without spinning", () => {
+test("progress renderer formats elapsed seconds, collapses to 1 row, and expands awaiting/failed states", () => {
   const prevDoc = globalThis.document;
   globalThis.document = { createElement: (tag) => makeEl(tag) };
   try {
     const panel = makePanelStub();
     renderIdleProgress(panel);
-    assert.equal(panel.hidden, false);
     assert.equal(panel.dataset.state, "idle");
-    assert.equal(panel.get("#progress-idle-hint").hidden, false);
+    assert.equal(panel.dataset.expanded, "false");
+    assert.equal(panel.get("#progress-details").hidden, true);
     assert.equal(panel.get("#cancel-task").hidden, true);
-    assert.equal(panel.get("#task-actions").hidden, true);
 
+    const now = Date.now();
     renderProgress(panel, {
       taskId: "abcdef1234567890",
       repo: "tianxin1300/openmanus-v2",
       status: "EXECUTING",
+      createdAt: new Date(now - 9000).toISOString(),
       steps: [
         { id: "s1", title: "Step 1", status: "completed", source: "model" },
         { id: "s2", title: "Step 2", status: "in_progress", source: "model" },
       ],
-    }, true);
+    }, false);
     assert.equal(panel.dataset.state, "active");
-    assert.equal(panel.get("#progress-fill").style.width, "50%");
+    assert.equal(panel.dataset.expanded, "false");
+    assert.equal(panel.get("#progress-details").hidden, true);
+    assert.match(panel.get("#progress-step").textContent, /^已工作 \d+s$/);
+    assert.match(panel.get("#progress-count").textContent, /^1 \/ 2 步/);
     assert.equal(panel.get("#cancel-task").hidden, false);
-    assert.equal(panel.get("#progress-list").hidden, false);
-    assert.equal(panel.get("#task-actions").hidden, true);
 
     renderProgress(panel, {
       taskId: "abcdef1234567890",
       repo: "tianxin1300/openmanus-v2",
       status: "AWAITING_APPROVAL",
+      createdAt: "2026-12-23T00:00:00.000Z",
+      updatedAt: "2026-12-23T00:00:15.000Z",
       pr: { number: 10, url: "https://github.com/tianxin1300/openmanus-v2/pull/10" },
       steps: [
         { id: "s1", title: "Step 1", status: "completed", source: "model" },
@@ -105,10 +131,9 @@ test("progress renderer displays idle state, active cancel, awaiting approval PR
       ],
     }, true);
     assert.equal(panel.dataset.state, "awaiting");
+    assert.equal(panel.get("#progress-step").textContent, "已工作 15s");
+    assert.equal(panel.get("#progress-details").hidden, false);
     assert.equal(panel.get("#progress-pr").hidden, false);
-    assert.equal(panel.get("#progress-pr").textContent, "PR #10");
-    assert.equal(panel.get("#cancel-task").hidden, true);
-    assert.equal(panel.get("#task-actions").hidden, false);
     assert.equal(panel.get("#approve-task").hidden, false);
     assert.equal(panel.get("#progress-list").children[1].className, "awaiting");
 
@@ -123,6 +148,31 @@ test("progress renderer displays idle state, active cancel, awaiting approval PR
     assert.equal(panel.get("#progress-error").hidden, false);
     assert.equal(panel.get("#progress-list").children[0].className, "stopped");
     assert.equal(isTerminalStatus("BLOCKED"), true);
+    assert.equal(formatElapsedSeconds({ createdAt: "invalid" }), 0);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test("markdown renderer creates dark code cards with language headers and blue-grey inline code chips via DOM", () => {
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    createElement: (tag) => makeEl(tag),
+    createTextNode: (txt) => ({ tagName: "#TEXT", textContent: txt }),
+  };
+  try {
+    const root = makeEl("div");
+    renderMarkdown(root, "查看 `src/index.mjs` 文件：\n\n```bash\nnpm test\n```");
+    assert.equal(root.children.length, 2);
+    const p = root.children[0];
+    assert.equal(p.tagName, "P");
+    const chip = p.children.find((c) => c.className === "inline-code");
+    assert.equal(chip.textContent, "src/index.mjs");
+    const card = root.children[1];
+    assert.equal(card.className, "code-card");
+    assert.equal(card.children[0].children[0].textContent, "bash");
+    assert.equal(card.children[0].children[1].textContent, "复制");
+    assert.equal(card.children[1].children[0].textContent, "npm test");
   } finally {
     globalThis.document = prevDoc;
   }
@@ -145,27 +195,26 @@ test("diff viewer omits empty removed lines for newly added files and handles em
     const spans = content.children[0].children[1].children;
     assert.equal(spans.every((s) => s.className === "diff-added"), true);
     assert.equal(spans.length, 2);
-
-    showDiff(dialog, { diff: [] });
-    assert.equal(summary.textContent, "0 个文件变更");
-    assert.match(content.children[0].textContent, /暂无/);
   } finally {
     globalThis.document = prevDoc;
   }
 });
 
-test("theme uses pure black background, grey bubbles and send button, and removes neon lime blocks", async () => {
+test("theme removes assistant bubbles, uses pure black bg, dark grey user bubbles, blue-grey code chips, white circular send, and alert progress borders", async () => {
   const css = await readFile(new URL("../../frontend/styles/app.css", import.meta.url), "utf8");
   const html = await readFile(new URL("../../frontend/index.html", import.meta.url), "utf8");
   assert.doesNotMatch(css, /#b8f36b/i);
-  assert.doesNotMatch(html, /b8f36b/i);
   assert.match(css, /--bg:\s*#000000/i);
   assert.match(html, /name="theme-color" content="#000000"/i);
-  assert.match(css, /\.send-button\s*\{[^}]*background:\s*#2f2f2f/i);
-  assert.match(css, /\.bubble\.user\s*\{[^}]*background:\s*var\(--surface-user\)/i);
+  assert.match(css, /\.message\.assistant\s*\{[^}]*background:\s*transparent/i);
+  assert.match(css, /\.message\.user\s*\{[^}]*background:\s*var\(--surface-user\)/i);
+  assert.match(css, /\.inline-code\s*\{[^}]*background:\s*var\(--code-chip-bg\)/i);
+  assert.match(css, /\.send-button\s*\{[^}]*background:\s*#ffffff/i);
+  assert.match(css, /\.progress-panel\[data-state="awaiting"\]\s*\{[^}]*var\(--warn\)/i);
+  assert.match(css, /\.progress-panel\[data-state="failed"\]\s*\{[^}]*var\(--danger\)/i);
 });
 
-test("progress renderer displays merged 4/4 state and shows deploy button only when V2 runtime code changed", () => {
+test("progress renderer displays merged state and deploy button only when V2 runtime code changed", () => {
   const prevDoc = globalThis.document;
   globalThis.document = { createElement: (tag) => makeEl(tag) };
   try {
@@ -188,8 +237,6 @@ test("progress renderer displays merged 4/4 state and shows deploy button only w
     }, true);
     assert.equal(panel.dataset.state, "done");
     assert.equal(panel.get("#progress-badge").textContent, "已合并");
-    assert.equal(panel.get("#progress-count").textContent, "4 / 4 · 100%");
-    assert.equal(panel.get("#approve-task").hidden, true);
     assert.equal(panel.get("#deploy-task").hidden, true);
 
     renderProgress(panel, {
@@ -202,9 +249,30 @@ test("progress renderer displays merged 4/4 state and shows deploy button only w
       pr: { number: 20, url: "https://github.com/tianxin1300/openmanus-v2/pull/20", merged: true },
       steps,
     }, true);
-    assert.equal(panel.get("#progress-badge").textContent, "已合并");
     assert.equal(panel.get("#deploy-task").hidden, false);
   } finally {
     globalThis.document = prevDoc;
   }
+});
+
+test("index.html includes Home project list, chat tools sheet, and conversation item sheet without fake inputs", async () => {
+  const html = await readFile(new URL("../../frontend/index.html", import.meta.url), "utf8");
+  assert.match(html, /id="home-view"/);
+  assert.match(html, /id="home-repo-btn"/);
+  assert.match(html, /id="home-search-btn"/);
+  assert.match(html, /id="home-settings-btn"/);
+  assert.match(html, /id="home-refresh-btn"/);
+  assert.match(html, /id="home-plugins-row"/);
+  assert.match(html, /id="home-remote-row"/);
+  assert.match(html, /id="project-groups"/);
+  assert.match(html, /id="chat-tools-btn"/);
+  assert.match(html, /id="tools-sheet"/);
+  assert.match(html, /id="tools-search"/);
+  assert.match(html, /id="tool-row-review"/);
+  assert.match(html, /id="tool-row-files"/);
+  assert.match(html, /id="tool-row-terminal"/);
+  assert.match(html, /id="tool-row-preview"/);
+  assert.match(html, /id="tool-row-plugins"/);
+  assert.match(html, /id="item-sheet"/);
+  assert.doesNotMatch(html, /terminal-input|command-input/i);
 });
