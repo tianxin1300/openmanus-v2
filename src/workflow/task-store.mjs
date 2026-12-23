@@ -12,12 +12,12 @@ export async function scheduleTask(env,task) {
 export async function getTaskRecord(env,userId,repo,taskId) {
   return (await stubFor(env,userId,repo,taskId).fetch("https://task.internal/read")).json();
 }
-export async function updateTaskRecord(env,task,status,patch={}) {
+export async function updateTaskRecord(env,task,status=null,patch={}) {
   const stub=stubFor(env,task.userId,task.repo,task.taskId);
-  for(let attempt=0;attempt<3;attempt++) {
+  for(let attempt=0;attempt<5;attempt++) {
     const current=await (await stub.fetch("https://task.internal/read")).json();
     if(!current) throw new Error("task_not_found");
-    if(current.status==="CANCELLED"&&status!=="CANCELLED") throw new Error("task_cancelled");
+    if(current.status==="CANCELLED"&&status!=="CANCELLED"&&status!==null) throw new Error("task_cancelled");
     const response=await stub.fetch("https://task.internal/update",{method:"POST",body:JSON.stringify({taskId:task.taskId,expectedVersion:current.version,status,patch})});
     if(response.ok) { const next=await response.json(); Object.assign(task,next); return next; }
     if(response.status!==409) throw new Error("task_update_http_"+response.status);
