@@ -1,0 +1,1 @@
+Tenant-, user-, project-, and task-scoped memory boundary. Any future read/write must be authorized by the canonical Policy before storage access. No memory persistence is enabled in this first slice.
