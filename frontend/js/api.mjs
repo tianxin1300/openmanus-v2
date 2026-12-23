@@ -24,6 +24,11 @@ export const api = {
       method: "POST",
       body: "{}",
     }),
+  deploy: (id, repo) =>
+    request("/api/tasks/" + encodeURIComponent(id) + "/deploy?repo=" + encodeURIComponent(repo), {
+      method: "POST",
+      body: "{}",
+    }),
   cancel: (id, repo) =>
     request("/api/tasks/" + encodeURIComponent(id) + "/cancel?repo=" + encodeURIComponent(repo), {
       method: "POST",

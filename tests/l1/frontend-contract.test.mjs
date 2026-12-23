@@ -41,6 +41,7 @@ function makePanelStub() {
     ["#show-diff", makeEl("button")],
     ["#approve-task", makeEl("button")],
     ["#approve-cancel", makeEl("button")],
+    ["#deploy-task", makeEl("button")],
   ]);
   return {
     hidden: false,
@@ -61,6 +62,7 @@ test("index.html renders visible progress panel, composer, controls, and inline 
   assert.match(html, /id="cancel-task"/);
   assert.match(html, /id="show-diff"/);
   assert.match(html, /id="approve-task"/);
+  assert.match(html, /id="deploy-task"/);
   assert.match(html, /id="diff-dialog"/);
   assert.match(html, /rel="icon"/);
 });
@@ -161,4 +163,48 @@ test("theme uses pure black background, grey bubbles and send button, and remove
   assert.match(html, /name="theme-color" content="#000000"/i);
   assert.match(css, /\.send-button\s*\{[^}]*background:\s*#2f2f2f/i);
   assert.match(css, /\.bubble\.user\s*\{[^}]*background:\s*var\(--surface-user\)/i);
+});
+
+test("progress renderer displays merged 4/4 state and shows deploy button only when V2 runtime code changed", () => {
+  const prevDoc = globalThis.document;
+  globalThis.document = { createElement: (tag) => makeEl(tag) };
+  try {
+    const panel = makePanelStub();
+    const steps = [
+      { id: "s1", title: "Step 1", status: "completed", source: "model" },
+      { id: "server-verification", title: "服务端验证", status: "completed", source: "server" },
+      { id: "server-pr", title: "创建 Pull Request", status: "completed", source: "server" },
+      { id: "server-approval", title: "等待审批", status: "completed", source: "server" },
+    ];
+    renderProgress(panel, {
+      taskId: "abcdef1234567890",
+      repo: "tianxin1300/openmanus-v2",
+      status: "DELIVERED",
+      mergeSha: "a".repeat(40),
+      needsDeploy: false,
+      diff: [{ path: "docs/hello.md", status: "added" }],
+      pr: { number: 19, url: "https://github.com/tianxin1300/openmanus-v2/pull/19", merged: true },
+      steps,
+    }, true);
+    assert.equal(panel.dataset.state, "done");
+    assert.equal(panel.get("#progress-badge").textContent, "已合并");
+    assert.equal(panel.get("#progress-count").textContent, "4 / 4 · 100%");
+    assert.equal(panel.get("#approve-task").hidden, true);
+    assert.equal(panel.get("#deploy-task").hidden, true);
+
+    renderProgress(panel, {
+      taskId: "abcdef1234567890",
+      repo: "tianxin1300/openmanus-v2",
+      status: "DELIVERED",
+      mergeSha: "b".repeat(40),
+      needsDeploy: true,
+      diff: [{ path: "src/index.mjs", status: "modified" }],
+      pr: { number: 20, url: "https://github.com/tianxin1300/openmanus-v2/pull/20", merged: true },
+      steps,
+    }, true);
+    assert.equal(panel.get("#progress-badge").textContent, "已合并");
+    assert.equal(panel.get("#deploy-task").hidden, false);
+  } finally {
+    globalThis.document = prevDoc;
+  }
 });

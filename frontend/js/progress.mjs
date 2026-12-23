@@ -58,6 +58,8 @@ export function renderIdleProgress(panel) {
   panel.querySelector("#cancel-task").hidden = true;
   panel.querySelector("#task-actions").hidden = true;
   panel.querySelector("#approve-cancel").hidden = true;
+  const deployBtn = panel.querySelector("#deploy-task");
+  if (deployBtn) deployBtn.hidden = true;
 }
 
 export function renderProgress(panel, task, expanded) {
@@ -71,29 +73,37 @@ export function renderProgress(panel, task, expanded) {
   const awaiting = status === "AWAITING_APPROVAL";
   const failed = ["FAILED", "BLOCKED", "TIMED_OUT"].includes(status);
   const cancelled = status === "CANCELLED";
-  const approved = Boolean(task.approvedAt);
+  const merged = status === "DELIVERED" && Boolean(task.mergeSha || task.pr?.merged);
+  const approved = Boolean(task.approvedAt) && !merged;
   const terminal = isTerminalStatus(status);
 
   panel.hidden = false;
-  panel.dataset.state = approved
-    ? "approved"
-    : awaiting
-      ? "awaiting"
-      : failed
-        ? "failed"
-        : cancelled
-          ? "cancelled"
-          : terminal
-            ? "done"
-            : "active";
+  panel.dataset.state = merged
+    ? "done"
+    : approved
+      ? "approved"
+      : awaiting
+        ? "awaiting"
+        : failed
+          ? "failed"
+          : cancelled
+            ? "cancelled"
+            : terminal
+              ? "done"
+              : "active";
   panel.dataset.taskId = task.taskId || "";
   panel.dataset.repo = task.repo || "";
 
-  panel.querySelector("#progress-step").textContent =
-    awaiting && !approved ? "PR 待审批" : current?.title || STATUS_LABELS[status] || status;
-  panel.querySelector("#progress-badge").textContent = approved
-    ? "已批准"
-    : STATUS_LABELS[status] || status;
+  panel.querySelector("#progress-step").textContent = merged
+    ? (task.pr?.number ? "PR #" + task.pr.number + " 已合并" : "PR 已合并")
+    : awaiting && !approved
+      ? "PR 待审批"
+      : current?.title || STATUS_LABELS[status] || status;
+  panel.querySelector("#progress-badge").textContent = merged
+    ? "已合并"
+    : approved
+      ? "已批准"
+      : STATUS_LABELS[status] || status;
   panel.querySelector("#progress-count").textContent =
     done + " / " + steps.length + " · " + pct + "%";
 
@@ -192,10 +202,14 @@ export function renderProgress(panel, task, expanded) {
 
   panel.querySelector("#cancel-task").hidden = terminal;
   const hasDiff = Array.isArray(task.diff) ? task.diff.length > 0 : Boolean(awaiting);
-  const showActions = awaiting || (failed && hasDiff);
+  const showDeploy = merged && Boolean(task.needsDeploy) && !task.deployRequestedAt;
+  const showDiffBtn = awaiting || (failed && hasDiff) || (merged && hasDiff);
+  const showActions = showDiffBtn || showDeploy;
   panel.querySelector("#task-actions").hidden = !showActions;
-  panel.querySelector("#show-diff").hidden = !showActions;
+  panel.querySelector("#show-diff").hidden = !showDiffBtn;
   panel.querySelector("#approve-task").hidden = !awaiting || approved;
+  const deployBtn = panel.querySelector("#deploy-task");
+  if (deployBtn) deployBtn.hidden = !showDeploy;
   if (!awaiting || approved) {
     panel.querySelector("#approve-cancel").hidden = true;
   }

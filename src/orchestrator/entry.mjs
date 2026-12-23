@@ -10,7 +10,7 @@ function repoAllowed(repo,env) {
   const parts=(repo||"").split("/");
   return parts.length===2&&parts.every((part)=>/^[A-Za-z0-9_.-]+$/.test(part))&&(env.AUTH_ALLOWED_REPOS||"").split(",").map((x)=>x.trim()).includes(repo);
 }
-function actor(user) { return {tenantId:user.userId,userId:user.userId,actorId:user.actorId,actorType:user.actorType,authnMethod:user.authnMethod,capabilitySet:["chat:send","task:create","task:read","task:approve","task:cancel","task:advance","audit:append","workflow:schedule","provider:invoke","github:read","github:branch:create","github:file:write","github:checks:read","github:pr:create"]}; }
+function actor(user) { return {tenantId:user.userId,userId:user.userId,actorId:user.actorId,actorType:user.actorType,authnMethod:user.authnMethod,capabilitySet:["chat:send","task:create","task:read","task:approve","task:cancel","task:advance","audit:append","workflow:schedule","provider:invoke","github:read","github:branch:create","github:file:write","github:checks:read","github:pr:create","github:pr:merge"]}; }
 function authorize(user,capability,resource) {
   return evaluatePolicy({principal:{...actor(user),resourceScope:resource},capability,resource});
 }

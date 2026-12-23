@@ -10,6 +10,7 @@ const sendBtn = $("#send");
 const composerHint = $("#composer-hint");
 const approveBtn = $("#approve-task");
 const approveCancelBtn = $("#approve-cancel");
+const deployBtn = $("#deploy-task");
 
 let currentTask = null;
 let expanded = false;
@@ -60,6 +61,16 @@ function notifyTransition(task) {
     const lines = ["任务已完成修改与验证，当前等待审批。"];
     if (prUrl) lines.push("PR：" + prUrl);
     if (ciUrl) lines.push("CI：" + ciUrl);
+    bubble("assistant", lines.join("\n"));
+  } else if (task.status === "DELIVERED" && task.mergeSha) {
+    notifiedStates.add(key);
+    const prText = task.pr?.number ? "PR #" + task.pr.number : "PR";
+    const lines = [prText + " 已合并，合并 SHA：" + task.mergeSha];
+    lines.push(
+      task.needsDeploy
+        ? "提示：此次合并涉及 V2 自身代码，需要单独部署新版本才能生效。可点击下方「申请部署」按钮或直接发送部署指令。"
+        : "此次仅为文档变更，无需部署。"
+    );
     bubble("assistant", lines.join("\n"));
   } else if (["FAILED", "BLOCKED", "TIMED_OUT"].includes(task.status)) {
     notifiedStates.add(key);
@@ -217,15 +228,41 @@ approveBtn.addEventListener("click", async () => {
   try {
     const result = await api.approve(currentTask.taskId, currentTask.repo);
     resetApproveArm();
-    bubble("assistant", "审批已记录：" + result.status + "。合并和部署仍需单独授权。");
+    const prText = result.prNumber || currentTask.pr?.number ? "PR #" + (result.prNumber || currentTask.pr?.number) : "PR";
+    const lines = [
+      prText + " 已合并，合并 SHA：" + (result.mergeSha || ""),
+      result.needsDeploy
+        ? "提示：此次合并涉及 V2 自身代码，需要单独部署新版本才能生效。可点击下方「申请部署」按钮或直接发送部署指令。"
+        : "此次仅为文档变更，无需部署。",
+    ];
+    notifiedStates.add(currentTask.taskId + ":" + result.status + ":approved");
+    bubble("assistant", lines.join("\n"));
     paint(await api.task(currentTask.taskId, currentTask.repo));
   } catch (error) {
     resetApproveArm();
-    bubble("assistant", "审批失败：" + error.message);
+    const latest = await api.task(currentTask.taskId, currentTask.repo).catch(() => currentTask);
+    paint({ ...latest, error: "PR 合并失败：" + error.message });
+    bubble("assistant", "PR 合并失败，任务仍停留在等待审批：" + error.message);
   } finally {
     approveBtn.disabled = false;
   }
 });
+
+if (deployBtn) {
+  deployBtn.addEventListener("click", async () => {
+    if (!currentTask) return;
+    deployBtn.disabled = true;
+    try {
+      const result = await api.deploy(currentTask.taskId, currentTask.repo);
+      bubble("assistant", result.message || "已记录部署授权请求。");
+      paint(await api.task(currentTask.taskId, currentTask.repo));
+    } catch (error) {
+      bubble("assistant", "部署申请失败：" + error.message);
+    } finally {
+      deployBtn.disabled = false;
+    }
+  });
+}
 
 // Always paint visible progress shell before async session check.
 renderIdleProgress(panel);

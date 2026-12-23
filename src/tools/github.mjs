@@ -199,3 +199,32 @@ export async function createPullRequest(env, repo, branch, title, body, base = "
   if (!result?.html_url || !Number.isInteger(result.number)) fail("github_mcp_pull_request_response_invalid");
   return result;
 }
+
+const DOC_ONLY_PATH = /^(?:docs\/.*|[^/]+\.(?:md|mdx|txt))$/i;
+
+export function requiresDeployment(paths) {
+  const list = Array.isArray(paths) ? paths.map((p) => String(p || "").trim()).filter(Boolean) : [];
+  if (!list.length) return false;
+  return list.some((p) => !DOC_ONLY_PATH.test(p));
+}
+
+export async function listPullRequestFiles(env, repo, prNumber) {
+  validRepo(repo);
+  if (!Number.isInteger(prNumber) || prNumber < 1) fail("invalid_pr_number");
+  const raw = resultObject(await callMcp(env, "list_pr_files", { repo, pr_number: prNumber, per_page: 100, page: 1 }));
+  const files = Array.isArray(raw) ? raw : raw?.files || raw?.items || [];
+  return files.map((f) => String(f?.filename || f?.path || "")).filter(Boolean);
+}
+
+export async function mergePullRequest(env, repo, prNumber, options = {}) {
+  validRepo(repo);
+  if (!Number.isInteger(prNumber) || prNumber < 1) fail("invalid_pr_number");
+  const args = { repo, pr_number: prNumber, merge_method: options.mergeMethod || "squash" };
+  if (typeof options.sha === "string" && options.sha) args.sha = options.sha;
+  if (typeof options.commitTitle === "string" && options.commitTitle) args.commit_title = options.commitTitle;
+  const result = resultObject(await callMcp(env, "merge_pr", args));
+  if (!result?.merged || typeof result.sha !== "string" || !result.sha) {
+    fail("github_mcp_pull_request_merge_failed:" + String(result?.message || "not_merged").slice(0, 180));
+  }
+  return { merged: true, sha: result.sha, message: String(result.message || "Pull Request successfully merged") };
+}
