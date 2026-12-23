@@ -1,6 +1,6 @@
 import { authenticate } from "./identity/access.mjs";
 import { handleChat } from "./orchestrator/entry.mjs";
-import { readTask, readDiff, approveTask, cancelTask } from "./orchestrator/tasks.mjs";
+import { readTask, readDiff, approveTask, cancelTask, requestDeploy } from "./orchestrator/tasks.mjs";
 import { json } from "./shared/http.mjs";
 import { redactAllSecrets } from "./providers/keys.mjs";
 export function safeErrorMessage(error, env = {}) {
@@ -30,6 +30,7 @@ export default {
         if (request.method === "GET" && action === "diff") return await readDiff(id, url, env, principal);
         if (request.method === "POST" && action === "approve") return await approveTask(id, url, env, principal);
         if (request.method === "POST" && action === "cancel") return await cancelTask(id, url, env, principal);
+        if (request.method === "POST" && action === "deploy") return await requestDeploy(id, url, env, principal);
       }
       return json({ error: "not_found" }, 404);
     } catch (error) {

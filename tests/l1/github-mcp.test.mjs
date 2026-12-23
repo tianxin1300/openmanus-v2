@@ -4,6 +4,8 @@ import { readFile } from "node:fs/promises";
 import {
   createBranch,
   createPullRequest,
+  listPullRequestFiles,
+  mergePullRequest,
   getBranch,
   listRepositoryFiles,
   patchFiles,
@@ -58,6 +60,10 @@ function mockEnv() {
         } else if (name === "list_prs") {
           const headBranch = String(args.head || "").split(":").pop();
           result = prs.filter((p) => p.head?.ref === headBranch && (!args.base || p.base?.ref === args.base));
+        } else if (name === "list_pr_files") {
+          result = [{ filename: "README.md", status: "modified" }];
+        } else if (name === "merge_pr") {
+          result = { merged: true, sha: "f".repeat(40), message: "Pull Request successfully merged" };
         } else if (name === "create_pr") {
           const created = {
             number: 55 + prs.length,
@@ -115,6 +121,11 @@ test("repository discovery, bounded reads, CI evidence, and idempotent PR creati
   assert.equal(prs.length, 1);
   assert.equal(calls.filter((call) => call.name === "create_pr").length, 1);
   assert.equal(calls.some((call) => call.name === "list_prs"), true);
+  const prFiles = await listPullRequestFiles(env, repo, 55);
+  assert.deepEqual(prFiles, ["README.md"]);
+  const merged = await mergePullRequest(env, repo, 55, { sha: nextSha });
+  assert.equal(merged.merged, true);
+  assert.equal(merged.sha, "f".repeat(40));
 });
 
 test("GitHub MCP operations fail closed when the binding or service token is absent", async () => {
