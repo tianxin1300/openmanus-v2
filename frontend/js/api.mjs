@@ -13,7 +13,10 @@ export const api = {
   settings: () => request("/api/settings"),
   updateSettings: (patch) =>
     request("/api/settings", { method: "PATCH", body: JSON.stringify(patch) }),
-  plugins: () => request("/api/plugins"),
+  connections: () => request("/api/connections"),
+  testConnections: () => request("/api/connections/test", { method: "POST", body: "{}" }),
+  addRepository: (repo) => request("/api/connections/repos", { method: "POST", body: JSON.stringify({ repo }) }),
+  removeRepository: (repo) => request("/api/connections/repos?repo=" + encodeURIComponent(repo), { method: "DELETE" }),
   runtimeStatus: () => request("/api/runtime/status"),
   manualDeploy: (repo) =>
     request("/api/runtime/deploy", { method: "POST", body: JSON.stringify({ repo }) }),

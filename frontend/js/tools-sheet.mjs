@@ -29,7 +29,7 @@ function el(tag, className, text) {
   return node;
 }
 
-export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenFileViewer }) {
+export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenFileViewer, onRepositoriesChanged }) {
   const sheet = document.querySelector("#tools-sheet");
   const backdrop = document.querySelector("#sheet-backdrop");
   const handle = document.querySelector("#tools-handle");
@@ -43,7 +43,7 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
   let view = "main";
   let fileListCache = [];
   let logsCache = [];
-  let pluginsCache = null;
+  let connectionsCache = null;
   let logTimer = null;
 
   const TITLES = {
@@ -53,7 +53,7 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
     fileView: "文件",
     terminal: "终端",
     preview: "预览",
-    plugins: "插件",
+    plugins: "授权",
     remote: "遥控",
   };
 
@@ -275,30 +275,118 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
     }
   }
 
+  function connectionLabel(status) {
+    if (status === "connected") return "已连接";
+    if (status === "needs_setup") return "需要设置";
+    if (status === "error") return "连接失败";
+    return "未检测";
+  }
+
+  function renderConnectionCard(title, status, rows, action) {
+    const card = el("section", "cfg-group connection-card");
+    const head = el("div", "cfg-row");
+    head.append(el("strong", "cfg-row-label", title), el("span", "row-status-muted", connectionLabel(status)));
+    card.append(head);
+    for (const [label, value] of rows) {
+      const row = el("div", "cfg-row");
+      row.append(el("span", "cfg-row-label", label), el("span", "row-status-muted", value || "—"));
+      card.append(row);
+    }
+    const btn = el("button", "secondary-button", "重新验证授权");
+    btn.type = "button";
+    btn.addEventListener("click", action);
+    card.append(btn);
+    return card;
+  }
+
   function renderPluginsList() {
-    const q = searchEl.value.trim().toLowerCase();
-    const mcp = pluginsCache?.mcp || { service: "my-github-mcp", connected: false, tools: [] };
+    const data = connectionsCache || {};
+    const github = data.github || {};
+    const cloudflare = data.cloudflare || {};
     subView.replaceChildren();
-    const statusRow = el("div", "cfg-row");
-    statusRow.append(el("span", "cfg-row-label", mcp.service));
-    statusRow.append(el("span", "row-status-muted", mcp.connected ? String(mcp.tools.length) : "离线"));
-    subView.append(statusRow);
-    const list = (mcp.tools || []).filter((t) => !q || (t.name + " " + t.description).toLowerCase().includes(q));
-    for (const t of list) {
-      const row = el("div", "plugin-item");
-      row.append(el("strong", "", t.name));
-      subView.append(row);
+    const githubCard = renderConnectionCard("GitHub 仓库授权", github.status, [
+      ["账号 / 验证仓库", [github.account || "未验证账号", github.checkedRepository || "未授权仓库"].join(" · ")],
+      ["授权绑定", (github.bindingName || "MCP_DISPATCH_TOKEN") + " · 长度 " + (github.bindingLength ?? 0)],
+      ["仓库角色", github.repositoryPermission?.push || github.repositoryPermission?.admin ? (github.writePermissionVerification === "verified" ? "Push/Admin · 写入已实测" : "Push/Admin · 写入未探测") : github.checkedRepository ? "无写权限" : "未验证"],
+    ], refreshConnections);
+    const repoTitle = el("p", "cfg-section-title", "已授权仓库");
+    githubCard.append(repoTitle);
+    const query = searchEl.value.trim().toLowerCase();
+    const repos = Array.isArray(github.repositories) ? github.repositories : [];
+    for (const repo of repos.filter((item) => !query || item.toLowerCase().includes(query))) {
+      const row = el("div", "cfg-row");
+      row.append(el("span", "cfg-row-label", repo));
+      const remove = el("button", "code-copy-btn", "移除");
+      remove.type = "button";
+      remove.addEventListener("click", async () => {
+        remove.disabled = true;
+        try {
+          connectionsCache = await api.removeRepository(repo).then(async (result) => { onRepositoriesChanged?.(result.allowedRepos || []); return api.connections(); });
+          renderPluginsList();
+        } catch (error) {
+          remove.disabled = false;
+          subView.prepend(el("p", "sheet-empty", "移除失败：" + error.message));
+        }
+      });
+      row.append(remove);
+      githubCard.append(row);
+    }
+    const addRow = el("div", "cfg-row connection-add-row");
+    const repoInput = el("input", "sheet-search");
+    repoInput.type = "text";
+    repoInput.placeholder = "tianxin1300/repository";
+    repoInput.autocomplete = "off";
+    repoInput.setAttribute("aria-label", "GitHub 仓库");
+    const addBtn = el("button", "secondary-button", "添加仓库");
+    addBtn.type = "button";
+    addBtn.addEventListener("click", async () => {
+      const value = repoInput.value.trim();
+      addBtn.disabled = true;
+      try {
+        const result = await api.addRepository(value);
+        onRepositoriesChanged?.(result.allowedRepos || []);
+        connectionsCache = await api.connections();
+        renderPluginsList();
+      } catch (error) {
+        addBtn.disabled = false;
+        subView.prepend(el("p", "sheet-empty", "添加失败：" + error.message));
+      }
+    });
+    addRow.append(repoInput, addBtn);
+    githubCard.append(addRow);
+    githubCard.append(el("p", "sheet-meta-note", "仓库角色来自 GitHub 回读；未执行写入探针。凭据由服务端管理。"));
+    subView.append(githubCard);
+
+    const cfRows = [
+      ["Worker / 版本", (cloudflare.workerName || "openmanus-v2") + " · " + (cloudflare.versionId || "未读取")],
+      ["授权绑定", (cloudflare.bindingName || "CLOUDFLARE_API_TOKEN") + " · 长度 " + (cloudflare.bindingLength ?? 0)],
+      ["部署权限探针", cloudflare.deploymentWriteVerification === "verified" ? "已实测" : cloudflare.status === "connected" ? "记录可读 · 写入未探测" : "未验证"],
+      ["最近部署", cloudflare.deployment?.createdOn || "未读取"],
+    ];
+    const cfCard = renderConnectionCard("Cloudflare 部署授权", cloudflare.status, cfRows, refreshConnections);
+    if (cloudflare.error) cfCard.append(el("p", "sheet-empty", "检测结果：" + cloudflare.error));
+    cfCard.append(el("p", "sheet-meta-note", "当前验证部署记录读取；不会触发实际部署写入。Secret 轮换需更新服务端绑定。"));
+    subView.append(cfCard);
+  }
+
+  async function refreshConnections() {
+    subView.replaceChildren(el("p", "sheet-empty", "正在重新验证 GitHub 与 Cloudflare 授权…"));
+    try {
+      connectionsCache = await api.testConnections();
+      renderPluginsList();
+    } catch (error) {
+      subView.replaceChildren(el("p", "sheet-empty", "连接检测失败：" + error.message));
     }
   }
 
   async function openPlugins() {
     setView("plugins");
-    subView.replaceChildren(el("p", "sheet-empty", "正在查询 MCP 工具清单…"));
+    subView.replaceChildren(el("p", "sheet-empty", "正在读取 GitHub 与 Cloudflare 授权状态…"));
     try {
-      pluginsCache = await api.plugins();
+      connectionsCache = await api.connections();
       renderPluginsList();
     } catch (error) {
-      subView.replaceChildren(el("p", "sheet-empty", "MCP 工具读取失败：" + error.message));
+      subView.replaceChildren(el("p", "sheet-empty", "授权状态读取失败：" + error.message));
     }
   }
 

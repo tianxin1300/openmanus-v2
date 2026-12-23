@@ -121,7 +121,6 @@ export function renderFixtureView({
   if (fixture === "home" || fixture === "home-menu" || fixture === "home-repo-sheet") {
     showHomeView({ skipRefresh: true });
     homeView?.setSeedData({
-      pluginsCount: 54,
       remoteOnline: true,
       tasks: [
         {
@@ -223,7 +222,6 @@ export function renderFixtureView({
         { provider: "infra", envName: "CLOUDFLARE_API_TOKEN", configured: true, keyCount: 1, lengths: [53] },
       ],
       runtime: { versionId: "419f5b27-2270-45f4-8e7e-fe641d1eb45c", workerName: "openmanus-v2" },
-      plugins: { mcp: { service: "my-github-mcp", connected: true, toolCount: 54 } },
     });
     settingsSheet?.open();
     return;

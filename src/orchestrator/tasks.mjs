@@ -11,7 +11,6 @@ import { auditFor } from "../audit/index.mjs";
 import { json, readJson } from "../shared/http.mjs";
 import {
   getBranch,
-  listMcpTools,
   listPullRequestFiles,
   listRepositoryFiles,
   mergePullRequest,
@@ -112,20 +111,6 @@ export async function readRepoFile(url, env, user) {
   } : undefined;
   const data = await readRepositoryFileContent(env, repo, resolvedSha, path, options);
   return json({ ...data, branch: rawRef });
-}
-
-export async function listPlugins(env, user) {
-  const repos = allowedReposList(env);
-  const scopeRepo = repos[0] || "openmanus-v2";
-  const resource = { tenantId: user.userId, projectId: scopeRepo, resourceId: "plugins" };
-  if (!authorize(user, "github:read", resource).allowed) return json({ error: "policy_denied" }, 403);
-  try {
-    const tools = await listMcpTools(env);
-    return json({ mcp: { service: "my-github-mcp", connected: true, toolCount: tools.length, tools } });
-  } catch (error) {
-    const safeError = redactAllSecrets(error instanceof Error ? error.message : String(error), env);
-    return json({ mcp: { service: "my-github-mcp", connected: false, error: safeError, toolCount: 0, tools: [] } });
-  }
 }
 
 export async function readTask(id, url, env, user) {

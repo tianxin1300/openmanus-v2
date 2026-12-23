@@ -372,10 +372,9 @@ export function createHomeView({
   async function refresh() {
     refreshBtn.disabled = true;
     try {
-      const [tasksRes, pluginsRes, runtimeRes] = await Promise.all([
+      const [tasksRes, connectionsRes] = await Promise.all([
         api.tasks().then((data) => ({ ok: true, data })).catch((err) => ({ ok: false, error: err })),
-        api.plugins().catch(() => null),
-        api.runtimeStatus().catch(() => null),
+        api.connections().catch(() => null),
       ]);
       if (tasksRes.ok) {
         cachedTasks = Array.isArray(tasksRes.data?.tasks) ? tasksRes.data.tasks : [];
@@ -383,8 +382,8 @@ export function createHomeView({
       } else {
         tasksLoadError = tasksRes.error?.message || "加载失败";
       }
-      setStatusDot(pluginsDot, Boolean(pluginsRes?.mcp?.connected));
-      setStatusDot(remoteDot, Boolean(runtimeRes));
+      setStatusDot(pluginsDot, connectionsRes?.github?.status === "connected" && connectionsRes?.cloudflare?.status === "connected");
+      setStatusDot(remoteDot, connectionsRes?.cloudflare?.status === "connected");
       renderRepoMenu();
       renderGroups();
     } finally {
@@ -420,10 +419,10 @@ export function createHomeView({
     repoMenu.hidden = false;
     repoBtn.setAttribute("aria-expanded", "true");
   }
-  function setSeedData({ tasks = [], pluginsCount = "", remoteOnline = false } = {}) {
+  function setSeedData({ tasks = [] } = {}) {
     cachedTasks = Array.isArray(tasks) ? tasks : [];
-    setStatusDot(pluginsDot, Number(pluginsCount) > 0);
-    setStatusDot(remoteDot, Boolean(remoteOnline));
+    setStatusDot(pluginsDot, false);
+    setStatusDot(remoteDot, false);
     renderRepoMenu();
     renderGroups();
   }
