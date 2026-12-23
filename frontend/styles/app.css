@@ -1766,3 +1766,103 @@ html, body { font-size: var(--base-font-size); background: var(--bg); }
 }
 
 .composer-dock, .home-composer-dock { min-height: 0; }
+
+/* === Conversation Item Sheet, Plugins & Archived Recovery === */
+.conv-row { grid-template-columns: minmax(0, 1fr) 44px; }
+.conv-more-btn { min-width: 44px; min-height: 44px; display: grid; place-items: center; }
+.item-menu-root { display: grid; gap: 0; padding: 2px 0 4px; }
+.item-menu-stack { display: grid; gap: 2px; }
+.item-menu-row {
+  width: 100%;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  min-height: 48px;
+  padding: 11px 6px;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  text-align: left;
+  color: var(--text-row);
+  cursor: pointer;
+}
+.item-menu-row:hover { background: var(--surface-elevated); }
+.item-menu-icon { width: 24px; height: 24px; display: grid; place-items: center; color: var(--text-row); }
+.item-menu-icon .svg-icon { color: var(--text-row); }
+.item-menu-label { font-size: 15.5px; font-weight: 450; color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item-menu-arrow { display: grid; place-items: center; color: var(--muted); }
+.item-menu-divider { height: 1px; background: var(--hairline); margin: 8px 0; }
+.home-archived-entry {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 8px 4px;
+  margin-top: 2px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.home-archived-entry:hover { color: var(--text-row); }
+.plugins-panel, .deploy-history-list, .archived-list { display: grid; gap: 10px; min-width: 0; }
+.plugins-card, .archived-row {
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  border-radius: 12px;
+  padding: 12px;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.plugins-section-title { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.plugins-kv-row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  font-size: 13px;
+  min-width: 0;
+}
+.plugins-kv-label { color: var(--muted); }
+.plugins-kv-val, .plugins-kv-link { color: var(--text); min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+.plugins-kv-link { color: var(--tok-link); text-decoration: underline; text-underline-offset: 2px; }
+.plugins-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.plugins-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
+.plugins-note { margin: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.plugins-repo-copy { display: grid; gap: 2px; min-width: 0; }
+.plugins-repo-copy strong { font-size: 14px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plugins-repo-copy small { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+.archived-row { grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; }
+.archived-open-btn { border: 0; background: transparent; text-align: left; display: grid; gap: 3px; min-width: 0; padding: 0; cursor: pointer; }
+.archived-open-btn strong { font-size: 14px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.archived-open-btn small { font-size: 12px; color: var(--muted); }
+.copy-preview-box {
+  width: 100%;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-inset);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.app-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 60;
+  max-width: min(360px, calc(100% - 32px));
+  padding: 9px 14px;
+  border-radius: 12px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  font-size: 13px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}

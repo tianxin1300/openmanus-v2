@@ -6,6 +6,7 @@ import {
   readRepoFile,
   listPlugins,
   readTask,
+  readTaskPlugins,
   readDiff,
   readTaskLogs,
   updateTaskMeta,
@@ -74,6 +75,7 @@ export default {
         if (request.method === "PATCH" && !action) return await updateTaskMeta(id, request, url, env, principal);
         if (request.method === "GET" && action === "diff") return await readDiff(id, url, env, principal);
         if (request.method === "GET" && action === "logs") return await readTaskLogs(id, url, env, principal);
+        if (request.method === "GET" && action === "plugins") return await readTaskPlugins(id, url, env, principal);
         if (request.method === "POST" && action === "approve") return await approveTask(id, url, env, principal);
         if (request.method === "POST" && action === "cancel") return await cancelTask(id, url, env, principal);
         if (request.method === "POST" && action === "deploy") return await requestDeploy(id, url, env, principal);

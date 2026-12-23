@@ -64,6 +64,44 @@ export function clearTaskNotifiedStates(notifiedStates, taskId) {
   }
 }
 
+export function formatThreadTranscript(task) {
+  if (!task || typeof task !== "object") return "";
+  const lines = [];
+  const title = task.customTitle || task.instruction || task.taskId || "";
+  if (title) lines.push("# " + title);
+  if (task.repo) lines.push("Repo: " + task.repo + (task.branch ? " (" + task.branch + ")" : ""));
+  if (task.pr?.url || task.prUrl) lines.push("PR: " + (task.pr?.url || task.prUrl));
+  const msgs = Array.isArray(task.messages)
+    ? task.messages.filter((m) => m && typeof m.content === "string" && m.content.trim())
+    : [];
+  if (msgs.length) {
+    if (lines.length) lines.push("");
+    for (const m of msgs) {
+      const label = m.role === "assistant" ? "Assistant" : "User";
+      lines.push(label + ":\n" + m.content.trim());
+    }
+    const hasAssistant = msgs.some((m) => m.role === "assistant");
+    if (!hasAssistant) {
+      const summary = buildStatusSummaryText(task);
+      if (summary) lines.push("Assistant:\n" + summary);
+    }
+  } else {
+    if (lines.length) lines.push("");
+    if (task.instruction) lines.push("User:\n" + task.instruction.trim());
+    const summary = buildStatusSummaryText(task);
+    if (summary) lines.push("Assistant:\n" + summary);
+  }
+  return lines.join("\n\n").trim();
+}
+let toastTimer = null;
+export function showToast(msg) {
+  const el = document.querySelector("#app-toast");
+  if (!el || !msg) return;
+  el.textContent = String(msg);
+  el.hidden = false;
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 2400);
+}
 export function isChatThread(task) {
   return Boolean(task && (task.threadType === "chat" || task.status === "CHAT"));
 }

@@ -44,6 +44,8 @@ export const api = {
     }),
   task: (id, repo) =>
     request("/api/tasks/" + encodeURIComponent(id) + "?repo=" + encodeURIComponent(repo)),
+  taskPlugins: (id, repo) =>
+    request("/api/tasks/" + encodeURIComponent(id) + "/plugins?repo=" + encodeURIComponent(repo)),
   updateTask: (id, repo, patch) =>
     request("/api/tasks/" + encodeURIComponent(id) + "?repo=" + encodeURIComponent(repo), {
       method: "PATCH",

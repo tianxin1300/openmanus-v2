@@ -5,11 +5,13 @@ import {
   removeTaskIndexEntry,
   summarizeTask,
   updateTaskRecord,
+  upsertTaskRecord,
 } from "../workflow/task-store.mjs";
 import { evaluatePolicy } from "../policy/index.mjs";
 import { auditFor } from "../audit/index.mjs";
 import { json, readJson } from "../shared/http.mjs";
 import {
+  findOpenPullRequest,
   getBranch,
   listMcpTools,
   listPullRequestFiles,
@@ -19,7 +21,7 @@ import {
   requiresDeployment,
 } from "../tools/github.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
-import { executeTaskDeploy } from "./deploy.mjs";
+import { executeTaskDeploy, listWorkerDeployments } from "./deploy.mjs";
 
 function allowedReposList(env) {
   return String(env.AUTH_ALLOWED_REPOS || "").split(",").map((x) => x.trim()).filter(Boolean);
@@ -229,17 +231,106 @@ export async function moveTask(id, request, url, env, user) {
   if (!repoAllowed(targetRepo, env)) return json({ error: "repository_not_allowlisted" }, 403);
   const targetRes = { tenantId: user.userId, projectId: targetRepo, resourceId: id };
   if (!authorize(user, "task:create", targetRes).allowed) return json({ error: "policy_denied" }, 403);
+  const at = new Date().toISOString();
+  const existingTarget = await getTaskRecord(env, user.userId, targetRepo, id).catch(() => null);
   const movedTask = {
     ...structuredClone(r.task),
     repo: targetRepo,
-    version: 1,
+    version: Math.max(1, Number(existingTarget?.version || 0) + 1),
     movedFromRepo: r.repo,
-    updatedAt: new Date().toISOString(),
+    movedToRepo: null,
+    updatedAt: at,
   };
-  await createTaskRecord(env, movedTask);
-  await updateTaskRecord(env, r.task, "CANCELLED", { movedToRepo: targetRepo }).catch(() => {});
+  await upsertTaskRecord(env, movedTask);
+  if (env?.AUDIT) {
+    try {
+      const oldEvents = await auditFor(env, r.task).read();
+      const targetAudit = auditFor(env, movedTask);
+      const targetEvents = await targetAudit.read();
+      const seenIds = new Set(targetEvents.map((ev) => ev?.eventId).filter(Boolean));
+      for (const ev of oldEvents) {
+        if (ev?.eventId && !seenIds.has(ev.eventId)) await targetAudit.write(ev);
+      }
+      await targetAudit.write({
+        eventId: crypto.randomUUID(),
+        type: "task.moved",
+        occurredAt: at,
+        tenantId: user.userId,
+        taskId: id,
+        correlationId: movedTask.correlationId || crypto.randomUUID(),
+        schemaVersion: "v1",
+        payload: { fromRepo: r.repo, toRepo: targetRepo },
+      });
+    } catch {}
+  }
+  await updateTaskRecord(env, r.task, null, { movedToRepo: targetRepo }).catch(() => {});
   await removeTaskIndexEntry(env, user.userId, r.repo, id);
-  return json({ taskId: id, repo: targetRepo, moved: true, summary: summarizeTask(movedTask) });
+  return json({ taskId: id, repo: targetRepo, moved: true, task: movedTask, summary: summarizeTask(movedTask) });
+}
+
+export async function readTaskPlugins(id, url, env, user) {
+  const r = await owned(id, url, env, user, "task:read");
+  if (r.error) return r.error;
+  const t = r.task;
+  const branchName = t.branch || "main";
+  let branchHeadSha = t.headSha || null;
+  let branchLiveError = null;
+  if (env?.MY_GITHUB_MCP && env?.MCP_DISPATCH_TOKEN) {
+    try {
+      const b = await getBranch(env, r.repo, branchName);
+      if (b?.commit?.sha) branchHeadSha = b.commit.sha;
+    } catch (error) {
+      branchLiveError = redactAllSecrets(error instanceof Error ? error.message : String(error), env);
+    }
+  }
+  let prState = t.pr?.number ? (t.mergeSha || t.pr?.merged ? "merged" : t.status === "CANCELLED" ? "closed" : "open") : "none";
+  let prUrl = t.pr?.url || null;
+  if (t.pr?.number && prState === "open" && t.branch && env?.MY_GITHUB_MCP && env?.MCP_DISPATCH_TOKEN) {
+    try {
+      const openPr = await findOpenPullRequest(env, r.repo, t.branch, "main");
+      if (openPr?.html_url) prUrl = openPr.html_url;
+      else if (!openPr && t.status === "DELIVERED") prState = "closed";
+    } catch {}
+  }
+  const prStatusLabel = prState === "merged" ? "已合并" : prState === "open" ? "待审批 / 开启" : prState === "closed" ? "已关闭" : "未创建";
+  const [dep, mcpRes] = await Promise.all([
+    listWorkerDeployments(env),
+    env?.MY_GITHUB_MCP && env?.MCP_DISPATCH_TOKEN
+      ? listMcpTools(env).then((tools) => ({ service: "my-github-mcp", connected: true, toolCount: tools.length, error: null })).catch((err) => ({ service: "my-github-mcp", connected: false, toolCount: 0, error: redactAllSecrets(err instanceof Error ? err.message : String(err), env) }))
+      : Promise.resolve({ service: "my-github-mcp", connected: false, toolCount: 0, error: "mcp_not_configured" }),
+  ]);
+  return json({
+    taskId: id,
+    repo: r.repo,
+    repository: {
+      name: r.repo,
+      branch: branchName,
+      isDefaultBranch: !t.branch,
+      branchHeadSha,
+      branchLiveError,
+      pr: {
+        number: t.pr?.number || null,
+        url: prUrl,
+        state: prState,
+        statusLabel: t.pr?.number ? ("PR #" + t.pr.number + " · " + prStatusLabel) : prStatusLabel,
+        merged: Boolean(t.mergeSha || t.pr?.merged),
+        mergeSha: t.mergeSha || null,
+      },
+    },
+    deployment: {
+      target: dep.workerName,
+      latestVersionId: dep.versionId,
+      latestDeployedAt: dep.deployedAt,
+      source: dep.source,
+      apiError: dep.apiError,
+      taskDeployedVersionId: t.deployedVersionId || null,
+      taskDeployedAt: t.deployedAt || null,
+      needsDeploy: Boolean(t.needsDeploy),
+      deployments: dep.deployments,
+    },
+    mcp: mcpRes,
+    allowedRepos: allowedReposList(env),
+  });
 }
 
 export async function approveTask(id, url, env, user) {

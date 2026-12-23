@@ -61,6 +61,11 @@ export class TaskRecord {
       await this.state.storage.put("task", task);
       return Response.json(task, { status: 201 });
     }
+    if (url.pathname.endsWith("/upsert")) {
+      const task = await request.json();
+      await this.state.storage.put("task", task);
+      return Response.json(task, { status: 200 });
+    }
     if (url.pathname.endsWith("/start")) {
       await this.state.storage.setAlarm(Date.now() + 1);
       return Response.json({ scheduled: true }, { status: 202 });

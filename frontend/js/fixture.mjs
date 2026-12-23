@@ -101,6 +101,7 @@ export function renderFixtureView({
   contextSheet,
   toolsSheet,
   settingsSheet,
+  itemSheet,
   showHomeView,
   showChatView,
   setExpanded,
@@ -118,7 +119,7 @@ export function renderFixtureView({
     providers: [{ provider: "groq", keyCount: 2, models: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"] }],
   });
 
-  if (fixture === "home" || fixture === "home-menu" || fixture === "home-repo-sheet") {
+  if (fixture === "home" || fixture === "home-menu" || fixture === "home-repo-sheet" || fixture === "home-item-menu") {
     showHomeView({ skipRefresh: true });
     homeView?.setSeedData({
       pluginsCount: 54,
@@ -147,6 +148,15 @@ export function renderFixtureView({
     if (fixture === "home-repo-sheet") {
       homeView?.setComposerRepo("tianxin1300/openmanus-v2");
       homeView?.openComposerRepoSheet();
+    }
+    if (fixture === "home-item-menu") {
+      itemSheet?.open({
+        taskId: "ui-home-001",
+        repo: "tianxin1300/openmanus-v2",
+        instruction: "修复首页手机端顶栏与下拉菜单布局",
+        status: "AWAITING_APPROVAL",
+        prNumber: 27,
+      });
     }
     return;
   }
@@ -248,5 +258,28 @@ export function renderFixtureView({
     fileViewer?.openReview(diffData, { focusPath: "src/orchestrator/runner.mjs", mode: "diff" });
   } else if (fixture === "file-menu") {
     fileViewer?.openReview(diffData, { focusPath: "src/orchestrator/runner.mjs", mode: "diff", openMenu: true });
+  } else if (fixture === "task-plugins") {
+    itemSheet?.setSeedPlugins({
+      taskId: task.taskId,
+      repo: task.repo,
+      repository: {
+        name: task.repo,
+        branch: task.branch,
+        isDefaultBranch: false,
+        branchHeadSha: task.headSha,
+        pr: { number: 25, url: task.prUrl, state: "open", statusLabel: "PR #25 · 待审批 / 开启", merged: false },
+      },
+      deployment: {
+        target: "openmanus-v2",
+        latestVersionId: "95671820-c213-4c14-afa2-8b96f9c6acb0",
+        latestDeployedAt: new Date(Date.now() - 300000).toISOString(),
+        source: "cloudflare_deployments_api",
+        deployments: [
+          { deploymentId: "91fbe1dd-496c-437d-a082-4abe2d91c6c1", versionId: "95671820-c213-4c14-afa2-8b96f9c6acb0", createdOn: new Date(Date.now() - 300000).toISOString(), source: "wrangler" },
+        ],
+      },
+      mcp: { service: "my-github-mcp", connected: true, toolCount: 54 },
+    });
+    itemSheet?.open(task, { view: "plugins" });
   }
 }

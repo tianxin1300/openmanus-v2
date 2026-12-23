@@ -154,3 +154,48 @@ export function createMenuControllers({
     getSelectedModel: () => selected,
   };
 }
+
+export function normalizeMode(m) {
+  if (m === "direct_approve" || m === "pr_only") return "pr_only";
+  if (m === "auto_merge_docs") return "auto_merge_docs";
+  return "confirm_each";
+}
+
+export function createApprovalMenus({ getMode, getArmed, onSelectMode, approveBtn, pairs }) {
+  function sync() {
+    const mode = normalizeMode(getMode());
+    const title = ({ confirm_each: "每步确认", pr_only: "只批 PR", auto_merge_docs: "自动合并文档类" })[mode] || "审批模式";
+    for (const [b, m] of pairs) {
+      if (b) { b.dataset.mode = mode; b.title = title; }
+      if (m) {
+        for (const btn of m.querySelectorAll(".popover-item")) {
+          btn.classList.toggle("active", btn.dataset.mode === mode);
+        }
+      }
+    }
+    if (!getArmed() && approveBtn) approveBtn.textContent = mode === "pr_only" ? "批准并合并" : "批准此 PR";
+  }
+
+  for (const [btn, menu] of pairs) {
+    btn?.addEventListener("click", () => {
+      if (!menu) return;
+      menu.hidden = !menu.hidden;
+      btn.setAttribute("aria-expanded", String(!menu.hidden));
+    });
+    menu?.addEventListener("click", (e) => {
+      const item = e.target.closest("[data-mode]");
+      if (!item) return;
+      menu.hidden = true;
+      btn?.setAttribute("aria-expanded", "false");
+      onSelectMode(normalizeMode(item.dataset.mode));
+    });
+  }
+  document.addEventListener("click", (e) => {
+    if (e.target.closest(".shield-wrap")) return;
+    for (const [btn, menu] of pairs) {
+      if (menu) menu.hidden = true;
+      btn?.setAttribute("aria-expanded", "false");
+    }
+  });
+  return { sync };
+}

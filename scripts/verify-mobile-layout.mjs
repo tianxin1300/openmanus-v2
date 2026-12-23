@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { checkTaskViewports, checkTaskRestore } from "./verify-task-layout.mjs";
+import { runMenuVerification } from "./verify-menu-layout.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
@@ -261,7 +262,7 @@ async function checkChatStates(page) {
   console.log(`PASS chat-states@390x844 | emptyHidden=${emptyHidden} step="${taskState.step}" count=${taskState.count}`);
 }
 
-const browser = await chromium.launch();
+const browser = await chromium.launch(process.env.PLAYWRIGHT_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH } : undefined);
 try {
   const page = await browser.newPage();
   await checkHome(page, { width: 390, height: 844 }, "home", "home.png");
@@ -275,6 +276,7 @@ try {
   await checkChatStates(page);
   await checkTaskViewports(page);
   await checkTaskRestore(page);
+  await runMenuVerification(page);
 } finally {
   await browser.close();
 }
