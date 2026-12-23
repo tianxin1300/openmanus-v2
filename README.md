@@ -10,3 +10,5 @@ GitHub operations use Git Data API, bounded Blob chunk reads, exact unique-match
 Configure Cloudflare Access issuer/AUD, AUTH_ALLOWED_REPOS (comma-separated), OPENAI_API_KEY Secret and GITHUB_TOKEN Secret. The GitHub token needs Contents write, Pull Requests write, Actions read. Credentials never enter source, browser assets, task state, audit, logs or PRs.
 
 Node 20+: npm test; npm run check:lines; npm run scan:secrets.
+
+Project documents: [V2 architecture](docs/ARCHITECTURE.md) · [Project memory](docs/PROJECT-MEMORY.md) · [Engineering rules](AGENTS.md).
