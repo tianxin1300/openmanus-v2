@@ -20,5 +20,5 @@ test("maps each supported provider to its legacy Worker binding", () => {
 
 test("reads provider from wrangler config and defaults to groq", () => {
   assert.equal(providerFromWrangler(`[vars]\nPROVIDER = "gemini"`), "gemini");
-  assert.equal(providerFromWrangler(`[vars]\nPROVIDER = "gemini"`), "gemini");
+  assert.equal(providerFromWrangler("[vars]"), "groq");
 });
