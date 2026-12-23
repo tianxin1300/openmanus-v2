@@ -1,8 +1,8 @@
 import { AnthropicProvider } from "./anthropic.mjs";
 import { GeminiProvider } from "./gemini.mjs";
 import { OpenAICompatibleProvider } from "./openai-compatible.mjs";
-const COMPATIBLE = new Set(["openai", "deepseek", "qwen", "openrouter", "groq", "nvidia", "volcano", "zhipu", "github-models", "huggingface"]);
-const DEFAULT_PROVIDER = "gemini";
+const COMPATIBLE = new Set(["openai", "deepseek", "qwen", "openrouter", "groq", "nvidia", "volcano", "zhipu", "huggingface"]);
+const DEFAULT_PROVIDER = "groq";
 export const PROVIDERS = Object.freeze({
   openai: "openai-compatible",
   deepseek: "openai-compatible",
@@ -12,7 +12,6 @@ export const PROVIDERS = Object.freeze({
   nvidia: "openai-compatible",
   volcano: "openai-compatible",
   zhipu: "openai-compatible",
-  "github-models": "openai-compatible",
   huggingface: "openai-compatible",
   anthropic: "anthropic",
   gemini: "gemini",
