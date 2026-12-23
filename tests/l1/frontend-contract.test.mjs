@@ -116,8 +116,8 @@ test("progress renderer formats elapsed seconds, collapses to 1 row, and expands
     assert.equal(panel.dataset.state, "active");
     assert.equal(panel.dataset.expanded, "false");
     assert.equal(panel.get("#progress-details").hidden, true);
-    assert.match(panel.get("#progress-step").textContent, /^已工作 \d+s$/);
-    assert.match(panel.get("#progress-count").textContent, /^1 \/ 2 步/);
+    assert.equal(panel.get("#progress-step").textContent, "Step 2");
+    assert.equal(panel.get("#progress-count").textContent, "1/2");
     assert.equal(panel.get("#cancel-task").hidden, false);
 
     renderProgress(panel, {
@@ -133,7 +133,8 @@ test("progress renderer formats elapsed seconds, collapses to 1 row, and expands
       ],
     }, true);
     assert.equal(panel.dataset.state, "awaiting");
-    assert.equal(panel.get("#progress-step").textContent, "已工作 15s");
+    assert.equal(panel.get("#progress-step").textContent, "等待审批");
+    assert.match(panel.get("#progress-task-id").textContent, /已工作 15s/);
     assert.equal(panel.get("#progress-details").hidden, false);
     assert.equal(panel.get("#progress-pr").hidden, false);
     assert.equal(panel.get("#approve-task").hidden, false);
@@ -175,8 +176,8 @@ test("markdown renderer creates dark code cards with language headers and blue-g
     const card = root.children[1];
     assert.equal(card.className, "code-card");
     assert.equal(card.children[0].children[0].textContent, "bash");
-    assert.equal(card.children[0].children[1].textContent, "复制");
-    assert.equal(card.children[1].children[0].textContent, "npm test");
+    assert.equal(card.children[0].children[1].textContent, "Copy");
+    assert.ok(card.children[1].children[0].children.length >= 1);
   } finally {
     globalThis.document = prevDoc;
   }
@@ -204,22 +205,23 @@ test("diff viewer omits empty removed lines for newly added files and handles em
   }
 });
 
-test("theme removes assistant bubbles, uses dark-grey #1E1E1E bg with layered surfaces (no pure black), blue-grey code chips, white circular send, and alert progress borders", async () => {
+test("theme removes assistant bubbles, uses Antigravity #0D0D0F near-black bg with dark-grey code/composer/sheets, unified blue-grey chips, no gradients or shadows", async () => {
   const css = await readFile(new URL("../../frontend/styles/app.css", import.meta.url), "utf8");
   const html = await readFile(new URL("../../frontend/index.html", import.meta.url), "utf8");
-  assert.doesNotMatch(css, /#b8f36b/i);
-  assert.doesNotMatch(css, /#000000/i);
-  assert.match(css, /--bg:\s*#1e1e1e/i);
-  assert.match(css, /--surface:\s*#252525/i);
-  assert.match(css, /--surface-composer:\s*#282828/i);
-  assert.match(css, /--surface-user:\s*#2f2f2f/i);
-  assert.match(css, /--hairline:\s*#323232/i);
-  assert.match(css, /--border:\s*#383838/i);
-  assert.match(html, /name="theme-color" content="#1e1e1e"/i);
+  assert.doesNotMatch(css, /#b8f36b|#1e1e1e|#000000|linear-gradient|radial-gradient/i);
+  assert.match(css, /--bg:\s*#0d0d0f/i);
+  assert.match(css, /--surface:\s*#17171a/i);
+  assert.match(css, /--surface-composer:\s*#17171a/i);
+  assert.match(css, /--surface-user:\s*#1c1c20/i);
+  assert.match(css, /--hairline:\s*#232328/i);
+  assert.match(css, /--border:\s*#28282d/i);
+  assert.match(css, /--text-row:\s*#c8c8d0/i);
+  assert.match(css, /\.msg-body\s*\{[^}]*font-size:\s*16px;[^}]*line-height:\s*1\.68/i);
+  assert.match(html, /name="theme-color" content="#0d0d0f"/i);
   assert.match(css, /\.message\.assistant\s*\{[^}]*background:\s*transparent/i);
   assert.match(css, /\.message\.user\s*\{[^}]*background:\s*var\(--surface-user\)/i);
   assert.match(css, /\.inline-code\s*\{[^}]*background:\s*var\(--code-chip-bg\)/i);
-  assert.match(css, /\.send-button\s*\{[^}]*background:\s*#ffffff/i);
+  assert.match(css, /\.send-button\s*\{[^}]*background:\s*#f3f3f5/i);
   assert.match(css, /\.progress-panel\[data-state="awaiting"\]\s*\{[^}]*var\(--warn\)/i);
   assert.match(css, /\.progress-panel\[data-state="failed"\]\s*\{[^}]*var\(--danger\)/i);
 });
@@ -274,6 +276,11 @@ test("index.html includes Home project list, chat tools sheet, and conversation 
   assert.match(html, /id="home-refresh-btn"/);
   assert.match(html, /id="home-plugins-row"/);
   assert.match(html, /id="home-remote-row"/);
+  assert.match(html, /id="home-plugins-dot"/);
+  assert.match(html, /id="home-remote-dot"/);
+  assert.match(html, /id="home-composer"/);
+  assert.match(html, /id="home-message"/);
+  assert.doesNotMatch(html, /id="home-plugins-badge"|id="home-remote-badge"/);
   assert.match(html, /id="project-groups"/);
   assert.match(html, /id="chat-tools-btn"/);
   assert.match(html, /id="tools-sheet"/);
