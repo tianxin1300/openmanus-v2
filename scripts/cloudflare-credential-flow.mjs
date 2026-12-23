@@ -63,8 +63,8 @@ export async function preflight({ token, accountId, provider, appId, accessClien
   const serviceTokens = await cloudflareRequest(`/accounts/${accountId}/access/service_tokens`, token);
   const serviceToken = (serviceTokens.result || []).find((item) => item.client_id === accessClientId);
   if (!serviceToken) throw new Error("Production Access service-token Client ID does not match an active Cloudflare service token.");
-  const policies = await cloudflareRequest(`/accounts/${accountId}/access/apps/${appId}/policies`, token);
-  const policy = (policies.result || []).find((item) => item.decision === "allow" && (item.include || []).some((rule) => rule.service_token?.token_id === serviceToken.id));
+  const appPolicies = await cloudflareRequest(`/accounts/${accountId}/access/apps/${appId}/policies`, token);
+  const policy = (appPolicies.result || []).find((item) => item.decision === "allow" && (item.include || []).some((rule) => rule.service_token?.token_id === serviceToken.id));
   if (!policy) throw new Error("V2 Access application has no allow policy for the configured production service token.");
   const settings = await cloudflareRequest(`/accounts/${accountId}/workers/scripts/openmanus-gateway/settings`, token);
   const bindingName = LEGACY_PROVIDER_BINDINGS[provider];
