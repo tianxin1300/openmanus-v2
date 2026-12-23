@@ -1,54 +1,60 @@
 # PROJECT-MEMORY — OpenManus V2
 
-本文件是 V2 项目的长期协作与交付记忆。架构规范以 [ARCHITECTURE.md](./ARCHITECTURE.md) 为准；本文件记录项目范围、工程约束、决策边界和验收纪律。发生冲突时，以用户最新明确指令为准。
+本文件是 V2 项目的长期协作与交付记忆。架构规范以 [ARCHITECTURE.md](./ARCHITECTURE.md) 为准；发生冲突时，以用户最新明确指令为准。
 
-## 项目身份与目标
-- 当前项目：`openmanus-v2`，仓库：`tianxin1300/openmanus-v2`。
-- 旧仓库 `openmanus-gateway` 已冻结，只作历史取证；不得继续开发、搬运代码或把旧仓库架构带入 V2。
-- 唯一产品蓝图是《聚合体 V2 项目架构》。实现 BYOA：用户连接自己有权使用的多品牌 AI 账户、API Key 或本地 Runtime，由唯一 Total Agent 统筹规划、分工、交接、互审、验证与交付。
+## 项目身份与范围
+- 仓库：`tianxin1300/openmanus-v2`。旧仓库 `openmanus-gateway` 已冻结，只作历史取证，不开发、不搬运、不引用其实现作为 V2 基础。
+- BYOA：用户连接自己有权使用的 AI 账户/API Key/本地 Runtime，由唯一 Total Agent 统筹规划、分工、交接、互审、验证、交付。
 - 不转售 Token、不池化用户 Key；网页订阅不等于 API 权限；禁止 Cookie、浏览器会话和登录态抓取。
 - ACP、Agent Network、Marketplace、Agent Store 本版不做，排到 P7 再议。
 
-## 唯一执行链
-- 聊天是唯一用户工作入口；聊天、执行、审批共用同一执行信封、Policy、Audit、任务状态机和持久化记录。
-- 任务主链：认证身份 → 建 task_id → 绑定项目/仓库与 UEAP 执行信封 → Default Deny Policy → Audit → 临时分支 → 精确文件补丁 → 验证 → 创建 PR → 停在 `AWAITING_APPROVAL`。
-- `POST /api/tasks` 如存在，只能是同一 orchestrator 的 API 别名，不得形成第二执行器。
-- 任务记录必须按 authenticated user + repo + task_id 隔离；禁止单槽覆盖、覆盖旧任务或用前端内存作为唯一状态源。
-- 服务端是状态、验证、PR、审批节点的唯一权威。模型只能生成/调整普通计划节点，不能伪造验证通过、PR 已建或审批完成。
-- 审批只记录用户意图；合并和生产部署各自需要独立、明确授权。
+## 唯一交付 PR（最高优先级）
+- **PR #1 是 V2 第一版唯一交付 PR**：[feat(v2): first unified chat-to-code vertical slice](https://github.com/tianxin1300/openmanus-v2/pull/1)。
+- **唯一工作分支：** `code/v2-p0-foundation`。本项目本轮和后续所有修改只能进入这个 PR 分支；禁止另开 PR、禁止复制第二套实现。
+- **Head 跟踪规则：** 每次开始工作必须先读取本文件，再从 GitHub 实时读取 PR #1 的 head branch 和 head SHA；不可依赖本文件中的旧 SHA。最近一次记忆更新前核验的 Head 是 `ac71adf483b219a00107c82484ccebe4f2cd978c`，之后每个提交都会改变 Head，以 PR API 实时值为准。
+- PR 保持 OPEN / awaiting user approval；不得合并 main，不得部署。
+- 探针分支 `work/v2-first-delivery-20261223` 的唯一提交 `f05b91a0f8bd7a72259811089a5ab518b817d8b6` 只在初始 README 追加四行临时探针标记，没有产品代码或独立文档成果。PR #1 的 README 已整体替换旧模板，因此探针标记不是应保留的项目内容。分支删除仍需 GitHub 删除引用能力；若工具不支持删除，必须明确报告未删除，不得声称 404。
 
-## 前后端交互
-- 前端组件化；输入框上方展示模型动态生成的计划进度，节点数量和标题随任务变化，不得写死步骤清单或假百分比。
-- 验证、PR、审批节点由服务端注入，前端只能展示服务端事实。
-- 任务执行中输入框保持可用，允许补充指令/纠偏；提供取消操作。
-- 同一任务展示 Diff、验证证据、PR 链接和审批状态；刷新后按会话关联的 task_id 从服务端恢复任务卡和进度。
-- 交付截图必须来自真实浏览器，分别覆盖手机与桌面视口。
+## 唯一执行链与安全约束
+- 聊天是唯一用户工作入口；聊天、执行、审批共用同一 UEAP 执行信封、Policy、Audit、任务状态机和 Durable Object 任务记录。
+- 主链目标：认证身份 → task_id → 绑定项目/仓库与执行信封 → Default Deny Policy → Audit → 临时分支 → 精确文件补丁 → 验证 → PR → `AWAITING_APPROVAL`。
+- `POST /api/tasks` 只能是同一 orchestrator 的 API 别名，不得形成第二执行器。
+- 任务按 authenticated user + repo + task_id 隔离；禁止单槽覆盖。
+- 服务端独占验证、PR、审批节点状态写入权。模型只能生成和调整普通计划节点。
+- 合并和生产部署分别需要用户明确授权。
 
-## 安全与架构约束
-- Cloudflare Workers + Durable Objects；前端组件化，不得把全部逻辑堆进单文件。
-- Default Deny、最小权限、fail-closed；授权检查必须先于历史读取、状态写入、加锁、工具调用和外部请求。
-- 身份、租户、项目、任务、仓库和资源严格隔离；请求体中的 user/account/repo/ref/path 不能充当身份凭据。
-- 凭据只能进入 Cloudflare Worker Secrets；不得写入代码、前端、任务状态、Audit、日志、PR 或截图。
-- 不得未经批准增加依赖；优先复用仓库已有依赖与工具。
-- 每个源文件最多 500 行，由唯一 CI workflow 强制执行。
-- 一项能力只保留一套正式实现；替换旧逻辑时同一 PR 删除旧函数/路径和兼容层，并在 PR 描述列出删除项与行数。
-- 不引入旧仓库 Relay、旧控制塔、第二状态机、第二任务存储、独立开发台或第二 Code 调用链。
+## 前端要求
+- 输入框上方展示模型动态生成的计划节点；节点数量与标题随任务变化，不得写死步骤或伪造百分比。
+- 验证、PR、审批节点由服务端注入。
+- 任务运行中输入框保持可用，允许纠偏；提供取消。
+- 同一任务显示 Diff、验证证据、PR 和审批状态；刷新后从服务端恢复 task。
+- 真浏览器截图必须覆盖手机和桌面；空白欢迎页截图不能证明任务进度、Diff 或审批交互。
 
-## 交付与验证纪律
-- 一个 PR 完成同一垂直切片，不拆成多个 PR；实现、契约、测试、文档和 UI 证据一起交付。
-- CI 仅保留一个 workflow，覆盖 L1 测试、500 行门禁、Secret 扫描；UI 手机/桌面截图作为同一工作流的真实浏览器产物。
-- 每次报告必须绑定最新 Head SHA 的 Actions Run；旧 SHA 的 Run 不得套用到新提交。
-- `SKIPPED`、`BLOCKED`、`NOT_RUN` 不得报告为 PASS。失败必须继续修复并重新跑当前 Head。
-- 交付报告逐项区分已实现、已提交、已验证、未完成，并提供 PR 链接、Head SHA、Run 链接、文件清单和截图证据。
-- 没有可核验 SHA、Run 链接和手机/桌面截图，不得宣称交付完成。
+## 已落仓项目文件
+- 四份文档：`README.md`、`AGENTS.md`、`docs/ARCHITECTURE.md`、`docs/PROJECT-MEMORY.md`。
+- Worker/身份/契约：`src/index.mjs`、`src/identity/`、`src/contracts/v1/`、`src/shared/`。
+- 唯一后端链：`src/policy/`、`src/audit/`、`src/workflow/`、`src/orchestrator/`、`src/tools/`、`src/providers/`。
+- 前端：`frontend/index.html`、`frontend/js/api.mjs`、`frontend/js/app.mjs`、`frontend/js/progress.mjs`、`frontend/js/diff.mjs`、`frontend/styles/app.css`。
+- CI 与测试：唯一 workflow `.github/workflows/ci.yml`；`tests/l1/`；`scripts/check-line-budget.mjs`；`scripts/secret-scan.mjs`。
 
-## 授权边界
-- 可在明确任务范围内创建临时工作分支、修改文件、运行测试和创建/更新 PR。
-- 不得自行合并 main，不得部署生产环境。
-- 合并 main、生产部署、Secret 变更、破坏性操作和核心架构变更分别等待用户明确批准；一项批准不能代替另一项。
-- 新对话不继承旧的副作用授权；涉及受控操作时重新核验当前授权。
+## 当前实况：已完成与未完成
+### 已完成（仓库文件/当前已观察证据）
+- PR #1 的 54 个变更文件已通过 GitHub 文件列表回读；上述四份文档均在 PR 文件清单。
+- Worker、聊天入口、任务 API、执行信封、Default Deny Policy、Audit、状态机、Durable Object 任务存储、GitHub 分支/Blob/Git Data 补丁/CI/PR 调用路径均已落仓。
+- 前端包含聊天输入、模型计划进度渲染、服务端状态节点展示、运行时纠偏消息、取消、Diff、审批控件和 task URL 恢复代码。
+- 唯一 CI workflow 有两个 Job：L1/500行/secret scan，以及浏览器截图；最近核验的 Head `ac71adf483b219a00107c82484ccebe4f2cd978c` 对应 Run [51272640296](https://github.com/tianxin1300/openmanus-v2/actions/runs/51272640296)，两个 Job 均 success；L1、500行、Secret scan 步骤均 success。
+- Run Artifact [17636458511](https://github.com/tianxin1300/openmanus-v2/actions/runs/51272640296/artifacts/17636458511) 存在，含 `mobile.png` (390×844) 与 `desktop.png` (1440×1000)。
 
-## 当前交付基线（2026-12-23）
-- 已存在唯一开放 PR #1：`feat(v2): first unified chat-to-code vertical slice`，分支 `code/v2-p0-foundation`。
-- 本次后续文档和缺口修复应继续整合到该 PR，不再创建重复 PR 或重复实现。
-- 目标状态：PR 开放并等待用户审批；不合并、不部署。
+### 未完成 / 不得报 PASS
+- 尚无真实 Cloudflare Access 登录环境下，从聊天触发任务并真实执行 GitHub 写入、等待 CI、创建 PR、停在 `AWAITING_APPROVAL` 的端到端运行证据。CI 的 L1 成功不等于真实外部闭环通过。
+- 当前手机/桌面截图只显示未登录欢迎页；没有任务卡、动态进度、Diff 或审批 UI 的截图证据。
+- 需要补充覆盖真实任务链的集成测试，以及在可用受控环境中生成有任务态的手机/桌面浏览器截图。
+- 探针分支删除尚未完成；当前 GitHub 工具清单没有适用于该仓库的 delete-branch 操作。不得用旧仓库限定的删除工具冒险，不得声称分支已删除或回读 404。
+- 审批只记录用户意图；PR 合并、生产部署、Secret 变更仍未授权。
+
+## 每次推进的强制开场
+1. 先读本文件。
+2. 读取 PR #1，核实当前 head branch、Head SHA、状态。
+3. 核对 PR 文件清单与最新 Head 的 CI Run，不使用旧 SHA 证据。
+4. 只在 `code/v2-p0-foundation` 修改；不新建 PR/分支，不复制实现。
+5. 修改后重跑当前 Head 的 CI，更新本文件与 PR 描述；报告已实现、已提交、已验证、未完成。
