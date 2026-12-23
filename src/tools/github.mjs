@@ -54,8 +54,9 @@ export async function getBranch(env, repo, branch) {
 
 async function repositoryTree(env, repo, commitSha) {
   const commit = resultObject(await callMcp(env, "get_commit", { repo, ref: commitSha }));
-  if (!commit?.tree?.sha) fail("github_commit_tree_missing");
-  const tree = resultObject(await callMcp(env, "get_tree", { repo, tree_sha: commit.tree.sha, recursive: true }));
+  const treeSha = commit?.tree?.sha || commit?.commit?.tree?.sha;
+  if (typeof treeSha !== "string" || !treeSha) fail("github_commit_tree_missing");
+  const tree = resultObject(await callMcp(env, "get_tree", { repo, tree_sha: treeSha, recursive: true }));
   if (tree?.truncated) fail("repository_tree_truncated");
   if (!Array.isArray(tree?.tree)) fail("github_repository_tree_missing");
   return tree.tree.filter((item) => item.type === "blob").map((item) => ({
@@ -145,13 +146,15 @@ export async function waitForChecks(env, repo, sha) {
   validRepo(repo);
   for (let attempt = 0; attempt < 60; attempt++) {
     const listing = resultObject(await callMcp(env, "list_runs", { repo, head_sha: sha, per_page: 10, page: 1 }));
-    const runs = Array.isArray(listing) ? listing : listing.workflow_runs || listing.runs || [];
+    const runs = Array.isArray(listing) ? listing : listing?.workflow_runs || listing?.runs || [];
     const run = runs.find((item) => item.head_sha === sha);
     if (run?.status === "completed") {
       if (run.conclusion !== "success") fail("ci_failed:" + (run.html_url || "run_url_unavailable") + ":" + run.conclusion);
       const jobsResult = resultObject(await callMcp(env, "list_run_jobs", { repo, run_id: run.id, filter: "latest", per_page: 100, page: 1 }));
-      const jobs = jobsResult.jobs || [];
-      if (!jobs.length || jobs.some((job) => job.status !== "completed" || job.conclusion !== "success")) fail("ci_jobs_not_all_success:" + (run.html_url || "run_url_unavailable"));
+      const jobs = Array.isArray(jobsResult) ? jobsResult : jobsResult?.jobs || [];
+      const hasSuccess = jobs.some((job) => job.conclusion === "success");
+      const hasBadJob = jobs.some((job) => job.status !== "completed" || (job.conclusion !== "success" && job.conclusion !== "skipped"));
+      if (!jobs.length || !hasSuccess || hasBadJob) fail("ci_jobs_not_all_success:" + (run.html_url || "run_url_unavailable"));
       return { runId: run.id, runUrl: run.html_url, artifacts: [] };
     }
     await new Promise((resolve) => setTimeout(resolve, 3000));
