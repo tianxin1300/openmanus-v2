@@ -2,12 +2,28 @@ import {getBranch,listRepositoryFiles,readRepositoryFiles,createBranch,patchFile
 import {updateTaskRecord,getTaskRecord} from "../workflow/task-store.mjs";
 import {auditFor} from "../audit/index.mjs";
 import {mergeModelPlan} from "./plan.mjs";
-async function save(env,task,status=null,patch={}) { return updateTaskRecord(env,task,status,patch); }
+import {evaluatePolicy} from "../policy/index.mjs";
+function authorizeTask(task,capability) {
+  const context=task.executionContext;
+  if(!context?.identity||!context?.authorization?.resourceScope) throw new Error("execution_context_required");
+  const principal={...context.identity,capabilitySet:context.authorization.capabilitySet,resourceScope:context.authorization.resourceScope};
+  const decision=evaluatePolicy({principal,capability,resource:context.authorization.resourceScope});
+  if(!decision.allowed) throw new Error("policy_denied:"+decision.reason);
+}
+async function readTask(env,task) {
+  authorizeTask(task,"task:read");
+  return getTaskRecord(env,task.userId,task.repo,task.taskId);
+}
+async function save(env,task,status=null,patch={}) {
+  authorizeTask(task,"task:advance");
+  return updateTaskRecord(env,task,status,patch);
+}
 async function audit(env,task,type,payload) {
+  authorizeTask(task,"audit:append");
   await auditFor(env,task).write({eventId:crypto.randomUUID(),type,occurredAt:new Date().toISOString(),tenantId:task.userId,taskId:task.taskId,correlationId:task.correlationId,schemaVersion:"v1",payload});
 }
 async function checkCancel(env,task) {
-  const current=await getTaskRecord(env,task.userId,task.repo,task.taskId);
+  const current=await readTask(env,task);
   if(!current||current.status==="CANCELLED") throw new Error("task_cancelled");
   Object.assign(task,current);
 }
@@ -20,8 +36,10 @@ export async function executeCodeTask(env,task,provider) {
     await audit(env,task,"task.plan.authorized",{modelSteps:task.steps.filter((s)=>s.source==="model").length});
     await save(env,task,"AUTHORIZED",{steps:task.steps});
     await checkCancel(env,task);
+    authorizeTask(task,"github:read");
     const main=await getBranch(env,task.repo,"main"),branch="code/task-"+task.taskId.slice(0,12);
     await audit(env,task,"git.branch.create.requested",{branch,baseSha:main.commit.sha});
+    authorizeTask(task,"github:branch:create");
     await createBranch(env,task.repo,branch,main.commit.sha);
     await save(env,task,"ASSIGNED",{branch,baseSha:main.commit.sha});
     await save(env,task,"EXECUTING");
@@ -34,19 +52,24 @@ export async function executeCodeTask(env,task,provider) {
       task.steps=task.steps.map((s)=>s.source==="model"?{...s,status:s.id===next.id?"in_progress":s.status}:s);
       await audit(env,task,"task.step.started",{stepId:next.id,title:next.title});
       await save(env,task,"EXECUTING",{steps:task.steps});
+      authorizeTask(task,"github:read");
       const branchHead=await getBranch(env,task.repo,branch);
+      authorizeTask(task,"github:read");
       const files=await listRepositoryFiles(env,task.repo,branchHead.commit.sha);
+      authorizeTask(task,"provider:invoke");
       const discovery=JSON.parse(await provider.complete([
         {role:"system",content:"Return JSON {readPaths:[...],steps?:[{id,title}]}. Select up to 8 existing repository files needed for the current implementation step. Use exact paths from the supplied file list. You may revise/add/remove future model-owned plan steps. Never create verification, CI, PR, approval, merge or deployment nodes."},
         {role:"user",content:JSON.stringify({instruction:task.instruction,corrections:corrections(task),currentStep:next,plan:current,repositoryFiles:files})},
       ]));
       const readPaths=Array.isArray(discovery.readPaths)?discovery.readPaths.slice(0,8):[];
+      authorizeTask(task,"github:read");
       const context=await readRepositoryFiles(env,task.repo,branchHead.commit.sha,readPaths);
       let output;
       for(let retry=0;retry<3;retry++) {
         const latest=await getTaskRecord(env,task.userId,task.repo,task.taskId);
         if(!latest||latest.status==="CANCELLED") throw new Error("task_cancelled");
         Object.assign(task,latest);
+        authorizeTask(task,"provider:invoke");
         output=JSON.parse(await provider.complete([
           {role:"system",content:"Implement ONLY the named current step. Return JSON {steps?:[{id,title}],patches:[{action:'create'|'patch',path,content?,search?,replace?}],summary}. Existing files must be patched with exact unique search/replace using supplied source. New files use create. Do not include verification/PR/approval nodes. No secrets, no weakening CI/security. Every file <=500 lines."},
           {role:"user",content:JSON.stringify({instruction:task.instruction,corrections:corrections(task),currentStep:next,plan:task.steps.filter((s)=>s.source==="model"),sourceFiles:context})},
@@ -72,8 +95,10 @@ export async function executeCodeTask(env,task,provider) {
       const patches=Array.isArray(output.patches)?output.patches.slice(0,20):[];
       if(!patches.length) throw new Error("model_returned_no_patches_for_step:"+next.id);
       await checkCancel(env,task);
+      authorizeTask(task,"github:read");
       const latest=await getBranch(env,task.repo,branch);
       await audit(env,task,"git.patch.requested",{stepId:next.id,paths:patches.map((p)=>p.path)});
+      authorizeTask(task,"github:file:write");
       const result=await patchFiles(env,task.repo,latest.commit.sha,branch,patches);
       totalChanges+=result.changes.length;
       const completed=task.steps.map((s)=>s.id===next.id&&s.source==="model"?{...s,status:"completed",evidence:{headSha:result.headSha,paths:result.changes.map((x)=>x.path)}}:s);
@@ -88,6 +113,7 @@ export async function executeCodeTask(env,task,provider) {
     const verifyNode=task.steps.find((s)=>s.id==="server-verification");
     task.steps=task.steps.map((s)=>s.id===verifyNode.id?{...s,status:"in_progress"}:s);
     await save(env,task,"VERIFYING",{steps:task.steps});
+    authorizeTask(task,"github:checks:read");
     const ci=await waitForChecks(env,task.repo,task.headSha);
     const verify={...task.steps.find((s)=>s.id==="server-verification"),status:"completed",evidence:{headSha:task.headSha,runUrl:ci.runUrl,conclusion:"success"}};
     task.steps=task.steps.map((s)=>s.id===verify.id?verify:s);
@@ -99,6 +125,7 @@ export async function executeCodeTask(env,task,provider) {
     await save(env,task,"VERIFYING",{steps:task.steps});
     await audit(env,task,"git.pr.create.requested",{branch,headSha:task.headSha});
     const artifacts=ci.artifacts.map((a)=>"- ["+a.name+"]("+a.url+")").join("\n");
+    authorizeTask(task,"github:pr:create");
     const pr=await createPullRequest(env,task.repo,branch,"[V2 Task] "+task.instruction.slice(0,72),
       "Task: "+task.taskId+"\n\nSummary: "+(task.summary||"Repository changes prepared.")+"\n\nHead SHA: "+task.headSha+"\n\nCI: "+ci.runUrl+"\n\nScreenshots:\n"+(artifacts||"Screenshot artifact missing.")+"\n\nStatus: awaiting_approval. Not merged. Not deployed.");
     const prStep={...task.steps.find((s)=>s.id==="server-pr"),status:"completed",evidence:{url:pr.html_url,number:pr.number}};
