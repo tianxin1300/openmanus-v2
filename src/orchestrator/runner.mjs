@@ -12,7 +12,7 @@ import {
 } from "../tools/github.mjs";
 import { updateTaskRecord, getTaskRecord } from "../workflow/task-store.mjs";
 import { auditFor } from "../audit/index.mjs";
-import { mergeModelPlan } from "./plan.mjs";
+import { mergeModelPlan, normalizeTaskSteps } from "./plan.mjs";
 import { evaluatePolicy } from "../policy/index.mjs";
 import { parseModelJson } from "../providers/keys.mjs";
 
@@ -101,11 +101,17 @@ export async function executeCodeTask(env, task, provider) {
     await checkCancel(env, task);
     const branch = task.branch || ("code/task-" + task.taskId.slice(0, 12));
     if (task.status === "AUTHORIZED") {
+      const branchNode = task.steps.find((s) => s.id === "server-branch");
+      if (branchNode && branchNode.status !== "in_progress") {
+        task.steps = task.steps.map((s) => (s.id === "server-branch" ? { ...s, status: "in_progress" } : s));
+        await save(env, task, "AUTHORIZED", { steps: task.steps });
+      }
       authorizeTask(task, "github:read");
       const [main, existingBranch] = await Promise.all([
         getBranch(env, task.repo, "main"),
         findBranch(env, task.repo, branch),
       ]);
+      const branchSha = existingBranch?.commit?.sha || main.commit.sha;
       if (existingBranch?.commit?.sha) {
         await audit(env, task, "git.branch.reused", { branch, headSha: existingBranch.commit.sha });
       } else {
@@ -113,7 +119,10 @@ export async function executeCodeTask(env, task, provider) {
         authorizeTask(task, "github:branch:create");
         await createBranch(env, task.repo, branch, main.commit.sha);
       }
-      await save(env, task, "ASSIGNED", { branch, baseSha: task.baseSha || main.commit.sha });
+      const nextSteps = task.steps.map((s) => (
+        s.id === "server-branch" ? { ...s, status: "completed", evidence: { branch, headSha: branchSha } } : s
+      ));
+      await save(env, task, "ASSIGNED", { branch, baseSha: task.baseSha || main.commit.sha, steps: nextSteps });
     }
     if (task.status === "ASSIGNED") {
       await save(env, task, "EXECUTING");
@@ -121,6 +130,12 @@ export async function executeCodeTask(env, task, provider) {
 
     let totalChanges = Array.isArray(task.diff) ? task.diff.length : 0;
     if (task.status === "EXECUTING") {
+      const normalizedSteps = normalizeTaskSteps(task.steps);
+      if (JSON.stringify(normalizedSteps) !== JSON.stringify(task.steps)) {
+        task.steps = normalizedSteps;
+        await audit(env, task, "task.plan.normalized", { modelStepCount: task.steps.filter((s) => s.source === "model").length });
+        await save(env, task, "EXECUTING", { steps: task.steps });
+      }
       for (let iteration = 0; iteration < 12; iteration++) {
         await checkCancel(env, task);
         const current = task.steps.filter((s) => s.source === "model");
@@ -137,22 +152,28 @@ export async function executeCodeTask(env, task, provider) {
         const files = await listRepositoryFiles(env, task.repo, branchHead.commit.sha);
         authorizeTask(task, "provider:invoke");
         const discovery = parseModelJson(await provider.complete([
-          { role: "system", content: "Return JSON {readPaths:[...],steps?:[{id,title}]}. Select up to 8 existing repository files needed for the current implementation step. Use exact paths from the supplied file list. You may revise/add/remove future model-owned plan steps. Never create verification, CI, PR, approval, merge or deployment nodes." },
+          { role: "system", content: "Return JSON {readPaths:[...],steps?:[{id,title}]}. Select up to 8 existing repository files needed for the current implementation step. Use exact paths from the supplied file list. You may revise/add/remove future model-owned file-edit steps. Never create branch, verification, test-running, CI, PR, approval, merge or deployment nodes." },
           { role: "user", content: JSON.stringify({ instruction: task.instruction, corrections: corrections(task), attachments: attachmentContext(task), currentStep: next, plan: current, repositoryFiles: files }) },
         ]));
         const readPaths = Array.isArray(discovery.readPaths) ? discovery.readPaths.slice(0, 8) : [];
         authorizeTask(task, "github:read");
         const context = await readRepositoryFiles(env, task.repo, branchHead.commit.sha, readPaths);
-        let output;
+        const genMessages = () => [
+          { role: "system", content: "Implement ONLY the named current step via concrete repository file changes. Return JSON {steps?:[{id,title}],patches:[{action:'create'|'patch',path,content?,search?,replace?}],summary}. Existing files must be patched with exact unique search/replace using supplied source. New files use create. Do not include branch/verification/PR/approval/deploy nodes. No secrets, no weakening CI/security. Every file <=500 lines." },
+          { role: "user", content: JSON.stringify({ instruction: task.instruction, corrections: corrections(task), attachments: attachmentContext(task), currentStep: next, plan: task.steps.filter((s) => s.source === "model"), sourceFiles: context }) },
+        ];
+        const validPatches = (raw) => (Array.isArray(raw) ? raw : []).filter((p) => p && typeof p.path === "string" && p.path.trim()).slice(0, 20);
+        let output = {};
         for (let retry = 0; retry < 3; retry++) {
           const latest = await readTask(env, task);
           if (!latest || latest.status === "CANCELLED") throw new Error("task_cancelled");
           Object.assign(task, latest);
           authorizeTask(task, "provider:invoke");
-          output = parseModelJson(await provider.complete([
-            { role: "system", content: "Implement ONLY the named current step. Return JSON {steps?:[{id,title}],patches:[{action:'create'|'patch',path,content?,search?,replace?}],summary}. Existing files must be patched with exact unique search/replace using supplied source. New files use create. Do not include verification/PR/approval nodes. No secrets, no weakening CI/security. Every file <=500 lines." },
-            { role: "user", content: JSON.stringify({ instruction: task.instruction, corrections: corrections(task), attachments: attachmentContext(task), currentStep: next, plan: task.steps.filter((s) => s.source === "model"), sourceFiles: context }) },
-          ]));
+          try {
+            output = parseModelJson(await provider.complete(genMessages()));
+          } catch {
+            output = {};
+          }
           const after = await readTask(env, task);
           if (!after || after.status === "CANCELLED") throw new Error("task_cancelled");
           if ((after.messages || []).length === (task.messages || []).length) break;
@@ -171,8 +192,30 @@ export async function executeCodeTask(env, task, provider) {
           await audit(env, task, "task.plan.revised", { modelStepCount: task.steps.filter((s) => s.source === "model").length });
           await save(env, task, "EXECUTING", { steps: task.steps });
         }
-        const patches = Array.isArray(output.patches) ? output.patches.slice(0, 20) : [];
-        if (!patches.length) throw new Error("model_returned_no_patches_for_step:" + next.id);
+        let patches = validPatches(output.patches);
+        if (!patches.length) {
+          await checkCancel(env, task);
+          await audit(env, task, "task.step.empty_patches_retry", { stepId: next.id, previousProvider: provider.lastUsed || null });
+          authorizeTask(task, "provider:invoke");
+          let retryOutput = null;
+          try {
+            const retryText = await provider.complete([
+              ...genMessages(),
+              { role: "user", content: "上一次生成未返回有效文件修改补丁。请针对步骤「" + (next.title || next.id) + "」返回至少一条 patches 操作（create 或 patch）。" },
+            ], { switchProviderOrKey: true });
+            retryOutput = parseModelJson(retryText);
+          } catch {
+            retryOutput = null;
+          }
+          const retryPatches = validPatches(retryOutput?.patches);
+          if (retryPatches.length) {
+            output = retryOutput;
+            patches = retryPatches;
+          }
+        }
+        if (!patches.length) {
+          throw new Error("步骤「" + (next.title || next.id) + "」未生成任何代码或文件修改补丁（已切换供应商/钥匙重试一次仍为空，请补充更明确的目标文件或改动说明）");
+        }
         await checkCancel(env, task);
         authorizeTask(task, "github:read");
         const latest = await getBranch(env, task.repo, branch);
