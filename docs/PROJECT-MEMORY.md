@@ -13,7 +13,7 @@
 - **唯一工作分支：** `code/v2-p0-foundation`。本项目本轮和后续所有修改只能进入这个 PR 分支；禁止另开 PR、禁止复制第二套实现。
 - **Head 跟踪规则：** 每次开始工作必须先读取本文件，再从 GitHub 实时读取 PR #1 的 head branch 和 head SHA；不可依赖本文件中的旧 SHA。最近一次更新前核验的 Head 是 `659fe2a4596e1594aaaa92a43e33d3215f8a4229`；本次任务态截图夹具改进代码 Head 为 `87db60e89f3bb647a2cdf8f9bef15da666541488`；随后记忆同步前已验证的 Head 为 `d60afe1697b02e9ca5675f1da7230c2c40d30b42`。后续仍以 PR API 实时值为准。
 - PR 保持 OPEN / awaiting user approval；不得合并 main，不得部署。
-- 探针分支 `work/v2-first-delivery-20261223` 的唯一提交 `f05b91a0f8bd7a72259811089a5ab518b817d8b6` 只在初始 README 追加四行临时探针标记，没有产品代码或独立文档成果。PR #1 的 README 已整体替换旧模板，因此探针标记不是应保留的项目内容。分支删除仍需 GitHub 删除引用能力；若工具不支持删除，必须明确报告未删除，不得声称 404。
+- 探针分支 `work/v2-first-delivery-20261223` 的唯一提交 `f05b91a0f8bd7a72259811089a5ab518b817d8b6` 只在初始 README 追加四行临时探针标记，没有产品代码或独立文档成果。PR #1 的 README 已整体替换旧模板，因此探针标记不是应保留的项目内容。删除能力缺陷已通过连接器仓库 PR [openmanus-gateway#2470](https://github.com/tianxin1300/openmanus-gateway/pull/2470) 修复代码；该 PR 尚未合并、部署，待获批部署后删除探针分支并回读 404。
 
 ## 唯一执行链与安全约束
 - 聊天是唯一用户工作入口；聊天、执行、审批共用同一 UEAP 执行信封、Policy、Audit、任务状态机和 Durable Object 任务记录。
