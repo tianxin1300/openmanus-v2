@@ -46,20 +46,16 @@ export async function preflight({ token, accountId, provider }) {
   if (verified.result?.status !== "active") throw new Error(`Cloudflare API token status is ${verified.result?.status || "unknown"}.`);
   const detail = await cloudflareRequest(`/user/tokens/${verified.result.id}`, token);
   const policies = detail.result?.policies || [];
-  const groups = policies.filter((p) => p.effect === "allow").flatMap((p) => p.permission_groups || []);
   const scope = `com.cloudflare.api.account.${accountId}`;
-  const allowedForAccount = policies.some((p) =>
+  const hasPermission = (name) => policies.some((p) =>
     p.effect === "allow" &&
     (p.resources?.[scope] === "*" || p.resources?.["com.cloudflare.api.account"] === "*") &&
-    (p.permission_groups || []).some((g) => g.name === "Workers Scripts Read")
+    (p.permission_groups || []).some((g) => g.name === name)
   );
-  const writeAllowed = policies.some((p) =>
-    p.effect === "allow" &&
-    (p.resources?.[scope] === "*" || p.resources?.["com.cloudflare.api.account"] === "*") &&
-    (p.permission_groups || []).some((g) => g.name === "Workers Scripts Write")
-  );
-  if (!allowedForAccount) throw new Error("Cloudflare token lacks Workers Scripts Read for the target account.");
-  if (!writeAllowed) throw new Error("Cloudflare token lacks Workers Scripts Write for the target account.");
+  if (!hasPermission("Workers Scripts Read")) throw new Error("Cloudflare token lacks Workers Scripts Read for the target account.");
+  if (!hasPermission("Workers Scripts Write")) throw new Error("Cloudflare token lacks Workers Scripts Write for the target account.");
+  if (!hasPermission("Access: Service Tokens Write")) throw new Error("Cloudflare token lacks Access: Service Tokens Write for the target account.");
+  if (!hasPermission("Access: Apps and Policies Write")) throw new Error("Cloudflare token lacks Access: Apps and Policies Write for the target account.");
   const settings = await cloudflareRequest(`/accounts/${accountId}/workers/scripts/openmanus-gateway/settings`, token);
   const bindingName = LEGACY_PROVIDER_BINDINGS[provider];
   if (!bindingName) throw new Error(`No legacy credential mapping exists for provider '${provider}'.`);
