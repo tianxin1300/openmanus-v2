@@ -66,7 +66,7 @@ export async function executeCodeTask(env,task,provider) {
       const context=await readRepositoryFiles(env,task.repo,branchHead.commit.sha,readPaths);
       let output;
       for(let retry=0;retry<3;retry++) {
-        const latest=await getTaskRecord(env,task.userId,task.repo,task.taskId);
+        const latest=await readTask(env,task);
         if(!latest||latest.status==="CANCELLED") throw new Error("task_cancelled");
         Object.assign(task,latest);
         authorizeTask(task,"provider:invoke");
@@ -74,7 +74,7 @@ export async function executeCodeTask(env,task,provider) {
           {role:"system",content:"Implement ONLY the named current step. Return JSON {steps?:[{id,title}],patches:[{action:'create'|'patch',path,content?,search?,replace?}],summary}. Existing files must be patched with exact unique search/replace using supplied source. New files use create. Do not include verification/PR/approval nodes. No secrets, no weakening CI/security. Every file <=500 lines."},
           {role:"user",content:JSON.stringify({instruction:task.instruction,corrections:corrections(task),currentStep:next,plan:task.steps.filter((s)=>s.source==="model"),sourceFiles:context})},
         ]));
-        const after=await getTaskRecord(env,task.userId,task.repo,task.taskId);
+        const after=await readTask(env,task);
         if(!after||after.status==="CANCELLED") throw new Error("task_cancelled");
         if((after.messages||[]).length===(task.messages||[]).length) break;
         Object.assign(task,after);
@@ -137,7 +137,7 @@ export async function executeCodeTask(env,task,provider) {
     const message=error instanceof Error?error.message:String(error);
     if(message==="task_cancelled") return;
     try {
-      const latest=await getTaskRecord(env,task.userId,task.repo,task.taskId);
+      const latest=await readTask(env,task);
       if(latest&& !["CANCELLED","FAILED"].includes(latest.status)) {
         await audit(env,latest,"task.failed",{error:message});
         const steps=latest.steps.map((s)=>s.status==="in_progress"?{...s,status:"failed",error:message}:s);
