@@ -27,11 +27,11 @@
 - GitHub Actions 原部署路径曾因 production Environment Secrets 不可写/不可见而失败。不得重复触发该路径。
 
 ## 当前实施 PR（临时任务分支）
-- 当前实施分支：`work/v2-mcp-service-binding-20261223`，基于 main SHA `89b2f058448d78f270c5c90eaad1218661a27ac2`。
+- 当前实施 PR #5 分支：`work/v2-mcp-service-binding-20261223`，基于 main SHA `89b2f058448d78f270c5c90eaad1218661a27ac2`。
 - 目标：V2 Worker GitHub 分支/文件/CI/PR 操作统一经 `MY_GITHUB_MCP` Service Binding 调用 `my-github-mcp` MCP 工具；V2 不保存或读取 GitHub API Token，不直连 GitHub REST API。
 - 同一 PR 同步将 GitHub Actions Cloudflare credential-preflight/deploy jobs 标记为禁用，保留工作流定义；L1/UI CI 继续运行。
 - 同一 PR 更新 README 与本文件，清除旧版 GitHub Token 配置说明。
-- 该 PR 尚未创建/合并；当前代码 CI 尚未验证。合并须等本条授权下的 PR CI 全绿。
+- PR #5 已创建并保持 OPEN：[feat(v2): route GitHub execution through my-github-mcp Service Binding](https://github.com/tianxin1300/openmanus-v2/pull/5)。当前 Head：`7fa2c1d6ff5d9f38e695973577efe637fd54c0dc`；等待该 Head 的 PR CI 全绿后按本条授权 squash 合并。
 - 生产部署采用 Cloudflare API 直接上传 V2 main 对应构建产物，不经 GitHub Actions 部署 Job。部署前先完成 PR 合并，再部署合并后的 main SHA。
 
 ## 唯一执行链与安全约束
