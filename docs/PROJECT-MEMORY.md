@@ -11,7 +11,7 @@
 ## 唯一交付 PR（最高优先级）
 - **PR #1 是 V2 第一版唯一交付 PR**：[feat(v2): first unified chat-to-code vertical slice](https://github.com/tianxin1300/openmanus-v2/pull/1)。
 - **唯一工作分支：** `code/v2-p0-foundation`。本项目本轮和后续所有修改只能进入这个 PR 分支；禁止另开 PR、禁止复制第二套实现。
-- **Head 跟踪规则：** 每次开始工作必须先读取本文件，再从 GitHub 实时读取 PR #1 的 head branch 和 head SHA；不可依赖本文件中的旧 SHA。最近一次记忆更新前核验的 Head 是 `ac71adf483b219a00107c82484ccebe4f2cd978c`，之后每个提交都会改变 Head，以 PR API 实时值为准。
+- **Head 跟踪规则：** 每次开始工作必须先读取本文件，再从 GitHub 实时读取 PR #1 的 head branch 和 head SHA；不可依赖本文件中的旧 SHA。最近一次更新前核验的 Head 是 `3ef3c1a5dac4706d866dfc9236e94ce6b505fb87`；本次任务态截图夹具提交后 Head 为 `39a1224d3827fc13f7109ce49f65217aa263e91f`，后续仍以 PR API 实时值为准。
 - PR 保持 OPEN / awaiting user approval；不得合并 main，不得部署。
 - 探针分支 `work/v2-first-delivery-20261223` 的唯一提交 `f05b91a0f8bd7a72259811089a5ab518b817d8b6` 只在初始 README 追加四行临时探针标记，没有产品代码或独立文档成果。PR #1 的 README 已整体替换旧模板，因此探针标记不是应保留的项目内容。分支删除仍需 GitHub 删除引用能力；若工具不支持删除，必须明确报告未删除，不得声称 404。
 
@@ -42,13 +42,13 @@
 - PR #1 的 54 个变更文件已通过 GitHub 文件列表回读；上述四份文档均在 PR 文件清单。
 - Worker、聊天入口、任务 API、执行信封、Default Deny Policy、Audit、状态机、Durable Object 任务存储、GitHub 分支/Blob/Git Data 补丁/CI/PR 调用路径均已落仓。
 - 前端包含聊天输入、模型计划进度渲染、服务端状态节点展示、运行时纠偏消息、取消、Diff、审批控件和 task URL 恢复代码。
-- 唯一 CI workflow 有两个 Job：L1/500行/secret scan，以及浏览器截图；最近核验的 Head `ac71adf483b219a00107c82484ccebe4f2cd978c` 对应 Run [51272640296](https://github.com/tianxin1300/openmanus-v2/actions/runs/51272640296)，两个 Job 均 success；L1、500行、Secret scan 步骤均 success。
-- Run Artifact [17636458511](https://github.com/tianxin1300/openmanus-v2/actions/runs/51272640296/artifacts/17636458511) 存在，含 `mobile.png` (390×844) 与 `desktop.png` (1440×1000)。
+- 唯一 CI workflow 有两个 Job：L1/500行/secret scan，以及浏览器截图；任务态夹具 Head `39a1224d3827fc13f7109ce49f65217aa263e91f` 对应 Run [51274660646](https://github.com/tianxin1300/openmanus-v2/actions/runs/51274660646)，`l1-guardrails` 与 `ui-screenshots` 均 success；L1、500行、Secret scan 均 success。
+- Run Artifact [17637138062](https://github.com/tianxin1300/openmanus-v2/actions/runs/51274660646/artifacts/17637138062) 已下载并人工检查，含 `mobile.png` (390×844，等待审批任务态) 与 `desktop.png` (1440×1000，Diff 对话框及底层审批任务态)。
 
 ### 未完成 / 不得报 PASS
 - 尚无真实 Cloudflare Access 登录环境下，从聊天触发任务并真实执行 GitHub 写入、等待 CI、创建 PR、停在 `AWAITING_APPROVAL` 的端到端运行证据。CI 的 L1 成功不等于真实外部闭环通过。
-- 当前手机/桌面截图只显示未登录欢迎页；没有任务卡、动态进度、Diff 或审批 UI 的截图证据。
-- 需要补充覆盖真实任务链的集成测试，以及在可用受控环境中生成有任务态的手机/桌面浏览器截图。
+- 任务态 UI 夹具截图已完成：`frontend/js/app.mjs` 提供仅用于显式 `?fixture=` 参数的静态 UI fixture，CI 已改为截取 `awaiting-approval` 手机视图与 `diff` 桌面视图；该夹具不调用后端、不执行写操作。Run #61 的 Artifact 已人工检查，确认显示任务进度、5/6 步、审批按钮与 Diff 内容。
+- 尚无真实 Cloudflare Access 登录环境下的运行态浏览器截图；也尚无真实任务端到端集成运行证据。夹具截图不能替代真实后端执行验收。
 - 探针分支删除尚未完成；当前 GitHub 工具清单没有适用于该仓库的 delete-branch 操作。不得用旧仓库限定的删除工具冒险，不得声称分支已删除或回读 404。
 - 审批只记录用户意图；PR 合并、生产部署、Secret 变更仍未授权。
 
