@@ -55,7 +55,10 @@ if(fixture) {
   ]};
   $("#repo").value=task.repo;
   $("#session-state").textContent="UI 验收夹具";
-  bubble("assistant","任务已进入 "+task.status+"。此页面为 CI 截图夹具，不会调用后端或执行真实写入。");
+  $(".welcome")?.remove();
+  bubble("user","请完成 V2 聊天执行链的第一版交付，并在验证通过后创建 PR。");
+  bubble("assistant","任务已进入 "+task.status+"。已完成代码修改、自动化验证并创建交付 PR，当前等待用户审批。\n"+task.prUrl+"\n此页面为 CI 截图夹具，不会调用后端或执行真实写入。");
+  expanded=true;
   paint(task);
   $("#message").disabled=true; $("#send").disabled=true; $("#cancel-task").disabled=true; $("#approve-task").disabled=true;
   if(fixture==="diff") showDiff($("#diff-dialog"),{diff:[{status:"modified",path:"src/orchestrator/runner.mjs",before:"const task = await store.get(taskId);\nreturn task;",after:"const task = await store.get(taskId);\nawait audit.append(taskId, { type: \"task.restored\" });\nreturn task;"}]});
