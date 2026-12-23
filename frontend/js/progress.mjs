@@ -90,7 +90,7 @@ export function renderProgress(panel, task, expanded) {
   panel.dataset.repo = task.repo || "";
 
   panel.querySelector("#progress-step").textContent =
-    current?.title || STATUS_LABELS[status] || status;
+    awaiting && !approved ? "PR 待审批" : current?.title || STATUS_LABELS[status] || status;
   panel.querySelector("#progress-badge").textContent = approved
     ? "已批准"
     : STATUS_LABELS[status] || status;

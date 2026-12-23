@@ -151,3 +151,14 @@ test("diff viewer omits empty removed lines for newly added files and handles em
     globalThis.document = prevDoc;
   }
 });
+
+test("theme uses pure black background, grey bubbles and send button, and removes neon lime blocks", async () => {
+  const css = await readFile(new URL("../../frontend/styles/app.css", import.meta.url), "utf8");
+  const html = await readFile(new URL("../../frontend/index.html", import.meta.url), "utf8");
+  assert.doesNotMatch(css, /#b8f36b/i);
+  assert.doesNotMatch(html, /b8f36b/i);
+  assert.match(css, /--bg:\s*#000000/i);
+  assert.match(html, /name="theme-color" content="#000000"/i);
+  assert.match(css, /\.send-button\s*\{[^}]*background:\s*#2f2f2f/i);
+  assert.match(css, /\.bubble\.user\s*\{[^}]*background:\s*var\(--surface-user\)/i);
+});
