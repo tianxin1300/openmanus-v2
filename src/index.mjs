@@ -1,5 +1,5 @@
 import { authenticate } from "./identity/access.mjs";
-import { handleChat, handleTaskCreate } from "./orchestrator/entry.mjs";
+import { handleChat } from "./orchestrator/entry.mjs";
 import { readTask, readDiff, approveTask, cancelTask } from "./orchestrator/tasks.mjs";
 import { json } from "./shared/http.mjs";
 import { TaskRecord } from "./workflow/task-record.mjs";
@@ -15,7 +15,6 @@ export default {
       if (!principal) return json({ error: "unauthorized" }, 401);
       if (request.method === "GET" && url.pathname === "/api/session") return json({ authenticated: true, user: { id: principal.userId, email: principal.email } });
       if (request.method === "POST" && url.pathname === "/api/chat") return handleChat(request, env, principal);
-      if (request.method === "POST" && url.pathname === "/api/tasks") return handleTaskCreate(request, env, principal);
       const parts = url.pathname.split("/").filter(Boolean);
       if (parts[0] === "api" && parts[1] === "tasks" && parts[2] && parts.length <= 4) {
         const [id, action] = parts.slice(2);
