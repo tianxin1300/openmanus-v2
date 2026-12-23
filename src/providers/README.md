@@ -15,13 +15,16 @@ The legacy production gateway's live source order is Groq, OpenRouter, Cerebras,
 Zhipu, NVIDIA, Gemini, Coze, Volcano, CFAI, Claude. Its work model chain also identifies
 Groq `openai/gpt-oss-120b` first, followed by OpenRouter and Gemini. The live Worker has a
 configured `GROQ_KEYS` binding. V2 therefore defaults to `PROVIDER=groq` and
-`AI_MODEL=openai/gpt-oss-120b`, using the existing legacy Worker binding as the source
-for the generic `AI_API_KEY` at deployment time.
+`AI_MODEL=openai/gpt-oss-120b`, with the existing legacy Worker binding identified as its source. The current manual
+workflow expects a V2-scoped GitHub Actions secret `GROQ_KEYS`; the legacy source is a
+Cloudflare Worker Var, not a GitHub Secret, so automatic cross-scope transfer remains an
+explicit deployment blocker rather than being falsely reported as complete.
 
-The live gateway also contains GitHub Models token configuration, but its current source
-explicitly removed that provider after the supported endpoints failed. It is intentionally
-not advertised as a working provider. Coze and Dify are bot/app integrations, not general
-model-protocol adapters.
+The live gateway also contains `GITHUB_MODELS_TOKEN`, `HF_TOKEN`, and `TOTER_API_KEY`
+bindings. GitHub Models was explicitly removed from the active source after endpoint
+failures; the current Worker source does not route HF or Toter through its active model
+rotation. They are therefore inventory entries, not verified active providers. Coze and
+Dify are bot/app integrations, not general model-protocol adapters.
 
 Missing credentials fail closed with `provider_key_missing:<provider>:AI_API_KEY_required`.
 Unknown providers fail closed with `provider_unsupported:<provider>`.
