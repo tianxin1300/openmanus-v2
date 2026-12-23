@@ -9,7 +9,7 @@ function repoAllowed(repo,env) {
   const parts=(repo||"").split("/");
   return parts.length===2&&parts.every((part)=>/^[A-Za-z0-9_.-]+$/.test(part))&&(env.AUTH_ALLOWED_REPOS||"").split(",").map((x)=>x.trim()).includes(repo);
 }
-function actor(user) { return {tenantId:user.userId,userId:user.userId,actorId:user.actorId,actorType:user.actorType,authnMethod:user.authnMethod,capabilitySet:["chat:send","task:create","task:read","task:approve","task:cancel","task:advance","audit:append","provider:invoke","github:read","github:branch:create","github:file:write","github:checks:read","github:pr:create"]}; }
+function actor(user) { return {tenantId:user.userId,userId:user.userId,actorId:user.actorId,actorType:user.actorType,authnMethod:user.authnMethod,capabilitySet:["chat:send","task:create","task:read","task:approve","task:cancel","task:advance","audit:append","workflow:schedule","provider:invoke","github:read","github:branch:create","github:file:write","github:checks:read","github:pr:create"]}; }
 function authorize(user,capability,resource) {
   return evaluatePolicy({principal:{...actor(user),resourceScope:resource},capability,resource});
 }
@@ -19,10 +19,14 @@ async function audit(env,task,type,payload) {
 async function continueTask(body,env,user) {
   const resource={tenantId:user.userId,projectId:body.repo,resourceId:body.taskId};
   const decision=authorize(user,"chat:send",resource);
-  if(!decision.allowed) return json({error:"policy_denied",reason:decision.reason},403);
+  const readDecision=authorize(user,"task:read",resource);
+  if(!decision.allowed||!readDecision.allowed) return json({error:"policy_denied"},403);
   const task=await getTaskRecord(env,user.userId,body.repo,body.taskId);
   if(!task||task.userId!==user.userId||task.repo!==body.repo) return json({error:"task_not_found"},404);
   if(["AWAITING_APPROVAL","DELIVERED","FAILED","CANCELLED","TIMED_OUT"].includes(task.status)) return json({error:"task_not_active"},409);
+  const auditDecision=authorize(user,"audit:append",resource);
+  const advanceDecision=authorize(user,"task:advance",resource);
+  if(!auditDecision.allowed||!advanceDecision.allowed) return json({error:"policy_denied"},403);
   await audit(env,task,"task.message.received",{messageLength:body.message.length});
   const next=await updateTaskRecord(env,task,null,{messages:[...(task.messages||[]),{role:"user",content:body.message}]});
   return json({kind:"work",taskId:task.taskId,status:next.status,accepted:true},202);
@@ -36,6 +40,8 @@ export async function handleChat(request,env,user) {
   const resource={tenantId:user.userId,projectId:repo||"chat",resourceId:chatTask.taskId};
   const decision=authorize(user,"chat:send",resource);
   if(!decision.allowed) return json({error:"policy_denied",reason:decision.reason},403);
+  const auditDecision=authorize(user,"audit:append",resource);
+  if(!auditDecision.allowed) return json({error:"policy_denied",reason:auditDecision.reason},403);
   await audit(env,chatTask,"chat.message.received",{messageLength:message.length});
   const providerDecision=authorize(user,"provider:invoke",resource);
   if(!providerDecision.allowed) return json({error:"policy_denied",reason:providerDecision.reason},403);
@@ -59,6 +65,8 @@ async function startTask(instruction,repo,env,user,provider) {
     control:{deadline:new Date(Date.now()+900000).toISOString(),budget:{maxModelCalls:16},idempotencyKey:crypto.randomUUID()},
     evidence:{traceId:crypto.randomUUID(),eventId:crypto.randomUUID(),evidenceRefs:[]},
   });
+  const auditDecision=authorize(user,"audit:append",resource);
+  if(!auditDecision.allowed) return json({error:"policy_denied",reason:auditDecision.reason},403);
   await audit(env,task,"task.received",{repo,contextVersion:"v1"});
   const providerDecision=authorize(user,"provider:invoke",resource);
   if(!providerDecision.allowed) return json({error:"policy_denied",reason:providerDecision.reason},403);
@@ -66,8 +74,14 @@ async function startTask(instruction,repo,env,user,provider) {
   task.steps=serverSteps(sanitizePlan(plan));
   await audit(env,task,"task.context_bound",{repo,contextVersion:"v1",modelStepCount:task.steps.filter((s)=>s.source==="model").length});
   await createTaskRecord(env,task);
+  const advanceDecision=authorize(user,"task:advance",resource);
+  if(!advanceDecision.allowed) return json({error:"policy_denied",reason:advanceDecision.reason},403);
   const bound=await updateTaskRecord(env,task,"CONTEXT_BOUND",{steps:task.steps});
+  const auditScheduleDecision=authorize(user,"audit:append",resource);
+  if(!auditScheduleDecision.allowed) return json({error:"policy_denied",reason:auditScheduleDecision.reason},403);
   await audit(env,bound,"task.execution.scheduled",{});
+  const scheduleDecision=authorize(user,"workflow:schedule",resource);
+  if(!scheduleDecision.allowed) return json({error:"policy_denied",reason:scheduleDecision.reason},403);
   await scheduleTask(env,bound);
   return json({kind:"work",taskId:id,status:"CONTEXT_BOUND",steps:task.steps},202);
 }
