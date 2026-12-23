@@ -462,3 +462,38 @@ test("/api/plugins, /api/repo/file, /api/runtime/status, and live /api/tasks/:id
     globalThis.fetch = origFetch;
   }
 });
+
+test("/api/chat falls back to a full chat completion when classifier omits reply", async () => {
+  const origFetch = globalThis.fetch;
+  const auth = await makeAccessFixture();
+  try {
+    let call = 0;
+    globalThis.fetch = async (url) => {
+      if (String(url) === auth.issuer + "/cdn-cgi/access/certs") {
+        return Response.json({ keys: [{ ...auth.pubJwk, kid: "kid-1", kty: "RSA" }] });
+      }
+      call += 1;
+      return Response.json({
+        choices: [{ message: { content: call === 1 ? JSON.stringify({ kind: "chat" }) : "指数退避说明：\n\n```js\nconst delay = ms * 2 ** n;\n```\n调用 `sleep(delay)`。" } }],
+      });
+    };
+    const env = {
+      CF_ACCESS_TEAM_DOMAIN: auth.issuer,
+      CF_ACCESS_AUD: auth.aud,
+      AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2",
+      GROQ_KEYS: "k-groq",
+      AUDIT: makeMemoryAuditBinding(),
+    };
+    const res = await worker.fetch(new Request("https://app.example/api/chat", {
+      method: "POST",
+      headers: { "cf-access-jwt-assertion": auth.jwt, "content-type": "application/json" },
+      body: JSON.stringify({ message: "什么是指数退避", repo: "tianxin1300/openmanus-v2" }),
+    }), env);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.kind, "chat");
+    assert.match(body.reply, /const delay = ms/);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
