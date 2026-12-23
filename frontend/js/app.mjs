@@ -54,7 +54,7 @@ function normalizeMode(m) {
 }
 function repo() { return $("#repo").value.trim(); }
 function setRepo(next) { $("#repo").value = next || ""; syncTopbar(); }
-function showHomeView() { homeViewEl.hidden = false; chatViewEl.hidden = true; homeView.refresh(); }
+function showHomeView(opts = {}) { homeViewEl.hidden = false; chatViewEl.hidden = true; if (!opts.skipRefresh) homeView.refresh(); }
 function showChatView() { homeViewEl.hidden = true; chatViewEl.hidden = false; }
 function syncTopbar() {
   const r = repo();
@@ -429,6 +429,8 @@ if (fixture) {
   renderFixtureView({
     fixture, setRepo, addMessage, paint, fileViewer, contextSheet, toolsSheet, settingsSheet,
     showHomeView, showChatView, setExpanded: (v) => { expanded = v; }, menus,
+    homeView,
+    setAllowedRepos: (repos) => { allowedRepos = Array.isArray(repos) ? repos : []; },
   });
 } else {
   try {

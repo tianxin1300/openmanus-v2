@@ -233,6 +233,7 @@ export function createHomeView({
   }
 
   repoBtn.addEventListener("click", () => {
+    if (repoMenu.hidden) renderRepoMenu();
     repoMenu.hidden = !repoMenu.hidden;
     repoBtn.setAttribute("aria-expanded", String(!repoMenu.hidden));
   });
@@ -252,13 +253,29 @@ export function createHomeView({
   document.querySelector("#home-plugins-row").addEventListener("click", () => onOpenTools("plugins"));
   document.querySelector("#home-remote-row").addEventListener("click", () => onOpenTools("remote"));
 
+  function openRepoMenu() {
+    renderRepoMenu();
+    repoMenu.hidden = false;
+    repoBtn.setAttribute("aria-expanded", "true");
+  }
+
+  function setSeedData({ tasks = [], pluginsCount = "", remoteOnline = false } = {}) {
+    cachedTasks = Array.isArray(tasks) ? tasks : [];
+    if (pluginsCount !== "") pluginsBadge.textContent = String(pluginsCount);
+    if (remoteOnline) remoteBadge.textContent = "在线";
+    renderRepoMenu();
+    renderGroups();
+  }
+
   return {
     show() { homeView.hidden = false; },
     hide() { homeView.hidden = true; },
     refresh,
     renderGroups,
-    setDefaultRepoLabel(r) {
-      if (!selectedRepoFilter) repoLabel.textContent = r ? "全部仓库" : "全部仓库";
+    openRepoMenu,
+    setSeedData,
+    setDefaultRepoLabel() {
+      if (!selectedRepoFilter) repoLabel.textContent = "全部仓库";
     },
   };
 }
