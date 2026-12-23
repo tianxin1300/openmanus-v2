@@ -82,7 +82,7 @@ export async function readRepositoryFiles(env, repo, commitSha, paths) {
     const entry = tree.find((item) => item.path === path);
     if (!entry) fail("file_not_found:" + path);
     if (entry.size > 160000) fail("file_context_limit_exceeded:" + path);
-    const content = await readFile(env, repo, "main", path);
+    const content = await readFile(env, repo, commitSha, path);
     result.push({ path, content });
   }
   if (result.reduce((n, file) => n + file.content.length, 0) > 240000) fail("total_context_limit_exceeded");
