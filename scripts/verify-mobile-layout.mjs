@@ -260,6 +260,59 @@ try {
   await checkHome(page, { width: 1440, height: 900 }, "home", "home-desktop.png");
   await checkHomeSendRepoGuard(page);
   await checkChatStates(page);
+  await checkTaskRestore(page);
 } finally {
   await browser.close();
+}
+
+
+async function checkTaskRestore(page) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/tasks", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        tasks: [{
+          taskId: "restored-task-999",
+          repo: "tianxin1300/openmanus-v2",
+          instruction: "修复任务恢复测试",
+          status: "DELIVERED",
+          mergeSha: "c".repeat(40),
+          prNumber: 26,
+          createdAt: new Date(Date.now() - 60000).toISOString(),
+          updatedAt: new Date().toISOString(),
+          steps: [{ title: "验证任务恢复", status: "completed", source: "server" }],
+        }]
+      })
+    });
+  });
+  await page.route("**/api/tasks/restored-task-999?repo=tianxin1300%2Fopenmanus-v2", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        taskId: "restored-task-999",
+        repo: "tianxin1300/openmanus-v2",
+        instruction: "修复任务恢复测试",
+        status: "DELIVERED",
+        mergeSha: "c".repeat(40),
+        prNumber: 26,
+        createdAt: new Date(Date.now() - 60000).toISOString(),
+        updatedAt: new Date().toISOString(),
+        steps: [{ title: "验证任务恢复", status: "completed", source: "server" }],
+      })
+    });
+  });
+
+  await page.goto("http://127.0.0.1:4173/?fixture=home", { waitUntil: "networkidle" });
+  await page.waitForSelector(".conv-title");
+  const titles = await page.locator(".conv-title").allTextContents();
+  assert.ok(titles.includes("修复任务恢复测试"), "restored task must appear in home list");
+  
+  await page.locator(".conv-main").first().click();
+  await page.waitForSelector("#chat-view:not([hidden])");
+  const stepText = await page.locator("#progress-step").textContent();
+  assert.equal(stepText, "验证任务恢复", "clicking old task must load full task state and steps from server");
+  console.log("PASS task-restore-verification");
 }

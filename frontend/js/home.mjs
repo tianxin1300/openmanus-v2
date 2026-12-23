@@ -256,7 +256,7 @@ export function createHomeView({
 
     const items = cachedTasks.filter((t) => {
       if (selectedRepoFilter && t.repo !== selectedRepoFilter) return false;
-      if (!selectedRepoFilter && !allRepos.includes(t.repo)) return false;
+      if (!selectedRepoFilter && allRepos.length && !allRepos.includes(t.repo) && t.repo) return false;
       if (!showArchived && t.archived) return false;
       if (!query) return true;
       const text = ((t.customTitle || "") + " " + (t.instruction || "") + " " + t.taskId + " " + (t.prNumber || "")).toLowerCase();
