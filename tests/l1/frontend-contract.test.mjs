@@ -148,6 +148,9 @@ test("progress renderer formats elapsed seconds, collapses to 1 row, and expands
       steps: [{ id: "s1", title: "Step 1", status: "in_progress", source: "model" }],
     }, true);
     assert.equal(panel.dataset.state, "failed");
+    assert.equal(panel.get("#progress-pr").hidden, true);
+    assert.equal(panel.get("#progress-pr").textContent, "");
+    assert.equal(panel.get("#progress-pr").href, "");
     assert.equal(panel.get("#progress-error").hidden, false);
     assert.equal(panel.get("#progress-list").children[0].className, "stopped");
     assert.equal(isTerminalStatus("BLOCKED"), true);
@@ -292,4 +295,15 @@ test("index.html includes Home project list, chat tools sheet, and conversation 
   assert.match(html, /id="tool-row-plugins"/);
   assert.match(html, /id="item-sheet"/);
   assert.doesNotMatch(html, /terminal-input|command-input/i);
+});
+
+test("app.css enforces [hidden] over .pr-link, avoids 100vw overflow, and wraps long tokens", async () => {
+  const css = await (await import("node:fs/promises")).readFile(
+    new URL("../../frontend/styles/app.css", import.meta.url),
+    "utf8"
+  );
+  assert.match(css, /\[hidden\]\s*\{\s*display:\s*none\s*!important;/);
+  assert.match(css, /\.pr-link\[hidden\]/);
+  assert.doesNotMatch(css, /width:\s*100vw/);
+  assert.match(css, /overflow-wrap:\s*anywhere/);
 });

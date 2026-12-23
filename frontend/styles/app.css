@@ -36,12 +36,16 @@
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
 }
 
-* { box-sizing: border-box; }
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body {
   margin: 0;
-  min-height: 100%;
+  width: 100%;
+  height: 100dvh;
+  min-height: 100dvh;
+  max-height: 100dvh;
   max-width: 100%;
-  overflow-x: clip;
+  overflow: hidden;
   background: var(--bg);
   color: var(--text);
 }
@@ -50,12 +54,18 @@ button, input, textarea, select { font: inherit; color: inherit; }
 
 .shell {
   width: min(100%, 780px);
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0;
   height: 100dvh;
+  max-height: 100dvh;
   margin: 0 auto;
-  padding: env(safe-area-inset-top, 0px) 12px max(12px, env(safe-area-inset-bottom));
+  padding: env(safe-area-inset-top, 0px) 12px max(12px, env(safe-area-inset-bottom, 0px));
   display: grid;
   grid-template-rows: 50px minmax(0, 1fr) auto;
   gap: 8px;
+  overflow-x: clip;
+  overflow-y: hidden;
 }
 
 .topbar {
@@ -183,8 +193,10 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .popover-item.active { background: #3a3a3a; font-weight: 600; }
 
 .conversation {
+  min-height: 0;
   overflow-y: auto;
-  padding: 8px 2px 12px;
+  -webkit-overflow-scrolling: touch;
+  padding: 8px 2px 16px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -422,7 +434,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
   cursor: pointer;
 }
 
-.progress-details { display: grid; gap: 8px; }
+.progress-details { display: grid; gap: 8px; max-height: 36dvh; overflow-y: auto; }
 .progress-details[hidden] { display: none; }
 .progress-meta-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
 .pr-link {
@@ -755,13 +767,17 @@ button, input, textarea, select { font: inherit; color: inherit; }
 
 .home-shell {
   width: min(100%, 780px);
+  max-width: 100%;
   height: 100dvh;
+  max-height: 100dvh;
+  min-height: 0;
   margin: 0 auto;
-  padding: env(safe-area-inset-top, 0px) 12px max(12px, env(safe-area-inset-bottom));
+  padding: env(safe-area-inset-top, 0px) 12px max(12px, env(safe-area-inset-bottom, 0px));
   display: grid;
   grid-template-rows: 52px minmax(0, 1fr) auto;
   gap: 8px;
   overflow-x: clip;
+  overflow-y: hidden;
   min-width: 0;
 }
 .home-topbar {
@@ -822,8 +838,10 @@ button, input, textarea, select { font: inherit; color: inherit; }
 }
 .home-search-wrap { padding: 4px 0; min-width: 0; }
 .home-scroll {
+  min-height: 0;
   overflow-y: auto;
   overflow-x: clip;
+  -webkit-overflow-scrolling: touch;
   display: grid;
   align-content: start;
   gap: 18px;
@@ -1258,7 +1276,7 @@ html, body { font-size: var(--base-font-size); background: var(--bg); }
 .plugin-item strong { font-size: 13.5px; font-weight: 500; }
 
 /* Blank welcome empty state */
-.welcome.welcome-blank { min-height: 20vh; padding: 0; margin: 0; }
+.welcome.welcome-blank { min-height: 20dvh; padding: 0; margin: 0; }
 
 /* File type text badge (JS, MD, CSS, etc.) */
 .file-type-badge {
@@ -1348,8 +1366,8 @@ html, body { font-size: var(--base-font-size); background: var(--bg); }
 
 /* Fullscreen File Viewer Dialog */
 .file-viewer-dialog {
-  width: 100vw;
-  max-width: 100vw;
+  width: 100%;
+  max-width: 100%;
   height: 100dvh;
   max-height: 100dvh;
   margin: 0;
@@ -1721,3 +1739,30 @@ html, body { font-size: var(--base-font-size); background: var(--bg); }
 .inline-ref:hover { border-color: var(--border-strong); color: var(--text); }
 .inline-ref[data-copied="true"] { border-color: var(--border-strong); color: var(--text); }
 .md-strong { color: #ffffff; font-weight: 600; }
+
+/* Mobile viewport overflow & long-token wrapping guards (375 / 390 / 428) */
+.pr-link[hidden] { display: none !important; }
+.conversation { min-width: 0; max-width: 100%; overflow-x: clip; }
+.message, .message.assistant, .message.user { min-width: 0; max-width: 100%; }
+.msg-body { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.msg-body a, .pr-link, .progress-error, .step-error {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.inline-code, .inline-file, .inline-link, .inline-repo, .inline-ref {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.inline-file { text-align: left; white-space: normal; }
+.inline-pr-wrap { max-width: 100%; flex-wrap: wrap; }
+.code-card, .changed-files-card, .progress-panel, .progress-details, .progress-meta-row,
+.progress-list, .progress-list li, .step-head, .step-title,
+.composer, .composer-dock, .home-composer-dock, .home-composer {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.composer-dock, .home-composer-dock { min-height: 0; }

@@ -70,7 +70,9 @@ export function renderIdleProgress(panel) {
   const prEl = panel.querySelector("#progress-pr");
   if (prEl) {
     prEl.hidden = true;
+    prEl.textContent = "";
     prEl.removeAttribute("href");
+    if (prEl.dataset) delete prEl.dataset.status;
   }
   const fillEl = panel.querySelector("#progress-fill");
   if (fillEl) fillEl.style.width = "0%";
@@ -192,7 +194,9 @@ export function renderProgress(panel, task, expanded) {
       prEl.hidden = false;
     } else {
       prEl.hidden = true;
+      prEl.textContent = "";
       prEl.removeAttribute("href");
+      if (prEl.dataset) delete prEl.dataset.status;
     }
   }
 
