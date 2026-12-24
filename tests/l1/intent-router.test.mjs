@@ -15,6 +15,8 @@ test("layer one routes punctuation questions, cancel words, shell commands and P
   assert.equal(command.intent, "command_execution");
   assert.equal(command.requiresConfirmation, true);
   assert.equal(classifyDeterministicIntent("https://github.com/acme/repo/pull/65").intent, "clarify_slot");
+  assert.equal(classifyDeterministicIntent("删除 docs/old.md", { running: true }).intent, "correction");
+  assert.equal(classifyDeterministicIntent("删掉", { running: true }), null);
 });
 
 test("local hashed text embeddings are normalized and cosine similarity has stable boundaries", () => {
