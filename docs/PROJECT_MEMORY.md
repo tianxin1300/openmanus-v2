@@ -163,7 +163,7 @@
 
 | 路径 | 当前代码执行 | HTTP / Location | 最终页面 |
 |---|---|---|---|
-| Installation 更新：`setup_action=update` | 没有识别 setup_action，先校验 state | 通常 `400`，无 Location | GitHub callback 纯文本拒绝页 |
+| Installation 更新：`setup_action=update` | 没有识别 `setup_action`，按普通 OAuth callback 校验 state；该回调通常不携带本流程 state | 缺少/无效 state 时 `400`，无 Location | GitHub callback 纯文本拒绝页 |
 | 正常授权成功 | 消费 state，校验 OAuth，保存 Installation 记录 | 最终 `303` 到 `/?github_app=connected` | V2 首页，插件面板打开；仓库设置弹窗未打开 |
 | 用户拒绝：`error=access_denied` 且 state 有效 | 消费 state 后进入拒绝处理 | `403`，无 Location | 纯文本拒绝页 |
 | 用户拒绝但没有 state | 在拒绝分支之前就被 state 校验拦截 | `400`，无 Location | 纯文本拒绝页 |
@@ -279,6 +279,17 @@ const selected = selectionInitialized
 所以，单纯把 state 校验改成“有 `setup_action=update` 就跳过”，仍然不知道应该刷新哪个用户的连接记录。
 
 这不是文案或 UI 问题，而是回调处理需要的身份定位问题。不能把 Installation ID 当成用户身份，也不能无条件写入任意用户连接。
+
+#### 2.1.7 前端状态刷新与 OAuth 阶段补充
+
+1. **`app.mjs` 重复状态请求**：页面启动先调用 `api.session()`，并从 `session.githubApp`、`session.allowedRepos` 初始化状态；当 URL 带 `github_app=connected` 时，又调用 `refreshGitHubApp()`，其内部再请求 `api.githubApp()`。因此成功回跳路径会先取 session，再单独取 GitHub App 状态，形成重复状态读取。本项是代码路径审计，不代表已运行网络请求计数。
+2. **刷新后当前 repo 未被允许的处理缺口**：`refreshGitHubApp()` 重算 `allowedRepos` 后直接渲染顶部仓库和项目组，没有检查当前 `repo()` 是否仍包含在新的 `allowedRepos` 中，也没有回退到首个允许仓库或清空无效 repo。相比之下，工具面板的 `onGitHubAppUpdated` 回调会检查并调整当前 repo。若刷新移除了当前 repo，`refreshGitHubApp()` 路径可能继续保留不再允许的当前 repo；这是需由实施方处理和测试的前端状态一致性缺口。
+3. **PKCE 按阶段区分**：
+   - `phase="installation"`：最初生成的 state 用于关联用户和安装流程；安装回调验证 Installation ID 后，服务端生成新的 `codeVerifier`、S256 `code_challenge` 和新的 state，保存为 `phase="oauth"`。
+   - `phase="oauth"`：回调必须匹配 `pending.phase`、有效 code 与 Installation ID，并使用保存的 `codeVerifier` 交换 OAuth code；state 消费和 callback URL 校验仍然生效。
+   - 因此不能笼统写成“每个 callback 阶段都执行 PKCE”；PKCE challenge/verifier 是 Installation 阶段完成后，为后续 OAuth 授权阶段建立并使用的。
+
+以上均为源码审计结论；没有修改应用代码、没有执行 callback 模拟或生产请求，也不把静态代码判断描述为运行测试结果。
 
 ### 2.2 2026-12-24：my-github-mcp 迁入来源、整树回退与重新迁入核查
 
@@ -531,9 +542,9 @@ const selected = selectionInitialized
 ### 6.4 当前已选仓库异常
 
 - 当前已知预期已选仓库：`tianxin1300/openmanus-gateway` 与 `tianxin1300/openmanus-v2`。
-- 当前生产线程索引实际只返回：`tianxin1300/openmanus-v2`。
-- 因此当前异常是“已选/可见集合只剩 v2”；gateway 是否仍在 Installation 实时授权范围、生产连接记录是否仍含 gateway ID、最近 PUT 是否覆盖选择，尚无生产持久化记录证据。
-- 不猜测原因，不自动改选；按第 3.4 节只读核验后，由用户在部署后重新勾选 gateway 与 v2，再验收选择器、项目区和线程索引两仓库齐全。
+- Service Token 线程索引冒烟按 query 参数返回 `tianxin1300/openmanus-v2`；这是该次请求的 repo 查询范围，不是 GitHub App selected 仓库集合的回读。
+- 因此现有 Service Token 冒烟不能据以认定“已选/可见集合只剩 v2”，也不能证明 gateway 被取消选择。当前 GitHub App selected 集合仍需通过当前用户认证的 GitHub App 状态接口读取；Installation 实时授权范围与持久化 selectedRepositoryIds 也需分别核对。
+- 不猜测原因、不自动改选。按第 3.4 节分别读取认证用户的 GitHub App 状态（selected 标志）与 Installation 实时范围；Service Token 线程索引只作为指定 query 范围的接口冒烟，不替代仓库选择验收。
 
 ### 6.5 回滚命令（记录，不表示执行）
 
