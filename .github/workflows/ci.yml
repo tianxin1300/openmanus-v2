@@ -334,9 +334,9 @@ jobs:
       CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
       CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
       EXPECTED_REPO: "tianxin1300/openmanus-v2"
-      DEPLOY_SOURCE: \${{ github.event_name == 'workflow_dispatch' && inputs.source || 'main-push' }}
-      DEPLOY_TASK_ID: \${{ inputs.task_id || '' }}
-      EXPECTED_MERGE_SHA: \${{ inputs.expected_merge_sha || '' }}
+      DEPLOY_SOURCE: ${{ github.event_name == 'workflow_dispatch' && inputs.source || 'main-push' }}
+      DEPLOY_TASK_ID: ${{ inputs.task_id || '' }}
+      EXPECTED_MERGE_SHA: ${{ inputs.expected_merge_sha || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -347,15 +347,15 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'deploy-manual' && inputs.expected_merge_sha != ''
         run: |
           set -euo pipefail
-          git merge-base --is-ancestor "\${EXPECTED_MERGE_SHA}" HEAD || {
+          git merge-base --is-ancestor "${EXPECTED_MERGE_SHA}" HEAD || {
             echo "::error::The requested merge SHA is not contained in current main; refusing deployment."
             exit 1
           }
 
       - name: Record deployment source
         run: |
-          echo "Deployment source: \${DEPLOY_SOURCE}"
-          if [ -n "\${DEPLOY_TASK_ID}" ]; then echo "Task: \${DEPLOY_TASK_ID}"; fi
+          echo "Deployment source: ${DEPLOY_SOURCE}"
+          if [ -n "${DEPLOY_TASK_ID}" ]; then echo "Task: ${DEPLOY_TASK_ID}"; fi
 
       - name: Capture exact active production version before deployment
         id: previous
@@ -442,10 +442,10 @@ jobs:
             echo "Production smoke PASS; candidate remains active."
             {
               echo "## Production deployment"
-              echo "- Source channel: \${DEPLOY_SOURCE}"
-              echo "- Task: \${DEPLOY_TASK_ID:-not-applicable}"
-              echo "- Source SHA: \${GITHUB_SHA}"
-              echo "- Worker Version: \${candidate_version}"
+              echo "- Source channel: ${DEPLOY_SOURCE}"
+              echo "- Task: ${DEPLOY_TASK_ID:-not-applicable}"
+              echo "- Source SHA: ${GITHUB_SHA}"
+              echo "- Worker Version: ${candidate_version}"
               echo "- Deployment ID: $(printf '%s' "$candidate_response" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).result.deployments[0].id')"
               echo "- Traffic: 100%"
             } >> "$GITHUB_STEP_SUMMARY"
