@@ -282,11 +282,10 @@ export async function executeTaskDeploy(task, resource, env, user) {
 
 export async function deployRuntimeManual(request, env, user) {
   const body = await readJson(request).catch(() => ({}));
-  const allowed = String(env.AUTH_ALLOWED_REPOS || "").split(",").map((x) => x.trim()).filter(Boolean);
-  const repo = typeof body?.repo === "string" && body.repo.trim() ? body.repo.trim() : (allowed[0] || "tianxin1300/openmanus-v2");
-  if (allowed.length && !allowed.includes(repo)) {
-    return json({ error: "repository_not_allowlisted" }, 403);
-  }
+  const repo = typeof body?.repo === "string" ? body.repo.trim() : "";
+  if (!repo) return json({ error: "repo_required" }, 400);
+  const access = await githubAppAccess(env, user, repo);
+  if (!access.ok) return json({ error: access.reason }, access.status || 403);
   const resource = { tenantId: user.userId, projectId: repo, resourceId: "runtime:deploy" };
   if (!authorize(user, "task:approve", resource).allowed) {
     return json({ error: "policy_denied" }, 403);
