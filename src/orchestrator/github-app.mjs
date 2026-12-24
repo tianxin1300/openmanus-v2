@@ -365,7 +365,7 @@ export async function handleGitHubAppCallback(request, env) {
   try {
     const receivedCallback = url.origin + url.pathname;
     if (pending.callbackUrl !== config.callbackUrl || receivedCallback !== config.callbackUrl) throw new Error("github_callback_url_mismatch");
-    const appIdentity = await githubRequest("/app", await appJwt(env));
+    const appIdentity = await githubRequest("/app", await appJwt(env), {}, env);
     if (String(appIdentity.id || "") !== config.appId || String(appIdentity.client_id || "") !== config.clientId || String(appIdentity.slug || "") !== config.slug) throw new Error("github_app_identity_mismatch");
     let installationId = String(pending.installationId);
     let githubUserId = "";
