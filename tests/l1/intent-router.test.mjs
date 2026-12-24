@@ -1,0 +1,76 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  classifyDeterministicIntent,
+  cosineSimilarity,
+  embedText,
+  routeIntent,
+} from "../../src/orchestrator/intent-router.mjs";
+
+test("layer one routes punctuation questions, cancel words, shell commands and PR references deterministically", () => {
+  assert.equal(classifyDeterministicIntent("？", { running: true }).intent, "running_question");
+  assert.equal(classifyDeterministicIntent("什么意思？", { running: true }).intent, "running_question");
+  assert.equal(classifyDeterministicIntent("取消", { running: true }).intent, "cancel");
+  const command = classifyDeterministicIntent("wrangler rollback --name openmanus-v2", { running: true });
+  assert.equal(command.intent, "command_execution");
+  assert.equal(command.requiresConfirmation, true);
+  assert.equal(classifyDeterministicIntent("https://github.com/acme/repo/pull/65").intent, "clarify_slot");
+});
+
+test("local hashed text embeddings are normalized and cosine similarity has stable boundaries", () => {
+  const a = embedText("什么意思");
+  const same = embedText("什么意思");
+  const other = embedText("wrangler deploy");
+  assert.equal(a.length, 256);
+  assert.ok(Math.abs(cosineSimilarity(a, same) - 1) < 1e-9);
+  assert.ok(cosineSimilarity(a, other) < 0.5);
+  assert.equal(cosineSimilarity([], []), 0);
+});
+
+test("layer two semantic examples cover prior failure phrases without invoking the model", async () => {
+  let called = false;
+  const provider = { async complete() { called = true; throw new Error("must_not_call_model"); } };
+  for (const phrase of ["什么意思", "在65", "贴回滚命令"]) {
+    const result = await routeIntent({ message: phrase, provider, running: true });
+    assert.equal(result.layer, 1, phrase === "什么意思" ? "question is deterministic" : "the historical phrase should route without model fallback");
+    assert.ok(result.intent === "running_question" || result.intent === "clarify_slot" || result.intent === "command_execution");
+  }
+  assert.equal(called, false);
+});
+
+test("layer three uses structured confidence and asks instead of guessing below the threshold", async () => {
+  let calls = 0;
+  const provider = {
+    async complete() {
+      calls += 1;
+      return JSON.stringify({ intent: "work", confidence: 0.4, missingSlots: ["targetPath"] });
+    },
+  };
+  const result = await routeIntent({
+    message: "把昨天那个东西照之前方式处理一下",
+    provider,
+    running: false,
+    examples: { chat: [], work: [], clarify_slot: [], command_execution: [] },
+    threshold: 0.99,
+    modelThreshold: 0.65,
+  });
+  assert.equal(calls, 1);
+  assert.equal(result.layer, 3);
+  assert.equal(result.intent, "clarify_slot");
+  assert.equal(result.confidence, 0.4);
+  assert.deepEqual(result.missingSlots, ["targetPath"]);
+  assert.equal(result.needsClarification, true);
+});
+
+test("layer three accepts a confident structured work classification", async () => {
+  const provider = { async complete() { return JSON.stringify({ intent: "work", confidence: 0.91, missingSlots: [] }); } };
+  const result = await routeIntent({
+    message: "执行一项之前没见过的复杂改造请求",
+    provider,
+    running: false,
+    examples: { chat: [], work: [], clarify_slot: [], command_execution: [] },
+    threshold: 0.99,
+  });
+  assert.equal(result.intent, "work");
+  assert.equal(result.confidence, 0.91);
+});
