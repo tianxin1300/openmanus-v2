@@ -178,8 +178,7 @@ test("create_tag and create_release use the tag and release APIs", async () => {
     if (url.pathname === "/repos/" + REPO + "/commits/" + SHA) return json({ sha: SHA });
     if (url.pathname === "/repos/" + REPO + "/git/ref/tags/v1.0.0") return tagCreated ? json({ ref: "refs/tags/v1.0.0", object: { sha: "2".repeat(40) } }) : json({ message: "Not Found" }, 404);
     if (url.pathname === "/repos/" + REPO + "/git/tags" && method === "POST") return json({ sha: "2".repeat(40) }, 201);
-    if (url.pathname === "/repos/" + REPO + "/git/refs" && method === "POST") return json({ ref: "refs/tags/v1.0.0" }, 201);
-    if (url.pathname === "/repos/" + REPO + "/git/ref/tags/v1.0.0") return json({ ref: "refs/tags/v1.0.0", object: { sha: "2".repeat(40) } });
+    if (url.pathname === "/repos/" + REPO + "/git/refs" && method === "POST") { tagCreated = true; return json({ ref: "refs/tags/v1.0.0" }, 201); }
     if (url.pathname === "/repos/" + REPO + "/releases" && method === "POST") return json({ id: 9, tag_name: "v1.0.0", html_url: "https://github.com/x/y/releases/tag/v1.0.0" }, 201);
     return json({ message: "unexpected " + method + " " + url.pathname }, 404);
   }, async () => {
