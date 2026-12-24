@@ -649,6 +649,15 @@ npx --yes wrangler@4 rollback 5d5853b0-e2ea-4aa5-90b4-18242a56baa6 --name openma
 - 精确编辑、删除文件已按第 5.5 节完成受控测试分支实测；Worker Secret 写入能力未在本轮测试，不作推断；本轮 MCP 外部 Connector 工具目录实测为 55 项。第 56 项 `get_file_range` 的 PR/CI/部署后外部 GPT 调用状态须以本 PR 后续证据更新。
 - PR #38 merge tree 与当前 main tree 的逐文件差异、PR #44 删除清单及分类见审计记录 2.2。
 
+### 6.8 2026-12-24 MCP 部署链迁移与 V2 冒烟复核
+
+- MCP Worker 当前仍由旧 Workers Builds 关联管理：仓库 `tianxin1300/openmanus-gateway`、分支 `main`、Root Directory `/integrations/my-github-mcp`、路径过滤 `integrations/my-github-mcp/**`。本 PR 不修改 Cloudflare Builds 关联；用户须先在 Cloudflare Dashboard 解绑旧仓库，再在 GitHub `production` Environment 设置 `MCP_LEGACY_WORKERS_BUILDS_DISABLED=true`。具体操作见 `integrations/my-github-mcp/README.md`。
+- 新流水线部署源固定为 V2 仓库 `integrations/my-github-mcp/`；使用 GitHub Actions Environment Secrets `CLOUDFLARE_API_TOKEN`、`MCP_DISPATCH_TOKEN`，部署前校验旧链路确认标志，部署后校验唯一 100% 流量 Version，并对生产 `tools/list` 的实际工具名和数量与 `worker.js` 源码声明逐项比对。工具清单不一致自动回滚到部署前 Version 并将 Run 标红。
+- V2 Worker `openmanus-v2`：Cloudflare API 回读 Version 63 `2f853f5a-d5c9-4bd6-aec1-d2b331b730c2`、Deployment `06c8fc2c-7224-487d-9ee8-01ce955cb6ca`，显示单一 Version 100%。Version 62 `b7fb8096-2f99-42c5-80dd-c4c0a39185c9` 仍在部署历史中，不再是当前活动版本。Version 63 与 62 的 script ETag 相同；Cloudflare 元数据未给出 Git source SHA。
+- Version 63 的配置回读包含 `ASSETS`、`TASKS`、`CONNECTIONS`、`AUDIT`、`CF_VERSION_METADATA`、`MY_GITHUB_MCP` 等绑定；这只证明绑定配置存在，不证明真实服务请求成功。
+- 当前没有取得 Version 63 的匿名访问、Access Service Token 会话和仓库线程索引三项生产冒烟的实际 Run/日志证据。尝试经当前连接的 MCP Relay 触发 `ci.yml` 的 `smoke-only` workflow_dispatch 时返回 `repository_source_unavailable:.github/workflows/ci.yml`；当前可用 GitHub 工具没有独立 workflow_dispatch 接口。故冒烟状态为 NOT_RUN，不报 PASS，也未执行回滚。不得把 Version 62 的取消记录当作 Version 63 的冒烟结果。
+- 本 PR 对 `.github/workflows/ci.yml` 的 push 事件增加 MCP-only 路径忽略，避免 MCP 迁移合并意外触发 V2 Worker 生产部署；PR 事件仍运行原有完整 CI。
+
 ## 7. 本次文档 PR 验收边界
 
 - 允许改动：仅 `docs/PROJECT_MEMORY.md`（更新）和 `docs/PROJECT-MEMORY.md`（删除）。
