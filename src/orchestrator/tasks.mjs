@@ -123,7 +123,11 @@ export async function readRepoFile(url, env, user) {
 }
 
 export async function listPlugins(env, user) {
-  const resource = { tenantId: user.userId, projectId: "__plugins__", resourceId: "plugins" };
+  const response = await getGitHubAppStatus(env, user);
+  const connection = await response.json();
+  const allowedRepos = connection.status === "connected" ? connection.repositories.filter((repo) => repo.selected).map((repo) => repo.fullName) : [];
+  if (!allowedRepos.length) return json({ error: "github_app_not_connected" }, 403);
+  const resource = { tenantId: user.userId, projectId: allowedRepos[0], resourceId: "plugins" };
   if (!authorize(user, "github:read", resource).allowed) return json({ error: "policy_denied" }, 403);
   try {
     const tools = await listMcpTools(env);
