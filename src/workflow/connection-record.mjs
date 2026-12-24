@@ -14,8 +14,8 @@ export class ConnectionRecord {
     if (request.method === "POST" && path.endsWith("/connection/write")) {
       const record = await request.json();
       if (!record || record.version !== 1 || typeof record.userId !== "string" ||
-          !record.userId || !/^\\d+$/.test(String(record.installationId || "")) ||
-          !/^\\d+$/.test(String(record.accountId || "")) ||
+          !record.userId || !/^\d+$/.test(String(record.installationId || "")) ||
+          !/^\d+$/.test(String(record.accountId || "")) ||
           !Array.isArray(record.authorizedRepositoryIds) ||
           !Array.isArray(record.selectedRepositoryIds)) {
         return Response.json({ error: "invalid_connection_record" }, { status: 400 });
