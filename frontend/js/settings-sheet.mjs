@@ -38,7 +38,7 @@ export function createSettingsSheet({
   const closeBtn = document.querySelector("#settings-close");
   const body = document.querySelector("#settings-body");
 
-  let remoteData = { settings: null, keyBindings: [], providers: null, runtime: null, plugins: null };
+  let remoteData = { settings: null, keyBindings: [], providers: null, runtime: null, connections: null };
   let deployState = "";
   let savingNote = "";
 
@@ -220,15 +220,31 @@ export function createSettingsSheet({
     depWrap.append(dRow);
     body.append(depWrap);
 
-    // 5. 插件
-    body.append(sectionTitle("插件"));
-    const plugWrap = el("div", "cfg-group");
-    const mcp = remoteData.plugins?.mcp;
-    const pRow = el("div", "cfg-row");
-    pRow.append(el("span", "cfg-row-label", mcp?.service || "my-github-mcp"));
-    pRow.append(el("span", "row-status-muted", mcp ? (mcp.connected ? "在线 · " + mcp.toolCount : "离线") : "…"));
-    plugWrap.append(pRow);
-    body.append(plugWrap);
+    // 5. 授权状态
+    body.append(sectionTitle("授权"));
+    const authWrap = el("div", "cfg-group");
+    const github = remoteData.connections?.github;
+    const cloudflare = remoteData.connections?.cloudflare;
+    const statusText = (item) => item?.status === "connected" ? "已连接" : item?.status === "needs_setup" ? "需要设置" : item?.status === "error" ? "连接失败" : "未检测";
+    const githubRow = el("div", "cfg-row");
+    githubRow.append(el("span", "cfg-row-label", "GitHub 仓库授权"));
+    githubRow.append(el("span", "row-status-muted", statusText(github)));
+    authWrap.append(githubRow);
+    const cfRow = el("div", "cfg-row");
+    cfRow.append(el("span", "cfg-row-label", "Cloudflare 部署授权"));
+    cfRow.append(el("span", "row-status-muted", statusText(cloudflare)));
+    authWrap.append(cfRow);
+    const authRefresh = el("button", "secondary-button", "重新验证授权");
+    authRefresh.type = "button";
+    authRefresh.addEventListener("click", async () => {
+      authRefresh.disabled = true;
+      try { remoteData.connections = await api.testConnections(); }
+      catch (error) { savingNote = "授权检测失败：" + error.message; }
+      authRefresh.disabled = false;
+      render();
+    });
+    authWrap.append(authRefresh);
+    body.append(authWrap);
 
     // 6. 外观
     body.append(sectionTitle("外观"));
@@ -272,10 +288,10 @@ export function createSettingsSheet({
     sheet.hidden = false;
     sheet.setAttribute("aria-hidden", "false");
     try {
-      const [sRes, rtRes, pRes] = await Promise.all([
+      const [sRes, rtRes, cRes] = await Promise.all([
         api.settings().catch(() => null),
         api.runtimeStatus().catch(() => null),
-        api.plugins().catch(() => null),
+        api.connections().catch(() => null),
       ]);
       if (sRes) {
         remoteData.settings = sRes.settings || remoteData.settings;
@@ -284,7 +300,7 @@ export function createSettingsSheet({
         if (sRes.settings) applySettings(sRes.settings, sRes.providers);
       }
       if (rtRes) remoteData.runtime = rtRes;
-      if (pRes) remoteData.plugins = pRes;
+      if (cRes) remoteData.connections = cRes;
       render();
     } catch {}
   }

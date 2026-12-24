@@ -334,7 +334,7 @@ test("GET /api/tasks/:id/plugins returns real repository, MCP, and Cloudflare de
     assert.equal(data.deployment.latestDeployedAt, "2026-12-23T06:00:00Z");
     assert.equal(data.deployment.deployments.length, 2);
     assert.equal(data.mcp.connected, true);
-    assert.equal(data.mcp.toolCount, 2);
+    assert.equal("toolCount" in data.mcp, false);
     assert.ok(!JSON.stringify(data).includes("secret-cf-token"));
     assert.ok(!JSON.stringify(data).includes("secret-mcp-token"));
 
