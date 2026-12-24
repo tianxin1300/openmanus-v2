@@ -453,6 +453,7 @@ if (fixture) {
     homeView,
     setAllowedRepos: (repos) => { allowedRepos = uniqueRepos(repos); githubApp = { status: "connected", repositories: allowedRepos.map((fullName, i) => ({ id: String(i + 1), fullName, selected: true })) }; },
   });
+  if (fixture === "tools-sheet") toolsSheet.open("plugins");
 } else {
   try {
     const session = await api.session();
