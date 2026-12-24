@@ -38,6 +38,44 @@ async function withFetch(handler, fn) {
   try { await fn(); } finally { globalThis.fetch = original; }
 }
 
+test("MCP_VERIFY_TOKEN authenticates tools/list only, without enabling tool calls", async () => {
+  const verificationToken = "ephemeral-verification-token-fixture-1234567890";
+  const verificationEnv = { MCP_VERIFY_TOKEN: verificationToken };
+  const listRequest = new Request("https://mcp.internal/mcp", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + verificationToken, "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} })
+  });
+  const listResponse = await mcpWorker.fetch(listRequest, verificationEnv);
+  assert.equal(listResponse.status, 200);
+  assert.equal((await listResponse.json()).result.tools.length, 70);
+
+  const callRequest = new Request("https://mcp.internal/mcp", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + verificationToken, "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "get_repo", arguments: { repo: REPO } } })
+  });
+  const callResponse = await mcpWorker.fetch(callRequest, verificationEnv);
+  assert.equal(callResponse.status, 403);
+});
+
+test("primary and secondary dispatch tokens retain tools/call authentication", async () => {
+  for (const credentials of [
+    { MCP_DISPATCH_TOKEN: DISPATCH },
+    { MCP_DISPATCH_TOKEN: "unused-primary", MCP_DISPATCH_TOKEN_SECONDARY: "secondary-fixture-token" }
+  ]) {
+    const token = credentials.MCP_DISPATCH_TOKEN === DISPATCH ? DISPATCH : credentials.MCP_DISPATCH_TOKEN_SECONDARY;
+    const request = new Request("https://mcp.internal/mcp", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "unknown-tool", arguments: {} } })
+    });
+    const response = await mcpWorker.fetch(request, { ...env(), ...credentials });
+    assert.equal(response.status, 200);
+    assert.ok((await response.json()).error, "unknown tool should reach normal tool dispatch, not verification-token rejection");
+  }
+});
+
 test("sealed-box implementation matches the RFC 7748 X25519 public-key vector and libsodium sealed-box format", async () => {
   await sodium.ready;
   const seed = sodium.from_hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
