@@ -154,7 +154,7 @@ test("move_file creates one tree commit and moves the blob without rewriting con
     if (url.pathname === "/repos/" + REPO) return json({ default_branch: "main" });
     if (url.pathname.endsWith("/protection")) return json({}, 404);
     if (url.pathname === "/repos/" + REPO + "/git/commits/" + SHA) return json({ tree: { sha: TREE } });
-    if (url.pathname === "/repos/" + REPO + "/git/trees/" + TREE + "?recursive=1") return json({ tree: [{ path: "old.txt", type: "blob", mode: "100644", sha: BLOB }] });
+    if (url.pathname === "/repos/" + REPO + "/git/trees/" + TREE && url.searchParams.get("recursive") === "1") return json({ tree: [{ path: "old.txt", type: "blob", mode: "100644", sha: BLOB }] });
     if (url.pathname === "/repos/" + REPO + "/git/trees" && method === "POST") { movedTree = JSON.parse(init.body).tree; return json({ sha: "1".repeat(40) }, 201); }
     if (url.pathname === "/repos/" + REPO + "/git/commits" && method === "POST") return json({ sha: COMMIT }, 201);
     if (url.pathname === "/repos/" + REPO + "/git/refs/heads/feature/test" && method === "PATCH") return json({});
