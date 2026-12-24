@@ -179,7 +179,7 @@ test("Move to Group moves DELIVERED and CHAT tasks across repos, syncs audit & i
   const access = await makeAccessFixture();
   const { env } = makeEnv(access);
   const repoA = "tianxin1300/openmanus-v2";
-  const repoB = "tianxin1300/openmanus-gateway";
+  const repoB = "tianxin1300/other-repo";
   const restore = withFetch(access, (u) => { throw new Error("unexpected_fetch:" + u); });
   try {
     await seedTask(env, {
