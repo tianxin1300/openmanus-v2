@@ -730,7 +730,30 @@ async function genericGitHubTool(name,args,context,env){
  if(context.direct_bearer!==true&&context.repo&&repo!==context.repo)throw new Error("repository_outside_signed_context");
  const rp="/repos/"+repo,bp=b=>rp+"/branches/"+ep(b);
  const api=async(method,path,body)=>{const r=await gh(path,token,body===undefined?{method}:{method,headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});if(!r.response.ok)throw new Error("github_api_http_"+r.response.status+":"+String(r.data?.message||r.raw||"GitHub API request failed").replace(/\s+/g," ").slice(0,180));return r.data;};
- const page=Math.min(100,Math.max(1,Number(args.per_page||30))),p=Math.max(1,Number(args.page||1)),id=k=>positiveId(args[k],k);
+ if(name==="get_file_range"){
+ if(!validPath(args.path))throw new Error("invalid_file_path");
+ const start=Number(args.start_line),end=Number(args.end_line);
+ if(!Number.isSafeInteger(start)||start<1)throw new Error("invalid_start_line: start_line must be a positive integer");
+ if(!Number.isSafeInteger(end)||end<1||end<start)throw new Error("invalid_end_line: end_line must be an integer greater than or equal to start_line");
+ const configured=env?.MCP_FILE_RANGE_MAX_LINES;
+ const maxLines=configured===undefined||configured===null||configured===""?200:Number(configured);
+ if(!Number.isSafeInteger(maxLines)||maxLines<1||maxLines>2000)throw new Error("file_range_limit_configuration_invalid: MCP_FILE_RANGE_MAX_LINES must be 1..2000");
+ const branch=String(args.branch||"main");
+ if(!validRef(branch))throw new Error("invalid_branch");
+ const filePath=rp+"/contents/"+args.path.split("/").map(ep).join("/")+"?ref="+ep(branch);
+ const result=await gh(filePath,token,{headers:{Accept:"application/vnd.github.raw"}});
+ if(!result.response.ok)throw new Error("file_read_failed_http_"+result.response.status+": "+String(result.data?.message||result.raw||"GitHub could not read this file").replace(/\s+/g," ").slice(0,160));
+ const source=String(result.raw||"");
+ const totalBytes=enc.encode(source).byteLength;
+ const lines=source.split(/\r\n|\n|\r/);
+ if(lines.length&&lines[lines.length-1]===""&&/(?:\r\n|\n|\r)$/.test(source))lines.pop();
+ const totalLines=source.length===0?0:lines.length;
+ if(start>totalLines)throw new Error("start_line_out_of_range: file has "+totalLines+" lines; start_line must be between 1 and "+totalLines);
+ if(end>totalLines)throw new Error("end_line_out_of_range: file has "+totalLines+" lines; requested end_line is "+end);
+ const actualEnd=Math.min(end,start+maxLines-1),nextStart=actualEnd<end?actualEnd+1:null;
+ return{repository:repo,path:args.path,branch,start_line:start,end_line:actualEnd,total_lines:totalLines,total_bytes:totalBytes,truncated:nextStart!==null,next_start_line:nextStart,content:lines.slice(start-1,actualEnd).join("\n")};
+}
+const page=Math.min(100,Math.max(1,Number(args.per_page||30))),p=Math.max(1,Number(args.page||1)),id=k=>positiveId(args[k],k);
  const gitSha=(value,key)=>{const sha=String(value||"");if(!/^[0-9a-f]{40}$/i.test(sha))throw new Error("invalid_"+key);return sha.toLowerCase();};
  const gitRef=value=>{let ref=String(value||"").trim();if(ref.startsWith("refs/"))ref=ref.slice(5);if(!ref.includes("/"))ref="heads/"+ref;if(!validRef(ref)||ref.split("/").some(part=>!part||part==="."||part===".."))throw new Error("invalid_git_ref");return ref;};
  const gitBranch=value=>{let ref=String(value||"").trim();if(ref.startsWith("refs/heads/"))ref=ref.slice("refs/heads/".length);else if(ref.startsWith("heads/"))ref=ref.slice("heads/".length);else if(ref.startsWith("refs/")||ref.startsWith("tags/"))throw new Error("branch_ref_required");if(!validRef(ref)||ref.split("/").some(part=>!part||part==="."||part===".."))throw new Error("invalid_branch");if(["main","master"].includes(ref.toLowerCase()))throw new Error("protected_default_branch_update_forbidden");return ref;};
