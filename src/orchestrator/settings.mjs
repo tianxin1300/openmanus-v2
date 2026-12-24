@@ -221,7 +221,7 @@ export async function updateSettings(request, env, user) {
   const body = await readJson(request);
   const result = await writeUserSettings(env, user.userId, body);
   if (!result.ok) return json({ error: result.error }, result.status || 400);
-  const allowedRepos = allowedReposList(env);
+  const allowedRepos = await selectedRepositories(env, user);
   return json({
     settings: result.settings,
     allowedRepos,
