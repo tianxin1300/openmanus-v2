@@ -502,6 +502,14 @@ npx --yes wrangler@4 rollback 5d5853b0-e2ea-4aa5-90b4-18242a56baa6 --name openma
 
 每次合并或部署后，必须追加审计记录并更新本节：main SHA、PR/Head/merge SHA、生产 Version、Deployment ID、Actions Run 链接、上一版 Version、回滚命令、每项冒烟的实际结果、失败与回滚结果、已选仓库和线程索引回读。旧状态保留在历史审计记录，不得静默覆盖。
 
+### 6.7 my-github-mcp 源码迁入状态
+
+- 源码已迁入 `integrations/my-github-mcp/`，包括 `worker.js`（登记为 55 项工具）、`wrangler.toml` 和 `README`。
+- 测试：`tests/l1/my-github-mcp.test.mjs`；覆盖配置、Token 鉴权、工具 Schema、外部 Bearer 调用、密钥脱敏；登记的全量结果为 97/97。
+- PR #38 已合入 `main`，merge SHA `40b7975d`；部署 Version 记录为 `e8854cf5`；本地探针已清理。
+- 上述交付事实已登记；精确编辑、删除文件、写入 Secret，以及 GPT/谷歌模型共用同一工具入口仍属待核实能力，不得据此推断为已完成。
+- 精确文件 SHA、完整部署 Version ID、97/97 对应的 Actions Run 证据，须在后续能力核验时回读补齐。
+
 ## 7. 本次文档 PR 验收边界
 
 - 允许改动：仅 `docs/PROJECT_MEMORY.md`。
