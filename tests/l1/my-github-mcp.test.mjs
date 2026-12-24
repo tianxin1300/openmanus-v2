@@ -103,6 +103,21 @@ test("tools/list declares 70 tools with strict schemas and includes the expanded
   const rangeTool = tools.find((tool) => tool.name === "get_file_range");
   assert.deepEqual(Object.keys(rangeTool.inputSchema.properties).sort(), ["branch", "end_line", "path", "repo", "start_line"]);
   assert.deepEqual(rangeTool.inputSchema.required, ["repo", "path", "start_line", "end_line"]);
+  const expandedTools = [
+    "search_code_context", "list_file_commits", "get_pr_diff", "get_check_status",
+    "batch_patch", "move_file", "create_tag", "create_release", "list_secret_names",
+    "set_secret", "list_variable_names", "set_variable", "download_artifact", "rerun_failed_jobs"
+  ];
+  for (const name of expandedTools) {
+    const tool = tools.find((entry) => entry.name === name);
+    assert.ok(tool, "missing expanded tool " + name);
+    assert.match(tool.description, /Risk: (read|write|delete|secret)/);
+  }
+  assert.match(tools.find((entry) => entry.name === "get_file_range").description, /Risk: read/);
+  assert.match(tools.find((entry) => entry.name === "update_issue").description, /Risk: write/);
+  const updateIssue = tools.find((entry) => entry.name === "update_issue");
+  assert.ok(updateIssue.inputSchema.properties.labels);
+  assert.ok(updateIssue.inputSchema.properties.assignees);
 
   for (const tool of tools) {
     assert.equal(tool.inputSchema?.type, "object");
