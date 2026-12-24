@@ -12,7 +12,9 @@ export async function sealSecret(secretValue, base64PublicKey) {
 
   try {
     await sodium.ready;
-    const publicKey = sodium.from_base64(base64PublicKey, sodium.base64_variants.ORIGINAL);
+    const unpaddedKey = base64PublicKey.replace(/=+$/, "");
+    const normalizedKey = unpaddedKey + "=".repeat((4 - (unpaddedKey.length % 4)) % 4);
+    const publicKey = sodium.from_base64(normalizedKey, sodium.base64_variants.ORIGINAL);
     if (publicKey.length !== sodium.crypto_box_PUBLICKEYBYTES) {
       throw new Error("github_public_key_invalid_length");
     }
