@@ -456,6 +456,7 @@ export function createHomeView({
       cachedTasks = cachedTasks.map((t) => (t.taskId === taskId ? { ...t, ...patch } : t));
       renderGroups();
     },
+    removeTaskCache(taskId) { cachedTasks = cachedTasks.filter((t) => t.taskId !== taskId); renderGroups(); },
     getSelectedRepo() { return selectedRepoFilter; },
     enterRepoWorkspace,
     getComposerRepo() { return selectedComposerRepo; },

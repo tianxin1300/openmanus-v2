@@ -1906,3 +1906,11 @@ html, body { font-size: var(--base-font-size); background: var(--bg); }
 .audit-gap-meta { color: var(--muted); overflow-wrap: anywhere; }
 .audit-gap-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .audit-gap-btn { padding: 5px 10px; font-size: 12px; }
+.item-menu-row.is-danger .item-menu-label, .item-menu-row.is-danger .item-menu-icon, .item-menu-row.is-danger .svg-icon { color: var(--danger); }
+.delete-confirm-box { display: grid; gap: 12px; padding: 6px 0 8px; }
+.delete-confirm-target { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.delete-confirm-hint { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--muted); }
+.delete-confirm-error { margin: 0; font-size: 13px; color: var(--danger); overflow-wrap: anywhere; }
+.delete-confirm-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px; }
+.danger-button { border: 1px solid var(--danger); border-radius: 10px; padding: 7px 14px; font-size: 13px; font-weight: 600; background: var(--danger); color: #ffffff; cursor: pointer; }
+.danger-button:disabled { opacity: 0.6; cursor: default; }

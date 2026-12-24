@@ -1,5 +1,6 @@
 import {
   createTaskRecord,
+  deleteTaskRecord,
   getTaskRecord,
   listTaskRecords,
   removeTaskIndexEntry,
@@ -461,4 +462,18 @@ export async function cancelTask(id, url, env, user) {
   }
   const next = await updateTaskRecord(env, r.task, "CANCELLED", { cancelRequestedAt: new Date().toISOString() });
   return json({ taskId: id, status: next.status });
+}
+
+const RUNNING_TASK_STATUSES = new Set(["RECEIVED", "CONTEXT_BOUND", "PLANNED", "AUTHORIZED", "ASSIGNED", "EXECUTING", "VERIFYING"]);
+
+export async function deleteTask(id, url, env, user) {
+  const r = await owned(id, url, env, user, "task:delete", { requireRepositoryAccess: false });
+  if (r.error) return r.error;
+  if (RUNNING_TASK_STATUSES.has(r.task.status)) return json({ error: "task_running_not_deletable", message: "运行中的任务禁止删除，请先取消或等待完成。", status: r.task.status }, 409);
+  if (!authorize(user, "audit:append", r.resource).allowed) return json({ error: "policy_denied" }, 403);
+  try {
+    await auditFor(env, r.task).write(buildEventEnvelope(r.task, "task.deleted", { repo: r.repo, status: r.task.status, deletedBy: user.userId }));
+  } catch { return json({ error: "audit_unavailable", message: "删除前审计写入失败，已停止删除。" }, 503); }
+  try { await deleteTaskRecord(env, user.userId, r.repo, id); } catch (error) { if (error?.status === 404) return json({ error: "task_not_found" }, 404); throw error; }
+  return json({ taskId: id, repo: r.repo, deleted: true });
 }

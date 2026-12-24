@@ -14,6 +14,7 @@ import {
   moveTask,
   approveTask,
   cancelTask,
+  deleteTask,
   requestDeploy,
 } from "./orchestrator/tasks.mjs";
 import { getRuntimeStatus, deployRuntimeManual } from "./orchestrator/deploy.mjs";
@@ -99,6 +100,7 @@ export default {
         const [id, action] = parts.slice(2);
         if (request.method === "GET" && !action) return await readTask(id, url, env, principal);
         if (request.method === "PATCH" && !action) return await updateTaskMeta(id, request, url, env, principal);
+        if (request.method === "DELETE" && !action) return await deleteTask(id, url, env, principal);
         if (request.method === "GET" && action === "diff") return await readDiff(id, url, env, principal);
         if (request.method === "GET" && action === "logs") return await readTaskLogs(id, url, env, principal);
         if (request.method === "GET" && action === "plugins") return await readTaskPlugins(id, url, env, principal);

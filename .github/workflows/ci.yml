@@ -129,6 +129,29 @@ jobs:
           const require = createRequire(import.meta.url);
           const { chromium } = require(process.env.PLAYWRIGHT_MODULE);
           const browser = await chromium.launch();
+          try {
+            const page = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "zh-CN" });
+            await page.goto("http://127.0.0.1:4173/?fixture=home-item-menu", { waitUntil: "networkidle" });
+            await page.waitForSelector("#item-sheet:not([hidden])");
+            const labels = await page.locator(".item-menu-label").allInnerTexts();
+            assert.deepEqual(labels.map((x) => x.trim()), ["重命名", "置顶", "标为未读", "归档", "移动到分组", "复制", "插件", "删除"]);
+            await page.screenshot({ path: "artifacts/home-item-menu-zh.png" });
+            await page.click('.item-menu-row[data-action="delete"]');
+            await page.waitForSelector("#item-delete-confirm-btn");
+            const title = (await page.locator("#item-sheet-title").innerText()).trim();
+            assert.equal(title, "确认删除对话？");
+            await page.screenshot({ path: "artifacts/home-delete-confirm.png" });
+            console.log(JSON.stringify({ check: "home_item_menu_i18n_and_delete_confirm", status: "PASS", labels }));
+          } finally {
+            await browser.close();
+          }
+          NODE
+          PLAYWRIGHT_MODULE=/tmp/pw/node_modules/playwright node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import { createRequire } from "node:module";
+          const require = createRequire(import.meta.url);
+          const { chromium } = require(process.env.PLAYWRIGHT_MODULE);
+          const browser = await chromium.launch();
           const repositories = [
             { id: "193", fullName: "tianxin1300/openmanus-v2" },
             { id: "194", fullName: "tianxin1300/agent-workbench" }

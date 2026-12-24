@@ -308,6 +308,7 @@ const itemSheet = createItemSheet({
     if (currentTask?.taskId === updated.taskId) currentTask = { ...currentTask, ...updated };
     if (activeChatThread?.taskId === updated.taskId) activeChatThread = { ...activeChatThread, ...updated };
   },
+  onDeleted: (item) => { homeView.removeTaskCache(item.taskId); if (currentTask?.taskId === item.taskId || activeChatThread?.taskId === item.taskId) { currentTask = null; activeChatThread = null; showHomeView({ skipRefresh: true }); } },
   onMoved: ({ taskId, repo: nextRepo, task }) => {
     if (currentTask?.taskId === taskId || activeChatThread?.taskId === taskId) {
       if (currentTask?.taskId === taskId) currentTask = { ...currentTask, ...(task || {}), repo: nextRepo };

@@ -362,7 +362,7 @@ test("GET /api/tasks/:id/plugins returns real repository, MCP, and Cloudflare de
   }
 });
 
-test("Frontend menu matches IMG_2796 triggers, exact English labels, divider-free top stack, and archived recovery entry", async () => {
+test("Frontend menu matches IMG_2796 triggers, bilingual i18n labels, delete entry, divider-free top stack, and archived recovery entry", async () => {
   const html = await readFile(new URL("../../frontend/index.html", import.meta.url), "utf8");
   const css = await readFile(new URL("../../frontend/styles/app.css", import.meta.url), "utf8");
   const sheetJs = await readFile(new URL("../../frontend/js/item-sheet.mjs", import.meta.url), "utf8");
@@ -376,9 +376,13 @@ test("Frontend menu matches IMG_2796 triggers, exact English labels, divider-fre
   assert.match(homeJs, /home-archived-entry/);
   assert.match(homeJs, /unread-dot/);
 
-  for (const label of ['"Rename"', '"Pin"', '"Unpin"', '"Mark Unread"', '"Mark Read"', '"Archive"', '"Unarchive"', '"Move to Group"', '"Copy"', '"Plugins"']) {
-    assert.ok(sheetJs.includes(label), "missing label " + label);
+  const i18nJs = await readFile(new URL("../../frontend/js/i18n.mjs", import.meta.url), "utf8");
+  for (const key of ["menuRename", "menuPin", "menuUnpin", "menuMarkUnread", "menuMarkRead", "menuArchive", "menuUnarchive", "menuMoveToGroup", "menuCopy", "menuPlugins", "menuDelete"]) {
+    assert.ok(sheetJs.includes('t("' + key + '")'), "missing i18n call " + key);
+    assert.ok(i18nJs.includes(key + ":"), "missing i18n key " + key);
   }
+  assert.ok(sheetJs.includes("renderDeleteConfirm"), "missing delete confirm dialog");
+  assert.ok(sheetJs.includes("danger: true"), "missing danger style flag on delete row");
   assert.match(css, /\.item-menu-row\s*\{[^}]*border:\s*0;[^}]*min-height:\s*48px/is);
   assert.match(css, /\.item-menu-divider\s*\{[^}]*height:\s*1px;[^}]*background:\s*var\(--hairline\)/is);
 });

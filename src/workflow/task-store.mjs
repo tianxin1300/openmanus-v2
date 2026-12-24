@@ -113,6 +113,21 @@ export async function getTaskRecord(env, userId, repo, taskId) {
   return (await stubFor(env, userId, repo, taskId).fetch("https://task.internal/read")).json();
 }
 
+export async function deleteTaskRecord(env, userId, repo, taskId) {
+  const response = await stubFor(env, userId, repo, taskId).fetch("https://task.internal/delete", {
+    method: "POST",
+    body: JSON.stringify({ taskId }),
+  });
+  if (!response.ok) {
+    const err = new Error("task_delete_http_" + response.status);
+    err.status = response.status;
+    throw err;
+  }
+  const data = await response.json().catch(() => ({ deleted: true, taskId }));
+  await removeTaskIndexEntry(env, userId, repo, taskId);
+  return data;
+}
+
 export async function updateTaskRecord(env, task, status = null, patch = {}) {
   const stub = stubFor(env, task.userId, task.repo, task.taskId);
   for (let attempt = 0; attempt < 5; attempt++) {

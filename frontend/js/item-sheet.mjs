@@ -1,4 +1,5 @@
 import { createIcon, shortRepoName, uniqueRepos } from "./icons.mjs";
+import { t } from "./i18n.mjs";
 import { formatThreadTranscript } from "./task-actions.mjs";
 
 function el(tag, className, text) {
@@ -61,7 +62,7 @@ async function copyText(text) {
   }
 }
 
-export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice, onMoved, onThreadUpdated, onOpenTask }) {
+export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice, onMoved, onDeleted, onThreadUpdated, onOpenTask }) {
   const sheet = document.querySelector("#item-sheet");
   const backdrop = document.querySelector("#sheet-backdrop");
   const handle = document.querySelector("#item-sheet-handle");
@@ -89,18 +90,13 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice, onM
     backBtn.hidden = false;
   }
 
-  function makeMenuRow({ iconName, label, hasChevron = false, actionId = "", onClick }) {
-    const btn = el("button", "item-menu-row");
-    btn.type = "button";
-    if (actionId) btn.dataset.action = actionId;
-    const iconWrap = el("span", "item-menu-icon");
-    iconWrap.append(createIcon(iconName, 18));
+  function makeMenuRow({ iconName, label, hasChevron = false, actionId = "", danger = false, onClick }) {
+    const btn = el("button", "item-menu-row" + (danger ? " is-danger" : "")); btn.type = "button"; if (actionId) btn.dataset.action = actionId;
+    const iconWrap = el("span", "item-menu-icon"); iconWrap.append(createIcon(iconName, 18));
     const copy = el("span", "item-menu-label", label);
     btn.append(iconWrap, copy);
     if (hasChevron) {
-      const arrow = el("span", "item-menu-arrow");
-      arrow.append(createIcon("chevronRight", 15));
-      btn.append(arrow);
+      const arrow = el("span", "item-menu-arrow"); arrow.append(createIcon("chevronRight", 15)); btn.append(arrow);
     }
     btn.addEventListener("click", onClick);
     return btn;
@@ -122,14 +118,14 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice, onM
   }
 
   function renderRename() {
-    setSubheader("Rename");
+    setSubheader(t("menuRename"));
     body.replaceChildren();
     const form = el("form", "item-subform");
     const input = el("input", "sheet-search");
     input.maxLength = 120;
-    input.placeholder = "输入新标题";
+    input.placeholder = t("renamePlaceholder");
     input.value = activeItem.customTitle || activeItem.instruction || "";
-    const saveBtn = el("button", "primary-button", "保存");
+    const saveBtn = el("button", "primary-button", t("save"));
     saveBtn.type = "submit";
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -142,9 +138,9 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice, onM
         onThreadUpdated?.(activeItem);
         close();
         await onChanged?.();
-        onNotice?.("已重命名");
+        onNotice?.(t("renamedToast"));
       } catch (error) {
-        onNotice?.("重命名失败：" + error.message);
+        onNotice?.(t("renameFailed", { error: error.message }));
         saveBtn.disabled = false;
       }
     });
@@ -154,7 +150,7 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice, onM
   }
 
   function renderMove(fromPlugins = false) {
-    setSubheader(fromPlugins ? "改绑仓库" : "Move to Group", fromPlugins ? () => renderPlugins() : () => renderMain());
+    setSubheader(fromPlugins ? t("rebindRepo") : t("menuMoveToGroup"), fromPlugins ? () => renderPlugins() : () => renderMain());
     body.replaceChildren();
     const repos = uniqueRepos([...(getAllowedRepos?.() || []), activeItem.repo]);
     const list = el("div", "item-menu-stack");
@@ -180,39 +176,39 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice, onM
           activeItem = { ...activeItem, ...(res?.task || {}), repo: r, movedFromRepo: activeItem.repo };
           onMoved?.({ taskId: activeItem.taskId, repo: r, task: activeItem, summary: res?.summary });
           await onChanged?.();
-          onNotice?.("已移至 " + (shortRepoName(r) || r));
+          onNotice?.(t("movedToast", { repo: shortRepoName(r) || r }));
           if (fromPlugins) await renderPlugins();
           else close();
         } catch (error) {
-          onNotice?.("移动失败：" + error.message);
+          onNotice?.(t("moveFailed", { error: error.message }));
           btn.disabled = false;
         }
       });
       list.append(btn);
     }
     body.append(list);
-    if (!hasOther) body.append(el("p", "sheet-empty", "当前仅授权一个仓库，暂无其他目标仓库可移动。"));
+    if (!hasOther) body.append(el("p", "sheet-empty", t("singleRepoMoveEmpty")));
   }
 
   function renderCopyFallback(text) {
-    setSubheader("Copy");
+    setSubheader(t("menuCopy"));
     body.replaceChildren();
     const wrap = el("div", "item-subform");
     const ta = el("textarea", "copy-preview-box");
     ta.readOnly = true;
     ta.rows = 8;
     ta.value = text;
-    const copyBtn = el("button", "primary-button", "复制对话全文");
+    const copyBtn = el("button", "primary-button", t("copyTranscriptBtn"));
     copyBtn.type = "button";
     copyBtn.addEventListener("click", async () => {
       const ok = await copyText(text);
       if (ok) {
         close();
-        onNotice?.("已复制对话全文");
+        onNotice?.(t("copiedToast"));
       } else {
         ta.focus();
         ta.select();
-        onNotice?.("已选中全文，请长按或按 Ctrl/Cmd+C 复制");
+        onNotice?.(t("copyFallbackHint"));
       }
     });
     wrap.append(ta, copyBtn);
@@ -230,7 +226,7 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice, onM
     const ok = await copyText(text);
     if (ok) {
       close();
-      onNotice?.("已复制对话全文");
+      onNotice?.(t("copiedToast"));
     } else {
       renderCopyFallback(text);
     }
@@ -260,7 +256,7 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice, onM
   }
 
   async function renderPlugins() {
-    setSubheader("Plugins");
+    setSubheader(t("menuPlugins"));
     body.replaceChildren(el("p", "sheet-empty", "正在读取仓库与部署真实状态…"));
     try {
       const data = seedPluginsData || (await api.taskPlugins(activeItem.taskId, activeItem.repo));
@@ -281,7 +277,7 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice, onM
       }
       repoCard.append(makeKvRow("PR 状态", pr.statusLabel || "未创建", { linkUrl: pr.url || "" }));
       const repoActions = el("div", "plugins-actions");
-      const rebindBtn = el("button", "secondary-button", "改绑仓库");
+      const rebindBtn = el("button", "secondary-button", t("rebindRepo"));
       rebindBtn.type = "button";
       rebindBtn.id = "plugins-rebind-repo-btn";
       rebindBtn.addEventListener("click", () => renderMove(true));
@@ -319,6 +315,32 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice, onM
     }
   }
 
+  function renderDeleteConfirm() {
+    setSubheader(t("deleteConfirmTitle"));
+    body.replaceChildren();
+    const box = el("div", "delete-confirm-box");
+    const errEl = el("p", "delete-confirm-error"); errEl.hidden = true;
+    const actions = el("div", "delete-confirm-actions");
+    const cancelBtn = el("button", "secondary-button", t("cancel")); cancelBtn.type = "button";
+    const confirmBtn = el("button", "danger-button", t("deleteConfirmBtn")); confirmBtn.type = "button"; confirmBtn.id = "item-delete-confirm-btn";
+    cancelBtn.addEventListener("click", () => renderMain());
+    confirmBtn.addEventListener("click", async () => {
+      cancelBtn.disabled = true; confirmBtn.disabled = true; confirmBtn.textContent = t("deleting"); errEl.hidden = true;
+      try {
+        await api.deleteTask(activeItem.taskId, activeItem.repo);
+        const deleted = activeItem;
+        onDeleted?.(deleted); close(); await onChanged?.(); onNotice?.(t("deletedToast"));
+      } catch (error) {
+        const msg = error?.code === "task_running_not_deletable" ? t("deleteRunningError") : t("deleteFailed", { error: error.message });
+        errEl.textContent = msg; errEl.hidden = false; onNotice?.(msg);
+        cancelBtn.disabled = false; confirmBtn.disabled = false; confirmBtn.textContent = t("deleteConfirmBtn");
+      }
+    });
+    actions.append(cancelBtn, confirmBtn);
+    box.append(el("p", "delete-confirm-target", activeItem.customTitle || activeItem.instruction || activeItem.taskId), el("p", "delete-confirm-hint", t("deleteConfirmHint")), errEl, actions);
+    body.append(box);
+  }
+
   function renderMain() {
     if (headerEl) headerEl.hidden = true;
     backBtn.hidden = true;
@@ -326,10 +348,10 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice, onM
     body.replaceChildren();
     const root = el("div", "item-menu-root");
     const stack = el("div", "item-menu-stack");
-    stack.append(makeMenuRow({ iconName: "edit", label: "Rename", actionId: "rename", onClick: renderRename }));
+    stack.append(makeMenuRow({ iconName: "edit", label: t("menuRename"), actionId: "rename", onClick: renderRename }));
     stack.append(makeMenuRow({
       iconName: "pin",
-      label: activeItem.pinned ? "Unpin" : "Pin",
+      label: activeItem.pinned ? t("menuUnpin") : t("menuPin"),
       actionId: "pin",
       onClick: async () => {
         try {
@@ -339,15 +361,15 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice, onM
           onThreadUpdated?.(activeItem);
           close();
           await onChanged?.();
-          onNotice?.(nextVal ? "已置顶" : "已取消置顶");
+          onNotice?.(nextVal ? t("pinnedToast") : t("unpinnedToast"));
         } catch (error) {
-          onNotice?.("操作失败：" + error.message);
+          onNotice?.(t("actionFailed", { error: error.message }));
         }
       },
     }));
     stack.append(makeMenuRow({
       iconName: "markUnread",
-      label: activeItem.unread ? "Mark Read" : "Mark Unread",
+      label: activeItem.unread ? t("menuMarkRead") : t("menuMarkUnread"),
       actionId: "unread",
       onClick: async () => {
         try {
@@ -357,15 +379,15 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice, onM
           onThreadUpdated?.(activeItem);
           close();
           await onChanged?.();
-          onNotice?.(nextVal ? "已标为未读" : "已标为已读");
+          onNotice?.(nextVal ? t("markedUnreadToast") : t("markedReadToast"));
         } catch (error) {
-          onNotice?.("操作失败：" + error.message);
+          onNotice?.(t("actionFailed", { error: error.message }));
         }
       },
     }));
     stack.append(makeMenuRow({
       iconName: "archive",
-      label: activeItem.archived ? "Unarchive" : "Archive",
+      label: activeItem.archived ? t("menuUnarchive") : t("menuArchive"),
       actionId: "archive",
       onClick: async () => {
         try {
@@ -375,15 +397,15 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice, onM
           onThreadUpdated?.(activeItem);
           close();
           await onChanged?.();
-          onNotice?.(nextVal ? "已归档" : "已从归档恢复");
+          onNotice?.(nextVal ? t("archivedToast") : t("unarchivedToast"));
         } catch (error) {
-          onNotice?.("操作失败：" + error.message);
+          onNotice?.(t("actionFailed", { error: error.message }));
         }
       },
     }));
     stack.append(makeMenuRow({
       iconName: "folder",
-      label: "Move to Group",
+      label: t("menuMoveToGroup"),
       hasChevron: true,
       actionId: "move",
       onClick: () => renderMove(false),
@@ -391,9 +413,11 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice, onM
     root.append(
       stack,
       el("div", "item-menu-divider"),
-      makeMenuRow({ iconName: "copy", label: "Copy", hasChevron: true, actionId: "copy", onClick: handleCopy }),
+      makeMenuRow({ iconName: "copy", label: t("menuCopy"), hasChevron: true, actionId: "copy", onClick: handleCopy }),
       el("div", "item-menu-divider"),
-      makeMenuRow({ iconName: "puzzle", label: "Plugins", hasChevron: true, actionId: "plugins", onClick: renderPlugins }),
+      makeMenuRow({ iconName: "puzzle", label: t("menuPlugins"), hasChevron: true, actionId: "plugins", onClick: renderPlugins }),
+      el("div", "item-menu-divider"),
+      makeMenuRow({ iconName: "trash", label: t("menuDelete"), actionId: "delete", danger: true, onClick: renderDeleteConfirm }),
     );
     body.append(root);
   }
@@ -447,18 +471,15 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice, onM
       body.append(box);
     };
     paintArchived();
-    backdrop.hidden = false;
-    sheet.hidden = false;
-    sheet.setAttribute("aria-hidden", "false");
+    backdrop.hidden = false; sheet.hidden = false; sheet.setAttribute("aria-hidden", "false");
   }
 
   function open(item, options = {}) {
     activeItem = item;
     if (options.view === "plugins") renderPlugins();
+    else if (options.view === "delete") renderDeleteConfirm();
     else renderMain();
-    backdrop.hidden = false;
-    sheet.hidden = false;
-    sheet.setAttribute("aria-hidden", "false");
+    backdrop.hidden = false; sheet.hidden = false; sheet.setAttribute("aria-hidden", "false");
   }
 
   backdrop.addEventListener("click", () => { if (!sheet.hidden) close(); });

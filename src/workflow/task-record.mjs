@@ -86,6 +86,14 @@ export class TaskRecord {
       await this.state.storage.put("task", task);
       return Response.json(task, { status: 200 });
     }
+    if (url.pathname.endsWith("/delete")) {
+      const body = await request.json().catch(() => ({}));
+      const current = await this.state.storage.get("task");
+      if (!current || current.taskId !== body?.taskId) return Response.json({ error: "task_not_found" }, { status: 404 });
+      await this.state.storage.deleteAlarm?.();
+      await this.state.storage.delete("task");
+      return Response.json({ deleted: true, taskId: body.taskId });
+    }
     if (url.pathname.endsWith("/start")) {
       await this.state.storage.setAlarm(Date.now() + 1);
       return Response.json({ scheduled: true }, { status: 202 });
