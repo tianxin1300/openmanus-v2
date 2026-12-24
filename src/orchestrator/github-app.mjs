@@ -265,7 +265,7 @@ export async function verifyGitHubAppCredentials(env, user) {
   const config = appConfig(env);
   if (!config.ok) return json({ ok: false, status: "needs_setup", missingBindings: config.missing }, 503);
   try {
-    const identity = await githubRequest("/app", await appJwt(env));
+    const identity = await githubRequest("/app", await appJwt(env), {}, env);
     const valid = String(identity.id || "") === config.appId && String(identity.client_id || "") === config.clientId && String(identity.slug || "") === config.slug;
     await writeAudit(env, user, "github.app.credentials.self_check", { githubStatus: 200, valid });
     return json({ ok: valid, githubStatus: 200, app: { id: String(identity.id || ""), slug: String(identity.slug || "") } }, valid ? 200 : 502);
