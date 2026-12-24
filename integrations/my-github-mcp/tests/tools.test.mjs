@@ -118,7 +118,7 @@ test("batch_patch commits multiple files with one branch-ref update", async () =
   await withFetch(async (input, init = {}) => {
     const url = new URL(typeof input === "string" ? input : input.url), method = init.method || "GET";
     calls.push({ path: url.pathname, method });
-    if (url.pathname === "/repos/" + REPO + "/branches/feature/test") return json({ commit: { sha: SHA }, protected: false });
+    if (url.pathname === "/repos/" + REPO + "/branches/feature%2Ftest") return json({ commit: { sha: SHA }, protected: false });
     if (url.pathname === "/repos/" + REPO) return json({ default_branch: "main" });
     if (url.pathname.endsWith("/protection")) return json({ message: "Not Found" }, 404);
     if (url.pathname === "/repos/" + REPO + "/git/commits/" + SHA) return json({ tree: { sha: TREE } });
