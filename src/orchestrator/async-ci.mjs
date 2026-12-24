@@ -79,7 +79,7 @@ export async function syncPendingDocsCi(env, task, scope) {
             status: "failed",
             endedAt: checkedAt,
             durationMs: Number.isFinite(Date.parse(s.startedAt || nextCi.startedAt || ""))
-              ? Math.max(0, nowMs - Date.parse(s.startedAt || nextCi.startedAt || ""))
+              ? Math.max(1, nowMs - Date.parse(s.startedAt || nextCi.startedAt || ""))
               : 0,
             error: humanMessage,
             evidence: { headSha: task.headSha, runId: nextCi.runId, runUrl: nextCi.runUrl, conclusion: probe.conclusion },
