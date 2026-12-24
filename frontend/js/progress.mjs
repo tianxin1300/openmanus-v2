@@ -114,7 +114,9 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
     steps.find((s) => s.status === "in_progress") ||
     steps.find((s) => s.status === "failed");
   const done = steps.filter((s) => s.status === "completed").length;
-  const pct = steps.length ? Math.round((done / steps.length) * 100) : 0;
+  const completedChapters = Array.isArray(task.longDocState?.completedChapters) ? task.longDocState.completedChapters.length : 0;
+  const totalChapters = Number(task.longDocState?.totalChapters) || 0;
+  const pct = totalChapters > 0 ? Math.round((completedChapters / totalChapters) * 100) : (steps.length ? Math.round((done / steps.length) * 100) : 0);
   const status = task.status || "RECEIVED";
   const awaiting = status === "AWAITING_APPROVAL";
   const failed = ["FAILED", "BLOCKED", "TIMED_OUT"].includes(status);
@@ -155,9 +157,11 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
         ? "等待审批"
         : merged
         ? "已合并"
-        : failed
-          ? (current?.title || STATUS_LABELS[status] || "失败")
-          : (current?.title || STATUS_LABELS[status] || "执行中");
+        : totalChapters > 0 && current?.source === "longdoc"
+          ? current.title + "（" + (completedChapters + 1) + "/" + totalChapters + "章）"
+          : failed
+            ? (current?.title || STATUS_LABELS[status] || "失败")
+            : (current?.title || STATUS_LABELS[status] || "执行中");
   }
 
   const badgeEl = panel.querySelector("#progress-badge");
@@ -176,7 +180,9 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
 
   const countEl = panel.querySelector("#progress-count");
   if (countEl) {
-    countEl.textContent = done + "/" + steps.length;
+    countEl.textContent = totalChapters > 0
+      ? completedChapters + "/" + totalChapters + "章完成"
+      : done + "/" + steps.length;
   }
 
   const details = panel.querySelector("#progress-details");
@@ -277,7 +283,7 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
       if (step.source) {
         const tag = document.createElement("span");
         tag.className = "step-source";
-        tag.textContent = step.source === "model" ? "动态" : "服务端";
+        tag.textContent = step.source === "longdoc" ? "章节" : step.source === "model" ? "动态" : "服务端";
         head.append(tag);
       }
       if (Number.isFinite(step.durationMs)) {
