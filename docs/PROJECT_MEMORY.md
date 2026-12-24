@@ -505,20 +505,76 @@ const selected = selectionInitialized
 - 验收：开发/预览/生产环境 callback 来源明确；配置缺失 fail-closed；OAuth redirect_uri 与 GitHub App 注册值一致；测试覆盖不同环境且不泄露凭据。
 - 状态：排队，未实施。
 
-### 5.5 my-github-mcp 工具能力核实
+### 5.5 my-github-mcp 工具能力核实（55 项基线实测已完成；第 56 项在本 PR 新增）
 
-- 当前源码迁入：PR #56 已将独立 Worker 重新迁入 V2 main，merge SHA `92a28cf696a7b8649b1344119df54a9a7dbad501`；完整来源、文件清单与整树回退核查见审计记录 2.2。
-- 源仓库来源：`tianxin1300/openmanus-gateway` PR #2487，分支 `code/codespaces-list-probe`，Head `7849e7279fc3011bcd52b88f38510155785a2c3a`；该 PR 当前 OPEN、未合并。迁入工具目录为 55 项。
-- 迁入文件：`integrations/my-github-mcp/worker.js`、`wrangler.toml`、`README.md`、`tests/l1/my-github-mcp.test.mjs`；另修改 `scripts/check-line-budget.mjs` 以排除独立子 Worker 目录。
-- 当前迁入验证：PR #56 Head `73de7a839713c8782187e324c4f5d6b02784dbfc` 的 CI Run [51543898930](https://github.com/tianxin1300/openmanus-v2/actions/runs/51543898930) success；L1 116/116、0 fail；line budget、secret scan、部署脚本语法检查成功；UI screenshots success。credential-preflight、smoke-only-production、deploy skipped，不计为 PASS；PR #56 未部署。
-- 历史迁入记录：PR #38 merge `40b7975d755f2ca44485b15bfd894c9a1aff1200`；历史 L1 Run #51403379643 为 97/97、0 fail；旧记录 Version `e8854cf5` 仅为上次迁入时期历史 Version。PR #44 恢复 V29 时明确删除 Worker 三文件和测试；PR #56 已重新迁入。97/97 与 `e8854cf5` 不代表当前生产状态。
-- 剩余边界：只读核实以下能力，不得在核实前宣称完成：
-  1. 精确编辑能力（精确匹配、多段补丁、唯一命中和失败关闭）；
-  2. 删除文件能力及其权限/分支约束；
-  3. 写入 Worker Secret 的能力及授权/脱敏约束；
-  4. GPT 与谷歌模型是否共用同一工具入口、同一工具注册与策略链。
-- 验收：逐项给出源码文件、注册点、调用者、权限策略、测试文件、实际调用证据和 SHA；缺少实测证据的能力保持未验证。
-- 状态：源码与 L1 契约测试已重新迁入并合并；上述四项工具能力仍待核实。
+- 本次审计基线：V2 main `6e08bd6aa8a57824794dc2ef03411105264e18ba`；Worker 源文件 `integrations/my-github-mcp/worker.js`。
+- 55 项工具完整清单（本次新增前）：
+  1. `dispatch_workflow`
+  2. `get_task_status`
+  3. `get_file`
+  4. `update_file`
+  5. `create_file`
+  6. `delete_file`
+  7. `patch_file`
+  8. `get_repo`
+  9. `list_repos`
+  10. `search_code`
+  11. `search_repos`
+  12. `list_directory`
+  13. `list_branches`
+  14. `get_branch`
+  15. `create_branch`
+  16. `delete_branch`
+  17. `get_branch_protection`
+  18. `get_ref`
+  19. `update_ref`
+  20. `get_tree`
+  21. `create_blob`
+  22. `create_tree`
+  23. `create_commit`
+  24. `get_commit`
+  25. `list_commits`
+  26. `compare_commits`
+  27. `list_prs`
+  28. `get_pr`
+  29. `create_pr`
+  30. `update_pr`
+  31. `close_pr`
+  32. `merge_pr`
+  33. `list_pr_files`
+  34. `list_pr_reviews`
+  35. `create_pr_review`
+  36. `add_pr_comment`
+  37. `list_issues`
+  38. `get_issue`
+  39. `create_issue`
+  40. `update_issue`
+  41. `close_issue`
+  42. `add_issue_comment`
+  43. `list_workflows`
+  44. `list_runs`
+  45. `get_run`
+  46. `list_run_jobs`
+  47. `get_job_logs`
+  48. `cancel_run`
+  49. `rerun_run`
+  50. `list_releases`
+  51. `get_release`
+  52. `list_tags`
+  53. `get_rate_limit`
+  54. `get_token_permissions`
+  55. `codespaces_list`
+- 实测结论：
+  - 工具目录：通过当前会话实际枚举 `mcp__my_github_mcp__` 工具，得到 55 项；上列名称为完整清单。
+  - 大文件行范围读取：旧 `get_file` 参数 schema 仅有 `repo`、`path`、可选 `branch`。曾对 `integrations/my-github-mcp/worker.js` 请求 `start_line=1,end_line=20`，服务端拒绝额外参数，原错误为 `Additional properties are not allowed ('end_line', 'start_line' were unexpected)`；返回 0 行。故旧工具不支持行范围读取。
+  - 精确编辑：在测试分支 `audit-mcp-proof-20261224` 创建 `tmp/mcp-tool-proof.txt`，调用 `patch_file` 将唯一匹配行 `MCP_TOOL_PROOF=before` 改为 `MCP_TOOL_PROOF=after`；`searches_applied=1`，其他行保持不变。提交 SHA：`db99c136cfcabc6bf63ba9da66ae1b7d21afb8c7`；新 Blob SHA：`935b4515acfb13a3d05906eaa13ff31258be182a`。
+  - 文件删除：调用 `delete_file` 删除测试文件，删除提交 SHA：`6d2d8c764ad6d1b04c558931a3509b1facef418e`；随后 `get_file` 返回 GitHub HTTP 404。
+  - 测试分支清理：`delete_branch` 返回 `deleted=true`、`verified_absent=true`，并回读确认分支不存在。测试提交未合并 main。
+  - 工具边界：`get_file` 没有 offset/limit/start_line/end_line；`codespaces_list` 只列举 Codespaces，不提供 create/start/exec/terminal；55 项清单不能等同于 Cursor 式云端工作区。
+- 相关实际调用证据：测试分支创建时 main SHA `584b28206deedc3cc4146230b41803bdc27b942d`；测试结束时 main SHA `6e08bd6aa8a57824794dc2ef03411105264e18ba`。本轮所有写操作均指定测试分支，没有对 main 调用写入工具。
+- 本次新增第 56 项：`get_file_range`，参数 `{repo,path,branch?,start_line,end_line}`；服务端取完整原文件后按 1 起始、闭区间切片，返回 `start_line`、`end_line`、`total_lines`、`total_bytes`、`truncated`、`next_start_line`、`content`。默认每次最多 200 行，环境变量 `MCP_FILE_RANGE_MAX_LINES` 可配置 1–2000 行。超出文件真实行数返回可读错误；超过单次响应上限时截断并提供下一段起始行。该上限限制返回内容，不限制完整文件的上游下载。
+- 本次 PR 仍需完成：CI、Worker.js 实际 1–20 行与中间段测试、越界错误测试、限额/续段测试、工具目录 56 项断言，以及部署后外部 GPT Connector 的真实调用。未部署前不能声称外部 GPT 已看到新工具。
+- 状态：55 项基线实测已登记；第 56 项代码和测试在本 PR 实施中，CI 与部署后外部调用待验证。
 
 ### 5.6 基线 tag 与线程备份
 
