@@ -1883,3 +1883,16 @@ html, body { font-size: var(--base-font-size); background: var(--bg); }
 .github-repository-actions .secondary-button { margin-right: auto; }
 .github-repository-notice { padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-elevated); color: var(--text-row); overflow-wrap: anywhere; }
 .github-repository-notice.is-error { border-color: var(--danger); color: var(--danger); }
+
+.preview-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 4px 2px 6px; }
+.preview-section-head strong { font-size: 13px; color: var(--text); }
+.preview-section-head small, .preview-secondary-title { font-size: 11.5px; color: var(--muted); }
+.preview-file-list { display: grid; gap: 6px; margin-bottom: 12px; }
+.preview-file-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-elevated); color: var(--text); text-align: left; cursor: pointer; }
+.preview-file-path { flex: 1; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+.preview-file-tag { font-size: 11px; color: var(--muted); flex: 0 0 auto; }
+.preview-secondary { display: grid; gap: 6px; padding-top: 10px; border-top: 1px solid var(--border); }
+.preview-secondary-link { font-size: 12.5px; color: var(--link, #7ab0ff); text-decoration: none; padding: 4px 2px; }
+.fv-md-view { padding: 14px 16px 28px; color: var(--text); line-height: 1.7; font-size: 15px; overflow-wrap: anywhere; }
+.fv-md-view p { margin: 8px 0; }
+.md-quote { margin: 8px 0; padding: 4px 12px; border-left: 2px solid var(--border); color: var(--muted); }

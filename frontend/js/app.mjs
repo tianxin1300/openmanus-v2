@@ -294,7 +294,7 @@ const toolsSheet = createToolsSheet({
   getTask: () => currentTask,
   onMentionFile: (path) => addAttachment({ kind: "mention", name: path, path }),
   onOpenFileViewer: (path, mode, diffPayload) => {
-    if (diffPayload) fileViewer.openReview(diffPayload);
+    if (diffPayload) fileViewer.openReview(diffPayload, { focusPath: path || "", mode: mode || "diff" });
     else if (path) fileViewer.openFileTab(path, mode || "full");
   },
 });
