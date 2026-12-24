@@ -39,7 +39,7 @@ function authorize(user, capability, resource) {
   });
 }
 
-async function owned(id, url, env, user, capability) {
+async function owned(id, url, env, user, capability, { requireRepositoryAccess = true } = {}) {
   const repo = url.searchParams.get("repo") || "";
   if (!repo) return { error: json({ error: "repo_required" }, 400) };
   const resource = { tenantId: user.userId, projectId: repo, resourceId: id };
