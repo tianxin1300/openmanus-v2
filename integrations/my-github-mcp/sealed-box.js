@@ -6,7 +6,7 @@ export async function sealSecret(secretValue, base64PublicKey) {
   if (typeof secretValue !== "string" || secretValue.length === 0) {
     throw new Error("github_secret_value_required");
   }
-  if (typeof base64PublicKey !== "string" || !BASE64_RE.test(base64PublicKey)) {
+  if (typeof base64PublicKey !== "string" || !base64PublicKey || !BASE64_RE.test(base64PublicKey)) {
     throw new Error("github_public_key_invalid");
   }
 
