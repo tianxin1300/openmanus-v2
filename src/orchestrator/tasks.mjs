@@ -28,6 +28,7 @@ import { redactAllSecrets } from "../providers/keys.mjs";
 import { executeTaskDeploy, listWorkerDeployments } from "./deploy.mjs";
 import { persistTerminalAuditOrPartial } from "./evidence.mjs";
 import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
+import { humanizeToolError } from "./humanize-error.mjs";
 import { getGitHubAppStatus, githubAppAccess } from "./github-app.mjs";
 
 async function repositoryAccess(env, user, repo) {
@@ -407,8 +408,9 @@ export async function approveTask(id, url, env, user) {
     }, { user });
   } catch (error) {
     const safeError = redactAllSecrets(error instanceof Error ? error.message : String(error), env);
-    await auditFor(env, r.task).write(buildEventEnvelope(r.task, "git.pr.merge_failed", { prNumber, error: safeError })).catch(() => {});
-    return json({ error: "pr_merge_failed", message: safeError, status: "AWAITING_APPROVAL" }, 409);
+    const { machineCode, humanMessage } = humanizeToolError(safeError, { repo: r.repo });
+    await auditFor(env, r.task).write(buildEventEnvelope(r.task, "git.pr.merge_failed", { prNumber, error: safeError, machineCode })).catch(() => {});
+    return json({ error: "pr_merge_failed", message: humanMessage, status: "AWAITING_APPROVAL" }, 409);
   }
   let paths = Array.isArray(r.task.diff) ? r.task.diff.map((d) => d?.path).filter(Boolean) : [];
   if (!paths.length) {

@@ -81,6 +81,11 @@ export function sliceFileLineRange(content, startLine = 1, endLine = 200, maxByt
   };
 }
 
+export function isFileAlreadyExistsError(error) {
+  const msg = String(error instanceof Error ? error.message : error || "");
+  return /file_already_exists|already exists|sha wasn'?t supplied|\b422\b/i.test(msg);
+}
+
 export async function applyWorkspaceChanges(adapter, baseSha, patches, options = {}) {
   if (!Array.isArray(patches) || patches.length < 1 || patches.length > 20) {
     fail("patch_count_out_of_range");
@@ -96,20 +101,74 @@ export async function applyWorkspaceChanges(adapter, baseSha, patches, options =
     const currentSha = await adapter.getBranchHead();
     if (currentSha !== expectedSha) fail("branch_head_conflict:" + adapter.branch);
     let before = "";
+    let reconciledStatus = null;
+    let reconciledFrom = null;
     if (patch.action !== "create") {
       before = await adapter.readFile(patch.path);
     }
     if (patch.action === "create") {
       if (typeof patch.content !== "string") fail("patch_content_required:" + patch.path);
       const chunks = splitUtf8Chunks(patch.content, chunkBytes);
-      await adapter.createFile(patch.path, chunks[0], patch.message || "feat: implement task file change");
-      expectedSha = await advanceBranch(adapter, expectedSha);
-      let written = chunks[0];
-      for (let i = 1; i < chunks.length; i++) {
-        const anchor = findUniqueSuffixAnchor(written, written.length, patch.path);
-        await adapter.patchFile(patch.path, anchor, anchor + chunks[i], "feat: append chunk " + (i + 1) + "/" + chunks.length);
+      try {
+        await adapter.createFile(patch.path, chunks[0], patch.message || "feat: implement task file change");
         expectedSha = await advanceBranch(adapter, expectedSha);
-        written += chunks[i];
+        let written = chunks[0];
+        for (let i = 1; i < chunks.length; i++) {
+          const anchor = findUniqueSuffixAnchor(written, written.length, patch.path);
+          await adapter.patchFile(patch.path, anchor, anchor + chunks[i], "feat: append chunk " + (i + 1) + "/" + chunks.length);
+          expectedSha = await advanceBranch(adapter, expectedSha);
+          written += chunks[i];
+        }
+      } catch (createErr) {
+        if (!isFileAlreadyExistsError(createErr)) throw createErr;
+        const intent = patch.intent || options.intent || "auto";
+        const machineCode = createErr instanceof Error ? createErr.message : String(createErr);
+        try { before = await adapter.readFile(patch.path); } catch { before = ""; }
+        if (intent === "delete") {
+          await adapter.deleteFile(patch.path, patch.message || "chore: delete existing file per intent");
+          expectedSha = await advanceBranch(adapter, expectedSha);
+          if (typeof options.onReconcile === "function") {
+            await options.onReconcile({ path: patch.path, from: "create", to: "delete", machineCode });
+          }
+          const truncated = before.length > 18000;
+          changes.push({
+            path: patch.path,
+            status: "deleted",
+            reconciledFrom: "create_to_delete",
+            before: before.slice(0, 18000),
+            after: "",
+            ...(truncated ? { truncated: true } : {}),
+          });
+          continue;
+        }
+        if (before.length > 0) {
+          await adapter.patchFile(patch.path, before, chunks[0], patch.message || "feat: update existing file");
+          expectedSha = await advanceBranch(adapter, expectedSha);
+          let written = chunks[0];
+          for (let i = 1; i < chunks.length; i++) {
+            const anchor = findUniqueSuffixAnchor(written, written.length, patch.path);
+            await adapter.patchFile(patch.path, anchor, anchor + chunks[i], "feat: append chunk " + (i + 1) + "/" + chunks.length);
+            expectedSha = await advanceBranch(adapter, expectedSha);
+            written += chunks[i];
+          }
+        } else {
+          await adapter.deleteFile(patch.path, "chore: replace existing empty file");
+          expectedSha = await advanceBranch(adapter, expectedSha);
+          await adapter.createFile(patch.path, chunks[0], patch.message || "feat: recreate existing file");
+          expectedSha = await advanceBranch(adapter, expectedSha);
+          let written = chunks[0];
+          for (let i = 1; i < chunks.length; i++) {
+            const anchor = findUniqueSuffixAnchor(written, written.length, patch.path);
+            await adapter.patchFile(patch.path, anchor, anchor + chunks[i], "feat: append chunk " + (i + 1) + "/" + chunks.length);
+            expectedSha = await advanceBranch(adapter, expectedSha);
+            written += chunks[i];
+          }
+        }
+        reconciledStatus = "modified";
+        reconciledFrom = "create_to_update";
+        if (typeof options.onReconcile === "function") {
+          await options.onReconcile({ path: patch.path, from: "create", to: "update", machineCode });
+        }
       }
     } else if (patch.action === "patch") {
       if (typeof patch.search !== "string" || !patch.search || typeof patch.replace !== "string") {
@@ -154,7 +213,8 @@ export async function applyWorkspaceChanges(adapter, baseSha, patches, options =
     const truncated = before.length > 18000 || after.length > 18000;
     changes.push({
       path: patch.path,
-      status: patch.action === "create" ? "added" : "modified",
+      status: reconciledStatus || (patch.action === "create" ? "added" : "modified"),
+      ...(reconciledFrom ? { reconciledFrom } : {}),
       before: before.slice(0, 18000),
       after: after.slice(0, 18000),
       ...(truncated ? { truncated: true } : {}),

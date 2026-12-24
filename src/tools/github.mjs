@@ -252,6 +252,12 @@ export async function listPullRequestFiles(env, repo, prNumber, scope) {
   return files.map((f) => String(f?.filename || f?.path || "")).filter(Boolean);
 }
 
+export async function getPullRequestInfo(env, repo, prNumber, scope) {
+  await validRepo(env, repo, scope);
+  if (!Number.isInteger(prNumber) || prNumber < 1) fail("invalid_pr_number");
+  return resultObject(await callMcp(env, "get_pr", { repo, pr_number: prNumber }));
+}
+
 export async function mergePullRequest(env, repo, prNumber, options = {}, scope) {
   await validRepo(env, repo, scope);
   if (!Number.isInteger(prNumber) || prNumber < 1) fail("invalid_pr_number");
