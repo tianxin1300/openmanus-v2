@@ -116,12 +116,12 @@ export async function executeCodeTask(env, task, provider) {
 
     if (task.status === "CONTEXT_BOUND") {
       await audit(env, task, "task.planning.started", {});
-      await save(env, task, "PLANNED");
+      await save(env, task, "PLANNED", nextOpPatch(task, "task.planned"));
     }
     if (task.status === "PLANNED") {
       if (!task.steps?.some((s) => s.source === "model")) throw new Error("model_plan_empty");
       await audit(env, task, "task.plan.authorized", { modelSteps: task.steps.filter((s) => s.source === "model").length });
-      await save(env, task, "AUTHORIZED", { steps: task.steps });
+      await save(env, task, "AUTHORIZED", { steps: task.steps, ...nextOpPatch(task, "task.authorized") });
     }
 
     await checkCancel(env, task);
@@ -150,10 +150,10 @@ export async function executeCodeTask(env, task, provider) {
       const nextSteps = task.steps.map((s) => (
         s.id === "server-branch" ? { ...s, status: "completed", evidence: { branch, headSha: branchSha } } : s
       ));
-      await save(env, task, "ASSIGNED", { branch, baseSha: task.baseSha || main.commit.sha, steps: nextSteps });
+      await save(env, task, "ASSIGNED", { branch, baseSha: task.baseSha || main.commit.sha, steps: nextSteps, ...nextOpPatch(task, "git.branch.assigned") });
     }
     if (task.status === "ASSIGNED") {
-      await save(env, task, "EXECUTING");
+      await save(env, task, "EXECUTING", nextOpPatch(task, "task.executing"));
     }
 
     let totalChanges = Array.isArray(task.diff) ? task.diff.length : 0;
@@ -263,7 +263,7 @@ export async function executeCodeTask(env, task, provider) {
         const used = provider.lastUsed || task.modelUsed || null;
         const prevHist = Array.isArray(task.modelHistory) ? task.modelHistory : [];
         const nextHist = used && !prevHist.some((m) => m.provider === used.provider && m.model === used.model) ? [...prevHist, used] : prevHist;
-        await save(env, task, "EXECUTING", { steps: completed, diff: [...priorDiff, ...result.changes], headSha: result.headSha, summary: output.summary || task.summary || "", modelUsed: used, modelHistory: nextHist });
+        await save(env, task, "EXECUTING", { steps: completed, diff: [...priorDiff, ...result.changes], headSha: result.headSha, summary: output.summary || task.summary || "", modelUsed: used, modelHistory: nextHist, ...nextOpPatch(task, "task.step.completed") });
       }
       if (!totalChanges) throw new Error("task_produced_no_file_changes");
       if (task.steps.some((s) => s.source === "model" && s.status !== "completed")) throw new Error("model_plan_iteration_limit");
@@ -272,7 +272,7 @@ export async function executeCodeTask(env, task, provider) {
     const verifyNode = task.steps.find((s) => s.id === "server-verification");
     let ci = task.ci || null;
     if (verifyNode?.status === "completed" && ci?.runUrl) {
-      if (task.status === "EXECUTING") await save(env, task, "VERIFYING", { steps: task.steps, ci });
+      if (task.status === "EXECUTING") await save(env, task, "VERIFYING", { steps: task.steps, ci, ...nextOpPatch(task, "task.verifying") });
     } else {
       if (task.status !== "VERIFYING" || verifyNode?.status !== "in_progress") {
         await audit(env, task, "task.verification.started", { headSha: task.headSha });
@@ -285,7 +285,7 @@ export async function executeCodeTask(env, task, provider) {
       const verify = { ...task.steps.find((s) => s.id === "server-verification"), status: "completed", evidence: { headSha: task.headSha, runUrl: ci.runUrl, conclusion: "success" } };
       task.steps = task.steps.map((s) => (s.id === verify.id ? verify : s));
       await audit(env, task, "task.verification.passed", { headSha: task.headSha, runId: ci.runId, runUrl: ci.runUrl, conclusion: "success" });
-      await save(env, task, "VERIFYING", { steps: task.steps, ci });
+      await save(env, task, "VERIFYING", { steps: task.steps, ci, ...nextOpPatch(task, "task.verification.passed") });
     }
 
     await checkCancel(env, task);
@@ -355,16 +355,16 @@ export async function executeCodeTask(env, task, provider) {
     const approval = { ...task.steps.find((s) => s.id === "server-approval"), status: "in_progress" };
     task.steps = task.steps.map((s) => (s.id === prStep.id ? prStep : s.id === approval.id ? approval : s));
     await audit(env, task, "task.awaiting_approval", { prNumber: pr.number, url: pr.html_url, branch, headSha: task.headSha, runId: ci.runId, runUrl: ci.runUrl });
-    await save(env, task, "AWAITING_APPROVAL", { steps: task.steps, pr: { number: pr.number, url: pr.html_url }, ci });
+    await save(env, task, "AWAITING_APPROVAL", { steps: task.steps, pr: { number: pr.number, url: pr.html_url }, ci, ...nextOpPatch(task, "task.awaiting_approval") });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (message === "task_cancelled") return;
     try {
       const latest = await readTask(env, task);
-      if (latest && !["CANCELLED", "FAILED"].includes(latest.status)) {
+      if (latest && !RESUME_STOP_STATES.has(latest.status)) {
         await audit(env, latest, "task.failed", { error: message });
         const steps = latest.steps.map((s) => (s.status === "in_progress" ? { ...s, status: "failed", error: message } : s));
-        await save(env, latest, "FAILED", { error: message, steps });
+        await save(env, latest, "FAILED", { error: message, steps, ...nextOpPatch(latest, "task.failed") });
       }
     } catch { /* Preserve original failure; fail closed. */ }
   }

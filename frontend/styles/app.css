@@ -1896,3 +1896,13 @@ html, body { font-size: var(--base-font-size); background: var(--bg); }
 .fv-md-view { padding: 14px 16px 28px; color: var(--text); line-height: 1.7; font-size: 15px; overflow-wrap: anywhere; }
 .fv-md-view p { margin: 8px 0; }
 .md-quote { margin: 8px 0; padding: 4px 12px; border-left: 2px solid var(--border); color: var(--muted); }
+
+.topbar-dot[data-state="warning"], .conv-dot[data-state="warning"],
+.progress-panel[data-state="warning"] .progress-dot,
+.progress-panel[data-state="warning"] #progress-fill { background: var(--warn); }
+.progress-panel[data-state="warning"] { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
+.progress-panel[data-state="warning"] .status-badge { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
+.audit-gap-box { margin-top: 8px; padding: 10px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--border)); background: color-mix(in srgb, var(--warn) 10%, var(--surface-elevated)); display: grid; gap: 6px; font-size: 12.5px; }
+.audit-gap-meta { color: var(--muted); overflow-wrap: anywhere; }
+.audit-gap-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.audit-gap-btn { padding: 5px 10px; font-size: 12px; }

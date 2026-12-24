@@ -12,6 +12,7 @@ export function statusColorKey(task) {
   if (task?.threadType === "chat" || task?.status === "CHAT") return "chat";
   const status = task?.status || "";
   if (status === "AWAITING_APPROVAL") return "awaiting";
+  if (status === "PARTIALLY_DELIVERED" || task?.auditState === "partial") return "warning";
   if (["FAILED", "BLOCKED", "TIMED_OUT"].includes(status)) return "failed";
   if (status === "DELIVERED") return "done";
   if (status === "CANCELLED") return "cancelled";

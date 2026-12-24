@@ -278,6 +278,9 @@ export function renderFixtureView({
   paint(task);
   if (fixture === "diff" || fixture === "file-diff") {
     fileViewer?.openReview(diffData, { focusPath: "src/orchestrator/runner.mjs", mode: "diff" });
+  } else if (fixture === "partial-delivery") {
+    const partialTask = { ...task, status: "PARTIALLY_DELIVERED", auditState: "partial", mergeSha: "c863d812094fbfcc8ef2c87a4712642ce5f6acc5", pr: { ...task.pr, merged: true, mergeSha: "c863d812094fbfcc8ef2c87a4712642ce5f6acc5" }, auditRecovery: { state: "partial", sideEffect: "pr_merge", pendingEvents: [{ type: "task.approved" }, { type: "git.pr.merged" }], error: "audit_do_timeout", attempts: 1, recoverable: true } };
+    setExpanded(true); paint(partialTask);
   } else if (fixture === "preview-files") {
     toolsSheet?.open("preview");
   } else if (fixture === "md-preview") {

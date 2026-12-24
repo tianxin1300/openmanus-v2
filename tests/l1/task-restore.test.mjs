@@ -106,7 +106,7 @@ test("notifyTaskTransition renders DELIVERED without mergeSha, BLOCKED, TIMED_OU
   assert.match(out[0].text, /已完成/);
   assert.match(out[1].text, /已阻塞.*approval missing/);
   assert.match(out[2].text, /已超时.*budget exceeded/);
-  assert.match(out[3].text, /部分完成.*partial output/);
+  assert.match(out[3].text, /(部分交付|Partially delivered).*partial output/);
 });
 
 test("summarizeTask preserves mergeSha, prMerged, and needsDeploy for home list rendering", () => {

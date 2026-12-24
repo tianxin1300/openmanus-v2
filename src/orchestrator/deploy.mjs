@@ -113,6 +113,7 @@ export async function getRuntimeStatus(env, user) {
     bindings: {
       mcp: Boolean(env.MY_GITHUB_MCP),
       tasksDo: Boolean(env.TASKS),
+      connectionsDo: Boolean(env.CONNECTIONS),
       auditDo: Boolean(env.AUDIT),
       assets: Boolean(env.ASSETS),
       deployEnabled: Boolean(env.CLOUDFLARE_API_TOKEN),
@@ -120,6 +121,30 @@ export async function getRuntimeStatus(env, user) {
   });
 }
 
+const DEPLOY_PLAIN_VARS = [
+  "PROVIDER", "AI_MODEL", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD",
+  "AUTH_ALLOWED_REPOS", "CF_ACCOUNT_ID", "CF_WORKER_NAME", "GITHUB_APP_CALLBACK_URL",
+];
+export function buildDeployMetadata(env, assetsJwt = null) {
+  const plainVars = DEPLOY_PLAIN_VARS
+    .filter((name) => typeof env?.[name] === "string" && env[name])
+    .map((name) => ({ type: "plain_text", name, text: env[name] }));
+  return {
+    main_module: "src/index.mjs",
+    compatibility_date: "2026-12-01",
+    keep_bindings: ["secret_text"],
+    bindings: [
+      { type: "durable_object_namespace", name: "TASKS", class_name: "TaskRecord" },
+      { type: "durable_object_namespace", name: "CONNECTIONS", class_name: "ConnectionRecord" },
+      { type: "durable_object_namespace", name: "AUDIT", class_name: "AuditRecord" },
+      { type: "service", name: "MY_GITHUB_MCP", service: "my-github-mcp" },
+      { type: "assets", name: "ASSETS" },
+      { type: "version_metadata", name: "CF_VERSION_METADATA" },
+      ...plainVars,
+    ],
+    ...(assetsJwt ? { assets: { jwt: assetsJwt, config: { run_worker_first: ["/api/*"] } } } : {}),
+  };
+}
 async function uploadAssets(accountId, workerName, token, assetFiles) {
   const encoder = new TextEncoder();
   const manifest = {};
@@ -212,27 +237,7 @@ export async function executeTaskDeploy(task, resource, env, user) {
     ]);
 
     const assetsJwt = feFiles.length ? await uploadAssets(accountId, workerName, token, feFiles) : null;
-    const plainVars = [
-      "PROVIDER", "AI_MODEL", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD",
-      "CF_ACCOUNT_ID", "CF_WORKER_NAME", "GITHUB_APP_CALLBACK_URL",
-    ].filter((name) => typeof env[name] === "string" && env[name]).map((name) => ({
-      type: "plain_text", name, text: env[name],
-    }));
-
-    const metadata = {
-      main_module: "src/index.mjs",
-      compatibility_date: "2026-12-01",
-      keep_bindings: ["secret_text"],
-      bindings: [
-        { type: "durable_object_namespace", name: "TASKS", class_name: "TaskRecord" },
-        { type: "durable_object_namespace", name: "AUDIT", class_name: "AuditRecord" },
-        { type: "service", name: "MY_GITHUB_MCP", service: "my-github-mcp" },
-        { type: "assets", name: "ASSETS" },
-        { type: "version_metadata", name: "CF_VERSION_METADATA" },
-        ...plainVars,
-      ],
-      ...(assetsJwt ? { assets: { jwt: assetsJwt, config: { run_worker_first: ["/api/*"] } } } : {}),
-    };
+    const metadata = buildDeployMetadata(env, assetsJwt);
 
     const form = new FormData();
     form.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
@@ -311,26 +316,7 @@ export async function deployRuntimeManual(request, env, user) {
       Promise.all(feBlobs.map((b) => readRepositoryFileContent(env, repo, mainSha, b.path, {}, { user }))),
     ]);
     const assetsJwt = feFiles.length ? await uploadAssets(accountId, workerName, token, feFiles) : null;
-    const plainVars = [
-      "PROVIDER", "AI_MODEL", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD",
-      "CF_ACCOUNT_ID", "CF_WORKER_NAME", "GITHUB_APP_CALLBACK_URL",
-    ].filter((name) => typeof env[name] === "string" && env[name]).map((name) => ({
-      type: "plain_text", name, text: env[name],
-    }));
-    const metadata = {
-      main_module: "src/index.mjs",
-      compatibility_date: "2026-12-01",
-      keep_bindings: ["secret_text"],
-      bindings: [
-        { type: "durable_object_namespace", name: "TASKS", class_name: "TaskRecord" },
-        { type: "durable_object_namespace", name: "AUDIT", class_name: "AuditRecord" },
-        { type: "service", name: "MY_GITHUB_MCP", service: "my-github-mcp" },
-        { type: "assets", name: "ASSETS" },
-        { type: "version_metadata", name: "CF_VERSION_METADATA" },
-        ...plainVars,
-      ],
-      ...(assetsJwt ? { assets: { jwt: assetsJwt, config: { run_worker_first: ["/api/*"] } } } : {}),
-    };
+    const metadata = buildDeployMetadata(env, assetsJwt);
     const form = new FormData();
     form.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
     for (const file of srcFiles) {
