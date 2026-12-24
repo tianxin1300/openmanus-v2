@@ -56,14 +56,19 @@ async function owned(id, url, env, user, capability) {
 
 export async function listTasks(url, env, user) {
   const singleRepo = url.searchParams.get("repo") || "";
+  let repos;
   if (singleRepo) {
-    if (!repoAllowed(singleRepo, env)) return json({ error: "repository_not_allowlisted" }, 403);
-    const resource = { tenantId: user.userId, projectId: singleRepo, resourceId: "__index__" };
-    if (!authorize(user, "task:read", resource).allowed) return json({ error: "policy_denied" }, 403);
-    const tasks = await listTaskRecords(env, user.userId, singleRepo);
-    return json({ repo: singleRepo, repos: [singleRepo], tasks });
+    const access = await repositoryAccess(env, user, singleRepo);
+    if (!access.ok) return json({ error: access.reason }, access.status || 403);
+    repos = [singleRepo];
+  } else {
+    const response = await getGitHubAppStatus(env, user);
+    const connection = await response.json();
+    if (connection.status !== "connected") return json({ error: "github_app_not_connected", connectionStatus: connection.status, repos: [], tasks: [] }, 403);
+    repos = connection.repositories.filter((repo) => repo.selected).map((repo) => repo.fullName);
   }
-  const repos = allowedReposList(env);
+  const all = [];
+  for (const r of repos) {
   const all = [];
   for (const r of repos) {
     const resource = { tenantId: user.userId, projectId: r, resourceId: "__index__" };
