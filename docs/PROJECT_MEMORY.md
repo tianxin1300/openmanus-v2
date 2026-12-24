@@ -629,7 +629,8 @@ npx --yes wrangler@4 rollback 5d5853b0-e2ea-4aa5-90b4-18242a56baa6 --name openma
 ### 6.7 my-github-mcp 源码迁入状态
 
 - 本次任务创建分支时 main SHA：`6e08bd6aa8a57824794dc2ef03411105264e18ba`。MCP 原始工具数为 55，完整实测清单与结论见第 5.5 节。
-- V2 迁入 PR #56 已合并，merge SHA `92a28cf696a7b8649b1344119df54a9a7dbad501`；文件：`integrations/my-github-mcp/worker.js`、`wrangler.toml`、`README.md`、`tests/l1/my-github-mcp.test.mjs`，并修改 `scripts/check-line-budget.mjs`。
+- PR #71 已创建，分支 `code/get-file-range-20261224`，代码 Head `14a1ea88188556722a6c3d265154d113e06cefd5`；当前 PR 链接见第 5.5 节。Run #51598833911 对该 Head 完成 success：L1 178/178、UI screenshots success；credential-preflight 与 smoke-only-production skipped。PR #71 尚未合并或部署。
+- V2 迁入 PR #56 历史 merge SHA `92a28cf696a7b8649b1344119df54a9a7dbad501`；文件：`integrations/my-github-mcp/worker.js`、`wrangler.toml`、`README.md`、`tests/l1/my-github-mcp.test.mjs`，并修改 `scripts/check-line-budget.mjs`。
 - PR #56 CI Run #51543898930：L1 116/116、0 fail；line budget、secret scan、部署脚本语法检查成功；UI screenshots success。credential-preflight、smoke-only-production、deploy skipped；未部署。
 - 旧 PR #38 迁入记录：merge SHA `40b7975d755f2ca44485b15bfd894c9a1aff1200`；Run #51403379643 为 97/97、0 fail；Version `e8854cf5` 是上次迁入时期历史记录。PR #44 恢复 V29 时曾有意从树中删除 Worker 三文件和测试；PR #56 已重新迁入。97/97 和 `e8854cf5` 均不得当作当前生产状态。
 - 精确编辑、删除文件已按第 5.5 节完成受控测试分支实测；Worker Secret 写入能力未在本轮测试，不作推断；本轮 MCP 外部 Connector 工具目录实测为 55 项。第 56 项 `get_file_range` 的 PR/CI/部署后外部 GPT 调用状态须以本 PR 后续证据更新。
