@@ -85,7 +85,7 @@ export async function handleChat(request, env, user) {
   if (requestedThreadId) {
     if (!canPersistChat) return json({ error: "repository_not_allowlisted" }, 403);
     const tRes = { tenantId: user.userId, projectId: repo, resourceId: requestedThreadId };
-    if (!authorize(user, "chat:send", tRes).allowed || !authorize(user, "task:read", tRes).allowed) return json({ error: "policy_denied" }, 403);
+    if (!authorize(user, "chat:send", tRes).allowed || !authorize(user, "task:read", tRes).allowed) return json({ error: "policy_denied", message: "当前账号没有在此仓库执行这项操作的权限，任务未被修改。" }, 403);
     const loaded = await getTaskRecord(env, user.userId, repo, requestedThreadId);
     if (!loaded || loaded.userId !== user.userId || loaded.repo !== repo) return json({ error: "thread_not_found" }, 404);
     if (isChatOrClarify(loaded)) existingThread = loaded;
@@ -106,12 +106,12 @@ export async function handleChat(request, env, user) {
   const chatTask = { taskId: existingThread?.taskId || ("chat-" + crypto.randomUUID()), userId: user.userId, repo: repo || "chat", correlationId: chatId };
   const resource = { tenantId: user.userId, projectId: repo || "chat", resourceId: chatTask.taskId };
   const decision = authorize(user, "chat:send", resource);
-  if (!decision.allowed) return json({ error: "policy_denied", reason: decision.reason }, 403);
+  if (!decision.allowed) return json({ error: "policy_denied", message: "当前账号没有创建或推进这项任务的权限。" }, 403);
   const auditDecision = authorize(user, "audit:append", resource);
-  if (!auditDecision.allowed) return json({ error: "policy_denied", reason: auditDecision.reason }, 403);
+  if (!auditDecision.allowed) return json({ error: "policy_denied", message: "当前账号没有写入必要审计记录的权限，任务未启动。" }, 403);
   await audit(env, chatTask, "chat.message.received", { messageLength: message.length, attachmentCount: parsedAtt.items.length });
   const providerDecision = authorize(user, "provider:invoke", resource);
-  if (!providerDecision.allowed) return json({ error: "policy_denied", reason: providerDecision.reason }, 403);
+  if (!providerDecision.allowed) return json({ error: "policy_denied", message: "当前账号没有使用所选模型供应商的权限，请检查账户连接和授权。" }, 403);
 
   const prRefs = extractPrReferences(message, repo, continuity?.associatedPrNumbers || []);
   const prSearchNumbers = prRefs.prNumbers.length
@@ -420,7 +420,7 @@ export async function startTask(instruction, repo, env, user, provider, options 
     policyDecision: decision,
     scope: { principal: user.userId, repo, ref, task: id },
   });
-  if (!bindCheck.ok) return json({ error: "policy_denied", reason: bindCheck.reason }, 403);
+  if (!bindCheck.ok) return json({ error: "policy_denied", message: "执行上下文与所选仓库或分支不匹配，已停止操作。" }, 403);
   const auditDecision = authorize(user, "audit:append", resource);
   if (!auditDecision.allowed) return json({ error: "policy_denied", reason: auditDecision.reason }, 403);
   try {
@@ -475,7 +475,7 @@ export async function startTask(instruction, repo, env, user, provider, options 
     ] : []),
   ]);
   const advanceDecision = authorize(user, "task:advance", resource);
-  if (!advanceDecision.allowed) return json({ error: "policy_denied", reason: advanceDecision.reason }, 403);
+  if (!advanceDecision.allowed) return json({ error: "policy_denied", message: "当前账号没有推进任务的权限，任务状态未改变。" }, 403);
   const modelUsed = resolvedAction ? null : (provider.lastUsed || { provider: provider.provider, model: provider.model });
   const bound = await updateTaskRecord(env, task, "CONTEXT_BOUND", {
     steps: task.steps,
@@ -484,14 +484,14 @@ export async function startTask(instruction, repo, env, user, provider, options 
     modelHistory: modelUsed ? [modelUsed] : [],
   });
   const auditScheduleDecision = authorize(user, "audit:append", resource);
-  if (!auditScheduleDecision.allowed) return json({ error: "policy_denied", reason: auditScheduleDecision.reason }, 403);
+  if (!auditScheduleDecision.allowed) return json({ error: "policy_denied", message: "当前账号没有安排后台任务的审计权限，任务未启动。" }, 403);
   try {
     await audit(env, bound, "task.execution.scheduled", {});
   } catch {
     return json({ error: "audit_unavailable", message: "调度前审计写入失败，已停止调度。" }, 503);
   }
   const scheduleDecision = authorize(user, "workflow:schedule", resource);
-  if (!scheduleDecision.allowed) return json({ error: "policy_denied", reason: scheduleDecision.reason }, 403);
+  if (!scheduleDecision.allowed) return json({ error: "policy_denied", message: "当前账号没有安排后台执行的权限，任务未启动。" }, 403);
   await scheduleTask(env, bound);
   return json({ kind: "work", taskId: id, threadId: rootThreadId, rootThreadId, parentTaskId, lastWorkTaskId: continuity?.ancestorTaskId || null, correlationId, ref, branchState, boundBranch: task.boundBranch || null, boundPr: effectivePr, preferredPrNumber, status: "CONTEXT_BOUND", steps: task.steps, timings: task.timings, modelUsed, ...(options.pendingActionCleared ? { pendingActionCleared: true } : {}), ...(resolvedAction ? { resolvedAction } : {}), ...(priorThread?.taskId ? { upgradedFromThreadId: priorThread.taskId } : {}) }, 202);
 }
