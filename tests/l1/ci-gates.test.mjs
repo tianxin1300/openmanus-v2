@@ -181,6 +181,8 @@ test("repository governance baseline and hardcode allowlist match approved contr
   assert.deepEqual(Object.keys(baseline.allowlist).sort(), [
     "frontend/js/api.mjs",
     "frontend/js/app.mjs",
+    "frontend/js/file-viewer-menu.mjs",
+    "frontend/js/file-viewer.mjs",
     "frontend/js/i18n.mjs",
     "frontend/js/tools-sheet.mjs",
     "frontend/styles/app.css",

@@ -9,6 +9,8 @@ import {
   createPullRequest,
   mergePullRequest,
   requiresDeployment,
+  isFileNotFoundError,
+  describeMissingFile,
 } from "../tools/github.mjs";
 import { updateTaskRecord, getTaskRecord } from "../workflow/task-store.mjs";
 import { auditFor } from "../audit/index.mjs";
@@ -126,7 +128,7 @@ export async function executeCodeTask(env, task, provider) {
     }
 
     await checkCancel(env, task);
-    const branch = task.branch || ("code/task-" + task.taskId.slice(0, 12));
+    const branch = task.branch || task.inheritBranch || ("code/task-" + task.taskId.slice(0, 12));
     if (task.status === "AUTHORIZED") {
       const branchNode = task.steps.find((s) => s.id === "server-branch");
       if (branchNode && branchNode.status !== "in_progress") {
@@ -194,10 +196,20 @@ export async function executeCodeTask(env, task, provider) {
         const readPaths = Array.isArray(discovery.readPaths) ? discovery.readPaths.slice(0, 8) : [];
         authorizeTask(task, "github:read");
         await assertInstallationAccess(env, task);
-        const context = await readRepositoryFiles(env, task.repo, branchHead.commit.sha, readPaths, { task });
+        let context;
+        try {
+          context = await readRepositoryFiles(env, task.repo, branchHead.commit.sha, readPaths, { task });
+        } catch (readErr) {
+          if (isFileNotFoundError(readErr)) {
+            const m = String(readErr?.message || "").match(/file_not_found:(.+)$/); const missingPath = m ? m[1] : (readPaths[0] || "");
+            const friendly = await describeMissingFile(env, task.repo, branch, missingPath, { task });
+            throw new Error(friendly.message);
+          }
+          throw readErr;
+        }
         const genMessages = () => [
-          { role: "system", content: "Implement ONLY the named current step via concrete repository file changes. Return JSON {steps?:[{id,title}],patches:[{action:'create'|'patch',path,content?,search?,replace?}],summary}. Existing files must be patched with exact unique search/replace using supplied source. New files use create. Do not include branch/verification/PR/approval/deploy nodes. No secrets, no weakening CI/security. Every code file <=500 lines. Long-form prose (novels, papers, essays, long reports) must be written in full as .md file(s) on the task branch (split by chapter if very long); put only a concise summary plus the file path(s) in summary, never truncate or paste the full document into chat.\n\n" + LONGDOC_SYSTEM_RULES },
-          { role: "user", content: JSON.stringify({ instruction: task.instruction, corrections: corrections(task), attachments: attachmentContext(task), currentStep: next, plan: task.steps.filter((s) => s.source === "model"), sourceFiles: context }) },
+          { role: "system", content: "Implement ONLY the named current step via concrete repository file changes. Return JSON {steps?:[{id,title}],patches:[{action:'create'|'patch'|'delete',path,content?,search?,replace?}],summary}. Existing files must be patched with exact unique search/replace using supplied source, or removed with action:'delete' (no search/replace/content needed). New files use create. Do not include branch/verification/PR/approval/deploy nodes. No secrets, no weakening CI/security. Every code file <=500 lines. Long-form prose (novels, papers, essays, long reports) must be written in full as .md file(s) on the task branch (split by chapter if very long); put only a concise summary plus the file path(s) in summary, never truncate or paste the full document into chat.\n\n" + LONGDOC_SYSTEM_RULES },
+          { role: "user", content: JSON.stringify({ instruction: task.instruction, corrections: corrections(task), attachments: attachmentContext(task), currentStep: next, plan: task.steps.filter((s) => s.source === "model"), branch, inheritedFiles: (Array.isArray(task.inheritDiff) ? task.inheritDiff : []).map((d) => ({ path: d.path, status: d.status })), sourceFiles: context }) },
         ];
         const validPatches = (raw) => (Array.isArray(raw) ? raw : []).filter((p) => p && typeof p.path === "string" && p.path.trim()).slice(0, 20);
         let output = {};
@@ -243,7 +255,7 @@ export async function executeCodeTask(env, task, provider) {
           try {
             const retryText = await provider.complete([
               ...genMessages(),
-              { role: "user", content: "上一次生成未返回有效文件修改补丁。请针对步骤「" + (next.title || next.id) + "」返回至少一条 patches 操作（create 或 patch）。" },
+              { role: "user", content: "上一次生成未返回有效文件修改补丁。请针对步骤「" + (next.title || next.id) + "」返回至少一条 patches 操作（create、patch 或 delete）。" },
             ], { switchProviderOrKey: true });
             retryOutput = parseModelJson(retryText);
           } catch {
