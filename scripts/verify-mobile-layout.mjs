@@ -251,6 +251,7 @@ async function checkAuthorizationSheet(page) {
   });
   assert.ok(scrollCheck.scrollTop > 0 && scrollCheck.maxScroll > 0, "authorization sheet did not scroll");
   assert.ok(scrollCheck.lastCardBottom <= scrollCheck.bodyBottom + 1, "last authorization card is unreachable by scrolling");
+  console.log(`PASS authorization-scroll@428x926 | scrollTop=${scrollCheck.scrollTop}/${scrollCheck.maxScroll}`);
   assert.equal(report.cardCount, 2, "authorization page must contain exactly two service cards");
   assert.match(report.text, /GitHub 服务端凭据/);
   assert.match(report.text, /Cloudflare 服务端凭据/);
