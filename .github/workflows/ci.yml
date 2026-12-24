@@ -17,6 +17,19 @@ jobs:
       - run: npm test
       - run: npm run check:lines
       - run: npm run scan:secrets
+      - name: Validate production deployment shell syntax
+        run: |
+          ruby -ryaml <<'RUBY'
+          workflow = YAML.load_file(".github/workflows/ci.yml")
+          steps = workflow.fetch("jobs").fetch("deploy").fetch("steps")
+          steps.each_with_index do |step, index|
+            next unless step["run"]
+            path = "/tmp/production-deploy-step-#{index}.sh"
+            File.write(path, step["run"])
+            abort("Invalid bash syntax in deploy step #{index}") unless system("bash", "-n", path)
+          end
+          puts "PASS: production deployment shell syntax"
+          RUBY
   ui-screenshots:
     runs-on: ubuntu-24.04
     needs: l1-guardrails
