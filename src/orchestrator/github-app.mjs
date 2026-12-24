@@ -424,7 +424,8 @@ export async function handleGitHubAppCallback(request, env) {
     const record = {
       version: 1, userId, installationId, accountId: String(account.id), accountLogin: String(account.login),
       githubUserId, githubUserLogin, authorizedRepositoryIds: liveIds,
-      selectedRepositoryIds: [...new Set(selected)], permissions: installation.permissions || {},
+      selectedRepositoryIds: [...new Set(selected)], selectionInitialized: true,
+      permissions: installation.permissions || {},
       connectedAt: previous?.connectedAt || new Date().toISOString(), updatedAt: new Date().toISOString(),
       lastVerifiedAt: new Date().toISOString(),
     };
