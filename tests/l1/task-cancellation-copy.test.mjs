@@ -25,6 +25,7 @@ test("cancellation summary names completed work, current chapter, elapsed time a
   assert.match(summary, /5000 字/);
   assert.match(summary, /docs\/聚合体V2任务调度架构\.md/);
   assert.match(summary, /保留在分支/);
+  assert.match(summary, /下一步可从第 3 章继续/);
   assert.match(summary, /203 秒/);
   assert.doesNotMatch(summary, /已发送取消请求|任务已取消。/);
 });
