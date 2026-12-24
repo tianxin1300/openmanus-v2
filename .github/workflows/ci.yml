@@ -220,7 +220,6 @@ jobs:
             assert.deepEqual(savedSelection, ["193"]);
             assert.ok(taskFetches > 0, "saving repository scope must refresh the home thread index");
             console.log(JSON.stringify({ check: "github_repository_settings_428", status: "PASS", saved_selection: savedSelection, task_refreshes: taskFetches }));
-
             const allPage = await browser.newPage({ viewport: { width: 428, height: 926 }, locale: "zh-CN" });
             await allPage.route("**/js/fixture.mjs", async (route) => { const response = await route.fetch(); const body = (await response.text()).replace(/("tianxin1300\/openmanus-v2",\s*)"[^"]+"/, '$1"tianxin1300/agent-workbench"'); await route.fulfill({ response, body }); });
             await allPage.route("**/api/tasks", async (route) => route.fulfill({ json: { tasks } }));
