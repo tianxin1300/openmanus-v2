@@ -210,7 +210,7 @@ export async function syncPendingDeployment(env, task) {
 
 export async function executeTaskDeploy(task, resource, env, user) {
   const access = await githubAppAccessForTask(env, task, task.repo);
-  if (!access.ok) return json({ error: access.errorCode || "github_installation_validation_failed", message: access.reason }, access.status || 403);
+  if (!access.ok) return json({ error: access.errorCode || "github_installation_validation_failed", message: access.message || "GitHub App 仓库授权校验未通过。" }, access.status || 403);
   if (!authorize(user, "task:approve", resource).allowed) return json({ error: "policy_denied" }, 403);
   if (task.deployedVersionId) {
     return json({
