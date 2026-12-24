@@ -449,7 +449,7 @@ export async function startTask(instruction, repo, env, user, provider, options 
     }
   }
   task.steps = serverSteps(modelSteps);
-  const routeMs = options.routeStartMs ? Math.max(0, Date.now() - options.routeStartMs) : null;
+  const routeMs = options.routeStartMs ? Math.max(1, Date.now() - options.routeStartMs) : null;
   task.timings = { ...(options.fastLane ? { fastLane: options.fastLane } : {}), ...(routeMs !== null ? { routeMs } : {}) };
   try {
     await audit(env, task, "task.context_bound", { repo, ref, contextVersion: "v1", modelStepCount: task.steps.filter((s) => s.source === "model").length });
