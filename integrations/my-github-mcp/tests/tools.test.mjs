@@ -1,0 +1,293 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import sodium from "libsodium-wrappers-sumo";
+import mcpWorker from "../worker.js";
+import { sealSecret } from "../sealed-box.js";
+
+const DISPATCH = "test-mcp-dispatch-token";
+const GH_TOKEN = "ghp_test_fixture_secret_token_1234567890";
+const REPO = "tianxin1300/openmanus-v2";
+const SHA = "a".repeat(40);
+const TREE = "b".repeat(40);
+const BLOB = "c".repeat(40);
+const COMMIT = "d".repeat(40);
+
+function rpc(name, args = {}) {
+  return new Request("https://mcp.internal/mcp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + DISPATCH },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { repo: REPO, ...args } } })
+  });
+}
+function env() {
+  return { MCP_DISPATCH_TOKEN: DISPATCH, GATEWAY_GITHUB_TOKEN: GH_TOKEN, MCP_ALLOWED_REPOSITORIES: JSON.stringify([REPO]) };
+}
+async function call(name, args = {}) {
+  const response = await mcpWorker.fetch(rpc(name, args), env());
+  return response.json();
+}
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+}
+function raw(data, status = 200) {
+  return new Response(data, { status, headers: { "Content-Type": "text/plain" } });
+}
+async function withFetch(handler, fn) {
+  const original = globalThis.fetch;
+  globalThis.fetch = handler;
+  try { await fn(); } finally { globalThis.fetch = original; }
+}
+
+test("sealed-box implementation matches the RFC 7748 X25519 public-key vector and libsodium sealed-box format", async () => {
+  await sodium.ready;
+  const seed = sodium.from_hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+  const keypair = sodium.crypto_box_seed_keypair(seed);
+  assert.equal(
+    sodium.to_hex(keypair.publicKey),
+    "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"
+  );
+  const message = "GitHub Actions sealed-box interoperability test";
+  const encrypted = await sealSecret(message, sodium.to_base64(keypair.publicKey));
+  const bytes = sodium.from_base64(encrypted, sodium.base64_variants.ORIGINAL);
+  assert.equal(bytes.length, sodium.from_string(message).length + sodium.crypto_box_SEALBYTES);
+  assert.equal(sodium.to_string(sodium.crypto_box_seal_open(bytes, keypair.publicKey, keypair.privateKey)), message);
+});
+
+test("sealed-box helper fails closed for invalid keys and never returns plaintext", async () => {
+  await assert.rejects(() => sealSecret("never-log-this", "not-base64"), /github_public_key_invalid/);
+  await assert.rejects(() => sealSecret("never-log-this", sodium.to_base64(new Uint8Array(12))), /github_secret_encryption_failed/);
+});
+
+test("search_code_context returns exact matching line numbers and bounded context", async () => {
+  await withFetch(async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname === "/search/code") return json({ items: [{ path: "src/example.js", html_url: "https://github.com/x/y/blob/main/src/example.js", sha: BLOB }] });
+    if (url.pathname === "/repos/" + REPO) return json({ default_branch: "main" });
+    if (url.pathname.endsWith("/contents/src/example.js")) return raw("before\nneedle first\nafter\nneedle second\nlast\n");
+    return json({ message: "unexpected " + url.pathname }, 404);
+  }, async () => {
+    const result = await call("search_code_context", { query: "needle", context_lines: 1 });
+    const data = JSON.parse(result.result.content[0].text);
+    assert.equal(data.items[0].hits.length, 2);
+    assert.equal(data.items[0].hits[0].line, 2);
+    assert.deepEqual(data.items[0].hits[0].context.map(x => x.line), [1, 2, 3]);
+  });
+});
+
+test("list_file_commits calls the path-scoped commits endpoint", async () => {
+  await withFetch(async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    assert.equal(url.pathname, "/repos/" + REPO + "/commits");
+    assert.equal(url.searchParams.get("path"), "src/a.js");
+    assert.equal(url.searchParams.get("sha"), "feature/test");
+    return json([{ sha: SHA }]);
+  }, async () => {
+    const result = await call("list_file_commits", { path: "src/a.js", branch: "feature/test" });
+    assert.equal(JSON.parse(result.result.content[0].text)[0].sha, SHA);
+  });
+});
+
+test("get_pr_diff returns unified diff text and truncation metadata", async () => {
+  await withFetch(async (input, init = {}) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    assert.equal(url.pathname, "/repos/" + REPO + "/pulls/7");
+    assert.equal(init.headers.Accept, "application/vnd.github.diff");
+    return raw("diff --git a/a b/a\n+ok\n");
+  }, async () => {
+    const result = await call("get_pr_diff", { pr_number: 7 });
+    const data = JSON.parse(result.result.content[0].text);
+    assert.match(data.diff, /diff --git/);
+    assert.equal(data.truncated, false);
+  });
+});
+
+test("get_check_status aggregates checks and legacy commit statuses", async () => {
+  await withFetch(async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith("/check-runs")) return json({ check_runs: [{ name: "CI", status: "completed", conclusion: "success" }] });
+    if (url.pathname.endsWith("/status")) return json({ statuses: [{ context: "deploy", state: "pending" }] });
+    return json({}, 404);
+  }, async () => {
+    const result = await call("get_check_status", { ref: SHA });
+    assert.equal(JSON.parse(result.result.content[0].text).overall, "pending");
+  });
+});
+
+test("batch_patch commits multiple files with one branch-ref update", async () => {
+  const calls = [];
+  await withFetch(async (input, init = {}) => {
+    const url = new URL(typeof input === "string" ? input : input.url), method = init.method || "GET";
+    calls.push({ path: url.pathname, method });
+    if (url.pathname === "/repos/" + REPO + "/branches/feature/test") return json({ commit: { sha: SHA }, protected: false });
+    if (url.pathname === "/repos/" + REPO) return json({ default_branch: "main" });
+    if (url.pathname.endsWith("/protection")) return json({ message: "Not Found" }, 404);
+    if (url.pathname === "/repos/" + REPO + "/git/commits/" + SHA) return json({ tree: { sha: TREE } });
+    if (url.pathname === "/repos/" + REPO + "/git/trees/" + TREE + "?recursive=1") return json({ tree: [
+      { path: "a.txt", type: "blob", mode: "100644", sha: BLOB },
+      { path: "b.txt", type: "blob", mode: "100644", sha: "e".repeat(40) }
+    ] });
+    if (url.pathname === "/repos/" + REPO + "/git/blobs/" + BLOB) return json({ encoding: "base64", content: btoa("old-a") });
+    if (url.pathname === "/repos/" + REPO + "/git/blobs/" + "e".repeat(40)) return json({ encoding: "base64", content: btoa("old-b") });
+    if (url.pathname === "/repos/" + REPO + "/git/blobs" && method === "POST") return json({ sha: "f".repeat(40) }, 201);
+    if (url.pathname === "/repos/" + REPO + "/git/trees" && method === "POST") return json({ sha: "1".repeat(40) }, 201);
+    if (url.pathname === "/repos/" + REPO + "/git/commits" && method === "POST") return json({ sha: COMMIT }, 201);
+    if (url.pathname === "/repos/" + REPO + "/git/refs/heads/feature/test" && method === "PATCH") return json({ ref: "refs/heads/feature/test" });
+    return json({ message: "unexpected " + method + " " + url.pathname }, 404);
+  }, async () => {
+    const result = await call("batch_patch", { branch: "feature/test", patches: [
+      { path: "a.txt", search: "old-a", replace: "new-a" },
+      { path: "b.txt", search: "old-b", replace: "new-b" }
+    ] });
+    assert.equal(result.error, undefined);
+    const data = JSON.parse(result.result.content[0].text);
+    assert.equal(data.atomic, true);
+    assert.deepEqual(data.changed_paths, ["a.txt", "b.txt"]);
+    assert.equal(calls.filter(x => x.method === "PATCH" && x.path.includes("/git/refs/")).length, 1);
+  });
+});
+
+test("move_file creates one tree commit and moves the blob without rewriting content", async () => {
+  let movedTree;
+  await withFetch(async (input, init = {}) => {
+    const url = new URL(typeof input === "string" ? input : input.url), method = init.method || "GET";
+    if (url.pathname === "/repos/" + REPO + "/branches/feature/test") return json({ commit: { sha: SHA }, protected: false });
+    if (url.pathname === "/repos/" + REPO) return json({ default_branch: "main" });
+    if (url.pathname.endsWith("/protection")) return json({}, 404);
+    if (url.pathname === "/repos/" + REPO + "/git/commits/" + SHA) return json({ tree: { sha: TREE } });
+    if (url.pathname === "/repos/" + REPO + "/git/trees/" + TREE + "?recursive=1") return json({ tree: [{ path: "old.txt", type: "blob", mode: "100644", sha: BLOB }] });
+    if (url.pathname === "/repos/" + REPO + "/git/trees" && method === "POST") { movedTree = JSON.parse(init.body).tree; return json({ sha: "1".repeat(40) }, 201); }
+    if (url.pathname === "/repos/" + REPO + "/git/commits" && method === "POST") return json({ sha: COMMIT }, 201);
+    if (url.pathname === "/repos/" + REPO + "/git/refs/heads/feature/test" && method === "PATCH") return json({});
+    return json({ message: "unexpected " + method + " " + url.pathname }, 404);
+  }, async () => {
+    const result = await call("move_file", { branch: "feature/test", from_path: "old.txt", to_path: "new.txt" });
+    assert.equal(result.error, undefined);
+    assert.deepEqual(movedTree, [
+      { path: "old.txt", mode: "100644", type: "blob", sha: null },
+      { path: "new.txt", mode: "100644", type: "blob", sha: BLOB }
+    ]);
+  });
+});
+
+test("create_tag and create_release use the tag and release APIs", async () => {
+  const calls = [];
+  await withFetch(async (input, init = {}) => {
+    const url = new URL(typeof input === "string" ? input : input.url), method = init.method || "GET";
+    calls.push({ path: url.pathname, method });
+    if (url.pathname === "/repos/" + REPO + "/commits/" + SHA) return json({ sha: SHA });
+    if (url.pathname === "/repos/" + REPO + "/git/ref/tags/v1.0.0") return json({ message: "Not Found" }, 404);
+    if (url.pathname === "/repos/" + REPO + "/git/tags" && method === "POST") return json({ sha: "2".repeat(40) }, 201);
+    if (url.pathname === "/repos/" + REPO + "/git/refs" && method === "POST") return json({ ref: "refs/tags/v1.0.0" }, 201);
+    if (url.pathname === "/repos/" + REPO + "/git/ref/tags/v1.0.0") return json({ ref: "refs/tags/v1.0.0", object: { sha: "2".repeat(40) } });
+    if (url.pathname === "/repos/" + REPO + "/releases" && method === "POST") return json({ id: 9, tag_name: "v1.0.0", html_url: "https://github.com/x/y/releases/tag/v1.0.0" }, 201);
+    return json({ message: "unexpected " + method + " " + url.pathname }, 404);
+  }, async () => {
+    const tag = await call("create_tag", { tag: "v1.0.0", target_sha: SHA });
+    assert.equal(tag.error, undefined);
+    const release = await call("create_release", { tag_name: "v1.0.0", name: "v1.0.0" });
+    assert.equal(release.error, undefined);
+    assert.ok(calls.some(x => x.path.endsWith("/git/tags") && x.method === "POST"));
+    assert.ok(calls.some(x => x.path.endsWith("/releases") && x.method === "POST"));
+  });
+});
+
+test("update_issue supports labels and assignees", async () => {
+  let body;
+  await withFetch(async (input, init = {}) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    assert.equal(url.pathname, "/repos/" + REPO + "/issues/12");
+    assert.equal(init.method, "PATCH");
+    body = JSON.parse(init.body);
+    return json({ number: 12, labels: body.labels, assignees: body.assignees });
+  }, async () => {
+    const result = await call("update_issue", { issue_number: 12, labels: ["bug"], assignees: ["octocat"] });
+    assert.equal(result.error, undefined);
+    assert.deepEqual(body.labels, ["bug"]);
+    assert.deepEqual(body.assignees, ["octocat"]);
+  });
+});
+
+test("list_secret_names and list_variable_names return metadata only", async () => {
+  await withFetch(async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith("/actions/secrets")) return json({ total_count: 1, secrets: [{ name: "CI_TOKEN", updated_at: "2026-01-01" }] });
+    if (url.pathname.endsWith("/actions/variables")) return json({ total_count: 1, variables: [{ name: "REGION", updated_at: "2026-01-02" }] });
+    return json({}, 404);
+  }, async () => {
+    const secrets = JSON.parse((await call("list_secret_names")).result.content[0].text);
+    const variables = JSON.parse((await call("list_variable_names")).result.content[0].text);
+    assert.deepEqual(secrets.secrets.map(x => x.name), ["CI_TOKEN"]);
+    assert.equal(secrets.values_returned, false);
+    assert.deepEqual(variables.variables.map(x => x.name), ["REGION"]);
+    assert.equal(variables.values_returned, false);
+  });
+});
+
+test("set_secret encrypts using the GitHub public key and never returns plaintext (mock only)", async () => {
+  await sodium.ready;
+  const keypair = sodium.crypto_box_keypair();
+  let putBody;
+  await withFetch(async (input, init = {}) => {
+    const url = new URL(typeof input === "string" ? input : input.url), method = init.method || "GET";
+    if (url.pathname.endsWith("/actions/secrets/public-key")) return json({ key: sodium.to_base64(keypair.publicKey), key_id: "mock-key-id" });
+    if (url.pathname.endsWith("/actions/secrets/TEST_SECRET") && method === "PUT") { putBody = JSON.parse(init.body); return new Response(null, { status: 201 }); }
+    return json({ message: "unexpected " + method + " " + url.pathname }, 404);
+  }, async () => {
+    const plaintext = "mock-only-secret-value";
+    const result = await call("set_secret", { secret_name: "TEST_SECRET", secret_value: plaintext });
+    assert.equal(result.error, undefined);
+    const data = JSON.parse(result.result.content[0].text);
+    assert.equal(data.encrypted, true);
+    assert.equal(data.plaintext_returned, false);
+    assert.ok(putBody.encrypted_value);
+    assert.notEqual(putBody.encrypted_value, plaintext);
+    const opened = sodium.crypto_box_seal_open(
+      sodium.from_base64(putBody.encrypted_value, sodium.base64_variants.ORIGINAL),
+      keypair.publicKey,
+      keypair.privateKey
+    );
+    assert.equal(sodium.to_string(opened), plaintext);
+    assert.doesNotMatch(JSON.stringify(result), new RegExp(plaintext));
+  });
+});
+
+test("set_variable creates or updates without echoing the variable value", async () => {
+  let stored;
+  await withFetch(async (input, init = {}) => {
+    const url = new URL(typeof input === "string" ? input : input.url), method = init.method || "GET";
+    if (url.pathname.endsWith("/actions/variables/REGION") && method === "GET") return json({ message: "Not Found" }, 404);
+    if (url.pathname.endsWith("/actions/variables") && method === "POST") { stored = JSON.parse(init.body); return json({ name: stored.name }, 201); }
+    return json({}, 404);
+  }, async () => {
+    const result = await call("set_variable", { variable_name: "REGION", value: "eu-west-1" });
+    assert.equal(result.error, undefined);
+    assert.equal(stored.value, "eu-west-1");
+    assert.doesNotMatch(JSON.stringify(result), /eu-west-1/);
+  });
+});
+
+test("download_artifact returns metadata and the authenticated archive URL", async () => {
+  await withFetch(async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    assert.equal(url.pathname, "/repos/" + REPO + "/actions/artifacts/99");
+    return json({ id: 99, name: "test.zip", size_in_bytes: 1234, expired: false, archive_download_url: "https://api.github.com/artifacts/99.zip" });
+  }, async () => {
+    const result = JSON.parse((await call("download_artifact", { artifact_id: 99 })).result.content[0].text);
+    assert.equal(result.artifact.id, 99);
+    assert.equal(result.download_url, "https://api.github.com/artifacts/99.zip");
+    assert.equal(result.download_url_requires_github_authorization, true);
+  });
+});
+
+test("rerun_failed_jobs invokes the failed-jobs-only endpoint", async () => {
+  await withFetch(async (input, init = {}) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    assert.equal(url.pathname, "/repos/" + REPO + "/actions/runs/123/rerun-failed-jobs");
+    assert.equal(init.method, "POST");
+    return new Response(null, { status: 201 });
+  }, async () => {
+    const result = JSON.parse((await call("rerun_failed_jobs", { run_id: 123 })).result.content[0].text);
+    assert.equal(result.requested, true);
+    assert.equal(result.run_id, 123);
+  });
+});
