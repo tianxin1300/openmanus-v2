@@ -1,5 +1,19 @@
 # OpenManus V2
 
+## Rollback Instructions
+
+To rollback the production worker to a previous version, use the Cloudflare Wrangler command:
+
+```bash
+npx wrangler rollback <deployment-id> --name openmanus-v2 --message "Rollback to previous production version"
+```
+
+Replace `<deployment-id>` with the ID of the deployment you wish to revert to. This command will deploy the specified version at 100% traffic and run the production smoke checks defined in the CI workflow. If the rollback fails verification, the job will be marked as failed.
+
+---
+
+
+
 Clean implementation of the V2 architecture. No legacy openmanus-gateway Relay, planner, or execution path is imported, wrapped, reserved, or depended upon. ACP, Agent Network, Marketplace, and Agent Store are out of scope.
 
 Cloudflare Worker + Durable Objects + static componentized frontend. Cloudflare Access JWT is the login boundary. Configure Worker vars `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `AUTH_ALLOWED_REPOS`, `PROVIDER`, and `AI_MODEL`; configure `AI_API_KEY` and `MCP_DISPATCH_TOKEN` as Worker Secrets. The `MY_GITHUB_MCP` Service Binding targets the existing `my-github-mcp` Worker.
