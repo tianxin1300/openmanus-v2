@@ -54,6 +54,44 @@ jobs:
           npm --prefix /tmp/pw install --no-save playwright@1.55.0
           /tmp/pw/node_modules/.bin/playwright install chromium
           PLAYWRIGHT_MODULE=/tmp/pw/node_modules/playwright node scripts/verify-mobile-layout.mjs
+          PLAYWRIGHT_MODULE=/tmp/pw/node_modules/playwright node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import { createRequire } from "node:module";
+          const require = createRequire(import.meta.url);
+          const { chromium } = require(process.env.PLAYWRIGHT_MODULE);
+          const browser = await chromium.launch();
+          try {
+            const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+            await page.goto("http://127.0.0.1:4173/?fixture=home", { waitUntil: "networkidle" });
+            await page.waitForSelector("#home-view:not([hidden])");
+            await page.waitForSelector(".conv-row");
+            const initial = await page.evaluate(() => ({
+              label: document.querySelector("#home-repo-label")?.textContent?.trim(),
+              rows: [...document.querySelectorAll(".conv-row")].map((row) => ({
+                taskId: row.dataset.taskId,
+                title: row.querySelector(".conv-title")?.textContent?.trim()
+              }))
+            }));
+            assert.equal(initial.label, "全部仓库", "home repo filter must default to all repositories");
+            assert.ok(initial.rows.length >= 2, `expected rendered home threads, got ${initial.rows.length}`);
+            assert.ok(initial.rows.every((row) => row.taskId && row.title), "rendered thread rows must have task IDs and visible titles");
+            await page.click("#home-repo-btn");
+            await page.waitForSelector("#home-repo-menu:not([hidden])");
+            const activeFilter = await page.locator("#home-repo-menu .popover-item.active").innerText();
+            assert.equal(activeFilter.trim(), "全部仓库", "actual selected repo filter state must be All repositories");
+            assert.equal(await page.locator(".conv-row").count(), initial.rows.length, "opening filter menu must not hide rendered threads");
+            console.log(JSON.stringify({
+              check: "home_default_all_repositories_and_rendered_threads",
+              status: "PASS",
+              repo_filter_label: initial.label,
+              active_filter: activeFilter.trim(),
+              rendered_thread_count: initial.rows.length,
+              thread_ids: initial.rows.map((row) => row.taskId)
+            }));
+          } finally {
+            await browser.close();
+          }
+          NODE
           /tmp/pw/node_modules/.bin/playwright screenshot --browser chromium --viewport-size "390,844" "http://127.0.0.1:4173/?fixture=awaiting-approval" artifacts/mobile.png
           /tmp/pw/node_modules/.bin/playwright screenshot --browser chromium --viewport-size "1440,1000" "http://127.0.0.1:4173/?fixture=diff" artifacts/desktop.png
           for name in changed-card file-diff file-menu settings plain-chat tokens empty-chat plus-sheet tools-sheet; do
