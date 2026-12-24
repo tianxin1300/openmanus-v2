@@ -59,7 +59,7 @@ function makeEnv(access, extra = {}) {
     ...githubAppTestBindings(),
     PROVIDER: "groq",
     GROQ_API_KEY: "test-groq-key",
-    AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2,tianxin1300/openmanus-gateway",
+    AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2,tianxin1300/other-repo",
     CF_ACCESS_TEAM_DOMAIN: access.issuer,
     CF_ACCESS_AUD: access.aud,
     TASKS: tasks,
