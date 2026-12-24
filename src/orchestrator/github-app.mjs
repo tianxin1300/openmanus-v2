@@ -82,7 +82,7 @@ async function githubRequest(path, token, options = {}, env = {}) {
   const fetcher = typeof env.GITHUB_APP_FETCH === "function" ? env.GITHUB_APP_FETCH : fetch;
   const response = await fetcher(API + path, {
     method: options.method || "GET",
-    redirect: "error",
+    redirect: "manual",
     headers: {
       Accept: "application/vnd.github+json",
       Authorization: "Bearer " + token,
@@ -92,6 +92,9 @@ async function githubRequest(path, token, options = {}, env = {}) {
     },
     ...(options.body ? { body: JSON.stringify(options.body) } : {}),
   });
+  if (response.status >= 300 && response.status < 400) {
+    throw new Error("github_api_redirect_rejected_http_" + response.status);
+  }
   const raw = await response.text();
   let data = {};
   try { data = raw ? JSON.parse(raw) : {}; } catch { data = { message: "GitHub returned a non-JSON response" }; }

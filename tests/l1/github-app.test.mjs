@@ -135,7 +135,7 @@ function makeEnv(repositories) {
   env.fetchMock = async (input, init = {}) => {
     const url = new URL(String(input));
     const method = init.method || "GET";
-    calls.push({ url: url.toString(), method });
+    calls.push({ url: url.toString(), method, redirect: init.redirect });
     if (url.hostname === "access.example" && url.pathname === "/cdn-cgi/access/certs") return Response.json(env.accessJwks || { keys: [] });
     if (url.hostname === "github.com" && url.pathname === "/login/oauth/access_token") {
       const params = new URLSearchParams(init.body || "");
@@ -143,6 +143,7 @@ function makeEnv(repositories) {
       return Response.json({ access_token: "test-user-" + "access-token" });
     }
     if (url.hostname !== "api.github.com") throw new Error("unexpected_fetch_host");
+    if (env.githubRedirectStatus) return new Response(null, { status: env.githubRedirectStatus, headers: { Location: "https://attacker.example/redirected" } });
     if (url.pathname === "/app") {
       return Response.json({ id: 6239418, client_id: "Iv23li6nlAA5vJZL4KQE", slug: "openmanus-gateway-app" });
     }
@@ -403,6 +404,19 @@ test("missing App Secrets never reports a user connection", async () => {
   assert.equal(data.appConfigured, false);
   assert.ok(data.missingBindings.includes("GITHUB_APP_PRIVATE_KEY"));
   assert.ok(data.missingBindings.includes("GITHUB_APP_CLIENT_SECRET"));
+});
+
+test("GitHub App API requests use manual redirects and reject 3xx responses", async () => {
+  const env = makeEnv(initialRepositories);
+  env.GITHUB_APP_PRIVATE_KEY = await makePrivateKey();
+  env.GITHUB_APP_FETCH = env.fetchMock;
+  env.githubRedirectStatus = 302;
+  const response = await verifyGitHubAppCredentials(env, user);
+  const data = await response.json();
+  assert.equal(response.status, 502);
+  assert.match(data.error, /github_api_redirect_rejected_http_302/);
+  assert.equal(env.githubCalls.length, 1);
+  assert.equal(env.githubCalls[0].redirect, "manual");
 });
 
 test("connection audit failure blocks GitHub App state creation", async () => {
