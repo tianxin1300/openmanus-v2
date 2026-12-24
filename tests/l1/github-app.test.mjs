@@ -135,7 +135,7 @@ function makeEnv(repositories) {
   env.fetchMock = async (input, init = {}) => {
     const url = new URL(String(input));
     const method = init.method || "GET";
-    calls.push({ url: url.toString(), method });
+    calls.push({ url: url.toString(), method, redirect: init.redirect });
     if (url.hostname === "access.example" && url.pathname === "/cdn-cgi/access/certs") return Response.json(env.accessJwks || { keys: [] });
     if (url.hostname === "github.com" && url.pathname === "/login/oauth/access_token") {
       const params = new URLSearchParams(init.body || "");
@@ -143,6 +143,7 @@ function makeEnv(repositories) {
       return Response.json({ access_token: "test-user-" + "access-token" });
     }
     if (url.hostname !== "api.github.com") throw new Error("unexpected_fetch_host");
+    if (env.githubRedirectStatus) return new Response(null, { status: env.githubRedirectStatus, headers: { Location: "https://attacker.example/redirected" } });
     if (url.pathname === "/app") {
       return Response.json({ id: 6239418, client_id: "Iv23li6nlAA5vJZL4KQE", slug: "openmanus-gateway-app" });
     }
