@@ -248,7 +248,7 @@ const selected = selectionInitialized
 
 `home.mjs` 的项目区用 `getAllowedRepos()` 生成仓库列表；顶部菜单也使用 `getAllowedRepos()`，并额外合并历史任务中的仓库项。
 
-所以只剩 v2 的直接含义是：当前前端收到的已选仓库集合中没有 gateway，或者 gateway 已不在实时 Installation 范围内。
+此前将“只剩 v2”直接归因为当前用户已选仓库集合缺少 gateway 或 Installation 授权范围缺少 gateway，证据不足。当前线程索引冒烟是 Service Token 按 query 返回的结果，不是用户 GitHub App 选择状态回读；必须通过当前用户 GitHub App 状态 API/连接记录及 Installation 授权仓库列表分别核实。
 
 **6. 目前能证明什么，不能证明什么**
 
