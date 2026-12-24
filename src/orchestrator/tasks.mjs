@@ -448,7 +448,7 @@ export async function requestDeploy(id, url, env, user) {
 export async function cancelTask(id, url, env, user) {
   const r = await owned(id, url, env, user, "task:cancel");
   if (r.error) return r.error;
-  if (["AWAITING_APPROVAL", "DELIVERED", "FAILED", "CANCELLED", "TIMED_OUT"].includes(r.task.status)) {
+  if (["AWAITING_APPROVAL", "DELIVERED", "PARTIALLY_DELIVERED", "BLOCKED", "FAILED", "CANCELLED", "TIMED_OUT"].includes(r.task.status)) {
     return json({ error: "task_not_cancellable" }, 409);
   }
   if (!authorize(user, "audit:append", r.resource).allowed || !authorize(user, "task:advance", r.resource).allowed) {
