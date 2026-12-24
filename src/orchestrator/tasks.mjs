@@ -22,14 +22,13 @@ import {
 } from "../tools/github.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
 import { executeTaskDeploy, listWorkerDeployments } from "./deploy.mjs";
+import { getGitHubAppStatus, githubAppAccess } from "./github-app.mjs";
 
-function allowedReposList(env) {
-  return String(env.AUTH_ALLOWED_REPOS || "").split(",").map((x) => x.trim()).filter(Boolean);
-}
-
-function repoAllowed(repo, env) {
-  const parts = (repo || "").split("/");
-  return parts.length === 2 && parts.every((p) => /^[A-Za-z0-9_.-]+$/.test(p)) && allowedReposList(env).includes(repo);
+async function repositoryAccess(env, user, repo) {
+  if (typeof repo !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+    return { ok: false, status: 403, reason: "invalid_repository" };
+  }
+  return githubAppAccess(env, user, repo);
 }
 
 function authorize(user, capability, resource) {
