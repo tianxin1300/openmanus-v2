@@ -252,6 +252,7 @@ async function refreshLiveConnection(env, userId, record) {
     permissions,
     authorizedRepositoryIds: liveIds,
     selectedRepositoryIds: selected,
+    selectionInitialized: true,
     lastVerifiedAt: new Date().toISOString(),
   };
   if (changed) {
