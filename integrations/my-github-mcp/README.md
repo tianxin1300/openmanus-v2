@@ -64,7 +64,7 @@ The Worker currently declares **56 MCP tools** in its `tools/list` response. `ge
 | Issue | `list_issues`, `get_issue`, `create_issue`, `update_issue`, `close_issue`, `add_issue_comment` |
 | Actions and task status | `dispatch_workflow`, `get_task_status`, `list_workflows`, `list_runs`, `get_run`, `list_run_jobs`, `get_job_logs`, `cancel_run`, `rerun_run` |
 | Release and tags | `list_releases`, `get_release`, `list_tags` |
-| Other | `get_branch_protection`, `get_rate_limit`, `get_token_permissions` |
+| Other | `get_branch_protection`, `get_rate_limit`, `get_token_permissions`, `codespaces_list` |
 | Git Data | `get_ref`, `get_tree`, `create_blob`, `create_tree`, `create_commit`, `update_ref` |
 
 `get_file_range` accepts `{repo, path, branch?, start_line, end_line}` with inclusive, 1-based line numbers. It fetches the complete raw file from GitHub, then slices on the Worker. `MCP_FILE_RANGE_MAX_LINES` configures the per-call response cap (default 200, allowed range 1–2000); when the requested interval exceeds that cap, the result sets `truncated: true` and supplies `next_start_line`. It returns `total_lines`, `total_bytes`, the actual returned line interval, and only that interval's content. Requests outside the file's line range fail with a readable error. This bounds response size, not the upstream full-file fetch.
