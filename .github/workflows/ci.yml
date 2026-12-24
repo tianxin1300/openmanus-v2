@@ -125,7 +125,7 @@ jobs:
           ];
           const tasks = [
             { taskId: "repo-thread-v2", repo: repositories[0].fullName, instruction: "V2 repository thread", status: "DELIVERED", updatedAt: new Date().toISOString() },
-            { taskId: "repo-thread-gateway", repo: repositories[1].fullName, instruction: "Gateway repository thread", status: "DELIVERED", updatedAt: new Date().toISOString() }
+            { taskId: "repo-thread-gateway", repo: repositories[1].fullName, instruction: "Agent Workbench repository thread", status: "DELIVERED", updatedAt: new Date().toISOString() }
           ];
           try {
             const page = await browser.newPage({ viewport: { width: 428, height: 926 }, locale: "zh-CN" });
