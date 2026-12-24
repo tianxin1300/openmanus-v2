@@ -1,6 +1,6 @@
 import { githubAppAccess, githubAppAccessForTask } from "../orchestrator/github-app.mjs";
-import { MAX_SINGLE_WRITE_BYTES, isProseMarkdownPath, splitUtf8Chunks, applyWorkspaceChanges } from "../workspace/file-ops.mjs";
-export { MAX_SINGLE_WRITE_BYTES, isProseMarkdownPath, splitUtf8Chunks };
+import { MAX_SINGLE_WRITE_BYTES, isProseMarkdownPath, splitUtf8Chunks, sliceFileLineRange, applyWorkspaceChanges } from "../workspace/file-ops.mjs";
+export { MAX_SINGLE_WRITE_BYTES, isProseMarkdownPath, splitUtf8Chunks, sliceFileLineRange };
 
 const REPO_PART_RE = /^[A-Za-z0-9_.-]+$/;
 function fail(message) { throw new Error(message); }
@@ -124,15 +124,14 @@ export async function readRepositoryFiles(env, repo, commitSha, paths, scope) {
   await validRepo(env, repo, scope);
   if (!Array.isArray(paths) || paths.length > 8) fail("read_path_limit_exceeded");
   const tree = await repositoryTree(env, repo, commitSha);
-  const result = [];
-  for (const path of [...new Set(paths)]) {
+  const uniquePaths = [...new Set(paths)];
+  for (const path of uniquePaths) {
     validPath(path);
     const entry = tree.find((item) => item.path === path);
     if (!entry) fail("file_not_found:" + path);
     if (entry.size > 160000) fail("file_context_limit_exceeded:" + path);
-    const content = await readFile(env, repo, commitSha, path);
-    result.push({ path, content });
   }
+  const result = await Promise.all(uniquePaths.map(async (path) => ({ path, content: await readFile(env, repo, commitSha, path) })));
   if (result.reduce((n, file) => n + file.content.length, 0) > 240000) fail("total_context_limit_exceeded");
   return result;
 }
@@ -148,13 +147,25 @@ export async function createBranch(env, repo, branch, sha, scope) {
   return { branch, headSha: created.commit.sha };
 }
 
+function shaFromWriteResult(raw) {
+  const obj = resultObject(raw);
+  const candidate = obj?.commit_sha || obj?.commit?.sha || obj?.id || obj?.head_sha;
+  return typeof candidate === "string" && /^[0-9a-f]{40}$/i.test(candidate) ? candidate : "";
+}
+
 export async function patchFiles(env, repo, baseSha, branch, patches, scope, options = {}) {
   await validRepo(env, repo, scope);
   if (branch === "main" || branch.startsWith("main/")) fail("protected_branch_write_denied");
+  let cachedHeadSha = typeof options?.initialBranchHeadSha === "string" ? options.initialBranchHeadSha : "";
   const adapter = {
     branch,
     validatePath: validPath,
     async getBranchHead() {
+      if (cachedHeadSha) {
+        const hit = cachedHeadSha;
+        cachedHeadSha = "";
+        return hit;
+      }
       const current = await getBranch(env, repo, branch, scope);
       return current?.commit?.sha || "";
     },
@@ -166,32 +177,45 @@ export async function patchFiles(env, repo, baseSha, branch, patches, scope, opt
       }
     },
     async createFile(path, content, message) {
-      await callMcp(env, "create_file", { repo, path, content, branch, message });
+      cachedHeadSha = shaFromWriteResult(await callMcp(env, "create_file", { repo, path, content, branch, message }));
     },
     async patchFile(path, search, replace, message) {
-      await callMcp(env, "patch_file", { repo, branch, path, search, replace, message });
+      cachedHeadSha = shaFromWriteResult(await callMcp(env, "patch_file", { repo, branch, path, search, replace, message }));
     },
     async deleteFile(path, message) {
-      await callMcp(env, "delete_file", { repo, path, branch, message });
+      cachedHeadSha = shaFromWriteResult(await callMcp(env, "delete_file", { repo, path, branch, message }));
     },
   };
   return applyWorkspaceChanges(adapter, baseSha, patches, options);
 }
 
+export async function checkRunsOnce(env, repo, sha, scope) {
+  await validRepo(env, repo, scope);
+  const listing = resultObject(await callMcp(env, "list_runs", { repo, head_sha: sha, per_page: 10, page: 1 }));
+  const runs = Array.isArray(listing) ? listing : listing?.workflow_runs || listing?.runs || [];
+  const run = runs.find((item) => item.head_sha === sha);
+  if (!run) return { done: false, status: "queued", runId: null, runUrl: null };
+  if (run.status !== "completed") return { done: false, status: run.status || "in_progress", runId: run.id || null, runUrl: run.html_url || null };
+  if (run.conclusion !== "success") {
+    return { done: true, ok: false, conclusion: run.conclusion || "failure", runId: run.id || null, runUrl: run.html_url || null, error: "ci_failed:" + (run.html_url || "run_url_unavailable") + ":" + run.conclusion };
+  }
+  const jobsResult = resultObject(await callMcp(env, "list_run_jobs", { repo, run_id: run.id, filter: "latest", per_page: 100, page: 1 }));
+  const jobs = Array.isArray(jobsResult) ? jobsResult : jobsResult?.jobs || [];
+  const hasSuccess = jobs.some((job) => job.conclusion === "success");
+  const hasBadJob = jobs.some((job) => job.status !== "completed" || (job.conclusion !== "success" && job.conclusion !== "skipped"));
+  if (!jobs.length || !hasSuccess || hasBadJob) {
+    return { done: true, ok: false, conclusion: "failure", runId: run.id || null, runUrl: run.html_url || null, error: "ci_jobs_not_all_success:" + (run.html_url || "run_url_unavailable") };
+  }
+  return { done: true, ok: true, conclusion: "success", runId: run.id, runUrl: run.html_url, artifacts: [] };
+}
+
 export async function waitForChecks(env, repo, sha, scope) {
   await validRepo(env, repo, scope);
   for (let attempt = 0; attempt < 60; attempt++) {
-    const listing = resultObject(await callMcp(env, "list_runs", { repo, head_sha: sha, per_page: 10, page: 1 }));
-    const runs = Array.isArray(listing) ? listing : listing?.workflow_runs || listing?.runs || [];
-    const run = runs.find((item) => item.head_sha === sha);
-    if (run?.status === "completed") {
-      if (run.conclusion !== "success") fail("ci_failed:" + (run.html_url || "run_url_unavailable") + ":" + run.conclusion);
-      const jobsResult = resultObject(await callMcp(env, "list_run_jobs", { repo, run_id: run.id, filter: "latest", per_page: 100, page: 1 }));
-      const jobs = Array.isArray(jobsResult) ? jobsResult : jobsResult?.jobs || [];
-      const hasSuccess = jobs.some((job) => job.conclusion === "success");
-      const hasBadJob = jobs.some((job) => job.status !== "completed" || (job.conclusion !== "success" && job.conclusion !== "skipped"));
-      if (!jobs.length || !hasSuccess || hasBadJob) fail("ci_jobs_not_all_success:" + (run.html_url || "run_url_unavailable"));
-      return { runId: run.id, runUrl: run.html_url, artifacts: [] };
+    const probe = await checkRunsOnce(env, repo, sha, scope);
+    if (probe.done) {
+      if (!probe.ok) fail(probe.error);
+      return { runId: probe.runId, runUrl: probe.runUrl, artifacts: [] };
     }
     await new Promise((resolve) => setTimeout(resolve, 3000));
   }
@@ -276,6 +300,61 @@ export async function listAllRepositoryBlobs(env, repo, commitSha, scope) {
   return repositoryTree(env, repo, commitSha);
 }
 
+export async function readRepositoryFileRange(env, repo, ref, path, options = {}, scope) {
+  await validRepo(env, repo, scope);
+  validPath(path);
+  const startLine = Math.max(1, Math.floor(Number(options.startLine) || 1));
+  const endLine = Math.min(startLine + 199, Math.max(startLine, Math.floor(Number(options.endLine) || (startLine + 119))));
+  const branch = String(ref || "main");
+  try {
+    const res = resultObject(await callMcp(env, "get_file_range", { repo, path, branch, start_line: startLine, end_line: endLine }));
+    if (res && typeof res.content === "string") {
+      return {
+        repo, branch, path,
+        startLine: Number(res.start_line) || startLine,
+        endLine: Number(res.end_line) || endLine,
+        totalLines: Number(res.total_lines) || (res.content ? res.content.split(/\r?\n/).length : 0),
+        totalBytes: Number(res.total_bytes) || new TextEncoder().encode(res.content).byteLength,
+        truncated: Boolean(res.truncated),
+        nextStartLine: res.next_start_line ?? null,
+        content: res.content,
+      };
+    }
+  } catch (err) {
+    const msg = String(err instanceof Error ? err.message : err || "");
+    const endMatch = msg.match(/end_line_out_of_range:\s*file has (\d+) lines/i);
+    if (endMatch) {
+      const total = Number(endMatch[1]);
+      if (total > 0 && startLine <= total) {
+        const res = resultObject(await callMcp(env, "get_file_range", { repo, path, branch, start_line: startLine, end_line: total }));
+        return {
+          repo, branch, path,
+          startLine: Number(res.start_line) || startLine,
+          endLine: Number(res.end_line) || total,
+          totalLines: Number(res.total_lines) || total,
+          totalBytes: Number(res.total_bytes) || new TextEncoder().encode(res.content || "").byteLength,
+          truncated: false, nextStartLine: null, content: String(res.content || ""),
+        };
+      }
+    } else if (/start_line_out_of_range:\s*file has (\d+) lines/i.test(msg)) {
+      const m = msg.match(/file has (\d+) lines/i);
+      const total = Number(m?.[1] || 0);
+      return { repo, branch, path, startLine, endLine: total, totalLines: total, totalBytes: 0, truncated: false, nextStartLine: null, content: "" };
+    } else if (isFileNotFoundError(err)) {
+      throw err;
+    }
+  }
+  const content = await readFile(env, repo, branch, path);
+  const sliced = sliceFileLineRange(content, startLine, endLine);
+  return {
+    repo, branch, path,
+    startLine: sliced.start_line, endLine: sliced.end_line, totalLines: sliced.total_lines,
+    totalBytes: sliced.byte_length, truncated: sliced.truncated,
+    nextStartLine: sliced.truncated ? sliced.end_line + 1 : null,
+    content: sliced.content,
+  };
+}
+
 export async function readRepositoryFileContent(env, repo, commitSha, path, options = {}, scope) {
   await validRepo(env, repo, scope);
   validPath(path);
@@ -306,7 +385,7 @@ export async function readRepositoryFileContent(env, repo, commitSha, path, opti
 
 export function isFileNotFoundError(error) {
   const msg = String(error instanceof Error ? error.message : error || "");
-  return /github_read_failed_http_404|file_not_found|http_404|\b404\b/i.test(msg);
+  return /github_read_failed_http_404|file_read_failed_http_404|file_not_found|http_404|\b404\b/i.test(msg);
 }
 
 export async function describeMissingFile(env, repo, ref, path, scope) {
@@ -319,17 +398,17 @@ export async function describeMissingFile(env, repo, ref, path, scope) {
   if (!matches.length) {
     try {
       const raw = resultObject(await callMcp(env, "list_prs", { repo, state: "open", per_page: 10, page: 1 }));
-      const list = Array.isArray(raw) ? raw : raw?.pull_requests || raw?.items || [];
-      for (const pr of list.slice(0, 10)) {
-        if (!Number.isInteger(pr?.number) || !pr?.head?.ref || pr.head.ref === ref) continue;
+      const list = (Array.isArray(raw) ? raw : raw?.pull_requests || raw?.items || [])
+        .slice(0, 10)
+        .filter((pr) => Number.isInteger(pr?.number) && pr?.head?.ref && pr.head.ref !== ref);
+      const hits = await Promise.all(list.map(async (pr) => {
         try {
           const files = await listPullRequestFiles(env, repo, pr.number, scope);
-          if (files.includes(path)) {
-            matches.push({ number: pr.number, branch: pr.head.ref, url: pr.html_url || null });
-            break;
-          }
-        } catch {}
-      }
+          return files.includes(path) ? { number: pr.number, branch: pr.head.ref, url: pr.html_url || null } : null;
+        } catch { return null; }
+      }));
+      const hit = hits.find(Boolean);
+      if (hit) matches.push(hit);
     } catch {}
   }
   if (matches.length) {

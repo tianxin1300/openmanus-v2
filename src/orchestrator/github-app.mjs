@@ -214,9 +214,11 @@ async function listInstallationRepositories(env, token) {
 }
 async function refreshLiveConnection(env, userId, record) {
   const jwt = await appJwt(env);
-  const installation = await githubRequest("/app/installations/" + encodeURIComponent(record.installationId), jwt, {}, env);
-  const account = installation.account || {};
-  const config = appConfig(env);
+  const [installation, token] = await Promise.all([
+    githubRequest("/app/installations/" + encodeURIComponent(record.installationId), jwt, {}, env),
+    installationToken(env, record.installationId),
+  ]);
+  const account = installation.account || {}, config = appConfig(env);
   if (String(installation.app_id || config.appId) !== config.appId || installation.suspended_at ||
       String(account.id || "") !== String(record.accountId) ||
       String(account.login || "").toLowerCase() !== String(record.accountLogin || "").toLowerCase()) {
@@ -224,7 +226,6 @@ async function refreshLiveConnection(env, userId, record) {
     error.status = 403;
     throw error;
   }
-  const token = await installationToken(env, record.installationId);
   const repositories = await listInstallationRepositories(env, token);
   const liveIds = repositories.map((repo) => repo.id);
   const liveSet = new Set(liveIds);

@@ -20,6 +20,7 @@ import {
   listRepositoryFiles,
   mergePullRequest,
   readRepositoryFileContent,
+  readRepositoryFileRange,
   isFileNotFoundError,
   describeMissingFile,
   requiresDeployment,
@@ -30,6 +31,7 @@ import { persistTerminalAuditOrPartial } from "./evidence.mjs";
 import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
 import { getGitHubAppStatus, githubAppAccess } from "./github-app.mjs";
+import { syncPendingDocsCi } from "./async-ci.mjs";
 
 async function repositoryAccess(env, user, repo) {
   if (typeof repo !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
@@ -101,13 +103,10 @@ export async function listTasks(url, env, user) {
         ? String(env.AUTH_ALLOWED_REPOS || "").split(",").map((repo) => repo.trim()).filter((repo) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo))
         : [];
   }
-  const all = [];
   for (const r of repos) {
-    const resource = { tenantId: user.userId, projectId: r, resourceId: "__index__" };
-    if (!authorize(user, "task:read", resource).allowed) return json({ error: "policy_denied" }, 403);
-    const items = await listTaskRecords(env, user.userId, r);
-    all.push(...items);
+    if (!authorize(user, "task:read", { tenantId: user.userId, projectId: r, resourceId: "__index__" }).allowed) return json({ error: "policy_denied" }, 403);
   }
+  const all = (await Promise.all(repos.map((r) => listTaskRecords(env, user.userId, r)))).flat();
   all.sort((a, b) => {
     const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
     return pinDiff !== 0 ? pinDiff : String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
@@ -141,20 +140,21 @@ export async function readRepoFile(url, env, user) {
   const resource = { tenantId: user.userId, projectId: repo, resourceId: "file:" + path };
   if (!authorize(user, "github:read", resource).allowed) return json({ error: "policy_denied" }, 403);
   let resolvedSha = rawRef;
-  if (!/^[a-f0-9]{40}$/i.test(rawRef)) {
-    const branch = await getBranch(env, repo, rawRef, { user });
-    resolvedSha = branch?.commit?.sha;
-    if (typeof resolvedSha !== "string" || !resolvedSha) return json({ error: "branch_head_missing" }, 502);
-  }
-  const hasOffset = url.searchParams.has("offset");
-  const hasLimit = url.searchParams.has("limit");
-  const options = hasOffset || hasLimit ? {
-    offset: hasOffset ? Number(url.searchParams.get("offset")) : 0,
-    limit: hasLimit ? Number(url.searchParams.get("limit")) : 64000,
-  } : undefined;
+  const hasStartLine = url.searchParams.has("start_line") || url.searchParams.has("startLine");
+  const hasOffset = url.searchParams.has("offset"), hasLimit = url.searchParams.has("limit");
+  const options = hasOffset || hasLimit ? { offset: hasOffset ? Number(url.searchParams.get("offset")) : 0, limit: hasLimit ? Number(url.searchParams.get("limit")) : 64000 } : undefined;
   try {
-    const data = await readRepositoryFileContent(env, repo, resolvedSha, path, options, { user });
-    return json({ ...data, branch: rawRef });
+    if (hasStartLine) {
+      const startLine = Number(url.searchParams.get("start_line") || url.searchParams.get("startLine") || 1);
+      const endLine = Number(url.searchParams.get("end_line") || url.searchParams.get("endLine") || startLine + 199);
+      return json(await readRepositoryFileRange(env, repo, rawRef, path, { startLine, endLine }, { user }));
+    }
+    if (!/^[a-f0-9]{40}$/i.test(rawRef)) {
+      const branch = await getBranch(env, repo, rawRef, { user });
+      resolvedSha = branch?.commit?.sha;
+      if (typeof resolvedSha !== "string" || !resolvedSha) return json({ error: "branch_head_missing" }, 502);
+    }
+    return json({ ...(await readRepositoryFileContent(env, repo, resolvedSha, path, options, { user })), branch: rawRef });
   } catch (err) {
     if (isFileNotFoundError(err)) {
       const info = await describeMissingFile(env, repo, rawRef, path, { user });
@@ -182,7 +182,11 @@ export async function listPlugins(env, user) {
 
 export async function readTask(id, url, env, user) {
   const r = await owned(id, url, env, user, "task:read", { requireRepositoryAccess: false });
-  return r.error || json(r.task);
+  if (r.error) return r.error;
+  if (r.task.status === "AWAITING_APPROVAL" && r.task.ci?.status === "pending") {
+    return json(await syncPendingDocsCi(env, r.task, { user }));
+  }
+  return json(r.task);
 }
 
 function countDiffLines(before, after) {
@@ -320,34 +324,21 @@ export async function readTaskPlugins(id, url, env, user) {
   const r = await owned(id, url, env, user, "task:read");
   if (r.error) return r.error;
   const t = r.task;
-  const branchName = t.branch || "main";
-  let branchHeadSha = t.headSha || null;
-  let branchLiveError = null;
-  if (env?.MY_GITHUB_MCP && env?.MCP_DISPATCH_TOKEN) {
-    try {
-      const b = await getBranch(env, r.repo, branchName, { user });
-      if (b?.commit?.sha) branchHeadSha = b.commit.sha;
-    } catch (error) {
-      branchLiveError = redactAllSecrets(error instanceof Error ? error.message : String(error), env);
-    }
-  }
-  let prState = t.pr?.number ? (t.mergeSha || t.pr?.merged ? "merged" : t.status === "CANCELLED" ? "closed" : "open") : "none";
-  let prUrl = t.pr?.url || null;
-  if (t.pr?.number && prState === "open" && t.branch && env?.MY_GITHUB_MCP && env?.MCP_DISPATCH_TOKEN) {
-    try {
-      const openPr = await findOpenPullRequest(env, r.repo, t.branch, "main", { user });
-      if (openPr?.html_url) prUrl = openPr.html_url;
-      else if (!openPr && t.status === "DELIVERED") prState = "closed";
-    } catch {}
-  }
-  const prStatusLabel = prState === "merged" ? "已合并" : prState === "open" ? "待审批 / 开启" : prState === "closed" ? "已关闭" : "未创建";
-  const [dep, mcpRes] = await Promise.all([
+  const branchName = t.branch || "main", hasMcp = Boolean(env?.MY_GITHUB_MCP && env?.MCP_DISPATCH_TOKEN);
+  let branchHeadSha = t.headSha || null, branchLiveError = null, prState = t.pr?.number ? (t.mergeSha || t.pr?.merged ? "merged" : t.status === "CANCELLED" ? "closed" : "open") : "none", prUrl = t.pr?.url || null;
+  const [bRes, prRes, dep, mcpRes, connectionResponse] = await Promise.all([
+    hasMcp ? getBranch(env, r.repo, branchName, { user }).catch((err) => ({ __err: redactAllSecrets(err instanceof Error ? err.message : String(err), env) })) : Promise.resolve(null),
+    t.pr?.number && prState === "open" && t.branch && hasMcp ? findOpenPullRequest(env, r.repo, t.branch, "main", { user }).catch(() => null) : Promise.resolve(null),
     listWorkerDeployments(env),
-    env?.MY_GITHUB_MCP && env?.MCP_DISPATCH_TOKEN
-      ? listMcpTools(env).then((tools) => ({ service: "my-github-mcp", connected: true, toolCount: tools.length, error: null })).catch((err) => ({ service: "my-github-mcp", connected: false, toolCount: 0, error: redactAllSecrets(err instanceof Error ? err.message : String(err), env) }))
+    hasMcp ? listMcpTools(env).then((tools) => ({ service: "my-github-mcp", connected: true, toolCount: tools.length, error: null })).catch((err) => ({ service: "my-github-mcp", connected: false, toolCount: 0, error: redactAllSecrets(err instanceof Error ? err.message : String(err), env) }))
       : Promise.resolve({ service: "my-github-mcp", connected: false, toolCount: 0, error: "mcp_not_configured" }),
+    getGitHubAppStatus(env, user),
   ]);
-  const connectionResponse = await getGitHubAppStatus(env, user);
+  if (bRes?.__err) branchLiveError = bRes.__err;
+  else if (bRes?.commit?.sha) branchHeadSha = bRes.commit.sha;
+  if (prRes?.html_url) prUrl = prRes.html_url;
+  else if (t.pr?.number && prState === "open" && t.branch && hasMcp && !prRes && t.status === "DELIVERED") prState = "closed";
+  const prStatusLabel = prState === "merged" ? "已合并" : prState === "open" ? "待审批 / 开启" : prState === "closed" ? "已关闭" : "未创建";
   const connection = await connectionResponse.json();
   const allowedRepos = connection.status === "connected" ? connection.repositories.filter((repo) => repo.selected).map((repo) => repo.fullName) : [];
   return json({

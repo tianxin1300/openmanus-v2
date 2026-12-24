@@ -49,7 +49,7 @@ export class TaskRecord {
         return Response.json({ error: "invalid_index_entry" }, { status: 400 });
       }
       const existing = (await this.state.storage.get("index")) ?? [];
-      const merged = [entry, ...existing.filter((item) => item && item.taskId !== entry.taskId)]
+      const merged = [entry, ...existing.filter((item) => item && item.taskId !== entry.taskId && (!entry.upgradedFromThreadId || item.taskId !== entry.upgradedFromThreadId))]
         .sort((a, b) => {
           const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
           if (pinDiff !== 0) return pinDiff;
@@ -98,6 +98,12 @@ export class TaskRecord {
       await this.state.storage.setAlarm(Date.now() + 1);
       return Response.json({ scheduled: true }, { status: 202 });
     }
+    if (url.pathname.endsWith("/ci/schedule")) {
+      const body = await request.json().catch(() => ({}));
+      const delayMs = Math.min(60000, Math.max(500, Number(body?.delayMs) || 12000));
+      await this.state.storage.setAlarm(Date.now() + delayMs);
+      return Response.json({ scheduled: true, delayMs }, { status: 202 });
+    }
     if (url.pathname.endsWith("/update")) {
       const update = await request.json(), current = await this.state.storage.get("task");
       if (!current || current.taskId !== update.taskId) return Response.json({ error: "task_not_found" }, { status: 404 });
@@ -123,7 +129,14 @@ export class TaskRecord {
 
   async alarm() {
     const task = await this.state.storage.get("task");
-    if (!task || ALARM_SKIP_STATUSES.has(task.status)) return;
+    if (!task) return;
+    if (task.status === "AWAITING_APPROVAL" && task.ci?.status === "pending") {
+      const { syncPendingDocsCi, scheduleCiFollowUpAlarm } = await import("../orchestrator/async-ci.mjs");
+      const updated = await syncPendingDocsCi(this.env, task, { task });
+      await scheduleCiFollowUpAlarm(this.state, updated || task);
+      return;
+    }
+    if (ALARM_SKIP_STATUSES.has(task.status)) return;
     const { executeCodeTask } = await import("../orchestrator/runner.mjs");
     const { getProvider } = await import("../providers/index.mjs");
     await executeCodeTask(
