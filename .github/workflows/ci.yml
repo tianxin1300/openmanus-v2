@@ -129,7 +129,7 @@ jobs:
           ];
           try {
             const page = await browser.newPage({ viewport: { width: 428, height: 926 }, locale: "zh-CN" });
-            await page.route("**/js/fixture.mjs", async (route) => { const response = await route.fetch(); await route.fulfill({ response, body: (await response.text()).replaceAll("tianxin1300/openmanus-gateway", "tianxin1300/agent-workbench") }); });
+            await page.route("**/js/fixture.mjs", async (route) => { const response = await route.fetch(); const body = (await response.text()).replace(/("tianxin1300\\/openmanus-v2",\\s*)"[^"]+"/, '$1"tianxin1300/agent-workbench"'); await route.fulfill({ response, body }); });
             let selectedIds = repositories.map((item) => item.id);
             let savedSelection = null;
             let taskFetches = 0;
