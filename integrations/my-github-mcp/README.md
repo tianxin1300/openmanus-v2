@@ -40,25 +40,20 @@ It uses GitHub Actions Environment `production` secrets
 chat, source, Vars, artifacts, or logs. It preserves existing Worker bindings and
 Vars with the dedicated Wrangler configuration and `--keep-vars`.
 
-**Required one-time user cutover before enabling the Actions deploy gate:**
+**Automated fail-closed cutover check before deployment:**
 
-1. In Cloudflare Dashboard, open **Workers & Pages → my-github-mcp → Settings →
-   Builds** (the label may appear as Builds & deployments).
-2. Disconnect the existing Git repository connection
-   `tianxin1300/openmanus-gateway`. Its legacy configuration currently watches
-   `main`, uses root directory `/integrations/my-github-mcp`, and includes
-   `integrations/my-github-mcp/**`.
-3. Confirm in the dashboard that the old repository connection/automatic build
-   trigger is no longer attached. Do not delete the Worker, its script, Secrets,
-   Vars, service bindings, or other runtime bindings.
-4. In GitHub **Settings → Environments → production → Environment variables**,
-   set `MCP_LEGACY_WORKERS_BUILDS_DISABLED=true` only after completing and
-   confirming step 3. This is a fail-closed acknowledgement gate, not a secret.
+The deploy job checks the production Environment Secrets `CLOUDFLARE_API_TOKEN`
+and `MCP_DISPATCH_TOKEN` for presence only. It never prints or reads their
+values into logs or artifacts. Missing secrets are reported by exact name and
+stop the job before any Cloudflare mutation.
 
-Until that flag is present, the new workflow refuses to deploy. This prevents
-the new Actions pipeline and the old Workers Builds connection from deploying
-the same production Worker simultaneously. The legacy Cloudflare connection
-must be disconnected by the user; this repository workflow does not mutate it.
+Using `CLOUDFLARE_API_TOKEN`, the job then queries the Cloudflare API directly:
+the `my-github-mcp` Workers Builds configuration endpoint must return HTTP 404,
+and its `triggers` endpoint must return HTTP 200 with an empty result array.
+Any other status, API error, or remaining trigger fails closed before deploy.
+No manually maintained `MCP_LEGACY_WORKERS_BUILDS_DISABLED` variable is needed.
+The check does not delete the Worker, script, Secrets, Vars, service bindings,
+or runtime bindings.
 
 After deployment, the workflow proves a single 100% production Version and calls
 the production MCP `tools/list` endpoint using the Actions Secret. It parses
