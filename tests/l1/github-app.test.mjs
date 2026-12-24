@@ -246,7 +246,8 @@ test("GitHub App installation flow selects repositories, verifies the user, and 
     assert.ok(env.auditEvents.some((event) => event.type === "github.app.connection.completed"));
 
     const replay = await handleGitHubAppCallback(new Request(origin + "/api/github/app/callback?code=one-time-code&state=" + state), env);
-    assert.equal(replay.status, 400);
+    assert.equal(replay.status, 302);
+    assert.equal(replay.headers.get("location"), origin + "/?github_app=error");
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -422,7 +423,8 @@ test("all 18 repositories in the live Installation are returned without truncati
 
 test("GitHub App callback is reachable without a Cloudflare Access JWT and still validates state", async () => {
   const response = await worker.fetch(new Request(origin + "/api/github/app/callback?state=invalid"), {});
-  assert.equal(response.status, 400);
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get("location"), origin + "/?github_app=error");
 });
 
 test("service-token principals cannot create or inspect a human GitHub App connection", async () => {

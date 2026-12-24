@@ -1881,3 +1881,5 @@ html, body { font-size: var(--base-font-size); background: var(--bg); }
 .github-repository-error { color: var(--danger); }
 .github-repository-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 0 14px 14px; }
 .github-repository-actions .secondary-button { margin-right: auto; }
+.github-repository-notice { padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-elevated); color: var(--text-row); overflow-wrap: anywhere; }
+.github-repository-notice.is-error { border-color: var(--danger); color: var(--danger); }

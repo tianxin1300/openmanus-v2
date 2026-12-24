@@ -10,7 +10,6 @@ const STATE_TTL_MS = 10 * 60 * 1000;
 const TOKEN_MARGIN_MS = 60 * 1000;
 const GITHUB_APP_CALLBACK_URL = "https://openmanus-v2.tianxinyuan881.workers.dev/api/github/app/callback";
 const tokenCache = new Map();
-
 function appConfig(env) {
   const config = {
     appId: String(env.GITHUB_APP_ID || "").trim(),
@@ -28,25 +27,21 @@ function appConfig(env) {
   if (!/^[a-z0-9-]{1,100}$/.test(config.slug)) missing.push("GITHUB_APP_SLUG");
   return { ...config, missing, ok: missing.length === 0 };
 }
-
 function derLength(size) {
   if (size < 128) return new Uint8Array([size]);
   const bytes = [];
   while (size > 0) { bytes.unshift(size & 255); size >>>= 8; }
   return new Uint8Array([0x80 | bytes.length, ...bytes]);
 }
-
 function der(tag, value) {
   return new Uint8Array([tag, ...derLength(value.length), ...value]);
 }
-
 function concat(...parts) {
   const output = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
   let offset = 0;
   for (const part of parts) { output.set(part, offset); offset += part.length; }
   return output;
 }
-
 function privateKeyBytes(pem) {
   const text = String(pem || "").replace(/\\n/g, "\n").trim();
   const match = /-----BEGIN (RSA PRIVATE KEY|PRIVATE KEY)-----([\s\S]+?)-----END \1-----/.exec(text);
@@ -57,13 +52,11 @@ function privateKeyBytes(pem) {
   const algorithm = new Uint8Array([0x30,0x0d,0x06,0x09,0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x01,0x05,0x00]);
   return der(0x30, concat(der(0x02, new Uint8Array([0])), algorithm, der(0x04, raw)));
 }
-
 const base64url = (bytes) => {
   let binary = "";
   for (const byte of new Uint8Array(bytes)) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
 };
-
 async function appJwt(env) {
   const config = appConfig(env);
   if (!config.ok) throw new Error("github_app_not_configured");
@@ -77,7 +70,6 @@ async function appJwt(env) {
   const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(input));
   return input + "." + base64url(signature);
 }
-
 async function githubRequest(path, token, options = {}, env = {}) {
   const fetcher = typeof env.GITHUB_APP_FETCH === "function" ? env.GITHUB_APP_FETCH : fetch;
   const response = await fetcher(API + path, {
@@ -325,24 +317,29 @@ export async function startGitHubAppConnection(request, env, user) {
   }
 }
 
+function callbackRedirect(url, status, code = 302) {
+  const safe = ["connected", "updated", "denied", "error"].includes(status) ? status : "error";
+  return Response.redirect(new URL("/?github_app=" + safe, url.origin).toString(), code);
+}
 export async function handleGitHubAppCallback(request, env) {
   const url = new URL(request.url);
+  if (url.searchParams.get("setup_action") === "update") return callbackRedirect(url, "updated");
   const state = String(url.searchParams.get("state") || "");
   const code = String(url.searchParams.get("code") || "");
+  const hasError = Boolean(url.searchParams.get("error"));
   const requestedInstallationId = String(url.searchParams.get("installation_id") || "");
   const config = appConfig(env);
-  if (!/^[a-f0-9]{64}$/.test(state)) return new Response("GitHub authorization callback rejected.", { status: 400 });
+  if (!/^[a-f0-9]{64}$/.test(state)) return callbackRedirect(url, hasError ? "denied" : "error");
   let pending;
-  try { pending = await consumePendingState(env, state); }
-  catch { return new Response("GitHub authorization state storage unavailable.", { status: 503 }); }
-  if (!pending?.userId || pending.expiresAt <= Date.now()) return new Response("GitHub authorization state expired or already used.", { status: 400 });
-  if (url.searchParams.get("error")) {
+  try { pending = await consumePendingState(env, state); } catch { return callbackRedirect(url, "error"); }
+  if (!pending?.userId || pending.expiresAt <= Date.now()) return callbackRedirect(url, hasError ? "denied" : "error");
+  if (hasError) {
     try { await writeAudit(env, { userId: pending.userId }, "github.app.connection.denied", { reason: "user_declined" }); } catch {}
-    return new Response("GitHub authorization was declined.", { status: 403 });
+    return callbackRedirect(url, "denied");
   }
-  if (!config.ok) return new Response("GitHub App is not configured on this server.", { status: 503 });
+  if (!config.ok) return callbackRedirect(url, "error");
   if (pending.phase === "installation") {
-    if (!/^\d+$/.test(requestedInstallationId)) return new Response("GitHub did not return a valid Installation ID.", { status: 400 });
+    if (!/^\d+$/.test(requestedInstallationId)) return callbackRedirect(url, "error");
     const nextState = [...crypto.getRandomValues(new Uint8Array(32))].map((value) => value.toString(16).padStart(2, "0")).join("");
     const codeVerifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
     const challenge = base64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(codeVerifier)));
@@ -359,9 +356,7 @@ export async function handleGitHubAppCallback(request, env) {
     authorize.searchParams.set("allow_signup", "false");
     return Response.redirect(authorize.toString(), 302);
   }
-  if (pending.phase !== "oauth" || !code || !/^\d+$/.test(String(pending.installationId || ""))) {
-    return new Response("GitHub authorization callback is missing its expected phase or Installation.", { status: 400 });
-  }
+  if (pending.phase !== "oauth" || !code || !/^\d+$/.test(String(pending.installationId || ""))) return callbackRedirect(url, "error");
   try {
     const receivedCallback = url.origin + url.pathname;
     if (pending.callbackUrl !== config.callbackUrl || receivedCallback !== config.callbackUrl) throw new Error("github_callback_url_mismatch");
@@ -430,10 +425,10 @@ export async function handleGitHubAppCallback(request, env) {
       selectedRepositoryIds: record.selectedRepositoryIds,
     });
     await writeConnection(env, userId, record);
-    return Response.redirect(new URL("/?github_app=connected", url.origin).toString(), 303);
+    return callbackRedirect(url, "connected", 303);
   } catch (error) {
     try { await writeAudit(env, { userId: pending.userId }, "github.app.connection.failed", { reason: safeError(error, env) }); } catch {}
-    return new Response("GitHub App connection could not be verified: " + safeError(error, env), { status: error.status || 502 });
+    return callbackRedirect(url, "error");
   }
 }
 

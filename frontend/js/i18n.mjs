@@ -9,6 +9,11 @@ const COPY = {
     close: "关闭", allRepositories: "全部仓库", manageRepositories: "仓库设置", manageRepositoriesHint: "选择允许 OpenManus 访问的 Installation 仓库。",
     openInstallationSettings: "去 GitHub 修改授权仓库", reconnect: "重新连接", save: "保存", saving: "正在保存…",
     saveFailed: "保存仓库选择失败，请重试。", noRepositories: "此 GitHub Installation 当前没有仓库。",
+    githubStatusConnected: "已重新连接 GitHub，已刷新仓库列表。",
+    githubStatusUpdated: "已更新 GitHub 授权范围，请确认勾选并保存。",
+    githubStatusDenied: "已取消或拒绝 GitHub 授权。",
+    githubStatusError: "GitHub 授权回调失败，请重试。",
+    githubStatusRefreshFailed: "无法刷新 GitHub 仓库列表，请稍后重试。",
   },
   en: {
     close: "Close", github: "GitHub connection", connected: "Connected", notConnected: "Not connected",
@@ -20,6 +25,11 @@ const COPY = {
     allRepositories: "All repositories", manageRepositories: "Repository settings", manageRepositoriesHint: "Choose which repositories from this Installation OpenManus may access.",
     openInstallationSettings: "Manage authorized repositories on GitHub", reconnect: "Reconnect", save: "Save", saving: "Saving…",
     saveFailed: "Could not save repository selection. Please try again.", noRepositories: "This GitHub Installation currently has no repositories.",
+    githubStatusConnected: "GitHub reconnected and repository list refreshed.",
+    githubStatusUpdated: "GitHub authorization scope updated. Review selections and save.",
+    githubStatusDenied: "GitHub authorization was canceled or declined.",
+    githubStatusError: "GitHub authorization callback failed. Please try again.",
+    githubStatusRefreshFailed: "Could not refresh the GitHub repository list. Please try again.",
   }
 };
 const locale = /^zh(?:-|$)/i.test(globalThis.navigator?.language || "") ? "zh" : "en";
