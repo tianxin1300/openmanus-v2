@@ -84,7 +84,7 @@ export async function listWorkerDeployments(env) {
 export async function getRuntimeStatus(env, user) {
   const workerName = String(env.CF_WORKER_NAME || "openmanus-v2");
   const resource = { tenantId: user.userId, projectId: workerName, resourceId: "runtime" };
-  if (!authorize(user, "task:read", resource).allowed) return json({ error: "policy_denied", message: "当前账号没有读取或触发生产部署的权限；本次没有触发部署。" }, 403);
+  if (!authorize(user, "task:read", resource).allowed) return json({ error: "policy_denied", message: "当前账号没有读取生产运行状态的权限。" }, 403);
   const deployment = await listWorkerDeployments(env);
   return json({
     workerName: deployment.workerName,
@@ -210,7 +210,7 @@ export async function syncPendingDeployment(env, task) {
 export async function executeTaskDeploy(task, resource, env, user) {
   const access = await githubAppAccessForTask(env, task, task.repo);
   if (!access.ok) return json({ error: access.errorCode || "github_installation_validation_failed", message: access.message || "GitHub App 仓库授权校验未通过。" }, access.status || 403);
-  if (!authorize(user, "task:approve", resource).allowed) return json({ error: "policy_denied" }, 403);
+  if (!authorize(user, "task:approve", resource).allowed) return json({ error: "policy_denied", message: "当前账号没有触发生产部署的权限；本次没有触发部署。" }, 403);
   if (task.deployedVersionId) {
     return json({
       taskId: task.taskId, deployed: true, deployRequested: true,
@@ -259,7 +259,7 @@ export async function deployRuntimeManual(request, env, user) {
   const access = await githubAppAccess(env, user, repo);
   if (!access.ok) return json({ error: access.errorCode || "github_installation_validation_failed", message: access.message || access.reason }, access.status || 403);
   const resource = { tenantId: user.userId, projectId: repo, resourceId: "runtime:deploy" };
-  if (!authorize(user, "task:approve", resource).allowed) return json({ error: "policy_denied" }, 403);
+  if (!authorize(user, "task:approve", resource).allowed) return json({ error: "policy_denied", message: "当前账号没有触发生产部署的权限；本次没有触发部署。" }, 403);
   const auditTask = { userId: user.userId, repo, taskId: "manual-deploy-" + crypto.randomUUID() };
   try {
     await auditFor(env, auditTask).write(buildEventEnvelope(auditTask, "runtime.deploy.requested", { source: "app-manual" }));
