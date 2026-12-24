@@ -377,6 +377,16 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
       connect.addEventListener("click", () => { connect.disabled = true; onConnectGitHub?.(); });
       card.append(connect);
     }
+    if (github.status === "connected") {
+      card.classList.add("is-clickable");
+      card.setAttribute("role", "button");
+      card.setAttribute("tabindex", "0");
+      card.setAttribute("aria-haspopup", "dialog");
+      card.addEventListener("click", openRepositorySettings);
+      card.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openRepositorySettings(); }
+      });
+    }
     subView.append(card);
     const statusRow = el("div", "cfg-row");
     statusRow.append(el("span", "cfg-row-label", mcp.service));
