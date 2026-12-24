@@ -1,0 +1,103 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { verifyProductionTools, declaredToolNames } from "../verify-production-tools.mjs";
+import { inspectVerificationSecret } from "../manage-verify-secret.mjs";
+
+const directory = dirname(fileURLToPath(import.meta.url));
+const workflow = await readFile(join(directory, "../../../.github/workflows/deploy-mcp-worker.yml"), "utf8");
+const worker = await readFile(join(directory, "../worker.js"), "utf8");
+
+test("stale-secret preflight exposes presence only", async () => {
+  const result = await inspectVerificationSecret({
+    accountId: "09ed899db903b3657d82a62425f6afec",
+    apiToken: "fixture-api-token",
+    fetchImpl: async (url, init) => {
+      assert.equal(init.method, "GET");
+      assert.match(url, /\/workers\/scripts\/my-github-mcp\/secrets$/);
+      return new Response(JSON.stringify({ success: true, result: [{ name: "MCP_VERIFY_TOKEN", type: "secret_text" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      });
+    }
+  });
+  assert.deepEqual(result, { status: "present", secret_name: "MCP_VERIFY_TOKEN" });
+});
+
+test("stale-secret preflight reports absence without attempting a mutation", async () => {
+  const result = await inspectVerificationSecret({
+    accountId: "09ed899db903b3657d82a62425f6afec",
+    apiToken: "fixture-api-token",
+    fetchImpl: async (url, init) => {
+      assert.equal(init.method, "GET");
+      return new Response(JSON.stringify({ success: true, result: [{ name: "MCP_DISPATCH_TOKEN", type: "secret_text" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      });
+    }
+  });
+  assert.deepEqual(result, { status: "absent", secret_name: "MCP_VERIFY_TOKEN" });
+});
+
+test("production deployment orders code, stale-secret cleanup, fresh secret, verification, cleanup, then rollback", () => {
+  const steps = [
+    "Inspect for a leftover verification token before deployment",
+    "Capture exact previous production Version",
+    "Deploy the MCP Worker from this repository and directory only",
+    "Wait for the code-only Worker deployment to reach 100 percent",
+    "Remove any leftover verification token and confirm absence",
+    "Confirm the clean code version is active after stale-token cleanup",
+    "Generate and provision a fresh verification token after Worker deployment",
+    "Wait for the secret-backed version and verify production tools/list",
+    "Remove temporary verification token and confirm absence before any rollback",
+    "Roll back only after cleanup is confirmed and the previous version had no stale token"
+  ];
+  const positions = steps.map(step => workflow.indexOf(`- name: ${step}`));
+  assert.ok(positions.every(position => position >= 0));
+  assert.deepEqual(positions, [...positions].sort((a, b) => a - b));
+  assert.match(workflow, /id: cleanup\n\s+if: always\(\)/);
+  assert.match(workflow, /steps\.cleanup\.outcome == 'success'.*steps\.stale\.outputs\.present == 'false'/);
+  assert.doesNotMatch(workflow, /rollback_and_fail/);
+});
+
+test("tools/list verifier retries transient 401 until the newly provisioned binding propagates", async () => {
+  const names = declaredToolNames(worker);
+  let attempts = 0;
+  const report = await verifyProductionTools({
+    source: worker,
+    endpoint: "https://mcp.example.test/mcp",
+    token: "fixture-only-token",
+    maxAttempts: 3,
+    sleepImpl: async () => {},
+    fetchImpl: async () => {
+      attempts++;
+      if (attempts === 1) return new Response("Unauthorized", { status: 401 });
+      return new Response(JSON.stringify({
+        jsonrpc: "2.0",
+        id: "production-tools-list",
+        result: { tools: names.map(name => ({ name })) }
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+  });
+  assert.equal(attempts, 2);
+  assert.equal(report.declared_count, 70);
+  assert.equal(report.production_count, 70);
+});
+
+test("tools/list verifier fails closed after propagation retry budget is exhausted", async () => {
+  let attempts = 0;
+  await assert.rejects(() => verifyProductionTools({
+    source: worker,
+    endpoint: "https://mcp.example.test/mcp",
+    token: "fixture-only-token",
+    maxAttempts: 2,
+    sleepImpl: async () => {},
+    fetchImpl: async () => {
+      attempts++;
+      return new Response("Unauthorized", { status: 401 });
+    }
+  }), /production_tools_list_http_401/);
+  assert.equal(attempts, 2);
+});

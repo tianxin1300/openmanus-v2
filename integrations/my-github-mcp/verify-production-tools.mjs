@@ -36,23 +36,43 @@ export function compareToolInventory(source, productionTools) {
   return { declared_count: declared.length, production_count: actual.length, names: actual };
 }
 
-export async function verifyProductionTools({ source, endpoint, token, fetchImpl = fetch }) {
+export async function verifyProductionTools({
+  source, endpoint, token, fetchImpl = fetch, maxAttempts = 30,
+  sleepImpl = (milliseconds) => new Promise(resolve => setTimeout(resolve, milliseconds))
+}) {
   if (!endpoint || !token) throw new Error("production_mcp_endpoint_or_token_missing");
-  const response = await fetchImpl(endpoint, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-      Accept: "application/json"
-    },
-    body: JSON.stringify({ jsonrpc: "2.0", id: "production-tools-list", method: "tools/list", params: {} }),
-    signal: AbortSignal.timeout(20000)
-  });
-  if (!response.ok) throw new Error(`production_tools_list_http_${response.status}`);
-  const payload = await response.json();
-  if (payload?.error) throw new Error("production_tools_list_rpc_error");
-  const report = compareToolInventory(source, payload?.result?.tools);
-  return report;
+  let lastStatus = 0;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let response;
+    try {
+      response = await fetchImpl(endpoint, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          Accept: "application/json"
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: "production-tools-list", method: "tools/list", params: {} }),
+        signal: AbortSignal.timeout(20000)
+      });
+    } catch {
+      if (attempt === maxAttempts) throw new Error("production_tools_list_unreachable");
+      await sleepImpl(2000);
+      continue;
+    }
+    if (!response.ok) {
+      lastStatus = response.status;
+      if (![401, 429, 500, 502, 503, 504].includes(response.status) || attempt === maxAttempts) {
+        throw new Error(`production_tools_list_http_${response.status}`);
+      }
+      await sleepImpl(2000);
+      continue;
+    }
+    const payload = await response.json();
+    if (payload?.error) throw new Error("production_tools_list_rpc_error");
+    return compareToolInventory(source, payload?.result?.tools);
+  }
+  throw new Error(`production_tools_list_http_${lastStatus || 503}`);
 }
 
 async function main() {

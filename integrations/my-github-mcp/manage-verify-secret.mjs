@@ -29,6 +29,19 @@ async function request(url, method, apiToken, body, fetchImpl) {
   return payload;
 }
 
+async function readNames(collection, apiToken, fetchImpl) {
+  const payload = await request(collection, "GET", apiToken, undefined, fetchImpl);
+  if (!Array.isArray(payload.result)) throw new Error("cloudflare_verification_secret_inventory_invalid");
+  return payload.result.map(item => item?.name).filter(name => typeof name === "string");
+}
+
+export async function inspectVerificationSecret({ accountId, apiToken, fetchImpl = fetch }) {
+  if (typeof apiToken !== "string" || !apiToken) throw new Error("cloudflare_api_token_missing");
+  const names = await readNames(endpoint(accountId), apiToken, fetchImpl);
+  return { status: names.includes(SECRET_NAME) ? "present" : "absent", secret_name: SECRET_NAME };
+}
+
+
 export async function provisionVerificationSecret({ accountId, apiToken, token, fetchImpl = fetch }) {
   if (typeof apiToken !== "string" || !apiToken || typeof token !== "string" || token.length < 32) {
     throw new Error("cloudflare_verification_secret_credentials_missing");
@@ -40,16 +53,11 @@ export async function provisionVerificationSecret({ accountId, apiToken, token, 
 export async function removeVerificationSecret({ accountId, apiToken, fetchImpl = fetch }) {
   if (typeof apiToken !== "string" || !apiToken) throw new Error("cloudflare_api_token_missing");
   const collection = endpoint(accountId);
-  const readNames = async () => {
-    const payload = await request(collection, "GET", apiToken, undefined, fetchImpl);
-    if (!Array.isArray(payload.result)) throw new Error("cloudflare_verification_secret_inventory_invalid");
-    return payload.result.map(item => item?.name).filter(name => typeof name === "string");
-  };
-  const before = await readNames();
+  const before = await readNames(collection, apiToken, fetchImpl);
   if (before.includes(SECRET_NAME)) {
     await request(`${collection}/${SECRET_NAME}`, "DELETE", apiToken, undefined, fetchImpl);
   }
-  const after = await readNames();
+  const after = await readNames(collection, apiToken, fetchImpl);
   if (after.includes(SECRET_NAME)) throw new Error("cloudflare_verification_secret_cleanup_unconfirmed");
   return { status: "absent", secret_name: SECRET_NAME, was_present: before.includes(SECRET_NAME) };
 }
@@ -57,17 +65,20 @@ export async function removeVerificationSecret({ accountId, apiToken, fetchImpl 
 async function main() {
   const mode = process.argv[2];
   const common = { accountId: process.env.CLOUDFLARE_ACCOUNT_ID, apiToken: process.env.CLOUDFLARE_API_TOKEN };
+  if (mode === "inspect") {
+    console.log(JSON.stringify(await inspectVerificationSecret(common)));
+    return;
+  }
+
   if (mode === "create") {
-    const result = await provisionVerificationSecret({ ...common, token: process.env.MCP_VERIFY_TOKEN });
-    console.log(JSON.stringify(result));
+    console.log(JSON.stringify(await provisionVerificationSecret({ ...common, token: process.env.MCP_VERIFY_TOKEN })));
     return;
   }
   if (mode === "delete") {
-    const result = await removeVerificationSecret(common);
-    console.log(JSON.stringify(result));
+    console.log(JSON.stringify(await removeVerificationSecret(common)));
     return;
   }
-  throw new Error("usage: node manage-verify-secret.mjs <create|delete>");
+  throw new Error("usage: node manage-verify-secret.mjs <inspect|create|delete>");
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
