@@ -347,11 +347,36 @@ test("local disconnect removes only the V2 binding and never calls GitHub uninst
   }
 });
 
-test("phase-one GitHub App foundation does not switch the task chain from the legacy service credential", async () => {
+test("task and runner GitHub operations require the task owner's live selected Installation repository", async () => {
   const tasks = await readFile(new URL("../../src/orchestrator/tasks.mjs", import.meta.url), "utf8");
+  const entry = await readFile(new URL("../../src/orchestrator/entry.mjs", import.meta.url), "utf8");
+  const runner = await readFile(new URL("../../src/orchestrator/runner.mjs", import.meta.url), "utf8");
   const githubTool = await readFile(new URL("../../src/tools/github.mjs", import.meta.url), "utf8");
-  assert.doesNotMatch(tasks, /githubAppAccess/);
+  assert.match(tasks, /githubAppAccess/);
+  assert.match(entry, /githubAppAccess/);
+  assert.match(runner, /githubAppAccessForTask/);
   assert.match(githubTool, /getTokenPermissions/);
+});
+
+test("all 18 repositories in the live Installation are returned without truncation", async () => {
+  const repositories = Array.from({ length: 18 }, (_, index) => ({
+    id: String(1465838368 + index),
+    full_name: "tianxin1300/repository-" + String(index + 1).padStart(2, "0"),
+    name: "repository-" + String(index + 1).padStart(2, "0"),
+    owner: { login: "tianxin1300" }, private: false, default_branch: "main",
+  }));
+  const env = makeEnv({ current: repositories });
+  env.GITHUB_APP_PRIVATE_KEY = await makePrivateKey();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = env.fetchMock;
+  try {
+    await completeConnection(env, user);
+    const response = await getGitHubAppStatus(env, user);
+    const data = await response.json();
+    assert.equal(data.status, "connected");
+    assert.equal(data.repositories.length, 18);
+    assert.deepEqual(data.repositories.map((repo) => repo.fullName), repositories.map((repo) => repo.full_name));
+  } finally { globalThis.fetch = originalFetch; }
 });
 
 test("GitHub App callback is reachable without a Cloudflare Access JWT and still validates state", async () => {
