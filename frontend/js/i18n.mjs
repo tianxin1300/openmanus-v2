@@ -11,7 +11,7 @@ const COPY = {
     saveFailed: "保存仓库选择失败，请重试。", noRepositories: "此 GitHub Installation 当前没有仓库。",
   },
   en: {
-    github: "GitHub connection", connected: "Connected", notConnected: "Not connected",
+    close: "Close", github: "GitHub connection", connected: "Connected", notConnected: "Not connected",
     connect: "Connect GitHub", connectHint: "Connect GitHub to read your selected repositories.",
     connectUnavailable: "GitHub App is not configured on the server yet. Contact an administrator.",
     connectFailed: "Could not start GitHub authorization. Please try again.",
