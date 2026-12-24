@@ -141,20 +141,24 @@ jobs:
           origin="https://${CF_ACCESS_APP_DOMAIN}"
           smoke_failed=false
 
-          candidate_response=$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/scripts/openmanus-v2/deployments?per_page=1")
-          if candidate_version=$(printf '%s' "$candidate_response" | node -e '
-            const d=JSON.parse(require("fs").readFileSync(0,"utf8"));
-            const active=d.result?.deployments?.[0];
-            if (!d.success || !active?.id || active.id === process.env.PREVIOUS_DEPLOYMENT_ID || !Array.isArray(active.versions) || active.versions.length !== 1 || active.versions[0].percentage !== 100 || !active.versions[0].version_id || active.versions[0].version_id === process.env.PREVIOUS_VERSION_ID) {
-              console.error("Candidate is not the new active 100% production version.");
-              process.exit(1);
-            }
-            process.stdout.write(active.versions[0].version_id);
-          '); then
-            echo "candidate_version_id=${candidate_version}"
-            echo "candidate_deployment_id=$(printf '%s' "$candidate_response" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).result.deployments[0].id')"
+          if candidate_response=$(curl -fsS --connect-timeout 5 --max-time 15 -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/scripts/openmanus-v2/deployments?per_page=1"); then
+            if candidate_version=$(printf '%s' "$candidate_response" | node -e '
+              const d=JSON.parse(require("fs").readFileSync(0,"utf8"));
+              const active=d.result?.deployments?.[0];
+              if (!d.success || !active?.id || active.id === process.env.PREVIOUS_DEPLOYMENT_ID || !Array.isArray(active.versions) || active.versions.length !== 1 || active.versions[0].percentage !== 100 || !active.versions[0].version_id || active.versions[0].version_id === process.env.PREVIOUS_VERSION_ID) {
+                console.error("Candidate is not the new active 100% production version.");
+                process.exit(1);
+              }
+              process.stdout.write(active.versions[0].version_id);
+            '); then
+              echo "candidate_version_id=${candidate_version}"
+              echo "candidate_deployment_id=$(printf '%s' "$candidate_response" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).result.deployments[0].id')"
+            else
+              echo "::error::Candidate deployment could not be proven active at 100%."
+              smoke_failed=true
+            fi
           else
-            echo "::error::Candidate deployment could not be proven active at 100%."
+            echo "::error::Could not read active deployment after candidate upload."
             smoke_failed=true
           fi
 
@@ -162,12 +166,12 @@ jobs:
             local auth_request_id index_request_id timestamp
             timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
             auth_request_id=$(node -e 'process.stdout.write(require("crypto").randomUUID())')
-            if node scripts/cloudflare-postdeploy-smoke.mjs; then
-              echo "{"check":"anonymous_access_and_authenticated_session","status":"PASS","timestamp":"${timestamp}","hostname":"${CF_ACCESS_APP_DOMAIN}","request_id":"${auth_request_id}"}"
+            if timeout 30s node scripts/cloudflare-postdeploy-smoke.mjs; then
+              printf '{"check":"anonymous_access_and_authenticated_session","status":"PASS","timestamp":"%s","hostname":"%s","test_id":"%s"}\\n' "$timestamp" "$CF_ACCESS_APP_DOMAIN" "$auth_request_id"
             else
-              echo "{"check":"anonymous_access_and_authenticated_session","status":"FAIL","timestamp":"${timestamp}","hostname":"${CF_ACCESS_APP_DOMAIN}","request_id":"${auth_request_id}","detail":"smoke script failed; see sanitized error above"}"
+              printf '{"check":"anonymous_access_and_authenticated_session","status":"FAIL","timestamp":"%s","hostname":"%s","test_id":"%s","detail":"smoke script failed or timed out"}\\n' "$timestamp" "$CF_ACCESS_APP_DOMAIN" "$auth_request_id"
               index_request_id=$(node -e 'process.stdout.write(require("crypto").randomUUID())')
-              echo "{"check":"repository_scoped_thread_index_read","status":"NOT_RUN","timestamp":"$(date -u +%Y-%m-%dT%H:%M:%SZ)","hostname":"${CF_ACCESS_APP_DOMAIN}","request_id":"${index_request_id}","detail":"authenticated session prerequisite failed"}"
+              printf '{"check":"repository_scoped_thread_index_read","status":"NOT_RUN","timestamp":"%s","hostname":"%s","request_id":"%s","detail":"authenticated session prerequisite failed"}\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$CF_ACCESS_APP_DOMAIN" "$index_request_id"
               return 1
             fi
 
@@ -218,7 +222,11 @@ jobs:
             fi
           }
 
-          if [ "${smoke_failed}" = "false" ] && run_smoke; then
+          smoke_passed=false
+          if run_smoke; then
+            smoke_passed=true
+          fi
+          if [ "${smoke_failed}" = "false" ] && [ "${smoke_passed}" = "true" ]; then
             echo "Production smoke PASS; candidate remains active."
             exit 0
           fi
