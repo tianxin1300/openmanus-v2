@@ -1,0 +1,15 @@
+{
+  "name": "my-github-mcp-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "measure:bundle": "node ./measure-bundle.mjs"
+  },
+  "dependencies": {
+    "libsodium-wrappers-sumo": "0.8.4"
+  }
+}
