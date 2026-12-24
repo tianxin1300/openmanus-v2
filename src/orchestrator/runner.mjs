@@ -7,7 +7,6 @@ import {
   createBranch,
   patchFiles,
   checkRunsOnce,
-  waitForChecks,
   createPullRequest,
   mergePullRequest,
   requiresDeployment,
@@ -129,7 +128,7 @@ export async function executeCodeTask(env, task, provider) {
       await save(env, task, "PLANNED", nextOpPatch(task, "task.planned"));
     }
     if (task.status === "PLANNED") {
-      if (!task.steps?.some((s) => s.source === "model")) throw new Error("model_plan_empty");
+      if (!task.steps?.some((s) => s.source === "model") && !task.longDoc?.enabled) throw new Error("model_plan_empty");
       await audit(env, task, "task.plan.authorized", { modelSteps: task.steps.filter((s) => s.source === "model").length });
       await save(env, task, "AUTHORIZED", { steps: task.steps, ...nextOpPatch(task, "task.authorized") });
     }
@@ -292,7 +291,13 @@ export async function executeCodeTask(env, task, provider) {
             authorizeTask(task, "provider:invoke");
             let rawGen = "";
             try {
-              rawGen = await provider.complete(genMessages());
+              await save(env, task, "EXECUTING", {
+                heartbeatAt: new Date().toISOString(), heartbeatStep: next.title || next.id, heartbeatDetail: "正在请求模型生成改动",
+              });
+              rawGen = await provider.complete(genMessages(), { timeoutMs: 60000 });
+              await save(env, task, "EXECUTING", {
+                heartbeatAt: new Date().toISOString(), heartbeatStep: next.title || next.id, heartbeatDetail: "模型已返回，正在检查结果",
+              });
               output = parseModelJson(rawGen);
             } catch {
               if (rawGen && rawGen.trim().length >= 80 && !rawGen.trim().startsWith("{")) {
@@ -324,7 +329,7 @@ export async function executeCodeTask(env, task, provider) {
             await audit(env, task, "task.step.empty_patches_retry", { stepId: next.id, previousProvider: provider.lastUsed || null });
             authorizeTask(task, "provider:invoke");
             try {
-              const retryOutput = parseModelJson(await provider.complete([...genMessages(), { role: "user", content: "上一次生成未返回有效文件修改补丁。请针对步骤「" + (next.title || next.id) + "」返回至少一条 patches 操作（create、patch 或 delete）。" }], { switchProviderOrKey: true }));
+              const retryOutput = parseModelJson(await provider.complete([...genMessages(), { role: "user", content: "上一次生成未返回有效文件修改补丁。请针对步骤「" + (next.title || next.id) + "」返回至少一条 patches 操作（create、patch 或 delete）。" }], { switchProviderOrKey: true, timeoutMs: 60000 }));
               const retryPatches = validPatches(retryOutput?.patches);
               if (retryPatches.length) { output = retryOutput; patches = retryPatches; }
             } catch {}
@@ -382,19 +387,13 @@ export async function executeCodeTask(env, task, provider) {
         task.steps = task.steps.map((s) => (s.id === "server-verification" ? completeStepTiming(s, { evidence: { headSha: task.headSha, runUrl: ci.runUrl, conclusion: "success" } }) : s));
         await audit(env, task, "task.verification.passed", { headSha: task.headSha, runId: ci.runId, runUrl: ci.runUrl, conclusion: "success" });
         await save(env, task, "VERIFYING", { steps: task.steps, ci, timings: computeTaskTimings(task), ...nextOpPatch(task, "task.verification.passed") });
-      } else if (docsOnly) {
+      } else {
         asyncCiPending = true;
         ci = {
           status: "pending", conclusion: "pending", async: true, headSha: task.headSha,
           runId: probe.runId || null, runUrl: probe.runUrl || ("https://github.com/" + task.repo + "/commit/" + task.headSha + "/checks"),
           startedAt: verifyStartIso, checkedAt: verifyStartIso, artifacts: [],
         };
-      } else {
-        ci = await waitForChecks(env, task.repo, task.headSha, { task });
-        ci.conclusion = "success";
-        task.steps = task.steps.map((s) => (s.id === "server-verification" ? completeStepTiming(s, { evidence: { headSha: task.headSha, runUrl: ci.runUrl, conclusion: "success" } }) : s));
-        await audit(env, task, "task.verification.passed", { headSha: task.headSha, runId: ci.runId, runUrl: ci.runUrl, conclusion: "success" });
-        await save(env, task, "VERIFYING", { steps: task.steps, ci, timings: computeTaskTimings(task), ...nextOpPatch(task, "task.verification.passed") });
       }
     }
 
