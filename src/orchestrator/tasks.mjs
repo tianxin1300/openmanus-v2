@@ -85,7 +85,8 @@ export async function listTasks(url, env, user) {
 export async function listRepoFiles(url, env, user) {
   const repo = url.searchParams.get("repo") || "";
   if (!repo) return json({ error: "repo_required" }, 400);
-  if (!repoAllowed(repo, env)) return json({ error: "repository_not_allowlisted" }, 403);
+  const access = await repositoryAccess(env, user, repo);
+  if (!access.ok) return json({ error: access.reason }, access.status || 403);
   const resource = { tenantId: user.userId, projectId: repo, resourceId: "tree" };
   if (!authorize(user, "github:read", resource).allowed) return json({ error: "policy_denied" }, 403);
   const main = await getBranch(env, repo, "main");
