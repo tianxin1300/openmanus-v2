@@ -7,6 +7,9 @@ import {
   renderClassifiedToken,
 } from "./inline-tokens.mjs";
 
+export function isSafeHttpUrl(raw) {
+  try { const u = new URL(String(raw || "")); return u.protocol === "http:" || u.protocol === "https:"; } catch { return false; }
+}
 function copyText(text, btn) {
   const value = String(text || "");
   const done = () => {
@@ -82,6 +85,7 @@ function appendInline(parent, text, ctx = {}) {
       const mid = token.indexOf("](");
       const label = token.slice(1, mid);
       const href = token.slice(mid + 2, -1);
+      if (!isSafeHttpUrl(href)) { parent.append(document.createTextNode(label)); last = idx + token.length; continue; }
       const prInfo = extractPrUrlInfo(href);
       if (prInfo) {
         const wrap = document.createElement("span");
@@ -105,6 +109,7 @@ function appendInline(parent, text, ctx = {}) {
         parent.append(link);
       }
     } else {
+      if (!isSafeHttpUrl(token)) { parent.append(document.createTextNode(token)); last = idx + token.length; continue; }
       const prInfo = extractPrUrlInfo(token);
       if (prInfo) {
         const wrap = document.createElement("span");
@@ -176,15 +181,17 @@ function appendTextBlock(root, block, ctx) {
   };
 
   for (const line of lines) {
-    const heading = line.match(/^(#{1,3})\s+(.+)$/);
+    const heading = line.match(/^(#{1,6})\s+(.+)$/);
     if (heading) {
       flushPara(); flushList();
-      const h = document.createElement("h" + Math.min(4, heading[1].length + 1));
+      const h = document.createElement("h" + Math.min(6, heading[1].length + 1));
       h.className = "md-heading";
       appendInline(h, heading[2], ctx);
       root.append(h);
       continue;
     }
+    const bq = line.match(/^>\s?(.*)$/);
+    if (bq) { flushPara(); flushList(); const q = document.createElement("blockquote"); q.className = "md-quote"; appendInline(q, bq[1], ctx); root.append(q); continue; }
     const ul = line.match(/^[-*]\s+(.+)$/);
     if (ul) {
       flushPara();
