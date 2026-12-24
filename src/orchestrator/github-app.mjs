@@ -407,7 +407,7 @@ export async function handleGitHubAppCallback(request, env) {
     if (String(installation.app_id || "") !== config.appId || installation.suspended_at ||
         ! /^\d+$/.test(String(account.id || "")) || !account.login) throw new Error("github_installation_invalid");
     const token = await installationToken(env, installationId);
-    const repositories = await listInstallationRepositories(token);
+    const repositories = await listInstallationRepositories(env, token);
     if (!repositories.length) throw new Error("github_installation_has_no_repositories");
     const userId = pending.userId;
     const previous = await readConnection(env, userId);
