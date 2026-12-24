@@ -349,7 +349,7 @@ const settingsSheet = createSettingsSheet({
   applySettings,
   getAllowedRepos: () => allowedRepos,
   getRepo: repo,
-  onChangeRepo: (next) => { setRepo(next); menus.renderTopbarRepos(); },
+  onChangeRepo: (next) => { setRepo(next); renderTopbarRepositories(); },
   onRefreshHome: () => homeView.renderGroups(),
 });
 $("#chat-more-btn")?.addEventListener("click", () => {
