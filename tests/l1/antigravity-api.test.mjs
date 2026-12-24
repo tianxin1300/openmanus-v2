@@ -1,5 +1,4 @@
-import test from "node:test";
-import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
+import test from "node:test"; import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 import assert from "node:assert/strict";
 import worker from "../../src/index.mjs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
@@ -83,10 +82,8 @@ test("/api/session includes configuredProviders without leaking API keys", async
       throw new Error("unexpected_fetch:" + url);
     };
     const env = {
-      ...githubAppTestBindings(),
       CF_ACCESS_TEAM_DOMAIN: auth.issuer,
       CF_ACCESS_AUD: auth.aud,
-      AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2",
       GROQ_KEYS: groqSecret,
       GEMINI_KEYS: geminiSecret,
     };
@@ -145,7 +142,6 @@ test("/api/repo/files lists repository files via MY_GITHUB_MCP with allowlist an
       ...githubAppTestBindings(["tianxin1300/openmanus-v2"]),
       CF_ACCESS_TEAM_DOMAIN: auth.issuer,
       CF_ACCESS_AUD: auth.aud,
-      AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2",
       MCP_DISPATCH_TOKEN: "mcp-unused",
       MY_GITHUB_MCP: {
         fetch: async (req) => {
@@ -211,7 +207,6 @@ test("/api/chat validates bounded attachments and /api/tasks returns per-user in
       ...githubAppTestBindings(),
       CF_ACCESS_TEAM_DOMAIN: auth.issuer,
       CF_ACCESS_AUD: auth.aud,
-      AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2",
       GROQ_KEYS: "k-groq",
       TASKS: makeMemoryTasksBinding(envRef),
       AUDIT: makeFakeAudit(),
@@ -309,7 +304,6 @@ test("task meta mutations (rename, pin, unread, archive, plugins), duplicate, an
       ...githubAppTestBindings(),
       CF_ACCESS_TEAM_DOMAIN: auth.issuer,
       CF_ACCESS_AUD: auth.aud,
-      AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2,tianxin1300/second-repo",
       GROQ_KEYS: "k-groq",
       TASKS: makeMemoryTasksBinding(envRef),
       AUDIT: makeMemoryAuditBinding(),
@@ -396,7 +390,6 @@ test("/api/plugins, /api/repo/file, /api/runtime/status, and live /api/tasks/:id
       ...githubAppTestBindings(),
       CF_ACCESS_TEAM_DOMAIN: auth.issuer,
       CF_ACCESS_AUD: auth.aud,
-      AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2",
       CF_ACCOUNT_ID: "acct-1",
       CF_WORKER_NAME: "openmanus-v2",
       CLOUDFLARE_API_TOKEN: "cf-token-unused",
@@ -484,10 +477,8 @@ test("/api/chat falls back to a full chat completion when classifier omits reply
       });
     };
     const env = {
-      ...githubAppTestBindings(),
       CF_ACCESS_TEAM_DOMAIN: auth.issuer,
       CF_ACCESS_AUD: auth.aud,
-      AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2",
       GROQ_KEYS: "k-groq",
       AUDIT: makeMemoryAuditBinding(),
     };
