@@ -40,6 +40,7 @@ export default {
     if (request.method === "GET" && url.pathname === "/api/login") {
       return Response.redirect(new URL("/cdn-cgi/access/login", url.origin), 302);
     }
+    if (request.method === "GET" && url.pathname === "/api/github/app/callback") return await handleGitHubAppCallback(request, env);
     try {
       const principal = await authenticate(request, env);
       if (!principal) return json({ error: "unauthorized" }, 401);
