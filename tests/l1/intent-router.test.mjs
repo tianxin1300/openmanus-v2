@@ -32,8 +32,9 @@ test("layer two semantic examples cover prior failure phrases without invoking t
   const provider = { async complete() { called = true; throw new Error("must_not_call_model"); } };
   for (const phrase of ["什么意思", "在65", "贴回滚命令"]) {
     const result = await routeIntent({ message: phrase, provider, running: true });
-    assert.equal(result.layer, 1, phrase === "什么意思" ? "question is deterministic" : "the historical phrase should route without model fallback");
+    assert.equal(result.layer, phrase === "什么意思" ? 1 : 2);
     assert.ok(result.intent === "running_question" || result.intent === "clarify_slot" || result.intent === "command_execution");
+    if (phrase === "贴回滚命令") assert.equal(result.intent, "command_execution");
   }
   assert.equal(called, false);
 });
