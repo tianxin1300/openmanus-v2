@@ -65,8 +65,9 @@ export async function listTasks(url, env, user) {
   } else {
     const response = await getGitHubAppStatus(env, user);
     const connection = await response.json();
-    if (connection.status !== "connected") return json({ error: "github_app_not_connected", connectionStatus: connection.status, repos: [], tasks: [] }, 403);
-    repos = connection.repositories.filter((repo) => repo.selected).map((repo) => repo.fullName);
+    repos = connection.status === "connected"
+      ? connection.repositories.filter((repo) => repo.selected).map((repo) => repo.fullName)
+      : String(env.AUTH_ALLOWED_REPOS || "").split(",").map((repo) => repo.trim()).filter((repo) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo));
   }
   const all = [];
   for (const r of repos) {
