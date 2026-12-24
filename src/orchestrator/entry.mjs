@@ -22,7 +22,7 @@ import {
 import { tryFastLaneChat, tryFastLaneWork } from "./fast-lane.mjs";
 import { handleRunningTaskMessage } from "./running-message.mjs";
 import { routeIntent, classifyDeterministicIntent } from "./intent-router.mjs";
-import { buildCommandConfirmationQuestion } from "./command-confirmation.mjs";
+import { buildCommandConfirmationQuestion, isCommandExplainIntent } from "./command-confirmation.mjs";
 
 function actor(user) {
   return {
@@ -232,7 +232,8 @@ export async function handleChat(request, env, user) {
     });
   }
 
-  const routed = await routeIntent({ message, provider, running: false, context: continuityBlock || "" });
+  const explainPendingCommand = existingThread?.pendingAction?.actionType === "command_confirmation" && isCommandExplainIntent(message);
+  const routed = explainPendingCommand ? { intent: "chat", layer: 1, confidence: 1, latencyMs: 0 } : await routeIntent({ message, provider, running: false, context: continuityBlock || "" });
   await audit(env, chatTask, "intent.routed", { layer: routed.layer, intent: routed.intent, confidence: routed.confidence, latencyMs: routed.latencyMs, running: false });
   if (longDocIntent && routed.intent === "chat") routed.intent = "work";
   let modelUsed = provider.lastUsed || { provider: provider.provider, model: provider.model };
