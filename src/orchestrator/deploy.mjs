@@ -176,7 +176,15 @@ export async function syncPendingDeployment(env, task) {
       }
     } catch {}
     if (!versionId) versionId = (await listWorkerDeployments(env)).versionId || "";
-    if (!versionId) return await updateTaskRecord(env, task, null, runPatch);
+    if (!versionId) {
+      if (Number.isFinite(requestedMs) && Date.now() - requestedMs > 15 * 60 * 1000) {
+        return await updateTaskRecord(env, task, null, {
+          ...runPatch, deployStatus: "failed",
+          deployError: "部署流水线已成功结束，但无法读取生产 Worker Version 编号；不能据此报告部署完成。",
+        });
+      }
+      return await updateTaskRecord(env, task, null, runPatch);
+    }
 
     const completed = await updateTaskRecord(env, task, null, {
       ...runPatch, deployStatus: "completed", deployError: null,
