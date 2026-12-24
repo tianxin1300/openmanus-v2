@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { verifyProductionTools, declaredToolNames } from "../verify-production-tools.mjs";
+import { inspectVerificationSecret } from "../manage-verify-secret.mjs";
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const workflow = await readFile(join(directory, "../../../.github/workflows/deploy-mcp-worker.yml"), "utf8");
