@@ -84,7 +84,7 @@ export async function listWorkerDeployments(env) {
 export async function getRuntimeStatus(env, user) {
   const workerName = String(env.CF_WORKER_NAME || "openmanus-v2");
   const resource = { tenantId: user.userId, projectId: workerName, resourceId: "runtime" };
-  if (!authorize(user, "task:read", resource).allowed) return json({ error: "policy_denied" }, 403);
+  if (!authorize(user, "task:read", resource).allowed) return json({ error: "policy_denied", message: "当前账号没有读取或触发生产部署的权限；本次没有触发部署。" }, 403);
   const deployment = await listWorkerDeployments(env);
   return json({
     workerName: deployment.workerName,
