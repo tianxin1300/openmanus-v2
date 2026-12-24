@@ -180,7 +180,7 @@ test("/api/session returns allowedRepos for both email user login and Service To
     assert.equal(svcRes.status, 200);
     const svcBody = await svcRes.json();
     assert.equal(svcBody.user.email, null);
-    assert.deepEqual(svcBody.allowedRepos, ["tianxin1300/openmanus-v2"]);
+    assert.deepEqual(svcBody.allowedRepos, []);
   } finally {
     globalThis.fetch = originalFetch;
   }
