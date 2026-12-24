@@ -3,6 +3,14 @@ on:
   pull_request:
   push:
     branches: [main, "code/**", "work/**"]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Run read-only smoke checks against current production
+        required: true
+        type: choice
+        options:
+          - smoke-only
 permissions:
   contents: read
   actions: read
@@ -235,45 +243,7 @@ jobs:
 
             index_request_id=$(node -e 'process.stdout.write(require("crypto").randomUUID())')
             export REQUEST_ID="${index_request_id}"
-            if node --input-type=module <<'NODE'
-          const origin = "https://" + process.env.CF_ACCESS_APP_DOMAIN;
-          const repo = process.env.EXPECTED_REPO;
-          const requestId = process.env.REQUEST_ID;
-          const url = new URL("/api/tasks", origin);
-          url.searchParams.set("repo", repo);
-          try {
-            const response = await fetch(url, {
-              headers: {
-                "CF-Access-Client-Id": process.env.CF_ACCESS_CLIENT_ID,
-                "CF-Access-Client-Secret": process.env.CF_ACCESS_CLIENT_SECRET,
-                "x-request-id": requestId
-              },
-              signal: AbortSignal.timeout(10000),
-              redirect: "manual"
-            });
-            if (!response.ok) throw Object.assign(new Error("http"), { status: response.status });
-            const body = await response.json();
-            if (body.repo !== repo || !Array.isArray(body.tasks)) throw new Error("schema");
-            console.log(JSON.stringify({
-              check: "repository_scoped_thread_index_read",
-              status: "PASS",
-              timestamp: new Date().toISOString(),
-              hostname: new URL(origin).hostname,
-              request_id: requestId,
-              task_count: body.tasks.length
-            }));
-          } catch (error) {
-            console.log(JSON.stringify({
-              check: "repository_scoped_thread_index_read",
-              status: "FAIL",
-              timestamp: new Date().toISOString(),
-              hostname: new URL(origin).hostname,
-              request_id: requestId,
-              detail: error.status ? "HTTP " + error.status : (error.name === "TimeoutError" ? "timeout" : "invalid response")
-            }));
-            process.exitCode = 1;
-          }
-          NODE
+            if node --input-type=module -e 'import { repositoryScopedThreadIndexSmoke } from "./scripts/cloudflare-postdeploy-smoke.mjs"; await repositoryScopedThreadIndexSmoke();'
             then
               return 0
             else
@@ -318,3 +288,21 @@ jobs:
           fi
           echo "::error::Candidate release failed. Automatic rollback succeeded; release remains failed and requires investigation."
           exit 1
+
+  smoke-only-production:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'smoke-only'
+    runs-on: ubuntu-24.04
+    environment: production
+    env:
+      CF_ACCESS_APP_DOMAIN: "openmanus-v2.tianxinyuan881.workers.dev"
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      EXPECTED_REPO: "tianxin1300/openmanus-v2"
+      SMOKE_ONLY: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run read-only production smoke checks (no deploy or rollback)
+        run: node scripts/cloudflare-postdeploy-smoke.mjs
