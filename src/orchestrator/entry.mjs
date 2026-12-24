@@ -10,7 +10,7 @@ import { sanitizePlan, serverSteps } from "./plan.mjs";
 import { normalizeApprovalMode, readUserSettings } from "./settings.mjs";
 import { githubAppAccess } from "./github-app.mjs";
 import { LONGDOC_CHAT_GUARD_PROMPT, LONGDOC_SYSTEM_RULES, extractLongDocSpec, isLongDocRequest } from "./longdoc.mjs";
-import { resolveAncestorContext, buildContinuityPromptBlock, extractPrNumberHint, isChatOrClarify } from "./continuity.mjs";
+import { resolveAncestorContext, buildContinuityPromptBlock, extractPrNumberHint, isChatOrClarify, normalizeAttachments, formatAttachmentSummary } from "./continuity.mjs";
 import {
   extractPrReferences,
   resolvePrTargetContext,
@@ -18,6 +18,7 @@ import {
   buildClarifyForResult,
   looksLikeDeleteIntent,
 } from "./pending-action.mjs";
+import { tryFastLaneChat, tryFastLaneWork } from "./fast-lane.mjs";
 
 function actor(user) {
   return {
@@ -43,35 +44,6 @@ async function audit(env, task, type, payload) {
   await auditFor(env, task).write(buildEventEnvelope(task, type, payload));
 }
 
-function normalizeAttachments(raw) {
-  if (raw === undefined || raw === null) return { ok: true, items: [] };
-  if (!Array.isArray(raw)) return { ok: false, error: "invalid_attachments" };
-  if (raw.length > 8) return { ok: false, error: "attachments_count_exceeded" };
-  const items = [];
-  let totalChars = 0;
-  for (const entry of raw) {
-    if (!entry || typeof entry !== "object") return { ok: false, error: "invalid_attachment_item" };
-    const kind = ["file", "folder", "mention"].includes(entry.kind) ? entry.kind : "file";
-    const name = typeof entry.name === "string" ? entry.name.trim().slice(0, 160) : "";
-    const path = typeof entry.path === "string" ? entry.path.trim().slice(0, 240) : "";
-    if (!name && !path) return { ok: false, error: "attachment_name_required" };
-    const content = typeof entry.content === "string" ? entry.content : "";
-    if (content.length > 64000) return { ok: false, error: "attachment_size_exceeded" };
-    totalChars += content.length;
-    if (totalChars > 120000) return { ok: false, error: "attachments_total_size_exceeded" };
-    items.push({ kind, name: name || path, ...(path ? { path } : {}), ...(content ? { content } : {}) });
-  }
-  return { ok: true, items };
-}
-
-function formatAttachmentSummary(attachments) {
-  if (!attachments.length) return "";
-  return "\n\nAttached context:\n" + attachments.map((a) => {
-    const label = "[" + a.kind + "] " + (a.path || a.name);
-    return a.content ? label + ":\n" + a.content.slice(0, 4000) : label;
-  }).join("\n---\n");
-}
-
 async function continueTask(body, env, user, attachments) {
   const access = await githubAppAccess(env, user, body.repo);
   if (!access.ok) return json({ error: access.reason }, access.status || 403);
@@ -95,6 +67,7 @@ async function continueTask(body, env, user, attachments) {
 }
 
 export async function handleChat(request, env, user) {
+  const routeStartMs = Date.now();
   const body = await readJson(request);
   if (typeof body.message !== "string" || !body.message.trim()) return json({ error: "message_required" }, 400);
   const parsedAtt = normalizeAttachments(body.attachments);
@@ -102,7 +75,13 @@ export async function handleChat(request, env, user) {
   const message = body.message.trim(), repo = typeof body.repo === "string" ? body.repo : "";
   if (body.taskId) return continueTask({ ...body, repo, message }, env, user, parsedAtt.items);
 
-  const userSettings = await readUserSettings(env, user.userId);
+  const requestedThreadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
+  const bodyParentId = typeof body.parentTaskId === "string" ? body.parentTaskId.trim() : (typeof body.parent_task_id === "string" ? body.parent_task_id.trim() : "");
+  const bodyRootThreadId = typeof body.rootThreadId === "string" ? body.rootThreadId.trim() : "";
+  const [userSettings, repoAccess] = await Promise.all([
+    readUserSettings(env, user.userId),
+    repo ? githubAppAccess(env, user, repo) : Promise.resolve(null),
+  ]);
   const preferredProvider = typeof body.preferredProvider === "string" && body.preferredProvider.trim()
     ? body.preferredProvider.trim().toLowerCase()
     : (userSettings.defaultProvider || "");
@@ -115,11 +94,6 @@ export async function handleChat(request, env, user) {
   const approvalMode = normalizeApprovalMode(body.approvalMode || userSettings.approvalMode || "confirm_each");
   const providerOrder = Array.isArray(userSettings.providerOrder) ? userSettings.providerOrder : undefined;
   const rotateKeysOn429 = typeof userSettings.rotateKeysOn429 === "boolean" ? userSettings.rotateKeysOn429 : true;
-
-  const requestedThreadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
-  const bodyParentId = typeof body.parentTaskId === "string" ? body.parentTaskId.trim() : (typeof body.parent_task_id === "string" ? body.parent_task_id.trim() : "");
-  const bodyRootThreadId = typeof body.rootThreadId === "string" ? body.rootThreadId.trim() : "";
-  const repoAccess = repo ? await githubAppAccess(env, user, repo) : null;
   const canPersistChat = Boolean(env?.TASKS && repo && repoAccess?.ok);
   let existingThread = null, requestedWorkTask = null;
   if (requestedThreadId) {
@@ -188,6 +162,7 @@ export async function handleChat(request, env, user) {
   };
   const boundPayload = { rootThreadId: turnMeta.rootThreadId, parentTaskId: turnMeta.parentTaskId, lastWorkTaskId: turnMeta.lastWorkTaskId, boundBranch: turnMeta.boundBranch, boundPr: turnMeta.boundPr, branchState: turnMeta.branchState, associatedPrNumbers: turnMeta.associatedPrNumbers };
 
+  const contextMs = Date.now() - routeStartMs;
   const activePendingAction = continuity?.pendingAction || existingThread?.pendingAction || null;
   const detTurn = evaluateDeterministicTurn({
     activePendingAction,
@@ -226,8 +201,33 @@ export async function handleChat(request, env, user) {
         resolvedPrCtx,
         skipReplayHistory: Boolean(detTurn.skipReplayHistory),
         pendingActionCleared: Boolean(detTurn.clearPendingAction),
+        fastLane: detTurn.resolvedAction?.actionType || "deterministic",
+        routeStartMs,
       });
     }
+  }
+
+  const fastChat = await tryFastLaneChat({ env, user, repo, message, continuity, resolvedPrCtx, routeStartMs, contextMs });
+  if (fastChat?.matched) {
+    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply: fastChat.reply, kind: "chat", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction: null } });
+    return json({ kind: "chat", reply: fastChat.reply, fastLane: fastChat.fastLane, timings: fastChat.timings, modelUsed: null, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
+  }
+  const fastWork = repo ? tryFastLaneWork({ message, continuity, resolvedPrCtx }) : null;
+  if (fastWork?.kind === "work") {
+    if (existingThread?.pendingAction) await updateTaskRecord(env, existingThread, null, { pendingAction: null }).catch(() => {});
+    return startTask(fastWork.instruction, repo, env, user, provider, {
+      preferredProvider, preferredModel, providerOrder, rotateKeysOn429, approvalMode,
+      attachments: parsedAtt.items, priorThread: existingThread,
+      parentTaskId: resolvedParentHintId || existingThread?.taskId || null,
+      rootThreadId: turnMeta.rootThreadId,
+      ref: typeof body.ref === "string" && body.ref.trim() ? body.ref.trim() : "",
+      resolvedAction: fastWork.resolvedAction,
+      resolvedPrCtx,
+      skipReplayHistory: true,
+      fastLane: fastWork.fastLane,
+      routeStartMs,
+      pendingActionCleared: Boolean(existingThread?.pendingAction),
+    });
   }
 
   const classifierSystem = "Classify the user's intent strictly by semantics. Return JSON only: {kind:'chat'|'work'|'clarify',reply?:string,question?:string}. Choose 'chat' for questions, explanations, summaries, code review discussion, or casual conversation that should NOT modify the repository. Choose 'work' ONLY when the user explicitly requests creating, modifying, fixing, deleting, or deploying repository code/docs/tests/config with clear scope, OR when the user requests a long-form document/article/novel/paper/report whose output is expected to be long (write it as .md file(s) on the task branch and reply in chat only with a concise summary plus the file entry; keep short answers in 'chat'). Choose 'clarify' when intent or target scope is ambiguous or incomplete; provide a concise clarifying question in question (never assume or start modifying files). For 'chat', include a clear Markdown answer in reply." + (continuityBlock ? "\n\n" + continuityBlock : "") + (longDocIntent ? "\n\n" + LONGDOC_SYSTEM_RULES : "");
@@ -262,6 +262,7 @@ export async function handleChat(request, env, user) {
     rootThreadId: turnMeta.rootThreadId,
     ref: typeof body.ref === "string" && body.ref.trim() ? body.ref.trim() : "",
     resolvedPrCtx,
+    routeStartMs,
     pendingActionCleared: Boolean(existingThread?.pendingAction),
   });
 }
@@ -426,6 +427,8 @@ export async function startTask(instruction, repo, env, user, provider, options 
   let modelSteps;
   if (resolvedAction?.actionType === "delete_file" && Array.isArray(resolvedAction.targetPaths) && resolvedAction.targetPaths.length) {
     modelSteps = [{ id: "delete-target-files", title: "删除目标文件：" + resolvedAction.targetPaths.join("、"), status: "pending", source: "model" }];
+  } else if (resolvedAction?.actionType === "patch_file" && Array.isArray(resolvedAction.targetPaths) && resolvedAction.targetPaths.length) {
+    modelSteps = [{ id: "patch-target-files", title: "精确修改文件：" + resolvedAction.targetPaths.join("、"), status: "pending", source: "model" }];
   } else {
     const planMessages = [
       { role: "system", content: "Return JSON {steps:[{id,title}]} using lowercase hyphenated slug ids (e.g. add-smoke-note). Make a concrete ordered implementation plan for FILE MODIFICATIONS ONLY. Every step must create, modify, or delete repository files. Never include branch creation, test-running, verification, CI, PR, approval, merge, or deployment steps — the server executes those deterministically." + (continuity ? "\n\n" + buildContinuityPromptBlock(continuity, instruction, resolvedPrCtx) : "") + (longDocSpec.enabled ? "\n\n" + LONGDOC_SYSTEM_RULES : "") },
@@ -448,22 +451,27 @@ export async function startTask(instruction, repo, env, user, provider, options 
     }
   }
   task.steps = serverSteps(modelSteps);
+  const routeMs = options.routeStartMs ? Math.max(0, Date.now() - options.routeStartMs) : null;
+  task.timings = { ...(options.fastLane ? { fastLane: options.fastLane } : {}), ...(routeMs !== null ? { routeMs } : {}) };
   try {
     await audit(env, task, "task.context_bound", { repo, ref, contextVersion: "v1", modelStepCount: task.steps.filter((s) => s.source === "model").length });
   } catch {
     return json({ error: "audit_unavailable", message: "审计写入失败，任务未创建。" }, 503);
   }
-  await createTaskRecord(env, task);
-  await registerCorrelationTask(env, task);
-  if (priorThread?.taskId) {
-    await updateTaskRecord(env, priorThread, null, { upgradedToTaskId: id, pendingAction: null }).catch(() => {});
-    await removeTaskIndexEntry(env, user.userId, repo, priorThread.taskId);
-  }
+  await Promise.all([
+    createTaskRecord(env, task),
+    registerCorrelationTask(env, task),
+    ...(priorThread?.taskId ? [
+      updateTaskRecord(env, priorThread, null, { upgradedToTaskId: id, pendingAction: null }).catch(() => {}),
+      removeTaskIndexEntry(env, user.userId, repo, priorThread.taskId),
+    ] : []),
+  ]);
   const advanceDecision = authorize(user, "task:advance", resource);
   if (!advanceDecision.allowed) return json({ error: "policy_denied", reason: advanceDecision.reason }, 403);
-  const modelUsed = provider.lastUsed || { provider: provider.provider, model: provider.model };
+  const modelUsed = resolvedAction ? null : (provider.lastUsed || { provider: provider.provider, model: provider.model });
   const bound = await updateTaskRecord(env, task, "CONTEXT_BOUND", {
     steps: task.steps,
+    timings: task.timings,
     modelUsed,
     modelHistory: modelUsed ? [modelUsed] : [],
   });
@@ -477,5 +485,5 @@ export async function startTask(instruction, repo, env, user, provider, options 
   const scheduleDecision = authorize(user, "workflow:schedule", resource);
   if (!scheduleDecision.allowed) return json({ error: "policy_denied", reason: scheduleDecision.reason }, 403);
   await scheduleTask(env, bound);
-  return json({ kind: "work", taskId: id, threadId: rootThreadId, rootThreadId, parentTaskId, lastWorkTaskId: continuity?.ancestorTaskId || null, correlationId, ref, branchState, boundBranch: task.boundBranch || null, boundPr: effectivePr, preferredPrNumber, status: "CONTEXT_BOUND", steps: task.steps, modelUsed, ...(options.pendingActionCleared ? { pendingActionCleared: true } : {}), ...(resolvedAction ? { resolvedAction } : {}), ...(priorThread?.taskId ? { upgradedFromThreadId: priorThread.taskId } : {}) }, 202);
+  return json({ kind: "work", taskId: id, threadId: rootThreadId, rootThreadId, parentTaskId, lastWorkTaskId: continuity?.ancestorTaskId || null, correlationId, ref, branchState, boundBranch: task.boundBranch || null, boundPr: effectivePr, preferredPrNumber, status: "CONTEXT_BOUND", steps: task.steps, timings: task.timings, modelUsed, ...(options.pendingActionCleared ? { pendingActionCleared: true } : {}), ...(resolvedAction ? { resolvedAction } : {}), ...(priorThread?.taskId ? { upgradedFromThreadId: priorThread.taskId } : {}) }, 202);
 }

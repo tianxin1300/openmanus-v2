@@ -14,6 +14,7 @@ export function summarizeTask(task) {
   return {
     taskId: task.taskId,
     parentTaskId: task.parentTaskId ?? null,
+    upgradedFromThreadId: task.upgradedFromThreadId ?? null,
     correlationId: task.correlationId || null,
     repo: task.repo,
     ref: task.ref || task.executionContext?.ref || "main",

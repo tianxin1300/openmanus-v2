@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   extractPrNumberHint,
   resolveAncestorContext,
@@ -12,6 +13,9 @@ import { locateFileAcrossCandidates } from "../../src/tools/github.mjs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { createTaskRecord, getTaskRecord } from "../../src/workflow/task-store.mjs";
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+
 
 const USER = { userId: "user-1", actorId: "user-1", actorType: "user", authnMethod: "cloudflare-access", email: "owner@example.com" };
 const REPO = "org-a/repo-a";
@@ -329,9 +333,9 @@ test("locateFileAcrossCandidates searches current -> parent -> open_pr (preferre
 });
 
 test("frontend renders #thread-binding-bar and forwards rootThreadId", () => {
-  const html = readFileSync(join(process.cwd(), "frontend/index.html"), "utf8");
-  const api = readFileSync(join(process.cwd(), "frontend/js/api.mjs"), "utf8");
-  const app = readFileSync(join(process.cwd(), "frontend/js/app.mjs"), "utf8");
+  const html = readFileSync(join(REPO_ROOT, "frontend/index.html"), "utf8");
+  const api = readFileSync(join(REPO_ROOT, "frontend/js/api.mjs"), "utf8");
+  const app = readFileSync(join(REPO_ROOT, "frontend/js/app.mjs"), "utf8");
   assert.ok(html.includes('id="thread-binding-bar"'));
   assert.ok(api.includes("rootThreadId"));
   assert.ok(app.includes("syncThreadBindingBar") && app.includes("rootThreadId"));

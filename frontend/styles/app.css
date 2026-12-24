@@ -1981,3 +1981,10 @@ html, body { font-size: var(--base-font-size); background: var(--bg); }
 }
 .thread-binding-pr { flex-shrink: 0; color: #f5b942; text-decoration: none; }
 .thread-binding-pr.merged { color: #4ade80; }
+.step-duration {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: nowrap;
+}

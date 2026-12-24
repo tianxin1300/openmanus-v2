@@ -30,6 +30,11 @@ export function isTerminalStatus(status) {
   return TERMINAL_STATUSES.includes(status);
 }
 
+export function formatStepDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  return ms >= 1000 ? (ms / 1000).toFixed(1) + "s" : Math.round(ms) + "ms";
+}
+
 export function formatElapsedSeconds(task, nowMs = Date.now()) {
   const startMs = Date.parse(task?.createdAt || "");
   if (!Number.isFinite(startMs)) return 0;
@@ -182,6 +187,12 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
     const parts = [];
     if (task.taskId) parts.push("ID " + task.taskId.slice(0, 8));
     if (elapsed > 0) parts.push("已工作 " + elapsed + "s");
+    const tm = task.timings;
+    if (tm?.fastLane) parts.push("快车道");
+    const segs = [["分支", tm?.branchMs], ["执行", tm?.executeMs], ["PR", tm?.prMs], ["CI", tm?.ciMs]]
+      .filter(([, v]) => Number.isFinite(v))
+      .map(([k, v]) => k + " " + formatStepDuration(v));
+    if (segs.length) parts.push(segs.join(" · "));
     if (parts.length) {
       taskIdEl.textContent = parts.join(" · ");
       taskIdEl.hidden = false;
@@ -268,6 +279,12 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
         tag.className = "step-source";
         tag.textContent = step.source === "model" ? "动态" : "服务端";
         head.append(tag);
+      }
+      if (Number.isFinite(step.durationMs)) {
+        const dur = document.createElement("span");
+        dur.className = "step-duration";
+        dur.textContent = formatStepDuration(step.durationMs);
+        head.append(dur);
       }
       body.append(head);
       if (step.error) {

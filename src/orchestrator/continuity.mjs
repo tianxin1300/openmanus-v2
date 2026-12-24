@@ -213,3 +213,33 @@ export function buildContinuityPromptBlock(ctx, userMessage = "", resolvedPrCtx 
   );
   return lines.join("\n");
 }
+
+export function normalizeAttachments(raw) {
+  if (raw === undefined || raw === null) return { ok: true, items: [] };
+  if (!Array.isArray(raw)) return { ok: false, error: "invalid_attachments" };
+  if (raw.length > 8) return { ok: false, error: "attachments_count_exceeded" };
+  const items = [];
+  let totalChars = 0;
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") return { ok: false, error: "invalid_attachment_item" };
+    const kind = ["file", "folder", "mention"].includes(entry.kind) ? entry.kind : "file";
+    const name = typeof entry.name === "string" ? entry.name.trim().slice(0, 160) : "";
+    const path = typeof entry.path === "string" ? entry.path.trim().slice(0, 240) : "";
+    if (!name && !path) return { ok: false, error: "attachment_name_required" };
+    const content = typeof entry.content === "string" ? entry.content : "";
+    if (content.length > 64000) return { ok: false, error: "attachment_size_exceeded" };
+    totalChars += content.length;
+    if (totalChars > 120000) return { ok: false, error: "attachments_total_size_exceeded" };
+    items.push({ kind, name: name || path, ...(path ? { path } : {}), ...(content ? { content } : {}) });
+  }
+  return { ok: true, items };
+}
+
+export function formatAttachmentSummary(attachments) {
+  if (!attachments.length) return "";
+  return "\n\nAttached context:\n" + attachments.map((a) => {
+    const label = "[" + a.kind + "] " + (a.path || a.name);
+    return a.content ? label + ":\n" + a.content.slice(0, 4000) : label;
+  }).join("\n---\n");
+}
+

@@ -66,6 +66,11 @@
       "currentMainSha256": "17b1fdee851857d2abf8e1f34e7f4c25e52a158ef58dba0bbd41db700d3ae1b8",
       "baselineSha256": "a570c671e60553339629e57ca392f393dcd0e3f4e9aa04c29af38b91d6f27d4c",
       "reason": "Add compact single-line #thread-binding-bar below chat topbar to display bound branch and PR"
+    },
+    "frontend/js/progress.mjs": {
+      "currentMainSha256": "27b8e8bc70eee0828178957fe7884b7368baeb82",
+      "baselineSha256": "85182cab4ff99f5d6f8ea092578ff6f060b461841c3ed1f003ecee8d0993de9a",
+      "reason": "Instrument step duration display and task timing summary in task card progress view"
     }
   }
 }

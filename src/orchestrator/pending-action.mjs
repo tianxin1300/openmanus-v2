@@ -101,17 +101,12 @@ export function extractExplicitPathsFromText(text, candidateFiles = []) {
 export async function resolvePrTargetContext({ env, repo, prNumbers = [], scope = {}, continuity = null }) {
   const list = (Array.isArray(prNumbers) ? prNumbers : []).filter((n) => Number.isInteger(n) && n > 0).slice(0, 3);
   if (!list.length || !repo) return null;
-  const resolvedPrs = [];
-  const fileMap = new Map();
-  for (const prNum of list) {
-    let info = null;
-    let files = [];
-    try {
-      info = await getPullRequestInfo(env, repo, prNum, scope);
-    } catch { info = null; }
-    try {
-      files = await listPullRequestFiles(env, repo, prNum, scope);
-    } catch { files = []; }
+  const resolvedPrs = await Promise.all(list.map(async (prNum) => {
+    const [info, rawFiles] = await Promise.all([
+      getPullRequestInfo(env, repo, prNum, scope).catch(() => null),
+      listPullRequestFiles(env, repo, prNum, scope).catch(() => []),
+    ]);
+    let files = rawFiles;
     const knownPr = (continuity?.associatedPrs || []).find((p) => Number(p?.number) === prNum) || null;
     if (!files.length && Array.isArray(continuity?.inheritDiff) && continuity.inheritDiff.length) {
       const samePrFiles = continuity.inheritDiff.filter((d) => !d?.prNumber || Number(d.prNumber) === prNum).map((d) => d.path);
@@ -120,7 +115,7 @@ export async function resolvePrTargetContext({ env, repo, prNumbers = [], scope 
     }
     const merged = Boolean(info?.merged || info?.merged_at || knownPr?.merged);
     const branch = merged ? "main" : (info?.head?.ref || knownPr?.branch || (continuity?.boundPr?.number === prNum ? continuity?.boundBranch : null) || null);
-    const prObj = {
+    return {
       number: prNum,
       url: info?.html_url || knownPr?.url || null,
       merged,
@@ -128,10 +123,12 @@ export async function resolvePrTargetContext({ env, repo, prNumbers = [], scope 
       mergeSha: info?.merge_commit_sha || (merged ? continuity?.mergedFromSha || null : null),
       files,
     };
-    resolvedPrs.push(prObj);
-    for (const f of files) {
+  }));
+  const fileMap = new Map();
+  for (const prObj of resolvedPrs) {
+    for (const f of prObj.files) {
       if (!f || fileMap.has(f)) continue;
-      fileMap.set(f, { path: f, status: "modified", prNumber: prNum, branch: prObj.branch, merged });
+      fileMap.set(f, { path: f, status: "modified", prNumber: prObj.number, branch: prObj.branch, merged: prObj.merged });
     }
   }
   const primary = resolvedPrs[0] || null;
