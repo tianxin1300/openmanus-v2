@@ -74,7 +74,7 @@ test("P0-1: app and automatic deployment channels share the same serialized prod
   assert.match(workflow, /group:\s*deploy-production/);
   assert.match(workflow, /inputs\.mode == 'deploy-manual'/);
   assert.match(workflow, /DEPLOY_SOURCE:/);
-  assert.match(workflow, /Worker Version: \\\$\{candidate_version\}/);
+  assert.match(workflow, /Worker Version: \$\{candidate_version\}/);
   assert.match(wrangler, /new_sqlite_classes\s*=\s*\["TaskRecord",\s*"AuditRecord"\]/);
   assert.match(wrangler, /tag\s*=\s*"github-app-connections-v1"[\s\S]*?new_sqlite_classes\s*=\s*\["ConnectionRecord"\]/);
 
