@@ -67,6 +67,32 @@ The Worker currently declares **70 MCP tools** in its `tools/list` response. `ge
 | Secrets and variables | `list_secret_names`, `set_secret`, `list_variable_names`, `set_variable` |
 | Other | `get_branch_protection`, `get_rate_limit`, `get_token_permissions`, `codespaces_list` |
 | Git Data | `get_ref`, `get_tree`, `create_blob`, `create_tree`, `create_commit`, `update_ref` |
+### New and expanded tool risk levels
+
+| Tool | Risk | Contract |
+| --- | --- | --- |
+| `get_file_range` | read | Inclusive line slice, total lines/bytes, truncation and next line |
+| `search_code_context` | read | Search hits with numbered context lines |
+| `list_file_commits` | read | Commits touching one path |
+| `get_pr_diff` | read | Unified diff, response capped at 200000 characters |
+| `get_check_status` | read | Check-runs plus commit statuses, aggregated conclusion |
+| `batch_patch` | write | Up to 20 files, exact unique matches, one commit/ref update |
+| `move_file` | delete + write | Remove source path and add destination path in one tree commit |
+| `create_tag` | write | Annotated tag to an existing commit SHA |
+| `create_release` | write | Release for an existing tag |
+| `update_issue` | write | Existing tool; supports labels and assignees as well as other issue fields |
+| `list_secret_names` | secret (metadata read) | Names/timestamps only; never values |
+| `set_secret` | secret (write) | GitHub public key + Libsodium sealed box; fail-closed |
+| `list_variable_names` | read | Names/timestamps only; never values |
+| `set_variable` | write | Create/update; value omitted from response |
+| `download_artifact` | read | Metadata and authenticated archive URL |
+| `rerun_failed_jobs` | write | Rerun failed jobs only |
+
+`batch_patch` validates every path and unique search match before creating the final
+commit. It advances the branch ref once; on validation or Git API failure before that
+single ref update, the branch remains unchanged (unreferenced Git objects may remain).
+No partial branch update is exposed. All write operations still rely on the existing
+allowlist, token permissions, and non-default/unprotected branch policy where applicable.
 
 `get_file_range` accepts `{repo, path, branch?, start_line, end_line}` with inclusive, 1-based line numbers. It fetches the complete raw file from GitHub, then slices on the Worker. `MCP_FILE_RANGE_MAX_LINES` configures the per-call response cap (default 200, allowed range 1–2000); when the requested interval exceeds that cap, the result sets `truncated: true` and supplies `next_start_line`. It returns `total_lines`, `total_bytes`, the actual returned line interval, and only that interval's content. Requests outside the file's line range fail with a readable error. This bounds response size, not the upstream full-file fetch.
 
