@@ -304,6 +304,7 @@ export async function executeCodeTask(env, task, provider) {
     if (task.approvalMode === "auto_merge_docs" && docsOnly && ci?.conclusion === "success") {
       try {
         authorizeTask(task, "github:pr:merge");
+        await assertInstallationAccess(env, task);
         const merged = await mergePullRequest(env, task.repo, pr.number, {
           sha: task.headSha,
           mergeMethod: "squash",
