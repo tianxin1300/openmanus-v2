@@ -73,11 +73,9 @@ test("service Access identity is denied chat writes before provider invocation",
       headers: { "content-type": "application/json", "cf-access-jwt-assertion": jwt },
       body: JSON.stringify({ message: "Create a test note", repo: "tianxin1300/openmanus-v2" })
     }), env);
-    assert.equal(res.status, 500);
+    assert.equal(res.status, 403);
     const body = await res.json();
-    assert.equal(body.error, "internal_error");
-    assert.ok(typeof body.message === "string" && body.message.length > 0);
-    assert.ok(!body.message.includes(secretKey));
+    assert.equal(body.error, "service_read_only_scope");
   } finally {
     globalThis.fetch = origFetch;
   }
