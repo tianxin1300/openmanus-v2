@@ -8,7 +8,7 @@ export const INTENT_TYPES = Object.freeze([
 export const INTENT_EXAMPLES = Object.freeze({
   chat: ["你好", "谢谢", "解释一下 Durable Object 是什么", "你怎么看这个方案", "随便聊聊", "今天有什么建议"],
   work: ["修复这个文件里的错误", "更新 README 并补测试", "删除 docs/old.md", "在代码里新增接口", "帮我写一篇论文"],
-  clarify_slot: ["看看这个", "在65", "这个怎么处理", "PR 链接", "#65"],
+  clarify_slot: ["看看这个", "在65", "这个怎么处理", "删掉", "删除这个", "PR 链接", "#65"],
   running_question: ["什么意思", "？", "为什么", "现在做到哪一步了", "你在等什么", "已经写了多少字", "能解释一下吗"],
   correction: ["把标题改成中文", "补充失败重试测试", "不要修改首页", "下一步先检查权限", "按这个要求继续", "章节增加风险分析"],
   command_execution: ["git status", "wrangler deploy", "npm test", "贴回滚命令", "rm -rf build", "解释这条 shell 命令"],
@@ -18,7 +18,7 @@ const TOKEN_RE = /[a-z0-9_./:-]+|[\u3400-\u9fff]/giu;
 const COMMAND_RE = /^(?:\$\s*)?(?:git|gh|wrangler|npm|npx|pnpm|yarn|node|bun|curl|wget|bash|sh|rm|mv|cp|mkdir|cat|grep|find|sed|awk|docker|kubectl|terraform)\b/im;
 const PR_RE = /(?:https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+|(?:^|\s)#\d{1,7}\b|\bpull\s*request\s*#?\d+)/i;
 const QUESTION_RE = /^(?:[？?。.!！…]+|什么意思[？?。.!！…]*|为什么[？?。.!！…]*|怎么回事[？?。.!！…]*)$/u;
-const CORRECTION_RE = /(?:补充|纠偏|删掉|删除|移除|改成|改为|不要|别再|增加|删去|保留|下一步|按这个|按照|另外要求|更正|修正|把.{1,30}(?:改|换|加|删|补))/u;
+const CORRECTION_RE = /(?:补充|纠偏|改成|改为|不要|别再|增加|删去|保留|下一步|按这个|按照|另外要求|更正|修正|把.{1,30}(?:改|换|加|删|补))/u;
 const WORK_RE = /(?:修复|修改|更新|新增|添加|创建|实现|删除|移除|重构|编写|撰写|写一篇|补测试|改代码|改文件|部署|上线|fix|update|create|implement|delete|refactor|write|deploy)/iu;
 const FILE_RE = /(?:^|[\s`"'(])(?:[\w.-]+\/)*[\w.-]+\.(?:mjs|js|ts|tsx|jsx|py|go|rs|md|mdx|json|yml|yaml|toml|css|html|sh)(?=$|[\s`"')。，,！!？?])/iu;
 
