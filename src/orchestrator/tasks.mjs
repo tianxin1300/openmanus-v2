@@ -60,8 +60,7 @@ export async function listTasks(url, env, user) {
   const singleRepo = url.searchParams.get("repo") || "";
   let repos;
   if (singleRepo) {
-    const access = await repositoryAccess(env, user, singleRepo);
-    if (!access.ok) return json({ error: access.reason }, access.status || 403);
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(singleRepo)) return json({ error: "invalid_repository" }, 403);
     repos = [singleRepo];
   } else {
     const response = await getGitHubAppStatus(env, user);
