@@ -153,7 +153,7 @@ export async function writeUserSettings(env, userId, patch) {
     const r = String(patch.activeRepo || "").trim();
     if (r) {
       const access = await githubAppAccess(env, { userId }, r);
-      if (!access.ok) return { ok: false, error: access.reason, status: access.status || 403 };
+      if (!access.ok) return { ok: false, error: access.reason, message: access.message || "GitHub App 仓库授权校验未通过。", status: access.status || 403 };
     }
   }
   if (patch.defaultProvider !== undefined) {
