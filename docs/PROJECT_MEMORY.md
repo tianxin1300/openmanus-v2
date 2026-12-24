@@ -573,8 +573,8 @@ const selected = selectionInitialized
   - 工具边界：`get_file` 没有 offset/limit/start_line/end_line；`codespaces_list` 只列举 Codespaces，不提供 create/start/exec/terminal；55 项清单不能等同于 Cursor 式云端工作区。
 - 相关实际调用证据：测试分支创建时 main SHA `584b28206deedc3cc4146230b41803bdc27b942d`；测试结束时 main SHA `6e08bd6aa8a57824794dc2ef03411105264e18ba`。本轮所有写操作均指定测试分支，没有对 main 调用写入工具。
 - 本次新增第 56 项：`get_file_range`，参数 `{repo,path,branch?,start_line,end_line}`；服务端取完整原文件后按 1 起始、闭区间切片，返回 `start_line`、`end_line`、`total_lines`、`total_bytes`、`truncated`、`next_start_line`、`content`。默认每次最多 200 行，环境变量 `MCP_FILE_RANGE_MAX_LINES` 可配置 1–2000 行。超出文件真实行数返回可读错误；超过单次响应上限时截断并提供下一段起始行。该上限限制返回内容，不限制完整文件的上游下载。
-- 本次 PR 仍需完成：CI、Worker.js 实际 1–20 行与中间段测试、越界错误测试、限额/续段测试、工具目录 56 项断言，以及部署后外部 GPT Connector 的真实调用。未部署前不能声称外部 GPT 已看到新工具。
-- 状态：55 项基线实测已登记；第 56 项代码和测试在本 PR 实施中，CI 与部署后外部调用待验证。
+- PR #71 [feat(mcp): add bounded get_file_range tool](https://github.com/tianxin1300/openmanus-v2/pull/71) 的代码 Head `14a1ea88188556722a6c3d265154d113e06cefd5` 已通过 CI Run [51598833911](https://github.com/tianxin1300/openmanus-v2/actions/runs/51598833911)：L1 178/178、0 fail；`l1-guardrails` 与 `ui-screenshots` success；`credential-preflight`、`smoke-only-production` skipped（按 PR 流程预期，不计 PASS 也不阻塞）。
+- 部署后外部 GPT Connector 的真实调用仍待完成；未部署前不能声称外部 GPT 已看到新工具。PR 未合并、未部署，等待用户批准。
 
 ### 5.6 基线 tag 与线程备份
 
