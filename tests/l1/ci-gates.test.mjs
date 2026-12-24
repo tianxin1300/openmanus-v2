@@ -35,6 +35,7 @@ test("parseApprovedFiles extracts normalized list from fixed HTML comment block"
 
   const body = [
     "## Summary",
+    "Mentions `<!-- APPROVED_FILES_START --> ... <!-- APPROVED_FILES_END -->` inline.",
     "<!-- APPROVED_FILES_START -->",
     "# comment line",
     "- `docs/PROJECT_MEMORY.md`",

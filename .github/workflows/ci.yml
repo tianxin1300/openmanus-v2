@@ -24,15 +24,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm test
-      - run: npm run check:lines
-      - run: npm run scan:secrets
       - name: Run CI governance gates
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_BASE_REF: ${{ github.base_ref }}
           PR_BODY: ${{ github.event.pull_request.body }}
         run: node scripts/check-ci-gates.mjs
+      - run: npm test
+      - run: npm run check:lines
+      - run: npm run scan:secrets
       - name: Validate production deployment shell syntax
         run: |
           ruby -ryaml <<'RUBY'

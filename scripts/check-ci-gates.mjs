@@ -19,7 +19,7 @@ const PATH_IGNORE_RE = /(?:^\.\/|\.\.\/|^\/|\.mjs$|\.js$|\.json$|^src\/|^fronten
 
 export function parseApprovedFiles(prBody) {
   const text = String(prBody || "");
-  const match = /<!--\s*APPROVED_FILES_START\s*-->([\s\S]*?)<!--\s*APPROVED_FILES_END\s*-->/.exec(text);
+  const match = /^[ \t]*<!--\s*APPROVED_FILES_START\s*-->[ \t]*\r?\n([\s\S]*?)^[ \t]*<!--\s*APPROVED_FILES_END\s*-->[ \t]*$/m.exec(text);
   if (!match) return { found: false, files: [] };
   const files = match[1]
     .split(/\r?\n/)
