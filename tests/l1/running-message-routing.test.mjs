@@ -138,3 +138,34 @@ test("cancellation reports completed work and preserves already-written files on
   const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
   assert.equal(saved.status, "CANCELLED");
 });
+
+test("confirming execution of a pasted command does not run it or inject it into the task", async () => {
+  const env = makeEnv();
+  const task = makeTask("running-command-confirm-0001");
+  await createTaskRecord(env, task);
+  await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "git status" }, env, user);
+  const before = await getTaskRecord(env, user.userId, task.repo, task.taskId);
+  const response = await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "执行" }, env, user);
+  const result = await response.json();
+  assert.equal(result.kind, "running_clarify");
+  assert.match(result.reply, /没有运行这条命令/);
+  const after = await getTaskRecord(env, user.userId, task.repo, task.taskId);
+  assert.equal(after.status, "EXECUTING");
+  assert.equal(after.messages.length, before.messages.length);
+  assert.equal(after.pendingAction, null);
+});
+
+test("explaining a pasted command answers in chat without changing the running task", async () => {
+  const env = makeEnv();
+  const task = makeTask("running-command-explain-0001");
+  await createTaskRecord(env, task);
+  await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "git status" }, env, user);
+  const response = await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "解释" }, env, user);
+  const result = await response.json();
+  assert.equal(result.kind, "running_chat");
+  assert.match(result.reply, /当前分支/);
+  const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
+  assert.equal(saved.status, "EXECUTING");
+  assert.equal(saved.messages.length, 1);
+  assert.equal(saved.pendingAction, null);
+});
