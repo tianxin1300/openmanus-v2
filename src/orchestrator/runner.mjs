@@ -128,6 +128,7 @@ export async function executeCodeTask(env, task, provider) {
       } else {
         await audit(env, task, "git.branch.create.requested", { branch, baseSha: main.commit.sha });
         authorizeTask(task, "github:branch:create");
+        await assertInstallationAccess(env, task);
         await createBranch(env, task.repo, branch, main.commit.sha);
       }
       const nextSteps = task.steps.map((s) => (
