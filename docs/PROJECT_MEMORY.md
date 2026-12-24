@@ -607,15 +607,15 @@ const selected = selectionInitialized
 ### 6.2 生产状态
 
 - Worker：`openmanus-v2`。
-- 当前生产 Version ID：`e9a6c695-1c88-46f8-aa4b-991f24ab46ad`（本次按用户提供的当前状态登记）。
+- 当前生产 Version ID：`2f853f5a-d5c9-4bd6-aec1-d2b331b730c2`（Version 63；Cloudflare API 回读 Deployment ID `06c8fc2c-7224-487d-9ee8-01ce955cb6ca`，单版本 100% 流量）。
 - 上一条已留存完整部署记录的 Version ID：`4a63d77f-48e2-49e3-914b-3a7983888fe9`；Deployment ID：`fb1d9e79-3025-451d-b252-e96ac5b40b33`。
-- 当前 Version 对应的 Deployment ID、部署 Run 链接及部署来源 SHA，本次未取得独立回读证据；不推断、不补造。
+- Version 63 的部署记录来源为 `wrangler`，但 Cloudflare Version 元数据未暴露 Git source SHA/Actions Run；不能据版本相邻关系推断其来源。Version 63 与 Version 62 的 script ETag 相同。
 - 上一条完整部署记录 Run：[51537242239](https://github.com/tianxin1300/openmanus-v2/actions/runs/51537242239)，completed/success；独立 `smoke-only-production` skipped，但 deploy job 内 mandatory smoke 有实际执行结果。
 - PR #56 是源码迁入，不包含生产部署；其 deploy job skipped。
 
 ### 6.3 最近生产冒烟结果
 
-- 当前生产 Version：`e9a6c695-1c88-46f8-aa4b-991f24ab46ad`。
+- 当前生产 Version：`2f853f5a-d5c9-4bd6-aec1-d2b331b730c2`（Version 63；Deployment `06c8fc2c-7224-487d-9ee8-01ce955cb6ca`）。
 - 当前 Service Token 线程索引 query 冒烟返回：`repos=["tianxin1300/openmanus-v2"]`（本次按用户提供的结果登记）。该结果只说明该 Service Token/query 请求返回的索引范围；**不代表**当前用户 GitHub App 的已选仓库集合，也不能用于证明 `openmanus-gateway` 未被选中或未获 Installation 授权。
 - 当前 Version 的线程索引 HTTP 状态码、请求 ID、完整 JSON 与其他冒烟项，本次未取得独立 Run/日志证据；不将旧 Version 的结果冒充为当前 Version 验收。
 - 上一条已完整留存的生产冒烟（Version `4a63d77f-48e2-49e3-914b-3a7983888fe9`，Run #51537242239）：未认证 HTTP 302 PASS；Service Token 会话 HTTP 200 PASS；线程索引 HTTP 200、JSON 解析成功 PASS；`repos=["tianxin1300/openmanus-v2"]`；`task_count=0`；请求 ID `c0b5144c-b26c-4e88-adc4-911c961d0165`。
@@ -642,7 +642,7 @@ npx --yes wrangler@4 rollback 5d5853b0-e2ea-4aa5-90b4-18242a56baa6 --name openma
 ### 6.7 my-github-mcp 源码迁入状态
 
 - 本次任务创建分支时 main SHA：`6e08bd6aa8a57824794dc2ef03411105264e18ba`。MCP 原始工具数为 55，完整实测清单与结论见第 5.5 节。
-- PR #71 [expanded MCP tools + sealed-box](https://github.com/tianxin1300/openmanus-v2/pull/71)，分支 `code/get-file-range-20261224`，Base main `6e08bd6aa8a57824794dc2ef03411105264e18ba`。工具源代码声明 70 项；新增 14 项加上此前 `get_file_range`，`update_issue` 是既有工具扩展。变更 10 文件，包含仅在 `integrations/my-github-mcp/` 子目录锁定的 libsodium 依赖，以及 CI 子目录安装和 bundle delta 测量。实现/加密测试 Head `5b4ebca81a4456f1eb23fe46a43a9b30ef21303d` 的 PR Run [51603342015](https://github.com/tianxin1300/openmanus-v2/actions/runs/51603342015) success：L1 178/178、MCP 专项测试 15/15；`l1-guardrails`、`ui-screenshots` success。之后只更新 `docs/PROJECT_MEMORY.md` 的实测 bundle 数值与验收证据；文档同步前的完整 PR Head `2a454314833839015c787111aa1a917cb95cf06f` 对应 PR Run [51603830852](https://github.com/tianxin1300/openmanus-v2/actions/runs/51603830852) success：`l1-guardrails`、`ui-screenshots` success；`credential-preflight`、`smoke-only-production`、`deploy` skipped。PR #71 仍 OPEN，未合并、未部署。
+- PR #71 [expanded MCP tools + sealed-box](https://github.com/tianxin1300/openmanus-v2/pull/71) 已合并；锁定 Head `013595f4419904c1800824d9e1292204d5d4c3aa`，merge SHA `14a2b398a4df07cbeef3eae6ba7aa6e9a1b7fb84`。源码声明 70 项；新增 14 项加上此前 `get_file_range`，`update_issue` 是既有工具扩展。合并前 CI Run [51604287714](https://github.com/tianxin1300/openmanus-v2/actions/runs/51604287714) success；该合并没有部署 MCP Worker，当前生产 MCP 仍为旧工具目录。
 - V2 迁入 PR #56 历史 merge SHA `92a28cf696a7b8649b1344119df54a9a7dbad501`；文件：`integrations/my-github-mcp/worker.js`、`wrangler.toml`、`README.md`、`tests/l1/my-github-mcp.test.mjs`，并修改 `scripts/check-line-budget.mjs`。
 - PR #56 CI Run #51543898930：L1 116/116、0 fail；line budget、secret scan、部署脚本语法检查成功；UI screenshots success。credential-preflight、smoke-only-production、deploy skipped；未部署。
 - 旧 PR #38 迁入记录：merge SHA `40b7975d755f2ca44485b15bfd894c9a1aff1200`；Run #51403379643 为 97/97、0 fail；Version `e8854cf5` 是上次迁入时期历史记录。PR #44 恢复 V29 时曾有意从树中删除 Worker 三文件和测试；PR #56 已重新迁入。97/97 和 `e8854cf5` 均不得当作当前生产状态。
