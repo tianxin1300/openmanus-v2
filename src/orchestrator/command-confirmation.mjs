@@ -20,7 +20,7 @@ export function buildCommandConfirmationQuestion(command, repo, branch) {
     return "这条命令会把 Worker 部署到生产环境，影响范围是" + scope + "。你希望我先解释命令，还是确认改走应用内生产部署队列？";
   }
   if (commandNeedsImpactConfirmation(command)) {
-    return "这条命令可能删除、覆盖或回滚资源，影响范围是" + scope + "；具体对象取决于命令参数。你希望我先解释，还是先核对影响范围？在确认前不会执行。";
+    return "这条命令可能删除、覆盖或回滚代码与资源，影响范围是" + scope + "；具体对象取决于命令参数。你希望我先解释，还是先核对影响范围？在确认前不会执行。";
   }
   return "你贴的是命令：「" + String(command || "").slice(0, 180) + "」。你希望我先解释它的作用，还是确认后执行？在确认前不会运行，也不会把它改写成脚本文件。";
 }
