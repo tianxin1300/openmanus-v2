@@ -220,7 +220,6 @@ test("GitHub App JWT self-check signs with a generated test key and calls the Ap
 
 test("GitHub App installation flow selects repositories, verifies the user, and stores metadata only", async () => {
   const env = makeEnv(initialRepositories);
-  env.GITHUB_APP_CALLBACK_URL = "https://openmanus-gateway.example/api/github/app/callback";
   env.GITHUB_APP_PRIVATE_KEY = await makePrivateKey();
   const originalFetch = globalThis.fetch;
   globalThis.fetch = env.fetchMock;

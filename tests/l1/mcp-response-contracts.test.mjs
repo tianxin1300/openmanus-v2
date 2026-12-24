@@ -84,11 +84,11 @@ test("get_branch, get_commit (REST commit.commit.tree.sha), get_tree, and get_fi
     get_file: () => "hello world\n",
   });
 
-  const branch = await getBranch(env, repo, "main");
+  const branch = await getBranch(env, repo, "main", { authorizedRepos: [repo] });
   assert.equal(branch.commit.sha, mainSha);
-  const files = await listRepositoryFiles(env, repo, mainSha);
+  const files = await listRepositoryFiles(env, repo, mainSha, { authorizedRepos: [repo] });
   assert.deepEqual(files, [{ path: "README.md", size: 12 }]);
-  const read = await readRepositoryFiles(env, repo, mainSha, ["README.md"]);
+  const read = await readRepositoryFiles(env, repo, mainSha, ["README.md"], { authorizedRepos: [repo] });
   assert.deepEqual(read, [{ path: "README.md", content: "hello world\n" }]);
   assert.ok(calls.some((c) => c.name === "get_commit"));
   assert.ok(calls.some((c) => c.name === "get_tree"));
@@ -100,12 +100,12 @@ test("get_commit also remains compatible with Git Data commit.tree.sha shape and
     get_commit: () => ({ sha: mainSha, tree: { sha: treeSha } }),
     get_tree: () => ({ sha: treeSha, truncated: false, tree: [{ path: "a.md", mode: "100644", type: "blob", sha: blobSha, size: 3 }] }),
   });
-  assert.deepEqual(await listRepositoryFiles(env, repo, mainSha), [{ path: "a.md", size: 3 }]);
+  assert.deepEqual(await listRepositoryFiles(env, repo, mainSha, { authorizedRepos: [repo] }), [{ path: "a.md", size: 3 }]);
 
   const missing = makeEnv({
     get_commit: () => ({ sha: mainSha, commit: { message: "no tree" } }),
   });
-  await assert.rejects(() => listRepositoryFiles(missing.env, repo, mainSha), /github_commit_tree_missing/);
+  await assert.rejects(() => listRepositoryFiles(missing.env, repo, mainSha, { authorizedRepos: [repo] }), /github_commit_tree_missing/);
 });
 
 test("create_branch, create_file, and patch_file real my-github-mcp return shapes", async () => {
@@ -155,18 +155,18 @@ test("create_branch, create_file, and patch_file real my-github-mcp return shape
     },
   });
 
-  const created = await createBranch(env, repo, branchName, mainSha);
+  const created = await createBranch(env, repo, branchName, mainSha, { authorizedRepos: [repo] });
   assert.deepEqual(created, { branch: branchName, headSha: mainSha });
 
   const createdFile = await patchFiles(env, repo, mainSha, branchName, [
     { action: "create", path: "docs/new.md", content: "line one\n" },
-  ]);
+  ], { authorizedRepos: [repo] });
   assert.equal(createdFile.headSha, createSha);
   assert.equal(createdFile.changes[0].status, "added");
 
   const patched = await patchFiles(env, repo, createSha, branchName, [
     { action: "patch", path: "docs/new.md", search: "line one", replace: "line two" },
-  ]);
+  ], { authorizedRepos: [repo] });
   assert.equal(patched.headSha, patchSha);
   assert.equal(patched.changes[0].after, "line two\n");
   assert.ok(calls.some((c) => c.name === "create_branch"));
@@ -201,9 +201,9 @@ test("list_runs, list_run_jobs (accepting skipped optional jobs, rejecting failu
     }),
   });
 
-  const ci = await waitForChecks(passing.env, repo, patchSha);
+  const ci = await waitForChecks(passing.env, repo, patchSha, { authorizedRepos: [repo] });
   assert.deepEqual(ci, { runId: 51305643559, runUrl, artifacts: [] });
-  const pr = await createPullRequest(passing.env, repo, "code/task-contract1234", "[V2 Task] sample", "body");
+  const pr = await createPullRequest(passing.env, repo, "code/task-contract1234", "[V2 Task] sample", "body", "main", { authorizedRepos: [repo] });
   assert.equal(pr.number, 99);
   assert.equal(pr.html_url, "https://github.com/" + repo + "/pull/99");
   const existingPr = makeEnv({
@@ -215,7 +215,7 @@ test("list_runs, list_run_jobs (accepting skipped optional jobs, rejecting failu
       base: { ref: "main", sha: mainSha },
     }],
   });
-  const reused = await createPullRequest(existingPr.env, repo, "code/task-contract1234", "[V2 Task] sample", "body");
+  const reused = await createPullRequest(existingPr.env, repo, "code/task-contract1234", "[V2 Task] sample", "body", "main", { authorizedRepos: [repo] });
   assert.equal(reused.number, 100);
   assert.equal(reused.reused, true);
 
@@ -223,11 +223,11 @@ test("list_runs, list_run_jobs (accepting skipped optional jobs, rejecting failu
     list_runs: () => ({ total_count: 1, workflow_runs: [{ id: 10, head_sha: patchSha, status: "completed", conclusion: "success", html_url: runUrl }] }),
     list_run_jobs: () => ({ total_count: 2, jobs: [{ id: 1, status: "completed", conclusion: "success" }, { id: 2, status: "completed", conclusion: "failure" }] }),
   });
-  await assert.rejects(() => waitForChecks(failedJob.env, repo, patchSha), /ci_jobs_not_all_success/);
+  await assert.rejects(() => waitForChecks(failedJob.env, repo, patchSha, { authorizedRepos: [repo] }), /ci_jobs_not_all_success/);
 
   const allSkipped = makeEnv({
     list_runs: () => ({ total_count: 1, workflow_runs: [{ id: 11, head_sha: patchSha, status: "completed", conclusion: "success", html_url: runUrl }] }),
     list_run_jobs: () => ({ total_count: 1, jobs: [{ id: 1, status: "completed", conclusion: "skipped" }] }),
   });
-  await assert.rejects(() => waitForChecks(allSkipped.env, repo, patchSha), /ci_jobs_not_all_success/);
+  await assert.rejects(() => waitForChecks(allSkipped.env, repo, patchSha, { authorizedRepos: [repo] }), /ci_jobs_not_all_success/);
 });

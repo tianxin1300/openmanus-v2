@@ -97,7 +97,7 @@ test("GitHub MCP calls use redirect manual and reject 3xx responses without foll
     }
   };
   await assert.rejects(
-    () => getBranch(env, "tianxin1300/openmanus-v2", "main"),
+    () => getBranch(env, "tianxin1300/openmanus-v2", "main", { authorizedRepos: ["tianxin1300/openmanus-v2"] }),
     /github_mcp_redirect_rejected_http_302/
   );
   assert.equal(seenRedirect, "manual");

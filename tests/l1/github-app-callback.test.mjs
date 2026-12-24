@@ -53,6 +53,7 @@ function makeStore() {
       GITHUB_APP_CLIENT_SECRET: "test-secret",
       GITHUB_APP_PRIVATE_KEY: "invalid-key-triggers-failure",
       GITHUB_APP_SLUG: "openmanus-gateway-app",
+      GITHUB_APP_CALLBACK_URL: origin + "/api/github/app/callback",
     },
     counts: () => ({ stateReads, connectionReads, connectionWrites }),
     auditEvents,

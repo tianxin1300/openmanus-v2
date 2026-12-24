@@ -300,13 +300,13 @@ test("readRepositoryFileContent supports chunked offset/limit slicing with expli
       fetch: async (req) => { const b = await req.json(); return Response.json({ jsonrpc: "2.0", id: b.id, result: { content: [{ type: "text", text: big }] } }); },
     },
   };
-  const part1 = await readRepositoryFileContent(env, "tianxin1300/openmanus-v2", "main", "docs/big.txt", { offset: 0, limit: 80 });
+  const part1 = await readRepositoryFileContent(env, "tianxin1300/openmanus-v2", "main", "docs/big.txt", { offset: 0, limit: 80 }, { authorizedRepos: ["tianxin1300/openmanus-v2"] });
   assert.equal(part1.content.length, 80);
   assert.equal(part1.totalChars, 200);
   assert.equal(part1.truncated, true);
   assert.equal(part1.nextOffset, 80);
 
-  const part2 = await readRepositoryFileContent(env, "tianxin1300/openmanus-v2", "main", "docs/big.txt", { offset: 80, limit: 150 });
+  const part2 = await readRepositoryFileContent(env, "tianxin1300/openmanus-v2", "main", "docs/big.txt", { offset: 80, limit: 150 }, { authorizedRepos: ["tianxin1300/openmanus-v2"] });
   assert.equal(part2.content.length, 120);
   assert.equal(part2.truncated, false);
   assert.equal(part2.nextOffset, null);
