@@ -41,6 +41,14 @@ export async function inspectVerificationSecret({ accountId, apiToken, fetchImpl
   return { status: names.includes(SECRET_NAME) ? "present" : "absent", secret_name: SECRET_NAME };
 }
 
+export async function inspectVerificationSecret({ accountId, apiToken, fetchImpl = fetch }) {
+  if (typeof apiToken !== "string" || !apiToken) throw new Error("cloudflare_api_token_missing");
+  const payload = await request(endpoint(accountId), "GET", apiToken, undefined, fetchImpl);
+  if (!Array.isArray(payload.result)) throw new Error("cloudflare_verification_secret_inventory_invalid");
+  const present = payload.result.some(item => item?.name === SECRET_NAME);
+  return { status: present ? "present" : "absent", secret_name: SECRET_NAME };
+}
+
 export async function provisionVerificationSecret({ accountId, apiToken, token, fetchImpl = fetch }) {
   if (typeof apiToken !== "string" || !apiToken || typeof token !== "string" || token.length < 32) {
     throw new Error("cloudflare_verification_secret_credentials_missing");
