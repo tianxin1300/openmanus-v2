@@ -432,7 +432,7 @@ export async function executeLongDocWorkStep({
   await audit(env, task, "task.step.completed", { stepId: doneSteps.find((s) => s.source === "model")?.id || "longdoc", headSha: lastBranchSha, paths: [targetPath], chapters: chaptersEvidence });
   await save(env, task, "EXECUTING", {
     steps: doneSteps, headSha: lastBranchSha, summary, longDocEvidence: chaptersEvidence,
-    longDocState: { ...task.longDocState, path: targetPath, totalChapters: chapters.length, completedChapters: completed, currentChapterIndex: chapters.length, chaptersEvidence },
+    longDocState: { ...task.longDocState, path: targetPath, totalChapters: chapters.length, completedChapters: completed, currentChapterIndex: chapters.length, chaptersEvidence, finalWrittenAt: new Date().toISOString() },
     heartbeatAt: new Date().toISOString(), ...nextOpPatch(task, "task.step.completed"),
   });
   return { headSha: lastBranchSha, paths: [targetPath], chapters: chaptersEvidence, changes: chapterChanges };
