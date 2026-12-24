@@ -30,6 +30,17 @@ test("provision creates only the MCP_VERIFY_TOKEN secret and never returns its v
   assert.doesNotMatch(JSON.stringify(result), new RegExp(VERIFY_TOKEN));
 });
 
+test("provision rejects missing or short verification tokens before any API request", async () => {
+  let requests = 0;
+  await assert.rejects(() => provisionVerificationSecret({
+    accountId: ACCOUNT,
+    apiToken: API_TOKEN,
+    token: "too-short",
+    fetchImpl: async () => { requests++; return response({ success: true }); }
+  }), /cloudflare_verification_secret_credentials_missing/);
+  assert.equal(requests, 0);
+});
+
 test("cleanup deletes the verification secret and confirms it is absent", async () => {
   const calls = [];
   let present = true;
