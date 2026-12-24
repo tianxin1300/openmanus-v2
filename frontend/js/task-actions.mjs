@@ -35,7 +35,8 @@ export function buildStatusSummaryText(task) {
     const fileState = files.length
       ? "文件改动保留在分支「" + (task.branch || "当前分支") + "」：" + files.join("、") + "；没有自动删除。"
       : "目前没有已落盘的文件改动。";
-    return "任务已停止。已完成 " + done + " 项；" + (active?.title ? "停止时正在「" + active.title + "」。" : "停止时没有正在运行的步骤。") + chapters + fileState + (elapsed === null ? "" : "本次共耗时约 " + elapsed + " 秒。");
+    const nextStep = task.longDocState ? "下一步可从第 " + ((task.longDocState.completedChapters || []).length + 1) + " 章继续，或先检查已保留的论文文件。" : "下一步可先查看分支改动，再决定是否重新发起任务。";
+    return "任务已停止。已完成 " + done + " 项；" + (active?.title ? "停止时正在「" + active.title + "」。" : "停止时没有正在运行的步骤。") + chapters + fileState + (elapsed === null ? "" : "本次共耗时约 " + elapsed + " 秒。") + nextStep;
   }
   return "";
 }
