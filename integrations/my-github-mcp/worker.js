@@ -1,3 +1,5 @@
+import { sealSecret } from "./sealed-box.js";
+
 const REPO_FULL_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const RELAY = "controlled-workflow-dispatch-relay.yml";
 const API = "https://api.github.com";
