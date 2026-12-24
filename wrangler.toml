@@ -16,12 +16,20 @@ name = "TASKS"
 class_name = "TaskRecord"
 
 [[durable_objects.bindings]]
+name = "CONNECTIONS"
+class_name = "ConnectionRecord"
+
+[[durable_objects.bindings]]
 name = "AUDIT"
 class_name = "AuditRecord"
 
 [[services]]
 binding = "MY_GITHUB_MCP"
 service = "my-github-mcp"
+
+[[migrations]]
+tag = "github-app-connections-v1"
+new_sqlite_classes = ["ConnectionRecord"]
 
 
 [vars]
