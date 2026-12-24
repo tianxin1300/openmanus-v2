@@ -432,7 +432,7 @@ export async function startTask(instruction, repo, env, user, provider, options 
       { role: "system", content: "Return JSON {steps:[{id,title}]} using lowercase hyphenated slug ids (e.g. add-smoke-note). Make a concrete ordered implementation plan for FILE MODIFICATIONS ONLY. Write every step title in natural Chinese. Every step must create, modify, or delete repository files. Never include branch creation, test-running, verification, CI, PR, approval, merge, or deployment steps — the server executes those deterministically." + (continuity ? "\n\n" + buildContinuityPromptBlock(continuity, instruction, resolvedPrCtx) : "") + (longDocSpec.enabled ? "\n\n" + LONGDOC_SYSTEM_RULES : "") },
       { role: "user", content: instruction + (skipReplayHistory ? "" : formatConversationContext(priorMessages)) + formatAttachmentSummary(attachments) },
     ];
-    const plan = parseModelJson(await provider.complete(planMessages));
+    const plan = parseModelJson(await provider.complete(planMessages, { timeoutMs: 60000 }));
     try {
       modelSteps = sanitizePlan(plan);
     } catch (err) {
@@ -440,7 +440,7 @@ export async function startTask(instruction, repo, env, user, provider, options 
       const retryPlan = parseModelJson(await provider.complete([
         ...planMessages,
         { role: "user", content: "Your previous plan only included server-owned workflow steps (branch, verification, PR, approval, or deploy). Return 1 to 3 concrete file-change steps only." },
-      ], { switchProviderOrKey: true }));
+      ], { switchProviderOrKey: true, timeoutMs: 60000 }));
       try {
         modelSteps = sanitizePlan(retryPlan);
       } catch {
