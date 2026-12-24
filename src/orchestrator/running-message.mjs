@@ -92,6 +92,33 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     providerOrder: Array.isArray(task.providerOrder) ? task.providerOrder : undefined,
     rotateKeysOn429: typeof task.rotateKeysOn429 === "boolean" ? task.rotateKeysOn429 : true,
   });
+  if (task.pendingAction?.actionType === "command_confirmation" && !looksLikeCancelIntent(message) && (isCommandExplainIntent(message) || isCommandExecuteIntent(message))) {
+    if (!allowed(user, "task:advance", resource)) return json({ error: "policy_denied" }, 403);
+    const command = task.pendingAction.knownParams?.command || "";
+    const explain = isCommandExplainIntent(message);
+    await auditFor(env, task).write(buildEventEnvelope(task, "intent.routed", {
+      layer: 1, intent: explain ? "command_explanation" : "command_execution_confirmation", confidence: 1, latencyMs: 0, running: true,
+    }));
+    if (explain) {
+      let explanation = "";
+      try {
+        explanation = await provider.complete([
+          { role: "system", content: "Explain the command's purpose, important arguments, likely effects and risks. Do not execute it or suggest saving it as a script. Answer in Chinese and distinguish verified behavior from assumptions.\nCommand: " + command },
+          { role: "user", content: "请解释这条命令。" },
+        ], { timeoutMs: 30000 });
+      } catch {
+        explanation = "暂时无法解释这条命令；当前任务仍在继续，命令没有执行。";
+      }
+      const next = await updateTaskRecord(env, task, null, { pendingAction: null });
+      return json({ kind: "running_chat", taskId, status: next.status, task: next, progress, reply: String(explanation || "").trim() + "\n\n" + formatProgress(progress) });
+    }
+    const next = await updateTaskRecord(env, task, null, { pendingAction: null });
+    return json({
+      kind: "running_clarify", taskId, status: next.status, task: next, progress,
+      reply: buildCommandExecutionUnavailableReply(command, repo, task.branch) + "\n\n" + formatProgress(progress),
+    });
+  }
+
   let routed;
   try {
     routed = await routeIntent({
