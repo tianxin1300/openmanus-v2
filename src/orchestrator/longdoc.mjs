@@ -394,7 +394,7 @@ export async function executeLongDocWorkStep({
     chapterChanges = writeRes.changes || chapterChanges;
     const chapterStepDone = task.steps.map((step) => step.id === chapterId ? {
       ...step, status: "completed", endedAt: new Date().toISOString(),
-      durationMs: Math.max(0, Date.now() - Date.parse(step.startedAt || chapterStartedAt)),
+      durationMs: Math.max(1, Date.now() - Date.parse(step.startedAt || chapterStartedAt)),
       evidence: { headSha: lastBranchSha, path: targetPath, chars: chResult.actualChars },
     } : step);
     task.steps = chapterStepDone;
