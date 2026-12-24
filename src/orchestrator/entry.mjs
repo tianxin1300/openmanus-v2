@@ -23,7 +23,6 @@ import { tryFastLaneChat, tryFastLaneWork } from "./fast-lane.mjs";
 import { handleRunningTaskMessage } from "./running-message.mjs";
 import { routeIntent, classifyDeterministicIntent } from "./intent-router.mjs";
 import { buildCommandConfirmationQuestion, isCommandExplainIntent } from "./command-confirmation.mjs";
-
 function actor(user) {
   return {
     tenantId: user.userId,
