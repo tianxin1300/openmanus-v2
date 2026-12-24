@@ -126,6 +126,7 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
   const deployPending = task.deployStatus === "pending";
   const deployFailed = task.deployStatus === "failed";
   const deployComplete = task.deployStatus === "completed" || Boolean(task.deployedVersionId);
+  const deploySourceLabel = task.deploySource === "task-deploy" ? "任务卡手动部署" : task.deploySource === "app-manual" ? "应用内手动部署" : "主线自动部署";
   const approved = Boolean(task.approvedAt) && !merged && !partial;
   const terminal = isTerminalStatus(status);
 
@@ -163,7 +164,7 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
       : deployFailed
         ? "生产部署失败：" + (task.deployError || "请查看部署运行记录")
         : deployComplete
-          ? "已部署生产版本 " + (task.deployedVersionId || "已确认")
+          ? "已部署生产版本 " + (task.deployedVersionId || "已确认") + "（" + deploySourceLabel + "）
           : partial
             ? t("partialDelivered")
             : awaiting
@@ -204,7 +205,7 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
       : deployFailed
         ? "部署未完成"
         : deployComplete
-          ? "Version " + (task.deployedVersionId || "已确认")
+          ? "生产版本 " + (task.deployedVersionId || "已确认")
           : totalChapters > 0
             ? completedChapters + "/" + totalChapters + "章完成"
             : done + "/" + steps.length;
