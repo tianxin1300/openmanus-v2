@@ -288,10 +288,22 @@ export function resolvePendingActionTurn({ pendingAction, message, repo, continu
 
   if (looksLikeCancelIntent(trimmed)) {
     return {
-      matched: true,
-      decision: "cancel",
-      clearPendingAction: true,
-      reply: "已取消该待办操作。",
+      matched: true, decision: "cancel", clearPendingAction: true,
+      reply: pendingAction.actionType === "command_confirmation" ? "已取消这条命令请求；命令尚未执行。" : "已取消待办操作，尚未对仓库文件做出改动。",
+    };
+  }
+  if (pendingAction.actionType === "command_confirmation") {
+    const command = pendingAction.knownParams?.command || "";
+    if (isCommandExplainIntent(trimmed)) return null;
+    if (isCommandExecuteIntent(trimmed)) {
+      return {
+        matched: true, decision: "clarify", clearPendingAction: true, pendingAction: null,
+        question: buildCommandExecutionUnavailableReply(command, repo, pendingAction.knownParams?.branch),
+      };
+    }
+    return {
+      matched: true, decision: "clarify", clearPendingAction: false, pendingAction,
+      question: "这条命令尚未执行。请回复“解释”查看作用，或回复“执行”查看当前工作区支持的安全处理方式。",
     };
   }
 
