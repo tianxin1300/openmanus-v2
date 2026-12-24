@@ -45,6 +45,14 @@ async function threadReadAccess(env, user, repo) {
     : { ok: false, status: 403, reason: "repository_not_available_for_history" };
 }
 
+async function threadListAccess(env, user, repo) {
+  if (user.actorType !== "service") return threadReadAccess(env, user, repo);
+  const allowedRepos = String(env.AUTH_ALLOWED_REPOS || "").split(",").map((item) => item.trim());
+  return allowedRepos.includes(repo)
+    ? { ok: true, serviceIndexReadOnly: true }
+    : { ok: false, status: 403, reason: "repository_not_available_for_service_index" };
+}
+
 function authorize(user, capability, resource) {
   return evaluatePolicy({
     principal: { tenantId: user.userId, userId: user.userId, actorId: user.actorId, capabilitySet: [capability], resourceScope: resource },
