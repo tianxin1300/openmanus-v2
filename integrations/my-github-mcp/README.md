@@ -59,7 +59,7 @@ The Worker currently declares **56 MCP tools** in its `tools/list` response. `ge
 | Repository | `get_repo`, `list_repos`, `search_code`, `search_repos` |
 | Branch | `list_branches`, `get_branch`, `create_branch`, `delete_branch` |
 | Commit | `list_commits`, `get_commit`, `compare_commits` |
-| File | `get_file`, `create_file`, `update_file`, `patch_file`, `delete_file`, `list_directory` |
+| File | `get_file`, `get_file_range`, `create_file`, `update_file`, `patch_file`, `delete_file`, `list_directory` |
 | Pull request | `list_prs`, `get_pr`, `create_pr`, `update_pr`, `close_pr`, `merge_pr`, `list_pr_files`, `list_pr_reviews`, `create_pr_review`, `add_pr_comment` |
 | Issue | `list_issues`, `get_issue`, `create_issue`, `update_issue`, `close_issue`, `add_issue_comment` |
 | Actions and task status | `dispatch_workflow`, `get_task_status`, `list_workflows`, `list_runs`, `get_run`, `list_run_jobs`, `get_job_logs`, `cancel_run`, `rerun_run` |
