@@ -1,3 +1,6 @@
+import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
+
 export async function verifyLegacyBuildsDisconnected({ accountId, token, fetchImpl = fetch }) {
   if (!accountId || !token) throw new Error("cloudflare_account_id_or_api_token_missing");
 
