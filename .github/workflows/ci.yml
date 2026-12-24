@@ -167,11 +167,11 @@ jobs:
             timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
             auth_request_id=$(node -e 'process.stdout.write(require("crypto").randomUUID())')
             if timeout 30s node scripts/cloudflare-postdeploy-smoke.mjs; then
-              printf '{"check":"anonymous_access_and_authenticated_session","status":"PASS","timestamp":"%s","hostname":"%s","test_id":"%s"}\\n' "$timestamp" "$CF_ACCESS_APP_DOMAIN" "$auth_request_id"
+              printf '{"check":"anonymous_access_and_authenticated_session","status":"PASS","timestamp":"%s","hostname":"%s","test_id":"%s"}\n' "$timestamp" "$CF_ACCESS_APP_DOMAIN" "$auth_request_id"
             else
-              printf '{"check":"anonymous_access_and_authenticated_session","status":"FAIL","timestamp":"%s","hostname":"%s","test_id":"%s","detail":"smoke script failed or timed out"}\\n' "$timestamp" "$CF_ACCESS_APP_DOMAIN" "$auth_request_id"
+              printf '{"check":"anonymous_access_and_authenticated_session","status":"FAIL","timestamp":"%s","hostname":"%s","test_id":"%s","detail":"smoke script failed or timed out"}\n' "$timestamp" "$CF_ACCESS_APP_DOMAIN" "$auth_request_id"
               index_request_id=$(node -e 'process.stdout.write(require("crypto").randomUUID())')
-              printf '{"check":"repository_scoped_thread_index_read","status":"NOT_RUN","timestamp":"%s","hostname":"%s","request_id":"%s","detail":"authenticated session prerequisite failed"}\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$CF_ACCESS_APP_DOMAIN" "$index_request_id"
+              printf '{"check":"repository_scoped_thread_index_read","status":"NOT_RUN","timestamp":"%s","hostname":"%s","request_id":"%s","detail":"authenticated session prerequisite failed"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$CF_ACCESS_APP_DOMAIN" "$index_request_id"
               return 1
             fi
 
