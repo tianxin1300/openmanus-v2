@@ -756,6 +756,180 @@ async function genericGitHubTool(name,args,context,env){
  return{repository:repo,path:args.path,branch,start_line:start,end_line:actualEnd,total_lines:totalLines,total_bytes:totalBytes,truncated:nextStart!==null,next_start_line:nextStart,content:lines.slice(start-1,actualEnd).join("\n")};
 }
 const page=Math.min(100,Math.max(1,Number(args.per_page||30))),p=Math.max(1,Number(args.page||1)),id=k=>positiveId(args[k],k);
+  const boundedPage=Number.isSafeInteger(Number(args.per_page))?Math.min(100,Math.max(1,Number(args.per_page))):30;
+  const validArray=(value,max)=>Array.isArray(value)&&value.length>0&&value.length<=max;
+  const rawFile=async(path,ref)=>{if(!validPath(path))throw new Error("invalid_file_path");const result=await gh(rp+"/contents/"+path.split("/").map(ep).join("/")+"?ref="+ep(ref),token,{headers:{Accept:"application/vnd.github.raw"}});if(!result.response.ok)throw new Error("file_read_failed_http_"+result.response.status);return String(result.raw||"");};
+
+  if(name==="search_code_context"){
+   const query=String(args.query||"").trim(),contextLines=args.context_lines===undefined?2:Number(args.context_lines);
+   if(!query||query.length>256||/[\r\n]/.test(query))throw new Error("invalid_search_query");
+   if(!Number.isSafeInteger(contextLines)||contextLines<0||contextLines>10)throw new Error("context_lines_must_be_0_to_10");
+   const response=await gh(qp("/search/code",{q:query+" repo:"+repo,per_page:Math.min(30,boundedPage),page:p}),token,{headers:{Accept:"application/vnd.github.text-match+json"}});
+   if(!response.response.ok)throw new Error("github_code_search_http_"+response.response.status);
+   const defaultBranch=(await api("GET",rp)).default_branch;
+   const items=[];
+   for(const item of (response.data?.items||[]).slice(0,30)){
+    const source=await rawFile(String(item.path||""),defaultBranch),lines=source.split(/\r\n|\n|\r/),hits=[];
+    for(let index=0;index<lines.length;index++)if(lines[index].toLowerCase().includes(query.toLowerCase()))hits.push({line:index+1,context:lines.slice(Math.max(0,index-contextLines),Math.min(lines.length,index+contextLines+1)).map((text,offset)=>({line:Math.max(0,index-contextLines)+offset+1,text}))});
+    if(hits.length)items.push({path:item.path,html_url:item.html_url,sha:item.sha,hits:hits.slice(0,50)});
+   }
+   return{repository:repo,query,context_lines:contextLines,count:items.length,items};
+  }
+
+  if(name==="list_file_commits"){
+   if(!validPath(args.path))throw new Error("invalid_file_path");
+   return await api("GET",qp(rp+"/commits",{path:args.path,sha:args.branch,per_page:boundedPage,page:p}));
+  }
+
+  if(name==="get_pr_diff"){
+   const prNumber=id("pr_number"),result=await gh(rp+"/pulls/"+prNumber,token,{headers:{Accept:"application/vnd.github.diff"}});
+   if(!result.response.ok)throw new Error("github_pr_diff_http_"+result.response.status);
+   const diff=String(result.raw||""),limit=200000;
+   return{repository:repo,pr_number:prNumber,diff:diff.slice(0,limit),total_chars:diff.length,truncated:diff.length>limit};
+  }
+
+  if(name==="get_check_status"){
+   const ref=String(args.ref||"");
+   if(!validRef(ref))throw new Error("invalid_check_ref");
+   const [checks,status]=await Promise.all([
+    api("GET",rp+"/commits/"+ep(ref)+"/check-runs?per_page=100"),
+    api("GET",rp+"/commits/"+ep(ref)+"/status")
+   ]);
+   const checkRuns=(checks.check_runs||[]).map(run=>({name:run.name,status:run.status,conclusion:run.conclusion,details_url:run.details_url,started_at:run.started_at,completed_at:run.completed_at}));
+   const states=(status.statuses||[]).map(item=>({context:item.context,state:item.state,target_url:item.target_url,description:item.description}));
+   const conclusions=[...checkRuns.map(x=>x.conclusion||x.status),...states.map(x=>x.state)];
+   const failed=conclusions.some(x=>["failure","failed","error","timed_out","action_required"].includes(String(x)));
+   const pending=conclusions.some(x=>["queued","in_progress","pending","requested","waiting"].includes(String(x)));
+   return{repository:repo,ref,overall:failed?"failure":pending?"pending":conclusions.length?"success":"no_checks",check_runs:checkRuns,statuses:states,total_count:checkRuns.length+states.length};
+  }
+
+  if(name==="batch_patch"){
+   const branchName=String(args.branch||"");
+   if(!validArray(args.patches,20))throw new Error("batch_patch_requires_1_to_20_patches");
+   const paths=args.patches.map(patch=>patch?.path);
+   if(paths.some(path=>!validPath(path))||new Set(paths).size!==paths.length)throw new Error("batch_patch_paths_invalid_or_duplicated");
+   const branch=await writable(branchName),branchHead=gitSha(branch.commit?.sha,"branch_head_sha");
+   const parent=await api("GET",rp+"/git/commits/"+branchHead),baseTree=gitSha(parent.tree?.sha,"parent_tree_sha");
+   const snapshot=await api("GET",rp+"/git/trees/"+baseTree+"?recursive=1");
+   if(snapshot.truncated===true)throw new Error("branch_tree_truncated");
+   const updates=[];
+   for(const patch of args.patches){
+    const searches=Array.isArray(patch.search)?patch.search:[patch.search],replacements=Array.isArray(patch.replace)?patch.replace:[patch.replace];
+    if(!validArray(searches,50)||searches.length!==replacements.length||searches.some(v=>typeof v!=="string"||!v)||replacements.some(v=>typeof v!=="string"))throw new Error("batch_patch_segments_invalid:"+patch.path);
+    if(searches.some(v=>enc.encode(v).byteLength>1024*1024)||replacements.some(v=>enc.encode(v).byteLength>1024*1024))throw new Error("batch_patch_segment_too_large:"+patch.path);
+    const entry=(snapshot.tree||[]).find(value=>value.path===patch.path);
+    if(!entry||entry.type!=="blob")throw new Error("batch_patch_file_not_found:"+patch.path);
+    const blob=await api("GET",rp+"/git/blobs/"+gitSha(entry.sha,"file_blob_sha"));
+    if(blob.encoding!=="base64"||typeof blob.content!=="string")throw new Error("batch_patch_blob_unavailable:"+patch.path);
+    let updated;
+    try{updated=new TextDecoder("utf-8",{fatal:true}).decode(decodeWorkflowContent(blob.content));}catch{throw new Error("batch_patch_file_not_utf8:"+patch.path);}
+    if(enc.encode(updated).byteLength>20*1024*1024)throw new Error("batch_patch_file_too_large:"+patch.path);
+    for(let i=0;i<searches.length;i++){
+     let count=0,pos=0;while((pos=updated.indexOf(searches[i],pos))!==-1){count++;pos+=searches[i].length;if(count>1)break;}
+     if(count===0)throw new Error("batch_patch_search_not_found:"+patch.path+":"+i);
+     if(count!==1)throw new Error("batch_patch_search_not_unique:"+patch.path+":"+i);
+     const at=updated.indexOf(searches[i]);updated=updated.slice(0,at)+replacements[i]+updated.slice(at+searches[i].length);
+    }
+    if(enc.encode(updated).byteLength>20*1024*1024)throw new Error("batch_patch_result_too_large:"+patch.path);
+    updates.push({path:patch.path,mode:entry.mode==="100755"?"100755":"100644",type:"blob",content:updated});
+   }
+   const treeEntries=[];
+   for(const update of updates){const blob=await api("POST",rp+"/git/blobs",{content:update.content,encoding:"utf-8"});treeEntries.push({path:update.path,mode:update.mode,type:"blob",sha:gitSha(blob.sha,"created_blob_sha")});}
+   const tree=await api("POST",rp+"/git/trees",{base_tree:baseTree,tree:treeEntries});
+   const commit=await api("POST",rp+"/git/commits",{message:String(args.message||"batch_patch: "+paths.join(", ")).slice(0,500),tree:gitSha(tree.sha,"created_tree_sha"),parents:[branchHead]});
+   const commitSha=gitSha(commit.sha,"created_commit_sha"),latest=await api("GET",bp(branchName));
+   if(String(latest.commit?.sha||"")!==branchHead)throw new Error("branch_head_changed_before_batch_patch_ref_update");
+   await api("PATCH",rp+"/git/refs/heads/"+branchName.split("/").map(ep).join("/"),{sha:commitSha,force:false});
+   return{repository:repo,branch:branchName,changed_paths:paths,commit_sha:commitSha,parent_sha:branchHead,atomic:true,ref_updated_once:true,url:"https://github.com/"+repo+"/commit/"+commitSha};
+  }
+
+  if(name==="move_file"){
+   const branchName=String(args.branch||""),from=String(args.from_path||""),to=String(args.to_path||"");
+   if(!validPath(from)||!validPath(to)||from===to)throw new Error("invalid_move_file_paths");
+   const branch=await writable(branchName),branchHead=gitSha(branch.commit?.sha,"branch_head_sha");
+   const parent=await api("GET",rp+"/git/commits/"+branchHead),baseTree=gitSha(parent.tree?.sha,"parent_tree_sha");
+   const snapshot=await api("GET",rp+"/git/trees/"+baseTree+"?recursive=1");
+   if(snapshot.truncated===true)throw new Error("branch_tree_truncated");
+   const source=(snapshot.tree||[]).find(item=>item.path===from);
+   if(!source||source.type!=="blob")throw new Error("move_source_not_found");
+   if((snapshot.tree||[]).some(item=>item.path===to))throw new Error("move_destination_already_exists");
+   const tree=await api("POST",rp+"/git/trees",{base_tree:baseTree,tree:[
+    {path:from,mode:source.mode||"100644",type:"blob",sha:null},
+    {path:to,mode:source.mode==="100755"?"100755":"100644",type:"blob",sha:gitSha(source.sha,"source_blob_sha")}
+   ]});
+   const commit=await api("POST",rp+"/git/commits",{message:String(args.message||("move_file: "+from+" -> "+to)).slice(0,500),tree:gitSha(tree.sha,"created_tree_sha"),parents:[branchHead]});
+   const commitSha=gitSha(commit.sha,"created_commit_sha"),latest=await api("GET",bp(branchName));
+   if(String(latest.commit?.sha||"")!==branchHead)throw new Error("branch_head_changed_before_move_ref_update");
+   await api("PATCH",rp+"/git/refs/heads/"+branchName.split("/").map(ep).join("/"),{sha:commitSha,force:false});
+   return{repository:repo,branch:branchName,from_path:from,to_path:to,commit_sha:commitSha,parent_sha:branchHead,atomic:true,url:"https://github.com/"+repo+"/commit/"+commitSha};
+  }
+
+  if(name==="create_tag"){
+   const tag=String(args.tag||"").replace(/^refs\/tags\//,""),target=gitSha(args.target_sha,"target_sha");
+   if(!validRef(tag)||tag.includes(".."))throw new Error("invalid_tag_name");
+   await api("GET",rp+"/commits/"+target);
+   const existing=await gh(rp+"/git/ref/tags/"+tag.split("/").map(ep).join("/"),token);
+   if(existing.response.ok)throw new Error("tag_already_exists");
+   if(existing.response.status!==404)throw new Error("tag_lookup_failed_http_"+existing.response.status);
+   const object=await api("POST",rp+"/git/tags",{tag,message:String(args.message||tag).slice(0,500),object:target,type:"commit"});
+   const tagSha=gitSha(object.sha,"tag_sha");
+   const ref=await api("POST",rp+"/git/refs",{ref:"refs/tags/"+tag,sha:tagSha});
+   return{repository:repo,tag,tag_sha:tagSha,target_sha:target,ref:ref.ref,url:"https://github.com/"+repo+"/releases/tag/"+tag};
+  }
+
+  if(name==="create_release"){
+   const tag=String(args.tag_name||"");
+   if(!validRef(tag)||tag.includes(".."))throw new Error("invalid_release_tag");
+   await api("GET",rp+"/git/ref/tags/"+tag.split("/").map(ep).join("/"));
+   const release=await api("POST",rp+"/releases",{tag_name:tag,name:String(args.name||tag).slice(0,255),body:String(args.body||""),draft:args.draft===true,prerelease:args.prerelease===true,generate_release_notes:args.generate_release_notes===true,...(args.target_commitish?{target_commitish:String(args.target_commitish)}:{})});
+   return{repository:repo,release_id:release.id,tag_name:release.tag_name,html_url:release.html_url,draft:release.draft===true,prerelease:release.prerelease===true};
+  }
+
+  if(name==="list_secret_names"){
+   const result=await api("GET",qp(rp+"/actions/secrets",{per_page:boundedPage,page:p}));
+   return{repository:repo,total_count:result.total_count||0,secrets:(result.secrets||[]).map(item=>({name:item.name,created_at:item.created_at,updated_at:item.updated_at})),values_returned:false};
+  }
+
+  if(name==="set_secret"){
+   const secretName=String(args.secret_name||"");
+   if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(secretName)||secretName.length>256)throw new Error("invalid_github_secret_name");
+   if(typeof args.secret_value!=="string"||!args.secret_value.length||enc.encode(args.secret_value).byteLength>48*1024)throw new Error("invalid_github_secret_value");
+   const publicKey=await api("GET",rp+"/actions/secrets/public-key");
+   if(typeof publicKey?.key!=="string"||typeof publicKey?.key_id!=="string"||!publicKey.key_id)throw new Error("github_secret_public_key_unavailable");
+   const encryptedValue=await sealSecret(args.secret_value,publicKey.key);
+   if(typeof encryptedValue!=="string"||!encryptedValue||encryptedValue===args.secret_value)throw new Error("github_secret_encryption_failed");
+   const result=await gh(rp+"/actions/secrets/"+ep(secretName),token,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({encrypted_value:encryptedValue,key_id:publicKey.key_id})});
+   if(result.response.status!==201&&result.response.status!==204)throw new Error("github_secret_write_failed_http_"+result.response.status);
+   return{repository:repo,secret_name:secretName,updated:result.response.status===204,encrypted:true,plaintext_returned:false};
+  }
+
+  if(name==="list_variable_names"){
+   const result=await api("GET",qp(rp+"/actions/variables",{per_page:boundedPage,page:p}));
+   return{repository:repo,total_count:result.total_count||0,variables:(result.variables||[]).map(item=>({name:item.name,created_at:item.created_at,updated_at:item.updated_at})),values_returned:false};
+  }
+
+  if(name==="set_variable"){
+   const variableName=String(args.variable_name||"");
+   if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(variableName)||variableName.length>256)throw new Error("invalid_github_variable_name");
+   if(typeof args.value!=="string"||enc.encode(args.value).byteLength>48*1024)throw new Error("invalid_github_variable_value");
+   const itemPath=rp+"/actions/variables/"+ep(variableName),existing=await gh(itemPath,token);
+   let result;
+   if(existing.response.status===404)result=await api("POST",rp+"/actions/variables",{name:variableName,value:args.value});
+   else if(existing.response.ok)result=await api("PATCH",itemPath,{name:variableName,value:args.value});
+   else throw new Error("github_variable_lookup_failed_http_"+existing.response.status);
+   return{repository:repo,variable_name:variableName,updated:existing.response.status!==404,value_returned:false};
+  }
+
+  if(name==="download_artifact"){
+   const artifactId=id("artifact_id"),result=await api("GET",rp+"/actions/artifacts/"+artifactId);
+   return{repository:repo,artifact:{id:result.id,name:result.name,size_in_bytes:result.size_in_bytes,expired:result.expired,created_at:result.created_at,expires_at:result.expires_at,workflow_run:result.workflow_run?{id:result.workflow_run.id,head_sha:result.workflow_run.head_sha}:null},download_url:result.archive_download_url||null,download_url_requires_github_authorization:true};
+  }
+
+  if(name==="rerun_failed_jobs"){
+   const runId=id("run_id"),result=await gh(rp+"/actions/runs/"+runId+"/rerun-failed-jobs",token,{method:"POST"});
+   if(result.response.status!==201&&result.response.status!==200)throw new Error("github_rerun_failed_jobs_http_"+result.response.status);
+   return{repository:repo,run_id:runId,requested:true,status:result.response.status};
+  }
  const gitSha=(value,key)=>{const sha=String(value||"");if(!/^[0-9a-f]{40}$/i.test(sha))throw new Error("invalid_"+key);return sha.toLowerCase();};
  const gitRef=value=>{let ref=String(value||"").trim();if(ref.startsWith("refs/"))ref=ref.slice(5);if(!ref.includes("/"))ref="heads/"+ref;if(!validRef(ref)||ref.split("/").some(part=>!part||part==="."||part===".."))throw new Error("invalid_git_ref");return ref;};
  const gitBranch=value=>{let ref=String(value||"").trim();if(ref.startsWith("refs/heads/"))ref=ref.slice("refs/heads/".length);else if(ref.startsWith("heads/"))ref=ref.slice("heads/".length);else if(ref.startsWith("refs/")||ref.startsWith("tags/"))throw new Error("branch_ref_required");if(!validRef(ref)||ref.split("/").some(part=>!part||part==="."||part===".."))throw new Error("invalid_branch");if(["main","master"].includes(ref.toLowerCase()))throw new Error("protected_default_branch_update_forbidden");return ref;};
