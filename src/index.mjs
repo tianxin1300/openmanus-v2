@@ -62,6 +62,11 @@ export default {
           }),
         });
       }
+      if (request.method === "GET" && url.pathname === "/api/connections/github/app/self-check") return await verifyGitHubAppCredentials(env, principal);
+      if (request.method === "GET" && url.pathname === "/api/connections/github/app") return await getGitHubAppStatus(env, principal);
+      if (request.method === "POST" && url.pathname === "/api/connections/github/app/start") return await startGitHubAppConnection(request, env, principal);
+      if (request.method === "PUT" && url.pathname === "/api/connections/github/app/repositories") return await updateGitHubAppRepositories(request, env, principal);
+      if (request.method === "DELETE" && url.pathname === "/api/connections/github/app") return await disconnectGitHubApp(env, principal);
       if (request.method === "GET" && url.pathname === "/api/settings") return await getSettings(env, principal);
       if ((request.method === "PATCH" || request.method === "PUT") && url.pathname === "/api/settings") return await updateSettings(request, env, principal);
       if (request.method === "GET" && url.pathname === "/api/plugins") return await listPlugins(env, principal);
