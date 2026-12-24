@@ -197,17 +197,19 @@ export async function handleChat(request, env, user) {
     const question = deterministicRoute.intent === "command_execution"
       ? "你贴的是命令：「" + message.slice(0, 180) + "」。你希望我先解释命令作用，还是确认影响范围后执行？在你确认前，我不会运行命令，也不会把它改写成脚本文件。"
       : "我看到了 PR 编号或链接。你希望我查看、解释、审查，还是对它做具体修改？";
-    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply: question, kind: "clarify", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction: { status: "pending", actionType: deterministicRoute.intent, missingSlots: deterministicRoute.missingSlots, question } } });
-    return json({ kind: "clarify", reply: question, question, pendingAction: { actionType: deterministicRoute.intent, missingSlots: deterministicRoute.missingSlots }, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
+    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply: question, kind: "clarify", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction: null } });
+    return json({ kind: "clarify", reply: question, question, pendingAction: null, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
   }
 
   const fastChat = await tryFastLaneChat({ env, user, repo, message, continuity, resolvedPrCtx, routeStartMs, contextMs });
   if (fastChat?.matched) {
+    await audit(env, chatTask, "intent.routed", { layer: 1, intent: "chat", confidence: 1, latencyMs: fastChat.timings?.routeMs ?? Date.now() - routeStartMs, running: false });
     const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply: fastChat.reply, kind: "chat", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction: null } });
     return json({ kind: "chat", reply: fastChat.reply, fastLane: fastChat.fastLane, timings: fastChat.timings, modelUsed: null, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
   }
   const fastWork = repo ? tryFastLaneWork({ message, continuity, resolvedPrCtx }) : null;
   if (fastWork?.kind === "work") {
+    await audit(env, chatTask, "intent.routed", { layer: 1, intent: "work", confidence: 1, latencyMs: Date.now() - routeStartMs, running: false });
     if (existingThread?.pendingAction) await updateTaskRecord(env, existingThread, null, { pendingAction: null }).catch(() => {});
     return startTask(fastWork.instruction, repo, env, user, provider, {
       preferredProvider, preferredModel, providerOrder, rotateKeysOn429, approvalMode,
