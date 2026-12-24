@@ -79,7 +79,8 @@ function buildCancelReply(task, progress) {
     ? "已写入 " + files.join("、") + "；这些改动保留在分支「" + (task.branch || "尚未创建") + "」上，没有自动删除。"
     : "尚未落盘文件改动，没有需要保留或丢弃的文件。";
   const chapterText = task.longDocState ? "已完成 " + chapterCount + " 章，累计约 " + progress.writtenChars + " 字。" : "";
-  return "任务已停止。已完成 " + completed.length + " 项；" + where + "。" + chapterText + fileText + "当前任务状态为“已取消”。";
+  const nextStep = task.longDocState ? "下一步可从第 " + (chapterCount + 1) + " 章继续，或先检查已保留的论文文件。" : "下一步可先查看分支改动，再决定是否重新发起任务。";
+  return "任务已停止。已完成 " + completed.length + " 项；" + where + "。" + chapterText + fileText + nextStep + "当前任务状态为“已取消”。";
 }
 
 export async function handleRunningTaskMessage(body, env, user, attachments = []) {
