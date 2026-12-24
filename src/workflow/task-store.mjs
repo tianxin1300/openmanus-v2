@@ -153,3 +153,13 @@ export async function updateTaskRecord(env, task, status = null, patch = {}) {
   }
   throw new Error("task_update_conflict");
 }
+
+
+export async function scheduleDeployFollowUp(env, task, delayMs = 15000) {
+  if (!env?.TASKS || !task?.userId || !task?.repo || !task?.taskId) return;
+  const response = await stubFor(env, task.userId, task.repo, task.taskId).fetch("https://task.internal/deploy/schedule", {
+    method: "POST",
+    body: JSON.stringify({ delayMs }),
+  });
+  if (!response.ok) throw new Error("task_deploy_schedule_http_" + response.status);
+}
