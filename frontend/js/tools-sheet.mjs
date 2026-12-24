@@ -276,9 +276,9 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
   }
 
   function connectionLabel(status) {
-    if (status === "connected") return "已连接";
-    if (status === "needs_setup") return "需要设置";
-    if (status === "error") return "连接失败";
+    if (status === "connected") return "服务端凭据可用";
+    if (status === "needs_setup") return "未配置服务端凭据";
+    if (status === "error") return "凭据校验失败";
     return "未检测";
   }
 
@@ -292,7 +292,7 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
       row.append(el("span", "cfg-row-label", label), el("span", "row-status-muted", value || "—"));
       card.append(row);
     }
-    const btn = el("button", "secondary-button", "重新验证授权");
+    const btn = el("button", "secondary-button", "重新检测服务端凭据");
     btn.type = "button";
     btn.addEventListener("click", action);
     card.append(btn);
@@ -304,12 +304,13 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
     const github = data.github || {};
     const cloudflare = data.cloudflare || {};
     subView.replaceChildren();
-    const githubCard = renderConnectionCard("GitHub 仓库授权", github.status, [
-      ["账号 / 验证仓库", [github.account || "未验证账号", github.checkedRepository || "未授权仓库"].join(" · ")],
-      ["授权绑定", (github.bindingName || "MCP_DISPATCH_TOKEN") + " · 长度 " + (github.bindingLength ?? 0)],
+    const githubCard = renderConnectionCard("GitHub 服务端凭据", github.status, [
+      ["凭据身份 / 检测仓库", [github.account || "未识别账号", github.checkedRepository || "未检测仓库"].join(" · ")],
+      ["凭据来源", "Worker 环境绑定 · " + (github.bindingName || "MCP_DISPATCH_TOKEN")],
+      ["配置位置", "Cloudflare Dashboard → Workers & Pages → openmanus-v2 → Settings → Variables and Secrets"],
       ["仓库角色", github.repositoryPermission?.push || github.repositoryPermission?.admin ? (github.writePermissionVerification === "verified" ? "Push/Admin · 写入已实测" : "Push/Admin · 写入未探测") : github.checkedRepository ? "无写权限" : "未验证"],
     ], refreshConnections);
-    const repoTitle = el("p", "cfg-section-title", "已授权仓库");
+    const repoTitle = el("p", "cfg-section-title", "服务端凭据可访问的仓库范围");
     githubCard.append(repoTitle);
     const query = searchEl.value.trim().toLowerCase();
     const repos = Array.isArray(github.repositories) ? github.repositories : [];
@@ -325,7 +326,7 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
           renderPluginsList();
         } catch (error) {
           remove.disabled = false;
-          subView.prepend(el("p", "sheet-empty", "移除失败：" + error.message));
+          subView.prepend(el("p", "sheet-empty", "移除仓库范围失败：" + error.message));
         }
       });
       row.append(remove);
@@ -349,44 +350,45 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
         renderPluginsList();
       } catch (error) {
         addBtn.disabled = false;
-        subView.prepend(el("p", "sheet-empty", "添加失败：" + error.message));
+        subView.prepend(el("p", "sheet-empty", "添加仓库范围失败：" + error.message));
       }
     });
     addRow.append(repoInput, addBtn);
     githubCard.append(addRow);
-    githubCard.append(el("p", "sheet-meta-note", "仓库角色来自 GitHub 回读；未执行写入探针。凭据由服务端管理。"));
+    githubCard.append(el("p", "sheet-meta-note", "这是服务端预置凭据的实时可用性与仓库权限回读，不代表用户完成了 GitHub App 安装授权。账号来自该服务端令牌身份；仓库范围是本应用保存的允许列表。"));
     subView.append(githubCard);
 
     const cfRows = [
       ["Worker / 版本", (cloudflare.workerName || "openmanus-v2") + " · " + (cloudflare.versionId || "未读取")],
-      ["授权绑定", (cloudflare.bindingName || "CLOUDFLARE_API_TOKEN") + " · 长度 " + (cloudflare.bindingLength ?? 0)],
+      ["凭据来源", "Worker 环境绑定 · " + (cloudflare.bindingName || "CLOUDFLARE_API_TOKEN")],
+      ["配置位置", "Cloudflare Dashboard → Workers & Pages → openmanus-v2 → Settings → Variables and Secrets"],
       ["部署权限探针", cloudflare.deploymentWriteVerification === "verified" ? "已实测" : cloudflare.status === "connected" ? "记录可读 · 写入未探测" : "未验证"],
       ["最近部署", cloudflare.deployment?.createdOn || "未读取"],
     ];
-    const cfCard = renderConnectionCard("Cloudflare 部署授权", cloudflare.status, cfRows, refreshConnections);
+    const cfCard = renderConnectionCard("Cloudflare 服务端凭据", cloudflare.status, cfRows, refreshConnections);
     if (cloudflare.error) cfCard.append(el("p", "sheet-empty", "检测结果：" + cloudflare.error));
-    cfCard.append(el("p", "sheet-meta-note", "当前验证部署记录读取；不会触发实际部署写入。Secret 轮换需更新服务端绑定。"));
+    cfCard.append(el("p", "sheet-meta-note", "当前仅回读服务端 API Token 是否可读取部署记录；不代表用户创建或授权了 Token，也未验证部署写入权限。更换凭据需由管理员在上述 Worker 绑定位置操作。"));
     subView.append(cfCard);
   }
 
   async function refreshConnections() {
-    subView.replaceChildren(el("p", "sheet-empty", "正在重新验证 GitHub 与 Cloudflare 授权…"));
+    subView.replaceChildren(el("p", "sheet-empty", "正在检测 GitHub 与 Cloudflare 服务端凭据…"));
     try {
       connectionsCache = await api.testConnections();
       renderPluginsList();
     } catch (error) {
-      subView.replaceChildren(el("p", "sheet-empty", "连接检测失败：" + error.message));
+      subView.replaceChildren(el("p", "sheet-empty", "服务端凭据检测失败：" + error.message));
     }
   }
 
   async function openPlugins() {
     setView("plugins");
-    subView.replaceChildren(el("p", "sheet-empty", "正在读取 GitHub 与 Cloudflare 授权状态…"));
+    subView.replaceChildren(el("p", "sheet-empty", "正在读取 GitHub 与 Cloudflare 服务端凭据状态…"));
     try {
       connectionsCache = await api.connections();
       renderPluginsList();
     } catch (error) {
-      subView.replaceChildren(el("p", "sheet-empty", "授权状态读取失败：" + error.message));
+      subView.replaceChildren(el("p", "sheet-empty", "服务端凭据状态读取失败：" + error.message));
     }
   }
 
