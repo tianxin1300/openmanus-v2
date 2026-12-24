@@ -8,7 +8,7 @@ function prStatusMapForTask(task) {
   return { [num]: merged ? "merged" : task.status === "CANCELLED" ? "closed" : "awaiting" };
 }
 
-function buildStatusSummaryText(task) {
+export function buildStatusSummaryText(task) {
   const pr = task.pr?.url || task.prUrl || "";
   const prNum = task.pr?.number ? "PR #" + task.pr.number : "PR";
   if (task.status === "AWAITING_APPROVAL") {
