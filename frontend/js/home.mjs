@@ -487,3 +487,4 @@ export function bindComposerInputs({ form, textarea, openContextBtn, onOpenConte
     if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); form.requestSubmit(); }
   });
 }
+// temporary negative test for frontend freeze gate
