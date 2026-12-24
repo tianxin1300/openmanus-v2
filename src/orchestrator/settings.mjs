@@ -29,10 +29,6 @@ export function defaultSettings(allowedRepos = []) {
   };
 }
 
-function allowedReposList(env) {
-  return String(env?.AUTH_ALLOWED_REPOS || "").split(",").map((x) => x.trim()).filter(Boolean);
-}
-
 function settingsObjectKey(userId) {
   return userId + "\u0000__settings__";
 }
