@@ -39,7 +39,7 @@ export function humanizeToolError(rawError, context = {}) {
   if (/secret_pattern_detected/i.test(msg)) {
     return { machineCode, humanMessage: "检测到疑似密钥或敏感凭证内容，已拦截写入，请移除后重试。" };
   }
-  if (/provider_all_unavailable|provider_rate_limited|provider_upstream_http_|provider_invalid_/i.test(msg)) {
+  if (/provider_timeout|provider_all_unavailable|provider_rate_limited|provider_upstream_http_|provider_invalid_/i.test(msg)) {
     return { machineCode, humanMessage: "模型服务暂时不可用或触发限流，请稍后重试或切换模型供应商。" };
   }
   if (/ci_failed:|ci_jobs_not_all_success|ci_run_timeout_or_not_found/i.test(msg)) {
@@ -47,10 +47,13 @@ export function humanizeToolError(rawError, context = {}) {
     const cleanUrl = urlMatch ? urlMatch[0].replace(/:(failure|cancelled|timed_out).*$/, "") : "";
     return { machineCode, humanMessage: cleanUrl ? `自动检查（CI）未通过，请查看详情：${cleanUrl}` : "自动检查（CI）未通过或等待超时，请检查改动内容。" };
   }
+  if (/longdoc_acceptance_failed/i.test(msg)) {
+    return { machineCode, humanMessage: "长文当前章节未通过完整性检查，已保留已写入的章节内容；请调整章节要求后重试。" };
+  }
   if (/task_produced_no_file_changes|model_plan_empty|model_plan_iteration_limit/i.test(msg)) {
     return { machineCode, humanMessage: "未能生成有效的仓库文件改动，请补充更明确的目标文件或改动要求。" };
   }
-  if (/github_installation_access_denied|repository_not_allowlisted|github_app_/i.test(msg)) {
+  if (/github_installation_validation_failed|github_installation_access_denied|repository_not_allowlisted|github_app_/i.test(msg)) {
     return { machineCode, humanMessage: "当前仓库的 GitHub 授权未就绪或不在允许列表，请检查仓库授权设置。" };
   }
   if (/policy_denied|execution_context_required/i.test(msg)) {
