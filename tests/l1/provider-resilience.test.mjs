@@ -87,6 +87,7 @@ test("Retry-After is bounded and provider_all_unavailable lists each provider st
       return new Response("echo or-secret-canary", { status: 503 });
     };
     const env = {
+      ...githubAppTestBindings(),
       PROVIDER: "groq",
       GROQ_KEYS: "groq-secret-canary",
       OPENROUTER_KEYS: "or-secret-canary",
@@ -137,6 +138,7 @@ test("/api/session returns allowedRepos for both email user login and Service To
     const aud = "aud-test";
     const now = Math.floor(Date.now() / 1000);
     const env = {
+      ...githubAppTestBindings(["tianxin1300/openmanus-v2"]),
       CF_ACCESS_TEAM_DOMAIN: issuer,
       CF_ACCESS_AUD: aud,
       AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2",
