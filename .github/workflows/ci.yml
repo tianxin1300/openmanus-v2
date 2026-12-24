@@ -1,4 +1,5 @@
 name: CI
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.task_id != '' && format('手动部署 {0}', inputs.task_id) || github.event_name == 'workflow_dispatch' && '应用内手动部署' || '主线自动部署' }}
 on:
   pull_request:
   push:
