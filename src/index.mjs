@@ -23,13 +23,14 @@ import { redactAllSecrets } from "./providers/keys.mjs";
 import { listConfiguredProviders } from "./providers/index.mjs";
 import { TaskRecord } from "./workflow/task-record.mjs";
 import { AuditRecord } from "./audit/audit-record.mjs";
+import { ConnectionRecord } from "./workflow/connection-record.mjs";
 
 export function safeErrorMessage(error, env = {}) {
   const message = error instanceof Error ? error.message : String(error);
   return redactAllSecrets(message, env);
 }
 
-export { TaskRecord, AuditRecord };
+export { TaskRecord, AuditRecord, ConnectionRecord };
 
 export default {
   async fetch(request, env) {
