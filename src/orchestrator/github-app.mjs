@@ -402,7 +402,7 @@ export async function handleGitHubAppCallback(request, env) {
     }
     if (! /^\d+$/.test(installationId)) throw new Error("github_installation_id_missing");
     const jwt = await appJwt(env);
-    const installation = await githubRequest("/app/installations/" + encodeURIComponent(installationId), jwt);
+    const installation = await githubRequest("/app/installations/" + encodeURIComponent(installationId), jwt, {}, env);
     const account = installation.account || {};
     if (String(installation.app_id || "") !== config.appId || installation.suspended_at ||
         ! /^\d+$/.test(String(account.id || "")) || !account.login) throw new Error("github_installation_invalid");
