@@ -6,7 +6,7 @@ const COPY = {
     connectFailed: "暂时无法启动 GitHub 授权，请稍后重试。",
     account: "GitHub 账户", repositoryCount: "已选仓库：{count}",
     loading: "正在读取连接状态…", loadFailed: "无法读取 GitHub 连接状态，请稍后刷新。",
-    allRepositories: "全部仓库", manageRepositories: "仓库设置", manageRepositoriesHint: "选择允许 OpenManus 访问的 Installation 仓库。",
+    close: "关闭", allRepositories: "全部仓库", manageRepositories: "仓库设置", manageRepositoriesHint: "选择允许 OpenManus 访问的 Installation 仓库。",
     openInstallationSettings: "去 GitHub 修改授权仓库", reconnect: "重新连接", save: "保存", saving: "正在保存…",
     saveFailed: "保存仓库选择失败，请重试。", noRepositories: "此 GitHub Installation 当前没有仓库。",
   },
