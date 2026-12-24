@@ -178,3 +178,27 @@ test("explaining a pasted command answers in chat without changing the running t
     globalThis.fetch = originalFetch;
   }
 });
+
+test("a concrete single-file deletion is injected without asking the user to repeat the target", async () => {
+  const env = makeEnv();
+  const task = makeTask("running-delete-file-0001");
+  await createTaskRecord(env, task);
+  const response = await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "删除 docs/old.md" }, env, user);
+  const result = await response.json();
+  assert.equal(result.kind, "running_correction");
+  const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
+  assert.equal(saved.messages.length, 2);
+  assert.match(corrections(saved), /删除 docs\/old\.md/);
+});
+
+test("a short repository or PR reference asks for context without changing the task", async () => {
+  const env = makeEnv();
+  const task = makeTask("running-pr-ref-0001");
+  await createTaskRecord(env, task);
+  const response = await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "在65" }, env, user);
+  const result = await response.json();
+  assert.equal(result.kind, "running_clarify");
+  const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
+  assert.equal(saved.messages.length, 1);
+  assert.equal(saved.status, "EXECUTING");
+});
