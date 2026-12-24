@@ -20,9 +20,6 @@ export function statusColorKey(task) {
 export function createHomeView({
   api,
   getAllowedRepos,
-  t = (key) => key,
-  onSelectRepository,
-  onGitHubAppUpdated,
   getShowArchived,
   onNewChat,
   onEnterRepo,
@@ -67,11 +64,11 @@ export function createHomeView({
   function setComposerRepo(nextRepo) {
     selectedComposerRepo = String(nextRepo || "").trim();
     if (repoPickLabel) {
-      repoPickLabel.textContent = selectedComposerRepo ? (shortRepoName(selectedComposerRepo) || selectedComposerRepo) : t("chooseRepo");
+      repoPickLabel.textContent = selectedComposerRepo ? (shortRepoName(selectedComposerRepo) || selectedComposerRepo) : "选择仓库";
     }
     if (repoPickBtn) {
       repoPickBtn.dataset.selected = selectedComposerRepo ? "true" : "false";
-      repoPickBtn.title = selectedComposerRepo || t("chooseRepo");
+      repoPickBtn.title = selectedComposerRepo || "选择仓库";
     }
     renderGroups();
   }
@@ -91,7 +88,7 @@ export function createHomeView({
     if (!repos.length) {
       const empty = document.createElement("p");
       empty.className = "sheet-empty";
-      empty.textContent = t("noAuthorizedRepos");
+      empty.textContent = "暂无已授权仓库，请先完成登录。";
       repoSheetList.append(empty);
       return;
     }
@@ -114,8 +111,7 @@ export function createHomeView({
       check.className = "repo-sheet-check";
       if (selected) check.append(createIcon("check", 16));
       row.append(icon, name, check);
-      row.addEventListener("click", async () => {
-        if (onSelectRepository && !(await onSelectRepository(r))) return;
+      row.addEventListener("click", () => {
         const cb = pendingPickCallback;
         pendingPickCallback = null;
         setComposerRepo(r);
@@ -140,10 +136,10 @@ export function createHomeView({
     const allBtn = document.createElement("button");
     allBtn.type = "button";
     allBtn.className = "popover-item" + (!selectedRepoFilter ? " active" : "");
-    allBtn.textContent = t("allRepos");
+    allBtn.textContent = "全部仓库";
     allBtn.addEventListener("click", () => {
       selectedRepoFilter = "";
-      repoLabel.textContent = t("allRepos");
+      repoLabel.textContent = "全部仓库";
       repoMenu.hidden = true;
       repoBtn.setAttribute("aria-expanded", "false");
       renderGroups();
@@ -156,8 +152,7 @@ export function createHomeView({
       btn.textContent = shortRepoName(r) || r;
       btn.title = r;
       btn.dataset.repo = r;
-      btn.addEventListener("click", async () => {
-        if (onSelectRepository && !(await onSelectRepository(r))) return;
+      btn.addEventListener("click", () => {
         selectedRepoFilter = r;
         repoLabel.textContent = shortRepoName(r) || r;
         repoMenu.hidden = true;
@@ -191,9 +186,9 @@ export function createHomeView({
     }
     return head;
   }
-  async function enterRepoWorkspace(repoName) {
+  function enterRepoWorkspace(repoName) {
     const next = String(repoName || "").trim();
-    if (!next || (onSelectRepository && !(await onSelectRepository(next)))) return;
+    if (!next) return;
     selectedRepoFilter = next;
     repoLabel.textContent = shortRepoName(next) || next;
     repoMenu.hidden = true;
@@ -228,7 +223,7 @@ export function createHomeView({
     if (!allRepos.length) {
       const empty = document.createElement("p");
       empty.className = "sheet-empty";
-      empty.textContent = t("noAuthorizedRepos");
+      empty.textContent = "暂无已授权仓库，请先完成登录。";
       groupsRoot.append(empty);
       return;
     }
@@ -394,13 +389,11 @@ export function createHomeView({
   async function refresh() {
     refreshBtn.disabled = true;
     try {
-      const [tasksRes, pluginsRes, runtimeRes, githubRes] = await Promise.all([
+      const [tasksRes, pluginsRes, runtimeRes] = await Promise.all([
         api.tasks().then((data) => ({ ok: true, data })).catch((err) => ({ ok: false, error: err })),
         api.plugins().catch(() => null),
         api.runtimeStatus().catch(() => null),
-        api.githubApp().catch(() => null),
       ]);
-      if (githubRes?.status) onGitHubAppUpdated?.(githubRes);
       if (tasksRes.ok) {
         cachedTasks = Array.isArray(tasksRes.data?.tasks) ? tasksRes.data.tasks : [];
         tasksLoadError = "";
@@ -458,7 +451,6 @@ export function createHomeView({
     renderGroups,
     openRepoMenu,
     setSeedData,
-    setRepositories() { renderRepoMenu(); setComposerRepo(selectedComposerRepo); if (repoSheet && !repoSheet.hidden) renderRepoSheet(); },
     patchTaskCache(taskId, patch) {
       cachedTasks = cachedTasks.map((t) => (t.taskId === taskId ? { ...t, ...patch } : t));
       renderGroups();
@@ -470,7 +462,7 @@ export function createHomeView({
     openComposerRepoSheet,
     closeComposerRepoSheet,
     setDefaultRepoLabel() {
-      if (!selectedRepoFilter) repoLabel.textContent = t("allRepos");
+      if (!selectedRepoFilter) repoLabel.textContent = "全部仓库";
     },
   };
 }

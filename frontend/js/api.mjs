@@ -14,9 +14,6 @@ export const api = {
   updateSettings: (patch) =>
     request("/api/settings", { method: "PATCH", body: JSON.stringify(patch) }),
   plugins: () => request("/api/plugins"),
-  githubApp: () => request("/api/connections/github/app"),
-  startGitHubAppConnection: () => request("/api/connections/github/app/start", { method: "POST", body: "{}" }),
-  updateGitHubAppRepositories: (selectedRepositoryIds) => request("/api/connections/github/app/repositories", { method: "PUT", body: JSON.stringify({ selectedRepositoryIds }) }),
   runtimeStatus: () => request("/api/runtime/status"),
   manualDeploy: (repo) =>
     request("/api/runtime/deploy", { method: "POST", body: JSON.stringify({ repo }) }),

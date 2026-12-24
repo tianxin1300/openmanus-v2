@@ -1,5 +1,4 @@
 import { createIcon, shortModelName } from "./icons.mjs";
-import { t } from "./i18n.mjs";
 
 function el(tag, className, text) {
   const n = document.createElement(tag);
@@ -263,7 +262,6 @@ export function createSettingsSheet({
       onRefreshHome?.();
     }));
     body.append(uiWrap);
-
   }
 
   async function open() {

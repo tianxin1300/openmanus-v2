@@ -1866,8 +1866,3 @@ html, body { font-size: var(--base-font-size); background: var(--bg); }
   text-align: center;
   overflow-wrap: anywhere;
 }
-
-/* GitHub App status inside the existing V29 plugins panel */
-.github-app-card { padding: 8px 12px; border: 1px solid var(--hairline); border-radius: 12px; }
-.github-app-card .cfg-row { min-height: 34px; }
-.github-app-card .secondary-button { justify-self: start; }
