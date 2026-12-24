@@ -274,8 +274,11 @@ test("service Access identity can only read allowlisted thread index summaries",
     method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ message: "不允许写入" }),
   }), env);
   assert.equal(chat.status, 403);
-  const repoFiles = await worker.fetch(new Request(`https://v2.example/api/repo/files?repo=${encodeURIComponent(repo)}`, { headers }), env);
-  assert.equal(repoFiles.status, 403);
+    const repoFiles = await worker.fetch(new Request(`https://v2.example/api/repo/files?repo=${encodeURIComponent(repo)}`, { headers }), env);
+    assert.equal(repoFiles.status, 403);
+  } finally {
+    restore();
+  }
 });
 
 test("summarizeTask and restoreTaskThread keep chat threads clean with zero diff fetch", () => {
