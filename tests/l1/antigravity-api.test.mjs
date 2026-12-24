@@ -142,7 +142,7 @@ test("/api/repo/files lists repository files via MY_GITHUB_MCP with allowlist an
       throw new Error("unexpected_fetch:" + url);
     };
     const env = {
-      ...githubAppTestBindings(),
+      ...githubAppTestBindings(["tianxin1300/openmanus-v2"]),
       CF_ACCESS_TEAM_DOMAIN: auth.issuer,
       CF_ACCESS_AUD: auth.aud,
       AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2",
