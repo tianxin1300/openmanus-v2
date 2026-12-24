@@ -84,7 +84,6 @@ test("/api/session includes configuredProviders without leaking API keys", async
     };
     const env = {
       ...githubAppTestBindings(),
-    ...githubAppTestBindings(),
       CF_ACCESS_TEAM_DOMAIN: auth.issuer,
       CF_ACCESS_AUD: auth.aud,
       AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2",
@@ -144,7 +143,6 @@ test("/api/repo/files lists repository files via MY_GITHUB_MCP with allowlist an
     };
     const env = {
       ...githubAppTestBindings(),
-    ...githubAppTestBindings(),
       CF_ACCESS_TEAM_DOMAIN: auth.issuer,
       CF_ACCESS_AUD: auth.aud,
       AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2",
@@ -211,7 +209,6 @@ test("/api/chat validates bounded attachments and /api/tasks returns per-user in
     };
     const env = {
       ...githubAppTestBindings(),
-    ...githubAppTestBindings(),
       CF_ACCESS_TEAM_DOMAIN: auth.issuer,
       CF_ACCESS_AUD: auth.aud,
       AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2",
@@ -310,7 +307,6 @@ test("task meta mutations (rename, pin, unread, archive, plugins), duplicate, an
     };
     const env = {
       ...githubAppTestBindings(),
-    ...githubAppTestBindings(),
       CF_ACCESS_TEAM_DOMAIN: auth.issuer,
       CF_ACCESS_AUD: auth.aud,
       AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2,tianxin1300/second-repo",
@@ -398,7 +394,6 @@ test("/api/plugins, /api/repo/file, /api/runtime/status, and live /api/tasks/:id
     };
     const env = {
       ...githubAppTestBindings(),
-    ...githubAppTestBindings(),
       CF_ACCESS_TEAM_DOMAIN: auth.issuer,
       CF_ACCESS_AUD: auth.aud,
       AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2",
@@ -490,7 +485,6 @@ test("/api/chat falls back to a full chat completion when classifier omits reply
     };
     const env = {
       ...githubAppTestBindings(),
-    ...githubAppTestBindings(),
       CF_ACCESS_TEAM_DOMAIN: auth.issuer,
       CF_ACCESS_AUD: auth.aud,
       AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2",
