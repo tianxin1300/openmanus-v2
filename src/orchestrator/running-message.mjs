@@ -166,7 +166,9 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     return json({ kind: "running_clarify", taskId, status: next.status, task: next, pendingAction, reply: question + "\n\n" + formatProgress(progress), progress });
   }
   if (routed.intent === "clarify_slot" || routed.needsClarification || routed.intent === "work") {
-    const reply = "我还不能确定这句话是要改变当前任务，还是另开一项工作。请说明要补充到当前任务的具体要求；当前任务不会因此改变。\n\n" + formatProgress(progress);
+    const reply = /^(?:删掉|删除|移除)[。！!？?]*$/u.test(message.trim())
+      ? "你要删除哪个文件？请给出仓库内相对路径；在目标明确前不会删除任何文件。\n\n" + formatProgress(progress)
+      : "我还不能确定你的意思。请选择：1）询问当前进度；2）把明确要求补充到当前任务；3）提出一项新任务。当前任务不会因此改变。\n\n" + formatProgress(progress);
     return json({ kind: "running_clarify", taskId, status: task.status, reply, progress, missingSlots: routed.missingSlots || [] });
   }
 
