@@ -278,12 +278,7 @@ export async function readTaskPlugins(id, url, env, user) {
     } catch {}
   }
   const prStatusLabel = prState === "merged" ? "已合并" : prState === "open" ? "待审批 / 开启" : prState === "closed" ? "已关闭" : "未创建";
-  const [dep, mcpRes] = await Promise.all([
-    listWorkerDeployments(env),
-    env?.MY_GITHUB_MCP && env?.MCP_DISPATCH_TOKEN
-      ? listMcpTools(env).then((tools) => ({ service: "my-github-mcp", connected: true, toolCount: tools.length, error: null })).catch((err) => ({ service: "my-github-mcp", connected: false, toolCount: 0, error: redactAllSecrets(err instanceof Error ? err.message : String(err), env) }))
-      : Promise.resolve({ service: "my-github-mcp", connected: false, toolCount: 0, error: "mcp_not_configured" }),
-  ]);
+  const dep = await listWorkerDeployments(env);
   return json({
     taskId: id,
     repo: r.repo,
@@ -313,7 +308,6 @@ export async function readTaskPlugins(id, url, env, user) {
       needsDeploy: Boolean(t.needsDeploy),
       deployments: dep.deployments,
     },
-    mcp: mcpRes,
     allowedRepos: allowedReposList(env),
   });
 }
