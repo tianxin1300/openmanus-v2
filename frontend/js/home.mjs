@@ -342,7 +342,7 @@ export function createHomeView({
         api.tasks().then((data) => ({ ok: true, data })).catch((err) => ({ ok: false, error: err })),
         api.plugins().catch(() => null), api.runtimeStatus().catch(() => null), api.githubApp().catch(() => null),
       ]);
-      if (githubRes) { onGitHubAppUpdated?.(githubRes); if (repoSheet && !repoSheet.hidden) renderRepoSheet(); }
+      if (githubRes?.status) { onGitHubAppUpdated?.(githubRes); if (repoSheet && !repoSheet.hidden) renderRepoSheet(); }
       if (tasksRes.ok) {
         cachedTasks = Array.isArray(tasksRes.data?.tasks) ? tasksRes.data.tasks : [];
         tasksLoadError = "";
