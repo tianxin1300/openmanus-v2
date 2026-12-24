@@ -1,11 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import {
-  LONGDOC_DEFAULT_TIMEOUT_MS,
-  extractTargetFilename,
-  extractLongDocSpec,
-} from "../../src/orchestrator/longdoc.mjs";
+import { LONGDOC_DEFAULT_TIMEOUT_MS } from "../../src/orchestrator/longdoc.mjs";
+import { extractTargetFilename, extractLongDocSpec } from "../../src/orchestrator/longdoc-gate.mjs";
 import { generateChapterWithContinuation } from "../../src/orchestrator/longdoc.mjs";
 
 test("long-form filenames come from the document title and respect explicit Markdown paths", () => {
@@ -18,7 +15,7 @@ test("long-form filenames come from the document title and respect explicit Mark
 
 test("each long-document model call emits heartbeats around the bounded request", async () => {
   const heartbeats = [];
-  const body = "## 第一章：任务调度\n\n" + "这是一段用于测试章节正文完整性和实际写入长度的内容，覆盖任务状态、权限隔离、执行恢复、验证证据与失败处理。".repeat(24) + "\n" + "<!-- CHAPTER_COMPLETE -->";
+  const body = "## 第一章：任务调度\n\n" + "这是一段用于测试章节正文完整性和实际写入长度的内容，覆盖任务状态、权限隔离、执行恢复、验证证据与失败处理。".repeat(50) + "\n" + "<!-- CHAPTER_COMPLETE -->";
   const provider = {
     provider: "test",
     model: "test-model",
