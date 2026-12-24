@@ -19,6 +19,8 @@ import {
   looksLikeDeleteIntent,
 } from "./pending-action.mjs";
 import { tryFastLaneChat, tryFastLaneWork } from "./fast-lane.mjs";
+import { handleRunningTaskMessage } from "./running-message.mjs";
+import { routeIntent, classifyDeterministicIntent } from "./intent-router.mjs";
 
 function actor(user) {
   return {
@@ -45,25 +47,7 @@ async function audit(env, task, type, payload) {
 }
 
 async function continueTask(body, env, user, attachments) {
-  const access = await githubAppAccess(env, user, body.repo);
-  if (!access.ok) return json({ error: access.reason }, access.status || 403);
-  const resource = { tenantId: user.userId, projectId: body.repo, resourceId: body.taskId };
-  const decision = authorize(user, "chat:send", resource);
-  const readDecision = authorize(user, "task:read", resource);
-  if (!decision.allowed || !readDecision.allowed) return json({ error: "policy_denied" }, 403);
-  const task = await getTaskRecord(env, user.userId, body.repo, body.taskId);
-  if (!task || task.userId !== user.userId || task.repo !== body.repo) return json({ error: "task_not_found" }, 404);
-  if (["AWAITING_APPROVAL", "DELIVERED", "FAILED", "CANCELLED", "TIMED_OUT"].includes(task.status)) return json({ error: "task_not_active" }, 409);
-  const auditDecision = authorize(user, "audit:append", resource);
-  const advanceDecision = authorize(user, "task:advance", resource);
-  if (!auditDecision.allowed || !advanceDecision.allowed) return json({ error: "policy_denied" }, 403);
-  await audit(env, task, "task.message.received", { messageLength: body.message.length, attachmentCount: attachments.length });
-  const mergedAttachments = [...(task.attachments || []), ...attachments].slice(-8);
-  const next = await updateTaskRecord(env, task, null, {
-    messages: [...(task.messages || []), { role: "user", content: body.message + formatAttachmentSummary(attachments) }],
-    attachments: mergedAttachments,
-  });
-  return json({ kind: "work", taskId: task.taskId, status: next.status, accepted: true }, 202);
+  return handleRunningTaskMessage(body, env, user, attachments);
 }
 
 export async function handleChat(request, env, user) {
@@ -207,6 +191,16 @@ export async function handleChat(request, env, user) {
     }
   }
 
+  const deterministicRoute = classifyDeterministicIntent(message, { running: false });
+  if (deterministicRoute?.intent === "command_execution" || deterministicRoute?.intent === "clarify_slot") {
+    await audit(env, chatTask, "intent.routed", { layer: 1, intent: deterministicRoute.intent, confidence: deterministicRoute.confidence, latencyMs: Date.now() - routeStartMs, running: false });
+    const question = deterministicRoute.intent === "command_execution"
+      ? "你贴的是命令：「" + message.slice(0, 180) + "」。你希望我先解释命令作用，还是确认影响范围后执行？在你确认前，我不会运行命令，也不会把它改写成脚本文件。"
+      : "我看到了 PR 编号或链接。你希望我查看、解释、审查，还是对它做具体修改？";
+    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply: question, kind: "clarify", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction: { status: "pending", actionType: deterministicRoute.intent, missingSlots: deterministicRoute.missingSlots, question } } });
+    return json({ kind: "clarify", reply: question, question, pendingAction: { actionType: deterministicRoute.intent, missingSlots: deterministicRoute.missingSlots }, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
+  }
+
   const fastChat = await tryFastLaneChat({ env, user, repo, message, continuity, resolvedPrCtx, routeStartMs, contextMs });
   if (fastChat?.matched) {
     const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply: fastChat.reply, kind: "chat", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction: null } });
@@ -230,20 +224,20 @@ export async function handleChat(request, env, user) {
     });
   }
 
-  const classifierSystem = "Classify the user's intent strictly by semantics. Return JSON only: {kind:'chat'|'work'|'clarify',reply?:string,question?:string}. Choose 'chat' for questions, explanations, summaries, code review discussion, or casual conversation that should NOT modify the repository. Choose 'work' ONLY when the user explicitly requests creating, modifying, fixing, deleting, or deploying repository code/docs/tests/config with clear scope, OR when the user requests a long-form document/article/novel/paper/report whose output is expected to be long (write it as .md file(s) on the task branch and reply in chat only with a concise summary plus the file entry; keep short answers in 'chat'). Choose 'clarify' when intent or target scope is ambiguous or incomplete; provide a concise clarifying question in question (never assume or start modifying files). For 'chat', include a clear Markdown answer in reply." + (continuityBlock ? "\n\n" + continuityBlock : "") + (longDocIntent ? "\n\n" + LONGDOC_SYSTEM_RULES : "");
-  const output = await provider.complete([{ role: "system", content: classifierSystem }, ...historyMsgs, { role: "user", content: userPrompt }]);
-  let result;
-  try { result = parseModelJson(output); } catch { throw new Error("provider_invalid_classification_json"); }
-  if (longDocIntent && (!result || result.kind === "chat")) result = { ...(result || {}), kind: "work" };
+  const routed = await routeIntent({ message, provider, running: false, context: continuityBlock || "" });
+  await audit(env, chatTask, "intent.routed", { layer: routed.layer, intent: routed.intent, confidence: routed.confidence, latencyMs: routed.latencyMs, running: false });
+  if (longDocIntent && routed.intent === "chat") routed.intent = "work";
   let modelUsed = provider.lastUsed || { provider: provider.provider, model: provider.model };
-  if (result.kind === "clarify") {
-    const question = typeof result.question === "string" && result.question.trim() ? result.question.trim() : (typeof result.reply === "string" && result.reply.trim() ? result.reply.trim() : "请明确说明你要修改的目标文件、具体改动内容，或你希望先只做分析还是直接执行改动？");
+  if (routed.intent === "clarify_slot" || routed.intent === "command_execution") {
+    const question = routed.intent === "command_execution"
+      ? "你贴的是一条命令：「" + message.slice(0, 180) + "」。你希望我先解释它的作用，还是确认影响范围后执行？确认前不会运行，也不会写成脚本。"
+      : "我还缺少明确的执行目标。请说明要改哪个文件、做什么改动，或选择先分析还是直接执行。";
     const pendingAction = buildClarifyForResult({ message, question, repo, continuity, resolvedPrCtx });
-    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply: question, kind: "clarify", attachments: parsedAtt.items, modelUsed, canPersistChat, turnMeta: { ...turnMeta, pendingAction } });
-    return json({ kind: "clarify", reply: question, question, pendingAction, modelUsed, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
+    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply: question, kind: "clarify", attachments: parsedAtt.items, modelUsed, canPersistChat, turnMeta: { ...turnMeta, pendingAction: { status: "pending", actionType: routed.intent, missingSlots: routed.missingSlots || ["intent"], question } } });
+    return json({ kind: "clarify", reply: question, question, pendingAction: { actionType: routed.intent, missingSlots: routed.missingSlots || ["intent"] }, modelUsed, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
   }
-  if (result.kind !== "work") {
-    let reply = typeof result.reply === "string" ? result.reply.trim() : "";
+  if (routed.intent !== "work") {
+    let reply = "";
     if (!reply) {
       reply = await provider.complete([{ role: "system", content: (longDocIntent ? LONGDOC_CHAT_GUARD_PROMPT : "You are a concise engineering assistant. Keep short answers directly in chat with clear Markdown, fenced code blocks, and inline code where helpful.") + (continuityBlock ? "\n\n" + continuityBlock : "") }, ...historyMsgs, { role: "user", content: userPrompt }]);
       modelUsed = provider.lastUsed || modelUsed;
