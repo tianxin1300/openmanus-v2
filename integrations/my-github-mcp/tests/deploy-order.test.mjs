@@ -10,6 +10,22 @@ const directory = dirname(fileURLToPath(import.meta.url));
 const workflow = await readFile(join(directory, "../../../.github/workflows/deploy-mcp-worker.yml"), "utf8");
 const worker = await readFile(join(directory, "../worker.js"), "utf8");
 
+test("stale-secret preflight exposes presence only", async () => {
+  const result = await inspectVerificationSecret({
+    accountId: "09ed899db903b3657d82a62425f6afec",
+    apiToken: "fixture-api-token",
+    fetchImpl: async (url, init) => {
+      assert.equal(init.method, "GET");
+      assert.match(url, /\/workers\/scripts\/my-github-mcp\/secrets$/);
+      return new Response(JSON.stringify({ success: true, result: [{ name: "MCP_VERIFY_TOKEN", type: "secret_text" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      });
+    }
+  });
+  assert.deepEqual(result, { status: "present", secret_name: "MCP_VERIFY_TOKEN" });
+});
+
 test("production deployment orders code, stale-secret cleanup, fresh secret, verification, cleanup, then rollback", () => {
   const steps = [
     "Inspect for a leftover verification token before deployment",
