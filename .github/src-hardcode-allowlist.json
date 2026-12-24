@@ -1,0 +1,104 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "file": "src/tools/github.mjs",
+      "line": 56,
+      "rule": "hardcoded-account",
+      "match": "!/^tianxin1300\\/[A-Za-z0-9_.-]+$/",
+      "status": "single_user_debt",
+      "reason": "单用户债（非永久放行，排队改造）：当前仍用写死账号名前缀正则校验仓库名",
+      "remediation": "移除账号名前缀正则，仅保留通用 owner/repo 格式校验 + 基于当前任务所属用户的 githubAppAccess 实时授权集合校验"
+    },
+    {
+      "file": "src/orchestrator/github-app.mjs",
+      "line": 11,
+      "rule": "hardcoded-callback-url",
+      "match": "const GITHUB_APP_CALLBACK_URL = \"https://openmanus-v2.tianxinyuan881.workers.dev/api/github/app/callback\";",
+      "status": "single_user_debt",
+      "reason": "单用户债（非永久放行，排队按 §5.4 改配置）：GitHub App 回调地址硬编码为当前 Worker 域名",
+      "remediation": "改为从服务端环境变量 env.GITHUB_APP_CALLBACK_URL 读取并校验 https 与路径，缺失时 fail-closed"
+    },
+    {
+      "file": "src/orchestrator/github-app.mjs",
+      "line": 82,
+      "rule": "hardcoded-repo-name",
+      "match": "\"User-Agent\": \"openmanus-v2-github-app\",",
+      "status": "config_debt",
+      "reason": "存量配置债：githubRequest 请求 User-Agent 写死应用名 openmanus-v2-github-app",
+      "remediation": "改为从 env.CF_WORKER_NAME 或统一产品常量派生 User-Agent"
+    },
+    {
+      "file": "src/orchestrator/github-app.mjs",
+      "line": 371,
+      "rule": "hardcoded-repo-name",
+      "match": "headers: { Accept: \"application/json\", \"Content-Type\": \"application/x-www-form-urlencoded\", \"User-Agent\": \"openmanus-v2-github-app\" },",
+      "status": "config_debt",
+      "reason": "存量配置债：OAuth token exchange 请求 User-Agent 写死应用名 openmanus-v2-github-app",
+      "remediation": "复用统一 User-Agent 构造辅助函数，来源 env.CF_WORKER_NAME"
+    },
+    {
+      "file": "src/orchestrator/deploy.mjs",
+      "line": 63,
+      "rule": "hardcoded-repo-name",
+      "match": "const workerName = String(env.CF_WORKER_NAME || \"openmanus-v2\");",
+      "status": "config_debt",
+      "reason": "存量配置债：部署查询函数缺 CF_WORKER_NAME 时的默认回退值",
+      "remediation": "公开部署前改为必填 env.CF_WORKER_NAME，缺失时 fail-closed"
+    },
+    {
+      "file": "src/orchestrator/deploy.mjs",
+      "line": 64,
+      "rule": "hardcoded-account-id",
+      "match": "const accountId = String(env.CF_ACCOUNT_ID || \"09ed899db903b3657d82a62425f6afec\");",
+      "status": "config_debt",
+      "reason": "存量配置债：部署查询函数缺 CF_ACCOUNT_ID 时的默认回退值",
+      "remediation": "公开部署前改为必填 env.CF_ACCOUNT_ID，缺失时 fail-closed"
+    },
+    {
+      "file": "src/orchestrator/deploy.mjs",
+      "line": 97,
+      "rule": "hardcoded-repo-name",
+      "match": "const workerName = String(env.CF_WORKER_NAME || \"openmanus-v2\");",
+      "status": "config_debt",
+      "reason": "存量配置债：部署列表查询函数缺 CF_WORKER_NAME 时的默认回退值",
+      "remediation": "公开部署前改为必填 env.CF_WORKER_NAME，缺失时 fail-closed"
+    },
+    {
+      "file": "src/orchestrator/deploy.mjs",
+      "line": 184,
+      "rule": "hardcoded-account-id",
+      "match": "const accountId = String(env.CF_ACCOUNT_ID || \"09ed899db903b3657d82a62425f6afec\");",
+      "status": "config_debt",
+      "reason": "存量配置债：任务部署执行函数缺 CF_ACCOUNT_ID 时的默认回退值",
+      "remediation": "公开部署前改为必填 env.CF_ACCOUNT_ID，缺失时 fail-closed"
+    },
+    {
+      "file": "src/orchestrator/deploy.mjs",
+      "line": 185,
+      "rule": "hardcoded-repo-name",
+      "match": "const workerName = String(env.CF_WORKER_NAME || \"openmanus-v2\");",
+      "status": "config_debt",
+      "reason": "存量配置债：任务部署执行函数缺 CF_WORKER_NAME 时的默认回退值",
+      "remediation": "公开部署前改为必填 env.CF_WORKER_NAME，缺失时 fail-closed"
+    },
+    {
+      "file": "src/orchestrator/deploy.mjs",
+      "line": 301,
+      "rule": "hardcoded-account-id",
+      "match": "const accountId = String(env.CF_ACCOUNT_ID || \"09ed899db903b3657d82a62425f6afec\");",
+      "status": "config_debt",
+      "reason": "存量配置债：手动部署执行函数缺 CF_ACCOUNT_ID 时的默认回退值",
+      "remediation": "公开部署前改为必填 env.CF_ACCOUNT_ID，缺失时 fail-closed"
+    },
+    {
+      "file": "src/orchestrator/deploy.mjs",
+      "line": 302,
+      "rule": "hardcoded-repo-name",
+      "match": "const workerName = String(env.CF_WORKER_NAME || \"openmanus-v2\");",
+      "status": "config_debt",
+      "reason": "存量配置债：手动部署执行函数缺 CF_WORKER_NAME 时的默认回退值",
+      "remediation": "公开部署前改为必填 env.CF_WORKER_NAME，缺失时 fail-closed"
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "baselineCommit": "056fe8e1f46c93fa95aa7a8f29ede8805f4bd6f2",
+  "algorithm": "sha256",
+  "frozenFiles": {
+    "frontend/index.html": "a570c671e60553339629e57ca392f393dcd0e3f4e9aa04c29af38b91d6f27d4c",
+    "frontend/js/api.mjs": "9270c7c7d64695e1cc7fffe275182cab71fa398486d43b914bde9dc921d0e0a6",
+    "frontend/js/app.mjs": "2a82d4a7a39a5042e2f0165749abd98ac648889e61359f031017680623a0250a",
+    "frontend/js/changed-files-card.mjs": "178b06c7db97b3c4a65bacdd173eadb2d36c0a861f4a862eff7bc32a2b78a839",
+    "frontend/js/context-sheet.mjs": "732afbb161f3cd20ea7a6f8351949b7a2af2383b30a66a1c518f70cdde90a3df",
+    "frontend/js/diff-core.mjs": "8510a6ed20eb7dc94b074d9632599ac3ff0e1d3abb88265a5329a2c6976ba795",
+    "frontend/js/diff.mjs": "ed8a9127f7e13d44556ffcd779504ba4f31fe4fd1cfe64ffbea5b77c0793f8e4",
+    "frontend/js/file-viewer-menu.mjs": "383175628be4724f180ba979c97959ee5a0c675ae863bc59de1d6071735ecbfc",
+    "frontend/js/file-viewer.mjs": "cda605d9d0881fd99004c7ca092c205a12d0e54c01a485b275d500b521dc79f7",
+    "frontend/js/fixture.mjs": "ec5879d6fd525777a81dd6f646100fe598d947092b61b06919481e7e4381abab",
+    "frontend/js/home.mjs": "c586e229debb7c08fe58e1c3f8bc8d7911477bd413636d6bf2ce4194003f60a4",
+    "frontend/js/icons.mjs": "341bb488c84e299eb0f40ec30d9a0855ea416b5e931f94bf0285c601bfe14590",
+    "frontend/js/inline-tokens.mjs": "6c7287fc9ea251141a7e8fad2f9fe0240789c8bbb2fb0d89b57d4a2e2268d94a",
+    "frontend/js/item-sheet.mjs": "6e22786b26932b69cef3da053a35b1656b8632de35855abd47426b68c6be1f71",
+    "frontend/js/markdown.mjs": "b98fb70f89294c7ce4ccb1ef0cee734a623e1b43b081607cfac8abf8e114d23e",
+    "frontend/js/menus.mjs": "4fb13dc62815b0a09b61f7c27bced48b84a337f611b766b098420131c5d7a8ec",
+    "frontend/js/messages.mjs": "4d3add9e466f45ca8cf059bfeef8aab11c06dea664537df9ac7f4c32d00364c8",
+    "frontend/js/progress.mjs": "92e36105eae77f43628d632a693ac9c82c5be8bb3facbf869b0ae3630f407a83",
+    "frontend/js/settings-sheet.mjs": "1713e77e61f1bc5fc116e25f0eb54f18980ea0b6cf4745f27b62872af2ad03a7",
+    "frontend/js/syntax.mjs": "59adf093cc119a2ebfc4cc8d168d6c8321bb2f3cfacae077c24cb8f2d7dfe18e",
+    "frontend/js/task-actions.mjs": "ed95dd19da5d2b633cbeaf7d6357a566b61e0e781d337320c24f7532a16261dd",
+    "frontend/js/tools-sheet.mjs": "6d563550da3e2012df663c3ab07172e87849fa751c047e5b73db64458a77e056",
+    "frontend/styles/app.css": "a0a53fe4718dfceb9f2f4e20ce7e4159c6eebc282b6244a97e4679b6de056b31"
+  },
+  "allowlist": {
+    "frontend/js/api.mjs": {
+      "currentMainSha256": "c9ecbe330389d7aebc48bffae2451d0c6bc9609edc75471a2d3a39cd33f538c3",
+      "baselineSha256": "9270c7c7d64695e1cc7fffe275182cab71fa398486d43b914bde9dc921d0e0a6",
+      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling"
+    },
+    "frontend/js/app.mjs": {
+      "currentMainSha256": "bbc55f7b7d15ff875e4d3a6c39a43d04f0cb205bc0acdf44f22d12531ab7f6f8",
+      "baselineSha256": "2a82d4a7a39a5042e2f0165749abd98ac648889e61359f031017680623a0250a",
+      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling"
+    },
+    "frontend/js/tools-sheet.mjs": {
+      "currentMainSha256": "489d537eae1ddc93f143c69cfacdc104f2a2fa636e8293222d6ee385d579600c",
+      "baselineSha256": "6d563550da3e2012df663c3ab07172e87849fa751c047e5b73db64458a77e056",
+      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling"
+    },
+    "frontend/js/i18n.mjs": {
+      "currentMainSha256": "cc0853c7e3cb53dbaed1988157912a7acef45e8d7742b6b9ab934d4ffa4129cb",
+      "baselineSha256": null,
+      "reason": "Added after 056fe8e1 for bilingual GitHub connection and repository settings copy"
+    },
+    "frontend/styles/app.css": {
+      "currentMainSha256": "3d40b8d6257d44ba904b7976dd70e828fccbfd2bf82e8b0fbcb5cb4eecdd6e84",
+      "baselineSha256": "a0a53fe4718dfceb9f2f4e20ce7e4159c6eebc282b6244a97e4679b6de056b31",
+      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling"
+    }
+  }
+}

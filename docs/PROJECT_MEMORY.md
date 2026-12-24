@@ -458,6 +458,14 @@ const selected = selectionInitialized
 17. GPT 提出的方案未经用户明确批准不得实施；用户批准方案不自动等于批准合并、部署、Secret 修改或破坏性操作，这些授权仍分别取得。
 18. GPT 在本项目默认承担只读审计和文档类工作；实施类工作应整理证据与实施要求并交由谷歌，除非用户另行明确指定执行者和范围。
 
+### 4.1 设计要求（多用户演进与单用户债务登记）
+
+1. 以后公开发布多用户，当前单用户，结构不许定死：授权记录、仓库选择、设置按用户 ID 分键，不许全局单份，不许写死账号名、Installation ID、仓库名。
+2. GitHub App 凭据全站共用服务端配置，App ID、slug、回调地址走配置不写死逻辑。
+3. 身份层留接口：现 Access 邮箱为唯一用户，用户身份走统一解析函数，以后换注册登录只改这一处。
+4. 任务执行取授权按任务所属用户解析，不许默认用站长 Installation。
+5. 以后每个 PR 描述单列一节：仍存在的单用户假设、公开时要改什么。债记明处。
+
 ## 5. 待办队列
 
 ### 5.1 GitHub 跳转闭环修复
@@ -475,9 +483,15 @@ const selected = selectionInitialized
 
 ### 5.2 CI 门禁
 
-- 边界：独立 PR；只改 CI/workflow 和必要测试，不夹带业务代码。
-- 验收：前端基线冻结门禁以 056fe8e1 的 frontend 文件哈希为准；只允许已批准白名单偏离；PR 文件清单必须匹配批准清单；新增/删除行数异常门禁输出明确失败原因；UI 截图必须与基线对比且空状态不能冒充首页验收；CI 全绿后停等合并批准。
-- 状态：排队，未实施。
+- 边界：独立 PR；只改 `docs/PROJECT_MEMORY.md`、CI/workflow、门禁脚本、基线/白名单清单和必要测试，不夹带 `frontend/` 与 `src/` 业务代码。
+- 已接入门禁：
+  1. 前端基线冻结（`.github/frontend-baseline-056fe8e1.json`）：`056fe8e1` 的 23 个 `frontend/` 文件逐文件 SHA-256；白名单仅 `api.mjs`、`app.mjs`、`tools-sheet.mjs`、`i18n.mjs`、`app.css`，白名单外改动必败，白名单内再改须在 PR 批准清单声明。
+  2. PR 文件清单门禁：解析 PR 描述 `<!-- APPROVED_FILES_START -->` … `<!-- APPROVED_FILES_END -->` 固定区块，实际 diff 超出或缺区块必败。
+  3. 前端改动量门禁：单文件 `additions > deletions * 2 && additions > 50` 必败并报告精确增删数。
+  4. UI 截图对版门禁（`scripts/compare-ui-baseline.mjs`）：同 Runner 临时检出 `056fe8e1` 与当前 HEAD 渲染首页 428/390 视口，断言非空线程行并做像素差异对比，超阈值必败。
+  5. `src/` 硬编码门禁（`.github/src-hardcode-allowlist.json`）：扫描 `src/` 中写死的账号名、回调域名、Worker/仓库名、CF Account ID、Installation ID 等长数字；仅放行逐项登记原因与公开化改造去向的 11 处存量项，其中 `src/tools/github.mjs:56` 账号名正则写死与 `src/orchestrator/github-app.mjs:11` 回调地址写死标为 `single_user_debt`（非永久放行，排队改造）。
+- 验收：两个负向测试分支（故意改白名单外前端文件、故意在 `src/` 写死仓库名）从本 PR 分支切出并验证被真实 CI 拦截后关 PR 删分支留证；主 PR CI 全绿后停等合并批准。
+- 状态：实施中（待验收与批准合并）。
 
 ### 5.3 垃圾版本清理
 
