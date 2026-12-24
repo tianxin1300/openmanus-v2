@@ -119,7 +119,7 @@ jobs:
           NODE
           /tmp/pw/node_modules/.bin/playwright screenshot --browser chromium --viewport-size "390,844" "http://127.0.0.1:4173/?fixture=awaiting-approval" artifacts/mobile.png
           /tmp/pw/node_modules/.bin/playwright screenshot --browser chromium --viewport-size "1440,1000" "http://127.0.0.1:4173/?fixture=diff" artifacts/desktop.png
-          for name in changed-card file-diff file-menu settings plain-chat tokens empty-chat plus-sheet tools-sheet preview-files md-preview; do
+          for name in changed-card file-diff file-menu settings plain-chat tokens empty-chat plus-sheet tools-sheet preview-files md-preview partial-delivery; do
             /tmp/pw/node_modules/.bin/playwright screenshot --browser chromium --viewport-size "390,844" "http://127.0.0.1:4173/?fixture=${name}" "artifacts/${name}.png"
           done
           /tmp/pw/node_modules/.bin/playwright screenshot --browser chromium --viewport-size "428,926" "http://127.0.0.1:4173/?fixture=tools-sheet" artifacts/tools-sheet-428.png
@@ -211,6 +211,15 @@ jobs:
             await pvPage.screenshot({ path: "artifacts/md-source-toggle.png" });
             console.log(JSON.stringify({ check: "preview_files_and_md_toggle", status: "PASS", changed_file_rows: pvRows }));
             await pvPage.close();
+            const pdPage = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "zh-CN" });
+            await pdPage.goto("http://127.0.0.1:4173/?fixture=partial-delivery", { waitUntil: "networkidle" });
+            await pdPage.waitForSelector('#progress-panel[data-state="warning"]');
+            await pdPage.waitForSelector("#audit-recover-btn");
+            const pdBadge = (await pdPage.locator("#progress-badge").innerText()).trim();
+            assert.equal(pdBadge, "部分交付", "partial-delivery fixture must display warning badge 部分交付");
+            await pdPage.screenshot({ path: "artifacts/partial-delivery-warning.png" });
+            console.log(JSON.stringify({ check: "partial_delivery_warning_and_recover_btn", status: "PASS", badge: pdBadge }));
+            await pdPage.close();
           } finally {
             await browser.close();
           }
