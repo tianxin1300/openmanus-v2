@@ -1,4 +1,5 @@
 import { api } from "./api.mjs";
+import { t } from "./i18n.mjs";
 import { showDiff } from "./diff.mjs";
 import { isTerminalStatus, renderIdleProgress, renderProgress } from "./progress.mjs";
 import { createContextSheet } from "./context-sheet.mjs";
@@ -43,6 +44,7 @@ let loadSeq = 0;
 let confirmApproveArmed = false;
 let lastUserPrompt = "";
 let allowedRepos = [];
+let githubApp = { status: "not_connected", repositories: [] };
 let selectedModel = { provider: "", model: "" };
 let attachments = [];
 let userSettings = {
@@ -272,6 +274,15 @@ const contextSheet = createContextSheet({
 });
 const toolsSheet = createToolsSheet({
   api,
+  t,
+  getGitHubApp: () => githubApp,
+  onConnectGitHub: startGitHubApp,
+  onGitHubAppUpdated: (data) => {
+    githubApp = data;
+    allowedRepos = uniqueRepos((data.repositories || []).filter((item) => item.selected).map((item) => item.fullName));
+    menus.renderTopbarRepos();
+    homeView?.renderGroups?.();
+  },
   getRepo: repo,
   getTask: () => currentTask,
   onMentionFile: (path) => addAttachment({ kind: "mention", name: path, path }),
@@ -438,11 +449,12 @@ if (fixture) {
     fixture, setRepo, addMessage, paint, fileViewer, contextSheet, toolsSheet, settingsSheet, itemSheet,
     showHomeView, showChatView, setExpanded: (v) => { expanded = v; }, menus,
     homeView,
-    setAllowedRepos: (repos) => { allowedRepos = uniqueRepos(repos); },
+    setAllowedRepos: (repos) => { allowedRepos = uniqueRepos(repos); githubApp = { status: "connected", repositories: allowedRepos.map((fullName, index) => ({ id: String(index + 1), fullName, selected: true })) }; },
   });
 } else {
   try {
     const session = await api.session();
+    githubApp = session.githubApp || { status: "not_connected", repositories: [] };
     allowedRepos = uniqueRepos(session.allowedRepos);
     if (session.settings) applySettings(session.settings, session.configuredProviders);
     else if (session.configuredProviders) menus.setConfiguredProviders(session.configuredProviders);
@@ -455,6 +467,12 @@ if (fixture) {
       sEl.removeAttribute("href");
     }
     const params = new URLSearchParams(location.search);
+    const justConnected = params.get("github_app") === "connected";
+    if (justConnected) {
+      await refreshGitHubApp();
+      history.replaceState({}, "", location.pathname);
+      toolsSheet.open("plugins");
+    }
     const id = params.get("taskId");
     const repository = params.get("repo");
     const viewParam = params.get("view");
