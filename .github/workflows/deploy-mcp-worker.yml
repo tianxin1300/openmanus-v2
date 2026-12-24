@@ -44,7 +44,6 @@ jobs:
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID || '09ed899db903b3657d82a62425f6afec' }}
-      MCP_DISPATCH_TOKEN: ${{ secrets.MCP_DISPATCH_TOKEN }}
       MCP_WORKER_URL: "https://my-github-mcp.tianxinyuan881.workers.dev/mcp"
     defaults:
       run:
@@ -63,10 +62,6 @@ jobs:
             echo "::error::Missing production Environment secret CLOUDFLARE_API_TOKEN"
             missing=1
           fi
-          if [[ -z "${MCP_DISPATCH_TOKEN:-}" ]]; then
-            echo "::error::Missing production Environment secret MCP_DISPATCH_TOKEN"
-            missing=1
-          fi
           if [[ "${missing}" -ne 0 ]]; then
             echo "::error::Deployment stopped before any Cloudflare mutation; secret values were not read or printed."
             exit 1
@@ -79,6 +74,15 @@ jobs:
 
       - name: Install isolated MCP Worker dependencies
         run: npm ci
+
+      - name: Generate and provision ephemeral tools/list verification token
+        run: |
+          set -euo pipefail
+          token="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))')"
+          echo "::add-mask::${token}"
+          printf 'MCP_VERIFY_TOKEN=%s\n' "${token}" >> "$GITHUB_ENV"
+          export MCP_VERIFY_TOKEN="${token}"
+          node manage-verify-secret.mjs create
 
       - name: Capture exact previous production Version
         id: previous
@@ -133,3 +137,7 @@ jobs:
             rollback_and_fail "Production tools/list does not exactly match the source-declared tool inventory."
           fi
           echo "Production MCP deployment and exact tools/list verification PASS."
+
+      - name: Remove ephemeral verification token and confirm absence
+        if: always()
+        run: node manage-verify-secret.mjs delete

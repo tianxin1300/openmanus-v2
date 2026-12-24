@@ -44,13 +44,16 @@ const eq = (a, b) => {
   for (let i = 0; i < n; i++) diff |= (a.charCodeAt(i % a.length) || 0) ^ (b.charCodeAt(i % b.length) || 0);
   return diff === 0;
 };
+const isVerificationToken = (supplied, env) =>
+  typeof supplied === "string" && typeof env?.MCP_VERIFY_TOKEN === "string" &&
+  env.MCP_VERIFY_TOKEN.length > 0 && eq(supplied, env.MCP_VERIFY_TOKEN);
 const isAcceptedDispatchToken = (supplied, env) => {
   if (typeof supplied !== "string" || !supplied) return false;
   const primary = typeof env?.MCP_DISPATCH_TOKEN === "string" ? env.MCP_DISPATCH_TOKEN : "";
   const secondary = typeof env?.MCP_DISPATCH_TOKEN_SECONDARY === "string" ? env.MCP_DISPATCH_TOKEN_SECONDARY : "";
   const matchPrimary = primary ? eq(supplied, primary) : false;
   const matchSecondary = secondary ? eq(supplied, secondary) : false;
-  return matchPrimary || matchSecondary;
+  return matchPrimary || matchSecondary || isVerificationToken(supplied, env);
 };
 const decode64url = value => {
   const s = String(value || "").replace(/-/g, "+").replace(/_/g, "/");
@@ -1266,7 +1269,8 @@ export default {
     if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
     const hasPrimary = typeof env.MCP_DISPATCH_TOKEN === "string" && env.MCP_DISPATCH_TOKEN.length > 0;
     const hasSecondary = typeof env.MCP_DISPATCH_TOKEN_SECONDARY === "string" && env.MCP_DISPATCH_TOKEN_SECONDARY.length > 0;
-    if (!hasPrimary && !hasSecondary) return new Response("Service unavailable", { status: 503 });
+    const hasVerification = typeof env.MCP_VERIFY_TOKEN === "string" && env.MCP_VERIFY_TOKEN.length > 0;
+    if (!hasPrimary && !hasSecondary && !hasVerification) return new Response("Service unavailable", { status: 503 });
     const authorization = request.headers.get("Authorization");
     const headerToken = authorization === null ? null : (authorization.startsWith("Bearer ") ? authorization.slice(7) : "");
     const queryToken = url.searchParams.get("access_token") || url.searchParams.get("token") || "";
@@ -1275,6 +1279,9 @@ export default {
     let body;
     try { body = await request.json(); } catch { return new Response("Invalid JSON", { status: 400 }); }
     if (!body || body.jsonrpc !== "2.0" || typeof body.method !== "string") return err(body?.id ?? null, -32600, "Invalid Request");
+    if (isVerificationToken(supplied, env) && body.method !== "tools/list") {
+      return new Response("Forbidden", { status: 403, headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+    }
     const id = body.id ?? null;
     if (body.method === "initialize") return out(id, { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "my-github-mcp", version: "2.2.0" } });
     if (body.method === "notifications/initialized") return new Response(null, { status: 202, headers: { "Cache-Control": "no-store" } });

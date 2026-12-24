@@ -61,7 +61,7 @@ async function main() {
   const report = await verifyProductionTools({
     source,
     endpoint: process.env.MCP_WORKER_URL,
-    token: process.env.MCP_DISPATCH_TOKEN
+    token: process.env.MCP_VERIFY_TOKEN
   });
   const output = { check: "production_tools_list", status: "PASS", ...report };
   console.log(JSON.stringify(output));
