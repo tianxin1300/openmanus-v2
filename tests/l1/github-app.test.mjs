@@ -276,6 +276,43 @@ test("GitHub live Installation scope refresh adds new repositories unselected an
   }
 });
 
+test("legacy empty repository selection initializes from the live Installation", async () => {
+  const env = makeEnv(initialRepositories);
+  env.GITHUB_APP_PRIVATE_KEY = await makePrivateKey();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = env.fetchMock;
+  try {
+    await completeConnection(env, user);
+    const stored = await env.CONNECTIONS.get("user:user-1").fetch("https://connection.internal/connection/read");
+    const record = await stored.json();
+    delete record.selectionInitialized;
+    record.selectedRepositoryIds = [];
+    await env.CONNECTIONS.get("user:user-1").fetch("https://connection.internal/connection/write", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(record),
+    });
+    const status = await getGitHubAppStatus(env, user);
+    const data = await status.json();
+    assert.deepEqual(data.selectedRepositoryIds, ["1465838368", "1465838369"]);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("an explicitly saved empty repository selection remains empty after refresh", async () => {
+  const env = makeEnv(initialRepositories);
+  env.GITHUB_APP_PRIVATE_KEY = await makePrivateKey();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = env.fetchMock;
+  try {
+    await completeConnection(env, user);
+    const response = await updateGitHubAppRepositories(new Request(origin + "/api/connections/github/app/repositories", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ selectedRepositoryIds: [] }),
+    }), env, user);
+    assert.equal(response.status, 200);
+    const status = await getGitHubAppStatus(env, user);
+    const data = await status.json();
+    assert.deepEqual(data.selectedRepositoryIds, []);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("product selection is constrained to the current GitHub Installation scope and audited", async () => {
   const env = makeEnv(initialRepositories);
   env.GITHUB_APP_PRIVATE_KEY = await makePrivateKey();
