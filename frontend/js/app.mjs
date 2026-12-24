@@ -66,7 +66,7 @@ function setRepo(next) { $("#repo").value = next || ""; syncTopbar(); } function
   all.addEventListener("click", () => { setRepo(""); $("#topbar-menu").hidden = true; $("#topbar-title-btn").setAttribute("aria-expanded", "false"); renderTopbarRepositories(); homeView?.refresh?.(); });
   list?.prepend(all);
 }
-async function refreshGitHubApp() { githubApp = await api.githubApp(); allowedRepos = uniqueRepos((githubApp.repositories || []).filter((item) => item.selected).map((item) => item.fullName)); renderTopbarRepositories(); homeView?.renderGroups?.(); return githubApp; }
+async function refreshGitHubApp() { githubApp = await api.githubApp(); allowedRepos = uniqueRepos((githubApp.repositories || []).filter((item) => item.selected).map((item) => item.fullName)); if (repo() && !allowedRepos.includes(repo())) setRepo(allowedRepos[0] || ""); renderTopbarRepositories(); homeView?.renderGroups?.(); return githubApp; }
 async function startGitHubApp() { try { const result = await api.startGitHubAppConnection(); if (!result.authorizeUrl) throw new Error("missing_authorize_url"); location.assign(result.authorizeUrl); } catch { showToast(t("connectFailed")); } }
 function showHomeView(opts = {}) { homeViewEl.hidden = false; chatViewEl.hidden = true; if (!opts.skipRefresh) homeView.refresh(); }
 function showChatView() { homeViewEl.hidden = true; chatViewEl.hidden = false; } function syncTopbar() {
@@ -476,20 +476,20 @@ if (fixture) {
       sEl.removeAttribute("href");
     }
     const params = new URLSearchParams(location.search);
-    const justConnected = params.get("github_app") === "connected";
-    if (justConnected) {
-      await refreshGitHubApp();
-      history.replaceState({}, "", location.pathname);
-      toolsSheet.open("plugins");
+    const ghNoticeMap = { connected: ["githubStatusConnected", "info"], updated: ["githubStatusUpdated", "info"], denied: ["githubStatusDenied", "error"], error: ["githubStatusError", "error"] };
+    const ghStatus = params.get("github_app") || ""; let ghNotice = null;
+    if (Object.hasOwn(ghNoticeMap, ghStatus)) {
+      const [key, tone] = ghNoticeMap[ghStatus]; ghNotice = { notice: t(key), noticeTone: tone };
+      try { await refreshGitHubApp(); } catch { ghNotice = { notice: t("githubStatusRefreshFailed"), noticeTone: "error" }; }
+      try { sessionStorage.removeItem("v2_github_return"); } catch {} history.replaceState({}, "", location.pathname);
     }
-    const id = params.get("taskId");
-    const repository = params.get("repo");
-    const viewParam = params.get("view");
+    const id = params.get("taskId"), repository = params.get("repo"), viewParam = params.get("view");
     if (repository) setRepo(repository);
     else if (userSettings.activeRepo && allowedRepos.includes(userSettings.activeRepo)) setRepo(userSettings.activeRepo);
     else if (!repo() && allowedRepos.length) setRepo(allowedRepos[0]);
     renderTopbarRepositories();
-    if (id && repo()) await loadTaskById(id, repo());
+    if (ghNotice) { showHomeView(); toolsSheet.openRepositorySettings(ghNotice); }
+    else if (id && repo()) await loadTaskById(id, repo());
     else if (viewParam === "chat") showChatView();
     else showHomeView();
   } catch {
