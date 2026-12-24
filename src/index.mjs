@@ -44,6 +44,11 @@ export default {
     try {
       const principal = await authenticate(request, env);
       if (!principal) return json({ error: "unauthorized" }, 401);
+      if (principal.actorType === "service") {
+        const sessionHealth = request.method === "GET" && url.pathname === "/api/session";
+        const threadIndexRead = request.method === "GET" && url.pathname === "/api/tasks" && url.searchParams.has("repo");
+        if (!sessionHealth && !threadIndexRead) return json({ error: "service_read_only_scope" }, 403);
+      }
       if (request.method === "GET" && url.pathname === "/api/session") {
         const appStatus = await getGitHubAppStatus(env, principal);
         const appData = await appStatus.json();
