@@ -13,10 +13,8 @@ import {
   githubAppAccess,
   githubAppAccessForTask,
 } from "../../src/orchestrator/github-app.mjs";
-
 const user = { userId: "user-1", actorId: "user-1", actorType: "user", authnMethod: "cloudflare-access" };
 const origin = "https://openmanus-v2.tianxinyuan881.workers.dev";
-
 function makeConnectionsNamespace() {
   const objects = new Map();
   return {
@@ -47,7 +45,6 @@ function makeConnectionsNamespace() {
     },
   };
 }
-
 function makeAudit() {
   const events = [];
   return {
@@ -67,7 +64,6 @@ function makeAudit() {
     },
   };
 }
-
 async function makePrivateKey() {
   const pair = await crypto.subtle.generateKey({
     name: "RSASSA-PKCS1-v1_5",
@@ -81,7 +77,6 @@ async function makePrivateKey() {
   const base64 = btoa(binary).match(/.{1,64}/g).join("\n");
   return "-----BEGIN " + "PRIVATE KEY" + "-----\n" + base64 + "\n-----END " + "PRIVATE KEY" + "-----";
 }
-
 async function makeAccessHeaders(env, principal = user) {
   const pair = await crypto.subtle.generateKey({
     name: "RSASSA-PKCS1-v1_5",
@@ -112,7 +107,6 @@ async function makeAccessHeaders(env, principal = user) {
   const token = input + "." + btoa(binary).replace(/=/g, "").replaceAll("+", "-").replaceAll("/", "_");
   return { "cf-access-jwt-assertion": token };
 }
-
 function makeEnv(repositories) {
   const repositoryState = { current: [...repositories.current] };
   const audit = makeAudit();
@@ -171,14 +165,12 @@ function makeEnv(repositories) {
   };
   return env;
 }
-
 const initialRepositories = {
   current: [
     { id: 1465838368, full_name: "tianxin1300/openmanus-v2", name: "openmanus-v2", owner: { login: "tianxin1300" }, private: false, default_branch: "main" },
     { id: 1465838369, full_name: "tianxin1300/second-repo", name: "second-repo", owner: { login: "tianxin1300" }, private: false, default_branch: "main" },
   ],
 };
-
 async function completeConnection(env, principal = user) {
   const start = await startGitHubAppConnection(new Request(origin + "/api/connections/github/app/start", { method: "POST" }), env, principal);
   assert.equal(start.status, 200, await start.clone().text());
@@ -202,7 +194,6 @@ async function completeConnection(env, principal = user) {
   assert.equal(callback.status, 303);
   return { installUrl, installationState, oauthUrl, callback };
 }
-
 test("GitHub App JWT self-check signs with a generated test key and calls the App identity endpoint", async () => {
   const env = makeEnv(initialRepositories);
   env.GITHUB_APP_PRIVATE_KEY = await makePrivateKey();
@@ -217,7 +208,6 @@ test("GitHub App JWT self-check signs with a generated test key and calls the Ap
     assert.ok(env.githubCalls.some((call) => call.url.endsWith("/app") && call.method === "GET"));
   } finally { globalThis.fetch = originalFetch; }
 });
-
 test("GitHub App installation flow selects repositories, verifies the user, and stores metadata only", async () => {
   const env = makeEnv(initialRepositories);
   env.GITHUB_APP_PRIVATE_KEY = await makePrivateKey();
@@ -232,7 +222,6 @@ test("GitHub App installation flow selects repositories, verifies the user, and 
     const state = installationState;
     assert.equal(callback.status, 303);
     assert.equal(callback.headers.get("location"), origin + "/?github_app=connected");
-
     const stored = await env.CONNECTIONS.get("user:user-1").fetch("https://connection.internal/connection/read");
     const record = await stored.json();
     assert.equal(record.installationId, "193439823");
@@ -243,7 +232,6 @@ test("GitHub App installation flow selects repositories, verifies the user, and 
     assert.equal(JSON.stringify(record).includes("test-installation-token"), false);
     assert.ok(env.auditEvents.some((event) => event.type === "github.app.connection.started"));
     assert.ok(env.auditEvents.some((event) => event.type === "github.app.connection.completed"));
-
     const replay = await handleGitHubAppCallback(new Request(origin + "/api/github/app/callback?code=one-time-code&state=" + state), env);
     assert.equal(replay.status, 302);
     assert.equal(replay.headers.get("location"), origin + "/?github_app=error");
@@ -251,7 +239,6 @@ test("GitHub App installation flow selects repositories, verifies the user, and 
     globalThis.fetch = originalFetch;
   }
 });
-
 test("GitHub live Installation scope refresh adds new repositories unselected and removes revoked repositories", async () => {
   const env = makeEnv(initialRepositories);
   env.GITHUB_APP_PRIVATE_KEY = await makePrivateKey();
@@ -259,7 +246,6 @@ test("GitHub live Installation scope refresh adds new repositories unselected an
   globalThis.fetch = env.fetchMock;
   try {
     await completeConnection(env, user);
-
     env.setRepositories([
       initialRepositories.current[0],
       { id: 1465838370, full_name: "tianxin1300/third-repo", name: "third-repo", owner: { login: "tianxin1300" }, private: false, default_branch: "main" },
