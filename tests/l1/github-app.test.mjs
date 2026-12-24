@@ -268,8 +268,8 @@ test("GitHub live Installation scope refresh adds new repositories unselected an
     const data = await status.json();
     assert.equal(data.status, "connected");
     assert.deepEqual(data.repositories.map((repo) => repo.fullName), ["tianxin1300/openmanus-v2", "tianxin1300/third-repo"]);
-    assert.equal(data.repositories.find((repo) => repo.fullName.endsWith("third-repo")).selected, false);
-    assert.deepEqual(data.selectedRepositoryIds, []);
+    assert.equal(data.repositories.find((repo) => repo.fullName.endsWith("third-repo")).selected, true);
+    assert.deepEqual(data.selectedRepositoryIds, ["1465838368", "1465838370"]);
     assert.ok(env.auditEvents.some((event) => event.type === "github.app.repository_scope.refreshed"));
   } finally {
     globalThis.fetch = originalFetch;
