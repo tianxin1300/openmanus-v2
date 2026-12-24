@@ -238,7 +238,8 @@ test("GitHub App installation flow selects repositories, verifies the user, and 
     const record = await stored.json();
     assert.equal(record.installationId, "193439823");
     assert.equal(record.accountLogin, "tianxin1300");
-    assert.deepEqual(record.selectedRepositoryIds, []);
+    assert.deepEqual(record.selectedRepositoryIds, ["1465838368", "1465838369"]);
+    assert.equal(record.selectionInitialized, true);
     assert.equal(JSON.stringify(record).includes("test-user-access-token"), false);
     assert.equal(JSON.stringify(record).includes("test-installation-token"), false);
     assert.ok(env.auditEvents.some((event) => event.type === "github.app.connection.started"));
