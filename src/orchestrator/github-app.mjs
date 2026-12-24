@@ -175,7 +175,6 @@ async function writeAudit(env, user, type, payload = {}) {
     schemaVersion: "v1", payload,
   });
 }
-
 async function installationToken(env, installationId) {
   const config = appConfig(env);
   if (!config.ok) throw new Error("github_app_not_configured");
@@ -199,7 +198,6 @@ async function installationToken(env, installationId) {
     throw error;
   }
 }
-
 async function listInstallationRepositories(env, token) {
   const repositories = [];
   for (let page = 1; page <= 100; page += 1) {
@@ -219,7 +217,6 @@ async function listInstallationRepositories(env, token) {
     htmlUrl: String(repo.html_url || ""),
   })).filter((repo) => /^\d+$/.test(repo.id) && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo.fullName));
 }
-
 async function refreshLiveConnection(env, userId, record) {
   const jwt = await appJwt(env);
   const installation = await githubRequest("/app/installations/" + encodeURIComponent(record.installationId), jwt, {}, env);
@@ -263,7 +260,6 @@ async function refreshLiveConnection(env, userId, record) {
   }
   return { record: next, token, repositories };
 }
-
 export async function verifyGitHubAppCredentials(env, user) {
   if (!permitted(user, "task:read", "github-app-self-check")) return json({ error: "policy_denied" }, 403);
   const config = appConfig(env);
@@ -278,7 +274,6 @@ export async function verifyGitHubAppCredentials(env, user) {
     return json({ ok: false, githubStatus: error.status || null, error: safeError(error, env) }, error.status || 502);
   }
 }
-
 export async function getGitHubAppStatus(env, user) {
   if (!permitted(user, "task:read", "github-app-status")) return json({ error: "policy_denied" }, 403);
   const config = appConfig(env);
