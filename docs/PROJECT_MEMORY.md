@@ -280,6 +280,34 @@ const selected = selectionInitialized
 
 这不是文案或 UI 问题，而是回调处理需要的身份定位问题。不能把 Installation ID 当成用户身份，也不能无条件写入任意用户连接。
 
+### 2.2 2026-12-24：my-github-mcp 迁入来源、整树回退与重新迁入核查
+
+- 核查仓库：`tianxin1300/openmanus-v2`；本次 main：`92a28cf696a7b8649b1344119df54a9a7dbad501`。
+- 源仓库：`tianxin1300/openmanus-gateway`；源 PR #2487，分支 `code/codespaces-list-probe`，Head `7849e7279fc3011bcd52b88f38510155785a2c3a`。PR #2487 当前 OPEN，未合并；其 PR 描述限定为 Codespaces 只读探针，V2 PR #56 迁入测试断言 MCP 工具目录为 55 项。
+- V2 迁入 PR #56 已合并：Head `73de7a839713c8782187e324c4f5d6b02784dbfc`，merge SHA `92a28cf696a7b8649b1344119df54a9a7dbad501`。
+- PR #56 实际变更 5 个文件：`integrations/my-github-mcp/worker.js`、`integrations/my-github-mcp/wrangler.toml`、`integrations/my-github-mcp/README.md`、`tests/l1/my-github-mcp.test.mjs`、`scripts/check-line-budget.mjs`。最后一项将 `integrations` 加入根项目行数门禁排除目录。
+- PR #56 CI Run [51543898930](https://github.com/tianxin1300/openmanus-v2/actions/runs/51543898930)：L1 116 tests / 116 pass / 0 fail；line budget、secret scan、部署脚本语法检查成功；UI screenshots success。credential-preflight、smoke-only-production、deploy skipped，不计为 PASS；该 PR 未部署。
+- PR #38 merge `40b7975d755f2ca44485b15bfd894c9a1aff1200` 的历史 L1 Run [51403379643](https://github.com/tianxin1300/openmanus-v2/actions/runs/51403379643) 为 97 tests / 97 pass / 0 fail。旧记录 Version `e8854cf5` 只代表上次迁入时期的历史 Version，不能代表当前生产。
+- 整树回退来源：PR #44 merge `056fe8e1f46c93fa95aa7a8f29ede8805f4bd6f2` 的 PR 描述明确说明其目标是将 main tree 恢复到 V29 基线。该 PR main→Head diff 为 36 个路径（26 修改、10 删除）。
+- PR #38 merge tree SHA：`5607476805426d0bec98badb7d03dad8cda31b67`；当前 main tree SHA：`8d36f4cb2e5d93672c0c3ad95cf2a57201d43558`。逐文件比较：PR #38 tree 有 107 个 blob，当前 main 有 115 个 blob；PR #38 的 107 个路径在当前 main 中全部存在，缺失 0；当前 main 新增 8 个路径；原路径中有 24 个 blob SHA 变化。
+- 因此，按“PR #38 合并树 → 当前 main”比较，没有任何 PR #38 文件被整树回退后遗留为删除状态；逐项删除分类结果：有意删除 0、疑似误冲 0、无法判定 0。
+- 24 个仍存在但内容 SHA 变化的文件：`.github/workflows/ci.yml`、`frontend/js/api.mjs`、`frontend/js/app.mjs`、`frontend/js/tools-sheet.mjs`、`frontend/styles/app.css`、`integrations/my-github-mcp/README.md`、`scripts/cloudflare-postdeploy-smoke.mjs`、`src/index.mjs`、`src/orchestrator/deploy.mjs`、`src/orchestrator/entry.mjs`、`src/orchestrator/runner.mjs`、`src/orchestrator/settings.mjs`、`src/orchestrator/tasks.mjs`、`tests/l1/access-auth.test.mjs`、`tests/l1/antigravity-api.test.mjs`、`tests/l1/approve-merge.test.mjs`、`tests/l1/chat-thread-persistence.test.mjs`、`tests/l1/checkpoint-resume.test.mjs`、`tests/l1/conversation-menu.test.mjs`、`tests/l1/provider-resilience.test.mjs`、`tests/l1/semantic-routing-and-settings.test.mjs`、`tests/l1/task-execution-regression.test.mjs`、`tests/l1/v2-e2e-fixes.test.mjs`、`wrangler.toml`。SHA 变化表示后续内容演进，不等于文件删除。
+- 8 个当前 main 新增路径：`.github/workflows/cleanup-closed-pr-branch.yml`、`docs/RELEASE-AND-ROLLBACK-POLICY.md`、`frontend/js/i18n.mjs`、`src/orchestrator/github-app.mjs`、`src/workflow/connection-record.mjs`、`tests/helpers/github-app-access-fixture.mjs`、`tests/l1/github-app.test.mjs`、`tests/l1/redirect-policy.test.mjs`。
+- PR #44 曾明确删除以下 10 个路径；逐项性质如下（这是 PR #44 自身的回退清单，不将其混同为 PR #38 tree 的缺失清单）：
+  1. `frontend/js/github-app-card.mjs` — PR #44 明示的 V29 整树回退删除；当前 main 不存在；不属于 PR #38 tree 的缺失项。
+  2. `frontend/styles/github-app-card.css` — PR #44 明示的 V29 整树回退删除；当前 main 不存在；不属于 PR #38 tree 的缺失项。
+  3. `integrations/my-github-mcp/README.md` — PR #44 明示删除；PR #56 已重新迁入，当前存在；内容 SHA 已演进。
+  4. `integrations/my-github-mcp/worker.js` — PR #44 明示删除；PR #56 已重新迁入，当前存在；与 PR #38 merge tree 的 blob SHA 相同。
+  5. `integrations/my-github-mcp/wrangler.toml` — PR #44 明示删除；PR #56 已重新迁入，当前存在；与 PR #38 merge tree 的 blob SHA 相同。
+  6. `src/orchestrator/connections.mjs` — PR #44 明示的 V29 整树回退删除；当前 main 不存在；不属于 PR #38 tree 的缺失项。
+  7. `src/orchestrator/github-app.mjs` — PR #44 明示删除；后续重新新增，当前 main 存在。
+  8. `tests/l1/connections.test.mjs` — PR #44 明示的 V29 整树回退删除；当前 main 不存在；不属于 PR #38 tree 的缺失项。
+  9. `tests/l1/github-app.test.mjs` — PR #44 明示删除；后续重新新增，当前 main 存在。
+  10. `tests/l1/my-github-mcp.test.mjs` — PR #44 明示删除；PR #56 已重新迁入，当前存在。
+- `scripts/check-line-budget.mjs` 在 PR #44 中是修改而非删除：PR #44 撤掉 `integrations` 排除项，PR #56 为独立 Worker 迁入再次加入该排除项。
+- 回退结论：PR #44 对上述 10 项均是 PR 描述明确要求的 V29 整树恢复动作，故均分类为“当时有意删除”；其中 MCP 三文件和测试已由 PR #56 重新迁入。PR #38 tree→当前 main 比较没有剩余缺失项，未发现疑似误冲。
+- 旧记录修正：97/97 与 Version `e8854cf5` 标注为上次迁入历史；整树回退后源码曾被删除，PR #56 已重新迁入并通过 116/116；当前生产 Version 与冒烟另见第 6 节。
+
 ## 3. 修复方案（全部待批准，未授权实施）
 
 以下是基于本次审计提出的方案，不是已实施事实。任何一项未获批准前，不得据此修改代码。用户已明确限定：`home.mjs`、`menus.mjs`、服务端存储结构不许动。
@@ -404,6 +432,10 @@ const selected = selectionInitialized
 12. 每次合并部署后更新本文档“当前状态”节，保留上版 Version、当前 Version、部署 Run、冒烟和回滚信息。
 13. 本项目只维护一条正式实现；替代旧逻辑时删除旧实现，不得叠加第二套链路或兼容层。
 14. `home.mjs`、`menus.mjs`、存储结构在本次 GitHub 返回闭环方案中保持不动，除非用户另行批准并先更新本文档。
+15. 分工：谷歌负责正事实施，包括代码开发、代码迁移和部署；GPT 负责审计、盘点、文档、对照表等审查与事务性工作。
+16. 实施类 PR 默认派给谷歌执行；GPT 不因提出方案、发现缺陷或编写审计意见而自动取得实施权限。
+17. GPT 提出的方案未经用户明确批准不得实施；用户批准方案不自动等于批准合并、部署、Secret 修改或破坏性操作，这些授权仍分别取得。
+18. GPT 在本项目默认承担只读审计和文档类工作；实施类工作应整理证据与实施要求并交由谷歌，除非用户另行明确指定执行者和范围。
 
 ## 5. 待办队列
 
@@ -440,15 +472,18 @@ const selected = selectionInitialized
 
 ### 5.5 my-github-mcp 工具能力核实
 
-- 已完成：my-github-mcp 源码迁入 `integrations/my-github-mcp/`，包含 `worker.js`（55 项工具）、`wrangler.toml`、`README`；测试文件 `tests/l1/my-github-mcp.test.mjs` 覆盖配置、Token 鉴权、工具 Schema、外部 Bearer 调用和密钥脱敏，全量测试结果为 97/97。
-- 历史交付：PR #38 已合入 main，merge SHA `40b7975d`；部署 Version `e8854cf5`；本地探针已清理。上述是已记录交付信息，当前精确文件 SHA、部署完整 Version ID 和测试 Run 仍需在能力核验时回读确认。
+- 当前源码迁入：PR #56 已将独立 Worker 重新迁入 V2 main，merge SHA `92a28cf696a7b8649b1344119df54a9a7dbad501`；完整来源、文件清单与整树回退核查见审计记录 2.2。
+- 源仓库来源：`tianxin1300/openmanus-gateway` PR #2487，分支 `code/codespaces-list-probe`，Head `7849e7279fc3011bcd52b88f38510155785a2c3a`；该 PR 当前 OPEN、未合并。迁入工具目录为 55 项。
+- 迁入文件：`integrations/my-github-mcp/worker.js`、`wrangler.toml`、`README.md`、`tests/l1/my-github-mcp.test.mjs`；另修改 `scripts/check-line-budget.mjs` 以排除独立子 Worker 目录。
+- 当前迁入验证：PR #56 Head `73de7a839713c8782187e324c4f5d6b02784dbfc` 的 CI Run [51543898930](https://github.com/tianxin1300/openmanus-v2/actions/runs/51543898930) success；L1 116/116、0 fail；line budget、secret scan、部署脚本语法检查成功；UI screenshots success。credential-preflight、smoke-only-production、deploy skipped，不计为 PASS；PR #56 未部署。
+- 历史迁入记录：PR #38 merge `40b7975d755f2ca44485b15bfd894c9a1aff1200`；历史 L1 Run #51403379643 为 97/97、0 fail；旧记录 Version `e8854cf5` 仅为上次迁入时期历史 Version。PR #44 恢复 V29 时明确删除 Worker 三文件和测试；PR #56 已重新迁入。97/97 与 `e8854cf5` 不代表当前生产状态。
 - 剩余边界：只读核实以下能力，不得在核实前宣称完成：
   1. 精确编辑能力（精确匹配、多段补丁、唯一命中和失败关闭）；
   2. 删除文件能力及其权限/分支约束；
   3. 写入 Worker Secret 的能力及授权/脱敏约束；
   4. GPT 与谷歌模型是否共用同一工具入口、同一工具注册与策略链。
 - 验收：逐项给出源码文件、注册点、调用者、权限策略、测试文件、实际调用证据和 SHA；缺少实测证据的能力保持未验证。
-- 状态：源码迁入已完成；四项能力核验待办。
+- 状态：源码与 L1 契约测试已重新迁入并合并；上述四项工具能力仍待核实。
 
 ### 5.6 基线 tag 与线程备份
 
@@ -461,29 +496,27 @@ const selected = selectionInitialized
 ### 6.1 GitHub 代码状态
 
 - 当前分支：`main`。
-- 当前 main SHA：`2e9a2abf0e9ebf80230f4a096e735e7abaa2b499`。
-- 最近合并：PR #54，Head `50cf9d091175c42f811c37e51cb711101b66c225`，merge SHA `2e9a2abf0e9ebf80230f4a096e735e7abaa2b499`。
-- 本次文档 PR：独立分支 `docs/project-memory-github-callback-audit`；仅创建 `docs/PROJECT_MEMORY.md`，等待 CI 和用户批准；不得自行合并。
+- 当前 main SHA：`92a28cf696a7b8649b1344119df54a9a7dbad501`。
+- 最近合并：PR #56，Head `73de7a839713c8782187e324c4f5d6b02784dbfc`，merge SHA `92a28cf696a7b8649b1344119df54a9a7dbad501`。
+- 本次文档 PR：PR #55，分支 `docs/project-memory-github-callback-audit`；只更新 `docs/PROJECT_MEMORY.md` 并保持旧文件 `docs/PROJECT-MEMORY.md` 删除；未合并，等待 CI 和用户批准。
 
 ### 6.2 生产状态
 
 - Worker：`openmanus-v2`。
-- 当前生产 Version ID：`4a63d77f-48e2-49e3-914b-3a7983888fe9`。
-- 当前 Deployment ID：`fb1d9e79-3025-451d-b252-e96ac5b40b33`。
-- 上一版 Version ID：`5d5853b0-e2ea-4aa5-90b4-18242a56baa6`。
-- 上一版 Deployment ID：`88a64b3f-b7cc-405b-abcf-66091041ec35`。
-- 生产部署 Run：[51537242239](https://github.com/tianxin1300/openmanus-v2/actions/runs/51537242239)，结论 completed/success。
-- Job：`l1-guardrails` success；`credential-preflight` success；`ui-screenshots` success；`deploy` success；独立 `smoke-only-production` skipped（此 job 的 skipped 不算 PASS；生产 deploy job 内的 mandatory smoke 有实际执行结果）。
+- 当前生产 Version ID：`e9a6c695-1c88-46f8-aa4b-991f24ab46ad`（本次按用户提供的当前状态登记）。
+- 上一条已留存完整部署记录的 Version ID：`4a63d77f-48e2-49e3-914b-3a7983888fe9`；Deployment ID：`fb1d9e79-3025-451d-b252-e96ac5b40b33`。
+- 当前 Version 对应的 Deployment ID、部署 Run 链接及部署来源 SHA，本次未取得独立回读证据；不推断、不补造。
+- 上一条完整部署记录 Run：[51537242239](https://github.com/tianxin1300/openmanus-v2/actions/runs/51537242239)，completed/success；独立 `smoke-only-production` skipped，但 deploy job 内 mandatory smoke 有实际执行结果。
+- PR #56 是源码迁入，不包含生产部署；其 deploy job skipped。
 
 ### 6.3 最近生产冒烟结果
 
-- 未认证状态：HTTP 302，进入认证流程，PASS。
-- Service Token 会话：HTTP 200，PASS。
-- 线程索引：HTTP 200，JSON 解析成功，包含 `repos` 与 `tasks`，PASS。
-- 线程索引 `repos=["tianxin1300/openmanus-v2"]`。
-- `task_count=0`（日志字段 `tasks_length=0`）。
-- 线程索引请求 ID：`c0b5144c-b26c-4e88-adc4-911c961d0165`。
-- 没有失败，没有触发回滚。
+- 当前生产 Version：`e9a6c695-1c88-46f8-aa4b-991f24ab46ad`。
+- 当前线程索引仓库结果：`repos=["tianxin1300/openmanus-v2"]`，仍只有 V2 一项（本次按用户提供的最新冒烟结果登记）。
+- 当前 Version 的线程索引 HTTP 状态码、请求 ID、完整 JSON 与其他冒烟项，本次未取得独立 Run/日志证据；不将旧 Version 的结果冒充为当前 Version 验收。
+- 上一条已完整留存的生产冒烟（Version `4a63d77f-48e2-49e3-914b-3a7983888fe9`，Run #51537242239）：未认证 HTTP 302 PASS；Service Token 会话 HTTP 200 PASS；线程索引 HTTP 200、JSON 解析成功 PASS；`repos=["tianxin1300/openmanus-v2"]`；`task_count=0`；请求 ID `c0b5144c-b26c-4e88-adc4-911c961d0165`。
+- 上述旧 Version 冒烟仅为历史记录，不能替代对当前 Version 的完整冒烟。
+- 当前已报告仓库结果仍只有 v2；本次没有当前 Version 的失败项或回滚执行证据。
 
 ### 6.4 当前已选仓库异常
 
@@ -504,17 +537,18 @@ npx --yes wrangler@4 rollback 5d5853b0-e2ea-4aa5-90b4-18242a56baa6 --name openma
 
 ### 6.7 my-github-mcp 源码迁入状态
 
-- 源码已迁入 `integrations/my-github-mcp/`，包括 `worker.js`（登记为 55 项工具）、`wrangler.toml` 和 `README`。
-- 测试：`tests/l1/my-github-mcp.test.mjs`；覆盖配置、Token 鉴权、工具 Schema、外部 Bearer 调用、密钥脱敏；登记的全量结果为 97/97。
-- PR #38 已合入 `main`，merge SHA `40b7975d`；部署 Version 记录为 `e8854cf5`；本地探针已清理。
-- 上述交付事实已登记；精确编辑、删除文件、写入 Secret，以及 GPT/谷歌模型共用同一工具入口仍属待核实能力，不得据此推断为已完成。
-- 精确文件 SHA、完整部署 Version ID、97/97 对应的 Actions Run 证据，须在后续能力核验时回读补齐。
+- 当前 main 已包含 PR #56 重新迁入的 Worker 三文件及 L1 测试；源仓库 `tianxin1300/openmanus-gateway` PR #2487，分支 `code/codespaces-list-probe`，Head `7849e7279fc3011bcd52b88f38510155785a2c3a`，55 项工具。源 PR #2487 当前 OPEN，未合并。
+- V2 迁入 PR #56 已合并，merge SHA `92a28cf696a7b8649b1344119df54a9a7dbad501`；文件：`integrations/my-github-mcp/worker.js`、`wrangler.toml`、`README.md`、`tests/l1/my-github-mcp.test.mjs`，并修改 `scripts/check-line-budget.mjs`。
+- PR #56 CI Run #51543898930：L1 116/116、0 fail；line budget、secret scan、部署脚本语法检查成功；UI screenshots success。credential-preflight、smoke-only-production、deploy skipped；未部署。
+- 旧 PR #38 迁入记录：merge SHA `40b7975d755f2ca44485b15bfd894c9a1aff1200`；Run #51403379643 为 97/97、0 fail；Version `e8854cf5` 是上次迁入时期历史记录。PR #44 恢复 V29 时曾有意从树中删除 Worker 三文件和测试；PR #56 已重新迁入。97/97 和 `e8854cf5` 均不得当作当前生产状态。
+- 精确编辑、删除文件、写入 Worker Secret，以及 GPT/谷歌模型共用同一工具入口仍属待核实能力，不得据此推断为已完成。
+- PR #38 merge tree 与当前 main tree 的逐文件差异、PR #44 删除清单及分类见审计记录 2.2。
 
 ## 7. 本次文档 PR 验收边界
 
-- 允许改动：仅 `docs/PROJECT_MEMORY.md`。
-- 禁止改动：任何其他文件，包括现有 `docs/PROJECT-MEMORY.md`、代码、测试、CI、配置和截图。
-- 本 PR 只负责建立项目记忆文档，不实施第 3 节待批准方案。
+- 允许改动：仅 `docs/PROJECT_MEMORY.md`（更新）和 `docs/PROJECT-MEMORY.md`（删除）。
+- 禁止改动：上述两项以外的任何文件，包括代码、测试、CI、配置和截图。
+- 本 PR 只负责维护唯一项目记忆文档并回收旧文件，不实施第 3 节待批准方案。
 - CI 全绿后停止，等待用户明确批准合并。
 
 
