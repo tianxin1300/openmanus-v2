@@ -242,7 +242,7 @@ export async function preservePartialProseOnJsonError({ env, task, branch, rawTe
   const clean = stripChapterMarker(rawText).text;
   if (!clean || clean.length < 40) return null;
   const spec = task.longDoc || extractLongDocSpec(task.instruction, task.attachments, task.taskId);
-  const path = task.longDocState?.path || spec.targetPath || ("docs/longdoc-" + task.taskId.slice(0, 8) + ".md");
+  const path = task.longDocState?.path || spec.targetPath || "docs/新论文.md";
   const head = await getBranch(env, task.repo, branch, { task });
   const writeRes = await persistMarkdownToBranch({
     env, task, branch, path, content: clean + "\n",
