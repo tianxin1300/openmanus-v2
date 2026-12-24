@@ -27,6 +27,15 @@ const RESUME_STOP_STATES = new Set([
   "PARTIALLY_DELIVERED",
 ]);
 
+async function assertInstallationAccess(env, task) {
+  const access = await githubAppAccessForTask(env, task, task.repo);
+  if (!access.ok) {
+    const error = new Error(access.reason || "github_installation_access_denied");
+    error.status = access.status || 403;
+    throw error;
+  }
+}
+
 function authorizeTask(task, capability) {
   const context = task.executionContext;
   if (!context?.identity || !context?.authorization?.resourceScope) throw new Error("execution_context_required");
