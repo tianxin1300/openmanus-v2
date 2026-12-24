@@ -19,6 +19,7 @@ import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
 import { persistTerminalAuditOrPartial } from "./evidence.mjs";
 import { parseModelJson } from "../providers/keys.mjs";
 import { githubAppAccessForTask } from "./github-app.mjs";
+import { LONGDOC_SYSTEM_RULES, executeLongDocWorkStep, isLongDocRequest, preservePartialProseOnJsonError } from "./longdoc.mjs";
 
 const RESUME_STOP_STATES = new Set([
   "AWAITING_APPROVAL",
@@ -157,7 +158,12 @@ export async function executeCodeTask(env, task, provider) {
     }
 
     let totalChanges = Array.isArray(task.diff) ? task.diff.length : 0;
-    if (task.status === "EXECUTING") {
+    if (task.status === "EXECUTING" && isLongDocRequest(task.instruction, task)) {
+      const longRes = await executeLongDocWorkStep({
+        env, task, branch, provider, checkCancel, authorizeTask, assertInstallationAccess, audit, save, nextOpPatch, getBranch, patchFiles,
+      });
+      totalChanges += longRes.paths.length;
+    } else if (task.status === "EXECUTING") {
       const normalizedSteps = normalizeTaskSteps(task.steps);
       if (JSON.stringify(normalizedSteps) !== JSON.stringify(task.steps)) {
         task.steps = normalizedSteps;
@@ -190,7 +196,7 @@ export async function executeCodeTask(env, task, provider) {
         await assertInstallationAccess(env, task);
         const context = await readRepositoryFiles(env, task.repo, branchHead.commit.sha, readPaths, { task });
         const genMessages = () => [
-          { role: "system", content: "Implement ONLY the named current step via concrete repository file changes. Return JSON {steps?:[{id,title}],patches:[{action:'create'|'patch',path,content?,search?,replace?}],summary}. Existing files must be patched with exact unique search/replace using supplied source. New files use create. Do not include branch/verification/PR/approval/deploy nodes. No secrets, no weakening CI/security. Every code file <=500 lines. Long-form prose (novels, papers, essays, long reports) must be written in full as .md file(s) on the task branch (split by chapter if very long); put only a concise summary plus the file path(s) in summary, never truncate or paste the full document into chat." },
+          { role: "system", content: "Implement ONLY the named current step via concrete repository file changes. Return JSON {steps?:[{id,title}],patches:[{action:'create'|'patch',path,content?,search?,replace?}],summary}. Existing files must be patched with exact unique search/replace using supplied source. New files use create. Do not include branch/verification/PR/approval/deploy nodes. No secrets, no weakening CI/security. Every code file <=500 lines. Long-form prose (novels, papers, essays, long reports) must be written in full as .md file(s) on the task branch (split by chapter if very long); put only a concise summary plus the file path(s) in summary, never truncate or paste the full document into chat.\n\n" + LONGDOC_SYSTEM_RULES },
           { role: "user", content: JSON.stringify({ instruction: task.instruction, corrections: corrections(task), attachments: attachmentContext(task), currentStep: next, plan: task.steps.filter((s) => s.source === "model"), sourceFiles: context }) },
         ];
         const validPatches = (raw) => (Array.isArray(raw) ? raw : []).filter((p) => p && typeof p.path === "string" && p.path.trim()).slice(0, 20);
@@ -200,9 +206,14 @@ export async function executeCodeTask(env, task, provider) {
           if (!latest || latest.status === "CANCELLED") throw new Error("task_cancelled");
           Object.assign(task, latest);
           authorizeTask(task, "provider:invoke");
+          let rawGen = "";
           try {
-            output = parseModelJson(await provider.complete(genMessages()));
+            rawGen = await provider.complete(genMessages());
+            output = parseModelJson(rawGen);
           } catch {
+            if (rawGen && rawGen.trim().length >= 80 && !rawGen.trim().startsWith("{")) {
+              await preservePartialProseOnJsonError({ env, task, branch, rawText: rawGen, reason: "step_json_parse_failed", getBranch, patchFiles, audit, save }).catch(() => {});
+            }
             output = {};
           }
           const after = await readTask(env, task);

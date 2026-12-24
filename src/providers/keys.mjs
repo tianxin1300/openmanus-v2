@@ -12,6 +12,8 @@ export const PROVIDER_KEY_ENV_NAMES = Object.freeze({
   anthropic: ["ANTHROPIC_KEYS", "ANTHROPIC_API_KEY"],
 });
 
+export const DEFAULT_PROVIDER_TIMEOUT_MS = 45000;
+
 export function parseKeys(raw) {
   if (typeof raw !== "string") return [];
   const seen = new Set();
@@ -62,6 +64,53 @@ export function parseRetryAfterMs(response, attempt = 0, maxWaitMs = 4000) {
     }
   }
   return Math.min(cap, 400 * Math.pow(2, Math.max(0, attempt)));
+}
+
+export function normalizeFinishReason(raw) {
+  const value = String(raw || "").trim().toLowerCase();
+  if (!value) return "stop";
+  if (value === "length" || value === "max_tokens" || value === "max_output_tokens") return "length";
+  if (value === "stop" || value === "end_turn" || value === "stop_sequence") return "stop";
+  if (value === "tool_calls" || value === "tool_use" || value === "function_call") return "tool_calls";
+  if (value === "safety" || value === "recitation" || value === "content_filter") return "content_filter";
+  return value;
+}
+
+export function normalizeUsage(raw) {
+  if (!raw || typeof raw !== "object") {
+    return { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+  }
+  const inputTokens = Number(raw.prompt_tokens ?? raw.input_tokens ?? raw.promptTokenCount ?? 0) || 0;
+  const outputTokens = Number(raw.completion_tokens ?? raw.output_tokens ?? raw.candidatesTokenCount ?? 0) || 0;
+  const totalTokens = Number(raw.total_tokens ?? raw.totalTokenCount ?? inputTokens + outputTokens) || (inputTokens + outputTokens);
+  return { inputTokens, outputTokens, totalTokens };
+}
+
+export async function fetchWithTimeout(url, init = {}, timeoutMs = DEFAULT_PROVIDER_TIMEOUT_MS, externalSignal = null) {
+  if (externalSignal?.aborted) throw new Error("provider_aborted");
+  const ms = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Math.min(180000, Number(timeoutMs)) : DEFAULT_PROVIDER_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error("provider_timeout"));
+  }, ms);
+  const onExternalAbort = () => controller.abort(externalSignal.reason || new Error("provider_aborted"));
+  if (externalSignal && typeof externalSignal.addEventListener === "function") {
+    externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch {
+    if (externalSignal?.aborted) throw new Error("provider_aborted");
+    if (timedOut || controller.signal.aborted) throw new Error("provider_timeout");
+    throw new Error("provider_network_error");
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal && typeof externalSignal.removeEventListener === "function") {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
 }
 
 export class ProviderHttpError extends Error {

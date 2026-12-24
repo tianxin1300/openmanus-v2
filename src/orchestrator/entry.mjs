@@ -9,6 +9,7 @@ import { json, readJson } from "../shared/http.mjs";
 import { sanitizePlan, serverSteps } from "./plan.mjs";
 import { normalizeApprovalMode, readUserSettings } from "./settings.mjs";
 import { githubAppAccess } from "./github-app.mjs";
+import { LONGDOC_CHAT_GUARD_PROMPT, LONGDOC_SYSTEM_RULES, extractLongDocSpec, isLongDocRequest } from "./longdoc.mjs";
 
 function actor(user) {
   return {
@@ -144,15 +145,18 @@ export async function handleChat(request, env, user) {
     ...(providerOrder ? { providerOrder } : {}),
     rotateKeysOn429,
   });
+  const longDocIntent = isLongDocRequest(message);
   const userPrompt = message + formatAttachmentSummary(parsedAtt.items);
   const historyMsgs = formatHistoryMessages(existingThread?.messages);
+  const classifierSystem = "Classify the user's intent strictly by semantics. Return JSON only: {kind:'chat'|'work'|'clarify',reply?:string,question?:string}. Choose 'chat' for questions, explanations, summaries, code review discussion, or casual conversation that should NOT modify the repository. Choose 'work' ONLY when the user explicitly requests creating, modifying, fixing, deleting, or deploying repository code/docs/tests/config with clear scope, OR when the user requests a long-form document/article/novel/paper/report whose output is expected to be long (write it as .md file(s) on the task branch and reply in chat only with a concise summary plus the file entry; keep short answers in 'chat'). Choose 'clarify' when intent or target scope is ambiguous or incomplete; provide a concise clarifying question in question (never assume or start modifying files). For 'chat', include a clear Markdown answer in reply." + (longDocIntent ? "\n\n" + LONGDOC_SYSTEM_RULES : "");
   const output = await provider.complete([
-    { role: "system", content: "Classify the user's intent strictly by semantics. Return JSON only: {kind:'chat'|'work'|'clarify',reply?:string,question?:string}. Choose 'chat' for questions, explanations, summaries, code review discussion, or casual conversation that should NOT modify the repository. Choose 'work' ONLY when the user explicitly requests creating, modifying, fixing, deleting, or deploying repository code/docs/tests/config with clear scope, OR when the user requests a long-form document/article/novel/paper/report whose output is expected to be long (write it as .md file(s) on the task branch and reply in chat only with a concise summary plus the file entry; keep short answers in 'chat'). Choose 'clarify' when intent or target scope is ambiguous or incomplete; provide a concise clarifying question in question (never assume or start modifying files). For 'chat', include a clear Markdown answer in reply." },
+    { role: "system", content: classifierSystem },
     ...historyMsgs,
     { role: "user", content: userPrompt },
   ]);
   let result;
   try { result = parseModelJson(output); } catch { throw new Error("provider_invalid_classification_json"); }
+  if (longDocIntent && (!result || result.kind === "chat")) result = { ...(result || {}), kind: "work" };
   let modelUsed = provider.lastUsed || { provider: provider.provider, model: provider.model };
   if (result.kind === "clarify") {
     const question = typeof result.question === "string" && result.question.trim()
@@ -165,7 +169,7 @@ export async function handleChat(request, env, user) {
     let reply = typeof result.reply === "string" ? result.reply.trim() : "";
     if (!reply) {
       reply = await provider.complete([
-        { role: "system", content: "You are a concise engineering assistant. Keep short answers directly in chat with clear Markdown, fenced code blocks, and inline code where helpful; long-form articles/novels/papers should be written as .md files on a task branch with only a summary and file entry in chat." },
+        { role: "system", content: longDocIntent ? LONGDOC_CHAT_GUARD_PROMPT : "You are a concise engineering assistant. Keep short answers directly in chat with clear Markdown, fenced code blocks, and inline code where helpful; long-form articles/novels/papers should be written as .md files on a task branch with only a summary and file entry in chat." },
         ...historyMsgs,
         { role: "user", content: userPrompt },
       ]);
@@ -275,6 +279,7 @@ export async function startTask(instruction, repo, env, user, provider, options 
   const priorAttachments = Array.isArray(priorThread?.attachments) ? priorThread.attachments : [];
   const newAttachments = Array.isArray(options.attachments) ? options.attachments : [];
   const attachments = [...priorAttachments, ...newAttachments].slice(-8);
+  const longDocSpec = extractLongDocSpec(instruction, attachments, id);
   const userTurnContent = instruction + formatAttachmentSummary(newAttachments);
   const task = {
     taskId: id,
@@ -298,6 +303,7 @@ export async function startTask(instruction, repo, env, user, provider, options 
     preferredModel: options.preferredModel || null,
     providerOrder: Array.isArray(options.providerOrder) ? options.providerOrder : null,
     rotateKeysOn429: typeof options.rotateKeysOn429 === "boolean" ? options.rotateKeysOn429 : true,
+    ...(longDocSpec.enabled ? { longDoc: longDocSpec } : {}),
     approvalMode: normalizeApprovalMode(options.approvalMode || "confirm_each"),
     steps: [],
     diff: [],
@@ -333,7 +339,7 @@ export async function startTask(instruction, repo, env, user, provider, options 
   const providerDecision = authorize(user, "provider:invoke", resource);
   if (!providerDecision.allowed) return json({ error: "policy_denied", reason: providerDecision.reason }, 403);
   const planMessages = [
-    { role: "system", content: "Return JSON {steps:[{id,title}]} using lowercase hyphenated slug ids (e.g. add-smoke-note). Make a concrete ordered implementation plan for FILE MODIFICATIONS ONLY. Every step must create, modify, or delete repository files. Never include branch creation, test-running, verification, CI, PR, approval, merge, or deployment steps — the server executes those deterministically." },
+    { role: "system", content: "Return JSON {steps:[{id,title}]} using lowercase hyphenated slug ids (e.g. add-smoke-note). Make a concrete ordered implementation plan for FILE MODIFICATIONS ONLY. Every step must create, modify, or delete repository files. Never include branch creation, test-running, verification, CI, PR, approval, merge, or deployment steps — the server executes those deterministically." + (longDocSpec.enabled ? "\n\n" + LONGDOC_SYSTEM_RULES : "") },
     { role: "user", content: instruction + formatConversationContext(priorMessages) + formatAttachmentSummary(attachments) },
   ];
   const plan = parseModelJson(await provider.complete(planMessages));

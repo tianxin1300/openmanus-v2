@@ -4,6 +4,23 @@ function defaultSleep(ms) {
   return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
 }
 
+async function callClientDetailed(client, messages, options) {
+  if (typeof client.completeDetailed === "function") {
+    return client.completeDetailed(messages, options);
+  }
+  const text = await client.complete(messages, options);
+  if (text && typeof text === "object" && typeof text.text === "string") {
+    return text;
+  }
+  return {
+    text: String(text || ""),
+    finish_reason: "stop",
+    usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+    provider: client.provider || "unknown",
+    model: client.model || "unknown",
+  };
+}
+
 export class ResilientProvider {
   constructor(groups, options = {}) {
     this.groups = groups;
@@ -13,10 +30,21 @@ export class ResilientProvider {
       : 4000;
     this.rotateKeysOn429 = options.rotateKeysOn429 !== false;
     this.lastUsed = null;
+    this.lastResult = null;
     this.lastAttempt = null;
     this.history = [];
     this.provider = groups[0]?.provider || "unknown";
     this.model = groups[0]?.models?.[0] || "unknown";
+  }
+
+  #recordSuccess(group, model, gIdx, mIdx, kIdx, detail) {
+    this.lastUsed = { provider: group.provider, model };
+    this.lastResult = { ...detail, provider: group.provider, model };
+    this.lastAttempt = { gIdx, mIdx, kIdx };
+    this.provider = group.provider;
+    this.model = model;
+    this.history.push({ provider: group.provider, model });
+    return this.lastResult;
   }
 
   #switchedCandidates(last) {
@@ -56,7 +84,7 @@ export class ResilientProvider {
     return out;
   }
 
-  async #completeSwitched(messages, last) {
+  async #completeSwitched(messages, last, options = {}) {
     const candidates = this.#switchedCandidates(last);
     const statusByProvider = new Map();
     const blockedProviders = new Set();
@@ -71,19 +99,16 @@ export class ResilientProvider {
       const statuses = statusByProvider.get(group.provider) || [];
       statusByProvider.set(group.provider, statuses);
       try {
-        const text = await group.createClient(key, model).complete(messages);
-        if (typeof text === "string" && text.trim()) {
-          this.lastUsed = { provider: group.provider, model };
-          this.lastAttempt = { gIdx, mIdx, kIdx };
-          this.provider = group.provider;
-          this.model = model;
-          this.history.push({ provider: group.provider, model });
-          return text;
+        const detail = await callClientDetailed(group.createClient(key, model), messages, options);
+        if (typeof detail?.text === "string" && detail.text.trim()) {
+          return this.#recordSuccess(group, model, gIdx, mIdx, kIdx, detail);
         }
         statuses.push("empty");
       } catch (error) {
+        if (error?.message === "provider_aborted") throw error;
         const status = Number.isInteger(error?.status) ? error.status : null;
-        statuses.push(status !== null ? String(status) : "network");
+        const code = status !== null ? String(status) : (error?.message === "provider_timeout" ? "timeout" : "network");
+        statuses.push(code);
         if (status !== null && isRetryableStatus(status)) {
           if (status === 429 && !this.rotateKeysOn429) {
             const summary = [...statusByProvider.entries()].map(([p, s]) => p + "=" + s.join(",")).join(";");
@@ -102,9 +127,9 @@ export class ResilientProvider {
     throw new Error("provider_all_unavailable:" + summary);
   }
 
-  async complete(messages, options = {}) {
+  async completeDetailed(messages, options = {}) {
     if (options?.switchProviderOrKey && this.lastAttempt) {
-      return this.#completeSwitched(messages, this.lastAttempt);
+      return this.#completeSwitched(messages, this.lastAttempt, options);
     }
     const providerStatuses = [];
     for (let gIdx = 0; gIdx < this.groups.length; gIdx++) {
@@ -117,19 +142,15 @@ export class ResilientProvider {
           const key = group.keys[kIdx];
           const client = group.createClient(key, model);
           try {
-            const text = await client.complete(messages);
-            if (typeof text === "string" && text.trim()) {
-              this.lastUsed = { provider: group.provider, model };
-              this.lastAttempt = { gIdx, mIdx, kIdx };
-              this.provider = group.provider;
-              this.model = model;
-              this.history.push({ provider: group.provider, model });
-              return text;
+            const detail = await callClientDetailed(client, messages, options);
+            if (typeof detail?.text === "string" && detail.text.trim()) {
+              return this.#recordSuccess(group, model, gIdx, mIdx, kIdx, detail);
             }
             statuses.push("empty");
           } catch (error) {
+            if (error?.message === "provider_aborted") throw error;
             const status = Number.isInteger(error?.status) ? error.status : null;
-            const code = status !== null ? String(status) : "network";
+            const code = status !== null ? String(status) : (error?.message === "provider_timeout" ? "timeout" : "network");
             statuses.push(code);
             const hasMoreKeysInModel = kIdx + 1 < group.keys.length;
             const hasMoreModels = mIdx + 1 < group.models.length;
@@ -167,5 +188,10 @@ export class ResilientProvider {
       providerStatuses.push(group.provider + "=" + (statuses.join(",") || "skipped"));
     }
     throw new Error("provider_all_unavailable:" + providerStatuses.join(";"));
+  }
+
+  async complete(messages, options = {}) {
+    const detail = await this.completeDetailed(messages, options);
+    return options?.detailed ? detail : detail.text;
   }
 }
