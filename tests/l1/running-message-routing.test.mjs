@@ -123,6 +123,7 @@ test("pasted commands ask what to do and do not alter the running task", async (
   const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
   assert.equal(saved.messages.length, 1);
   assert.equal(saved.status, "EXECUTING");
+  assert.equal(saved.pendingAction.actionType, "command_confirmation");
 });
 
 test("cancellation reports completed work and preserves already-written files on the branch", async () => {
