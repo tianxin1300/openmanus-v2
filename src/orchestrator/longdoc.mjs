@@ -93,6 +93,7 @@ export async function generateChapterWithContinuation({
   signal = null,
   onPartial = null,
   onGateRejected = null,
+  onHeartbeat = null,
 }) {
   const routed = resolveLongDocProvider(env, provider);
   const modelsUsed = [];
@@ -125,6 +126,7 @@ export async function generateChapterWithContinuation({
   ];
 
   const runCall = async (msgs, switchModel = false) => {
+    if (typeof onHeartbeat === "function") await onHeartbeat({ phase: "模型请求已发出", provider: routed.provider, switchModel });
     const res = await invokeDetailed(routed, msgs, {
       maxTokens: LONGDOC_MAX_TOKENS,
       jsonMode: false,
@@ -135,6 +137,7 @@ export async function generateChapterWithContinuation({
     });
     recordModel(res);
     finishReason = res.finish_reason || "stop";
+    if (typeof onHeartbeat === "function") await onHeartbeat({ phase: "模型响应已返回", provider: res.provider || routed.provider });
     return res;
   };
 
@@ -256,10 +259,10 @@ export async function preservePartialProseOnJsonError({ env, task, branch, rawTe
 }
 
 export async function executeLongDocWorkStep({
-  env, task, branch, provider, checkCancel, authorizeTask, assertInstallationAccess, audit, save, nextOpPatch, getBranch, patchFiles,
+  env, task, branch, provider, checkCancel, authorizeTask, assertInstallationAccess, audit, save, nextOpPatch, getBranch, patchFiles, onHeartbeat = null,
 }) {
   const spec = task.longDoc || extractLongDocSpec(task.instruction, task.attachments, task.taskId);
-  const targetPath = task.longDocState?.path || spec.targetPath || ("docs/longdoc-" + task.taskId.slice(0, 8) + ".md");
+  const targetPath = task.longDocState?.path || spec.targetPath || "docs/新论文.md";
   let chapters = Array.isArray(task.longDocState?.chapters) ? task.longDocState.chapters : null;
 
   if (!chapters || !chapters.length) {
@@ -267,9 +270,9 @@ export async function executeLongDocWorkStep({
     let rawPlan = "";
     try {
       rawPlan = await provider.complete([
-        { role: "system", content: "Return JSON {filename:string,chapters:[{title,summary,targetChars}]}. Split the long document into ordered chapters targeting 2000-3000 chars each. Include any user-requested parts verbatim in chapter titles. Only return valid JSON." },
+        { role: "system", content: "Return JSON {chapters:[{title,summary,targetChars}]}. Split the long document into ordered chapters targeting 2000-3000 chars each. Include any user-requested parts verbatim in chapter titles. Chapter titles must be Chinese. Only return valid JSON." },
         { role: "user", content: task.instruction },
-      ]);
+      ], { timeoutMs: 60000 });
       const parsed = parseModelJson(rawPlan);
       const list = Array.isArray(parsed?.chapters) ? parsed.chapters : [];
       chapters = list.slice(0, 12).map((c, idx) => ({
@@ -292,7 +295,7 @@ export async function executeLongDocWorkStep({
       }));
     }
     await save(env, task, "EXECUTING", {
-      longDocState: { ...(task.longDocState || {}), path: targetPath, chapters, completedChapters: task.longDocState?.completedChapters || [], chaptersEvidence: task.longDocEvidence || [] },
+      longDocState: { ...(task.longDocState || {}), path: targetPath, chapters, totalChapters: chapters.length, currentChapterIndex: task.longDocState?.currentChapterIndex || 0, completedChapters: task.longDocState?.completedChapters || [], chaptersEvidence: task.longDocEvidence || [] },
     });
   }
 
@@ -301,6 +304,7 @@ export async function executeLongDocWorkStep({
   let writtenToBranch = Boolean(task.longDocState?.writtenToBranch);
   let lastBranchSha = task.headSha || (await getBranch(env, task.repo, branch, { task })).commit.sha;
 
+  let chapterChanges = [];
   const composeMarkdown = (extraPartial = "") => {
     const body = [...completed.map((c) => c.text), extraPartial].filter(Boolean).join("\n\n");
     return body.endsWith("\n") ? body : body + "\n";
@@ -309,6 +313,19 @@ export async function executeLongDocWorkStep({
   for (let idx = completed.length; idx < chapters.length; idx++) {
     await checkCancel(env, task);
     const ch = chapters[idx];
+    const chapterId = "longdoc-chapter-" + (idx + 1);
+    const chapterStartedAt = new Date().toISOString();
+    const chapterSteps = task.steps.filter((step) => step.source === "longdoc" && step.id !== chapterId);
+    const serverLead = task.steps.filter((step) => step.source === "server" && step.id === "server-branch");
+    const serverTail = task.steps.filter((step) => step.source === "server" && step.id !== "server-branch");
+    task.steps = [...serverLead, ...chapterSteps, {
+      id: chapterId, title: "第 " + (idx + 1) + " 章：" + ch.title,
+      source: "longdoc", status: "in_progress", startedAt: chapterStartedAt,
+    }, ...serverTail];
+    await save(env, task, "EXECUTING", {
+      steps: task.steps, heartbeatAt: chapterStartedAt, heartbeatStep: "第 " + (idx + 1) + " 章：" + ch.title,
+      longDocState: { ...task.longDocState, path: targetPath, totalChapters: chapters.length, currentChapterIndex: idx, completedChapters: completed, chaptersEvidence },
+    });
     const perChapterMin = chapters.length === 1 && spec.minTotalChars > 0
       ? Math.max(spec.minTotalChars, LONGDOC_CHAPTER_MIN_CHARS)
       : Math.min(LONGDOC_CHAPTER_MIN_CHARS, ch.targetChars);
@@ -322,7 +339,14 @@ export async function executeLongDocWorkStep({
       chapterSummary: ch.summary, priorTail, initialPartial: resumePartial, targetChars: ch.targetChars, minChars: perChapterMin,
       requiredParts: chapters.length === 1 ? spec.requiredParts : [],
       onGateRejected: async (info) => audit(env, task, "longdoc.gate.rejected", { path: targetPath, ...info }),
+      onHeartbeat: async (info) => {
+        const at = new Date().toISOString();
+        await save(env, task, "EXECUTING", { heartbeatAt: at, heartbeatStep: "第 " + (idx + 1) + " 章：" + ch.title, heartbeatDetail: info.phase });
+        await audit(env, task, "task.heartbeat", { stepId: chapterId, phase: info.phase, provider: info.provider || null });
+        if (typeof onHeartbeat === "function") await onHeartbeat({ ...info, stepId: chapterId });
+      },
       onPartial: async (partial) => {
+        await checkCancel(env, task);
         authorizeTask(task, "github:read");
         authorizeTask(task, "github:file:write");
         await assertInstallationAccess(env, task);
@@ -340,13 +364,16 @@ export async function executeLongDocWorkStep({
           gatePassed: false, partial: true, modelsUsed: partial.modelsUsed,
         };
         await audit(env, task, "longdoc.partial.preserved", { path: targetPath, chapterIndex: idx, title: ch.title, charsPreserved: evItem.actualChars, reason: partial.reason });
+        chapterChanges = writeRes.changes || chapterChanges;
         await save(env, task, "EXECUTING", {
+          steps: task.steps, heartbeatAt: new Date().toISOString(),
           headSha: lastBranchSha, diff: writeRes.changes, longDocEvidence: [...chaptersEvidence, evItem],
           longDocState: { path: targetPath, writtenToBranch: true, chapters, completedChapters: completed, currentChapterIndex: idx, partialChapterText: partial.partialText, chaptersEvidence: [...chaptersEvidence, evItem] },
         });
       },
     });
 
+    await checkCancel(env, task);
     completed.push({ index: idx, title: ch.title, text: chResult.text });
     const ev = {
       chapterIndex: idx, title: ch.title, targetChars: chResult.targetChars, actualChars: chResult.actualChars,
@@ -364,10 +391,18 @@ export async function executeLongDocWorkStep({
     });
     writtenToBranch = true;
     lastBranchSha = writeRes.headSha;
+    chapterChanges = writeRes.changes || chapterChanges;
+    const chapterStepDone = task.steps.map((step) => step.id === chapterId ? {
+      ...step, status: "completed", endedAt: new Date().toISOString(),
+      durationMs: Math.max(0, Date.now() - Date.parse(step.startedAt || chapterStartedAt)),
+      evidence: { headSha: lastBranchSha, path: targetPath, chars: chResult.actualChars },
+    } : step);
+    task.steps = chapterStepDone;
     await audit(env, task, "longdoc.chapter.completed", { path: targetPath, ...ev });
     await save(env, task, "EXECUTING", {
+      steps: chapterStepDone, heartbeatAt: new Date().toISOString(),
       headSha: lastBranchSha, diff: writeRes.changes, longDocEvidence: chaptersEvidence,
-      longDocState: { path: targetPath, writtenToBranch: true, chapters, completedChapters: completed, currentChapterIndex: idx + 1, partialChapterText: "", chaptersEvidence },
+      longDocState: { path: targetPath, writtenToBranch: true, chapters, totalChapters: chapters.length, completedChapters: completed, currentChapterIndex: idx + 1, partialChapterText: "", chaptersEvidence },
     });
   }
 
@@ -379,14 +414,16 @@ export async function executeLongDocWorkStep({
   }
 
   const doneSteps = task.steps.map((s) => (
-    s.source === "model" ? { ...s, status: "completed", evidence: { headSha: lastBranchSha, paths: [targetPath], chapters: chaptersEvidence } } : s
+    s.source === "longdoc" ? { ...s, status: "completed", evidence: { headSha: lastBranchSha, paths: [targetPath], chapters: chaptersEvidence } } : s
   ));
   task.steps = doneSteps;
   const totalChars = chaptersEvidence.reduce((sum, c) => sum + (c.actualChars || 0), 0);
   const summary = `已将完整长文写入分支文件 \`${targetPath}\`（共 ${chapters.length} 章，${totalChars} 字），请在预览面板点击文件查看全文。`;
   await audit(env, task, "task.step.completed", { stepId: doneSteps.find((s) => s.source === "model")?.id || "longdoc", headSha: lastBranchSha, paths: [targetPath], chapters: chaptersEvidence });
   await save(env, task, "EXECUTING", {
-    steps: doneSteps, headSha: lastBranchSha, summary, longDocEvidence: chaptersEvidence, ...nextOpPatch(task, "task.step.completed"),
+    steps: doneSteps, headSha: lastBranchSha, summary, longDocEvidence: chaptersEvidence,
+    longDocState: { ...task.longDocState, path: targetPath, totalChapters: chapters.length, completedChapters: completed, currentChapterIndex: chapters.length, chaptersEvidence },
+    heartbeatAt: new Date().toISOString(), ...nextOpPatch(task, "task.step.completed"),
   });
-  return { headSha: lastBranchSha, paths: [targetPath], chapters: chaptersEvidence };
+  return { headSha: lastBranchSha, paths: [targetPath], chapters: chaptersEvidence, changes: chapterChanges };
 }
