@@ -13,6 +13,7 @@ import { json, readJson } from "../shared/http.mjs";
 import {
   findOpenPullRequest,
   getBranch,
+  getTokenPermissions,
   listPullRequestFiles,
   listRepositoryFiles,
   mergePullRequest,
@@ -278,7 +279,12 @@ export async function readTaskPlugins(id, url, env, user) {
     } catch {}
   }
   const prStatusLabel = prState === "merged" ? "已合并" : prState === "open" ? "待审批 / 开启" : prState === "closed" ? "已关闭" : "未创建";
-  const dep = await listWorkerDeployments(env);
+  const [dep, mcpRes] = await Promise.all([
+    listWorkerDeployments(env),
+    env?.MY_GITHUB_MCP && env?.MCP_DISPATCH_TOKEN
+      ? getTokenPermissions(env, r.repo).then(() => ({ service: "my-github-mcp", connected: true, error: null })).catch((error) => ({ service: "my-github-mcp", connected: false, error: redactAllSecrets(error instanceof Error ? error.message : String(error), env) }))
+      : Promise.resolve({ service: "my-github-mcp", connected: false, error: "mcp_not_configured" }),
+  ]);
   return json({
     taskId: id,
     repo: r.repo,
@@ -297,6 +303,7 @@ export async function readTaskPlugins(id, url, env, user) {
         mergeSha: t.mergeSha || null,
       },
     },
+    mcp: mcpRes,
     deployment: {
       target: dep.workerName,
       latestVersionId: dep.versionId,
