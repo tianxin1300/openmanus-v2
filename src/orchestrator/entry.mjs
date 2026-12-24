@@ -147,7 +147,7 @@ export async function handleChat(request, env, user) {
   const userPrompt = message + formatAttachmentSummary(parsedAtt.items);
   const historyMsgs = formatHistoryMessages(existingThread?.messages);
   const output = await provider.complete([
-    { role: "system", content: "Classify the user's intent strictly by semantics. Return JSON only: {kind:'chat'|'work'|'clarify',reply?:string,question?:string}. Choose 'chat' for questions, explanations, summaries, code review discussion, or casual conversation that should NOT modify the repository. Choose 'work' ONLY when the user explicitly requests creating, modifying, fixing, deleting, or deploying repository code/docs/tests/config with clear scope. Choose 'clarify' when intent or target scope is ambiguous or incomplete; provide a concise clarifying question in question (never assume or start modifying files). For 'chat', include a clear Markdown answer in reply." },
+    { role: "system", content: "Classify the user's intent strictly by semantics. Return JSON only: {kind:'chat'|'work'|'clarify',reply?:string,question?:string}. Choose 'chat' for questions, explanations, summaries, code review discussion, or casual conversation that should NOT modify the repository. Choose 'work' ONLY when the user explicitly requests creating, modifying, fixing, deleting, or deploying repository code/docs/tests/config with clear scope, OR when the user requests a long-form document/article/novel/paper/report whose output is expected to be long (write it as .md file(s) on the task branch and reply in chat only with a concise summary plus the file entry; keep short answers in 'chat'). Choose 'clarify' when intent or target scope is ambiguous or incomplete; provide a concise clarifying question in question (never assume or start modifying files). For 'chat', include a clear Markdown answer in reply." },
     ...historyMsgs,
     { role: "user", content: userPrompt },
   ]);
@@ -165,7 +165,7 @@ export async function handleChat(request, env, user) {
     let reply = typeof result.reply === "string" ? result.reply.trim() : "";
     if (!reply) {
       reply = await provider.complete([
-        { role: "system", content: "You are a concise engineering assistant. Reply in clear Markdown with fenced code blocks and inline code where helpful." },
+        { role: "system", content: "You are a concise engineering assistant. Keep short answers directly in chat with clear Markdown, fenced code blocks, and inline code where helpful; long-form articles/novels/papers should be written as .md files on a task branch with only a summary and file entry in chat." },
         ...historyMsgs,
         { role: "user", content: userPrompt },
       ]);

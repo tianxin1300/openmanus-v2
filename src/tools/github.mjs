@@ -141,10 +141,42 @@ export async function createBranch(env, repo, branch, sha, scope) {
   return { branch, headSha: created.commit.sha };
 }
 
-export async function patchFiles(env, repo, baseSha, branch, patches, scope) {
+const UTF8_ENC = new TextEncoder();
+export const MAX_SINGLE_WRITE_BYTES = 256 * 1024;
+export function isProseMarkdownPath(path) {
+  return /\.(?:md|markdown)$/i.test(String(path || ""));
+}
+export function splitUtf8Chunks(text, maxBytes = MAX_SINGLE_WRITE_BYTES) {
+  const input = String(text ?? "");
+  const limit = Math.max(16, Number(maxBytes) || MAX_SINGLE_WRITE_BYTES);
+  if (UTF8_ENC.encode(input).byteLength <= limit) return [input];
+  const chunks = [];
+  let buf = "", bytes = 0;
+  for (const ch of input) {
+    const cb = UTF8_ENC.encode(ch).byteLength;
+    if (buf && bytes + cb > limit) { chunks.push(buf); buf = ch; bytes = cb; }
+    else { buf += ch; bytes += cb; }
+  }
+  if (buf) chunks.push(buf);
+  return chunks;
+}
+function findUniqueSuffixAnchor(content, cursor, path) {
+  for (let len = 64; len <= Math.min(cursor, 16384); len *= 2) {
+    const tail = content.slice(cursor - len, cursor);
+    if (content.split(tail).length - 1 === 1) return tail;
+  }
+  fail("chunk_anchor_not_unique:" + path);
+}
+async function advanceBranch(env, repo, branch, scope, expectedSha) {
+  const next = await getBranch(env, repo, branch, scope);
+  if (!next?.commit?.sha || next.commit.sha === expectedSha) fail("github_mcp_write_did_not_advance_branch");
+  return next.commit.sha;
+}
+export async function patchFiles(env, repo, baseSha, branch, patches, scope, options = {}) {
   await validRepo(env, repo, scope);
   if (branch === "main" || branch.startsWith("main/")) fail("protected_branch_write_denied");
   if (!Array.isArray(patches) || patches.length < 1 || patches.length > 20) fail("patch_count_out_of_range");
+  const chunkBytes = Math.min(MAX_SINGLE_WRITE_BYTES, Number(options.chunkBytes) || MAX_SINGLE_WRITE_BYTES);
   const seen = new Set(), changes = [];
   let expectedSha = baseSha;
   for (const patch of patches) {
@@ -156,27 +188,52 @@ export async function patchFiles(env, repo, baseSha, branch, patches, scope) {
     const before = patch.action === "create" ? "" : await readFile(env, repo, branch, patch.path);
     if (patch.action === "create") {
       if (typeof patch.content !== "string") fail("patch_content_required:" + patch.path);
+      const chunks = splitUtf8Chunks(patch.content, chunkBytes);
       await callMcp(env, "create_file", {
-        repo, path: patch.path, content: patch.content, branch,
+        repo, path: patch.path, content: chunks[0], branch,
         message: "feat: implement task file change",
       });
+      expectedSha = await advanceBranch(env, repo, branch, scope, expectedSha);
+      let written = chunks[0];
+      for (let i = 1; i < chunks.length; i++) {
+        const anchor = findUniqueSuffixAnchor(written, written.length, patch.path);
+        await callMcp(env, "patch_file", {
+          repo, branch, path: patch.path, search: anchor, replace: anchor + chunks[i],
+          message: "feat: append chunk " + (i + 1) + "/" + chunks.length,
+        });
+        expectedSha = await advanceBranch(env, repo, branch, scope, expectedSha);
+        written += chunks[i];
+      }
     } else if (patch.action === "patch") {
       if (typeof patch.search !== "string" || !patch.search || typeof patch.replace !== "string") fail("exact_search_and_replace_required:" + patch.path);
       const count = before.split(patch.search).length - 1;
       if (count !== 1) fail("patch_match_count_" + count + ":" + patch.path);
+      const chunks = splitUtf8Chunks(patch.replace, chunkBytes);
       await callMcp(env, "patch_file", {
-        repo, branch, path: patch.path, search: patch.search, replace: patch.replace,
+        repo, branch, path: patch.path, search: patch.search, replace: chunks[0],
         message: "feat: implement task file change",
       });
+      expectedSha = await advanceBranch(env, repo, branch, scope, expectedSha);
+      const matchAt = before.indexOf(patch.search);
+      let written = before.slice(0, matchAt) + chunks[0] + before.slice(matchAt + patch.search.length);
+      let cursor = matchAt + chunks[0].length;
+      for (let i = 1; i < chunks.length; i++) {
+        const anchor = findUniqueSuffixAnchor(written, cursor, patch.path);
+        await callMcp(env, "patch_file", {
+          repo, branch, path: patch.path, search: anchor, replace: anchor + chunks[i],
+          message: "feat: append chunk " + (i + 1) + "/" + chunks.length,
+        });
+        expectedSha = await advanceBranch(env, repo, branch, scope, expectedSha);
+        written = written.slice(0, cursor) + chunks[i] + written.slice(cursor);
+        cursor += chunks[i].length;
+      }
     } else fail("unsupported_patch_action");
-    const next = await getBranch(env, repo, branch, scope);
-    if (!next?.commit?.sha || next.commit.sha === expectedSha) fail("github_mcp_write_did_not_advance_branch");
     const after = await readFile(env, repo, branch, patch.path);
     const lines = after ? after.split(/\r?\n/).length - (after.endsWith("\n") ? 1 : 0) : 0;
-    if (lines > 500) fail("file_line_limit_exceeded:" + patch.path + ":" + lines);
+    if (!isProseMarkdownPath(patch.path) && lines > 500) fail("file_line_limit_exceeded:" + patch.path + ":" + lines);
     if (/\bgh[pousr]_[A-Za-z0-9]{30,}\b|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/.test(after)) fail("secret_pattern_detected:" + patch.path);
-    changes.push({ path: patch.path, status: patch.action === "create" ? "added" : "modified", before: before.slice(0, 18000), after: after.slice(0, 18000) });
-    expectedSha = next.commit.sha;
+    const truncated = before.length > 18000 || after.length > 18000;
+    changes.push({ path: patch.path, status: patch.action === "create" ? "added" : "modified", before: before.slice(0, 18000), after: after.slice(0, 18000), ...(truncated ? { truncated: true } : {}) });
   }
   return { headSha: expectedSha, changes };
 }
