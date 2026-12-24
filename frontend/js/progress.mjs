@@ -312,7 +312,7 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
         tag.textContent = step.source === "longdoc" ? "章节" : step.source === "model" ? "动态" : "服务端";
         head.append(tag);
       }
-      if (Number.isFinite(step.durationMs)) {
+      if (Number.isFinite(step.durationMs) && step.durationMs > 0) {
         const dur = document.createElement("span");
         dur.className = "step-duration";
         dur.textContent = formatStepDuration(step.durationMs);
