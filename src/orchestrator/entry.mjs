@@ -259,7 +259,8 @@ async function persistChatTurn({ env, user, repo, chatTask, existingThread, inst
 }
 
 async function startTask(instruction, repo, env, user, provider, options = {}) {
-  if (!repoAllowed(repo, env)) return json({ error: "repository_not_allowlisted" }, 403);
+  const access = await githubAppAccess(env, user, repo);
+  if (!access.ok) return json({ error: access.reason }, access.status || 403);
   const id = crypto.randomUUID().replace(/-/g, "");
   const priorThread = options.priorThread || null;
   const priorMessages = Array.isArray(priorThread?.messages) ? priorThread.messages : [];
