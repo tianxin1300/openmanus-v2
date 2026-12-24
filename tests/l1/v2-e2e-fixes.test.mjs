@@ -36,7 +36,7 @@ test("sanitizePlan normalizes uppercase and spaced step IDs to lowercase slugs, 
   );
 });
 
-test("service Access identity is denied chat writes before provider invocation", async () => {
+test("Worker awaits handleChat so exceptions return structured redacted 500 JSON instead of escaping as 1101", async () => {
   const pair = await crypto.subtle.generateKey(
     { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
     true,
