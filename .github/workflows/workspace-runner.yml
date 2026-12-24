@@ -1,0 +1,150 @@
+name: Workspace Runner
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: Target repository (owner/repo)
+        required: true
+        type: string
+      branch:
+        description: Task branch (must not be main)
+        required: true
+        type: string
+      task_id:
+        description: Task identifier
+        required: true
+        type: string
+      tool_call_id:
+        description: Unique tool call identifier
+        required: true
+        type: string
+      commands_json:
+        description: JSON array of validated workspace commands
+        required: true
+        type: string
+      timeout_sec:
+        description: Command batch timeout in seconds (10-300)
+        required: false
+        default: "120"
+        type: string
+      snapshot_sha:
+        description: Expected pre-execution branch commit SHA
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  exec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Validate branch guard
+        env:
+          TARGET_BRANCH: ${{ inputs.branch }}
+          TIMEOUT_SEC: ${{ inputs.timeout_sec }}
+        run: |
+          if [ -z "$TARGET_BRANCH" ] || [ "$TARGET_BRANCH" = "main" ] || [[ "$TARGET_BRANCH" == main/* ]] || [ "$TARGET_BRANCH" = "master" ]; then
+            echo "ERROR: protected_branch_exec_denied"
+            exit 1
+          fi
+          if ! [[ "$TARGET_BRANCH" =~ ^code/[A-Za-z0-9._/-]+$ ]]; then
+            echo "ERROR: invalid_task_branch_prefix"
+            exit 1
+          fi
+          if ! [[ "$TIMEOUT_SEC" =~ ^[0-9]+$ ]] || [ "$TIMEOUT_SEC" -lt 10 ] || [ "$TIMEOUT_SEC" -gt 300 ]; then
+            echo "ERROR: timeout_sec_out_of_range"
+            exit 1
+          fi
+
+      - name: Checkout task branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+          fetch-depth: 0
+
+      - name: Verify snapshot SHA
+        if: inputs.snapshot_sha != ''
+        env:
+          EXPECTED_SHA: ${{ inputs.snapshot_sha }}
+        run: |
+          ACTUAL_SHA="$(git rev-parse HEAD)"
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "ERROR: snapshot_sha_mismatch expected=$EXPECTED_SHA actual=$ACTUAL_SHA"
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Execute allowlisted commands
+        id: run_batch
+        env:
+          COMMANDS_JSON: ${{ inputs.commands_json }}
+          TIMEOUT_SEC: ${{ inputs.timeout_sec }}
+          TASK_ID: ${{ inputs.task_id }}
+          TOOL_CALL_ID: ${{ inputs.tool_call_id }}
+        run: |
+          node --input-type=module -e '
+            import { spawnSync } from "node:child_process";
+            import { writeFileSync } from "node:fs";
+            const commands = JSON.parse(process.env.COMMANDS_JSON || "[]");
+            if (!Array.isArray(commands) || commands.length < 1 || commands.length > 20) {
+              throw new Error("commands_count_out_of_range");
+            }
+            const allowedBins = new Set(["node", "npm", "npx", "git", "ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "echo", "pwd", "test", "mkdir", "cp", "mv"]);
+            const deniedRe = /\b(?:curl|wget|nc|ncat|ssh|scp|sudo|chmod|chown|mkfs|dd|shutdown|reboot)\b|rm\s+-[a-zA-Z]*r[a-zA-Z]*f|\$\(|`|;|\|\||&&|\||>/;
+            const timeoutMs = Number(process.env.TIMEOUT_SEC || "120") * 1000;
+            const results = [];
+            for (const cmd of commands) {
+              if (typeof cmd !== "string" || !cmd.trim() || deniedRe.test(cmd)) {
+                throw new Error("command_blocked_by_runner_policy:" + String(cmd).slice(0, 80));
+              }
+              const parts = cmd.trim().split(/\s+/);
+              if (!allowedBins.has(parts[0])) {
+                throw new Error("command_binary_not_allowlisted:" + parts[0]);
+              }
+              const res = spawnSync(parts[0], parts.slice(1), { encoding: "utf8", timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 });
+              results.push({
+                command: cmd,
+                exitCode: res.status ?? 1,
+                timedOut: res.error?.code === "ETIMEDOUT",
+                stdout: String(res.stdout || "").slice(-8000),
+                stderr: String(res.stderr || "").slice(-4000),
+              });
+              if (res.status !== 0 || res.error) break;
+            }
+            const failed = results.some((r) => r.exitCode !== 0 || r.timedOut);
+            writeFileSync("workspace-exec-result.json", JSON.stringify({ taskId: process.env.TASK_ID, toolCallId: process.env.TOOL_CALL_ID, ok: !failed, results }, null, 2));
+            if (failed) process.exit(1);
+          '
+
+      - name: Commit and push task branch updates
+        env:
+          TARGET_BRANCH: ${{ inputs.branch }}
+          TASK_ID: ${{ inputs.task_id }}
+          TOOL_CALL_ID: ${{ inputs.tool_call_id }}
+        run: |
+          rm -f workspace-exec-result.json
+          if [ -n "$(git status --porcelain)" ]; then
+            git config user.name "workspace-runner"
+            git config user.email "workspace-runner@users.noreply.github.com"
+            git add -A
+            git reset -- .env .env.* 2>/dev/null || true
+            git commit -m "chore(workspace): task ${TASK_ID} tool ${TOOL_CALL_ID}"
+            git push origin "HEAD:refs/heads/${TARGET_BRANCH}"
+          fi
+          echo "AFTER_SHA=$(git rev-parse HEAD)"
+
+      - name: Upload execution log summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: workspace-exec-${{ inputs.tool_call_id }}
+          path: workspace-exec-result.json
+          if-no-files-found: ignore

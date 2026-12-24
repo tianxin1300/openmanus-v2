@@ -21,6 +21,7 @@ function makeEnv(overrides = {}) {
   return {
     MCP_DISPATCH_TOKEN: TEST_SECRET,
     GATEWAY_GITHUB_TOKEN: TEST_GH_TOKEN,
+    MCP_ALLOWED_REPOSITORIES: JSON.stringify(["tianxin1300/openmanus-v2", "acme-org/workspace-demo"]),
     ...overrides,
   };
 }
@@ -173,6 +174,35 @@ test("codespaces_list calls GitHub /user/codespaces and redacts secrets", async 
     assert.equal(data.codespaces[0].name, "cs-alpha");
     assert.equal(data.codespaces[0].repository, "tianxin1300/openmanus-v2");
     assert.equal(JSON.stringify(data).includes("leak-me"), false, "secrets must be omitted");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("my-github-mcp fails closed when allowlist is missing and allows non-owner scoped repo", async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.includes("/repos/acme-org/workspace-demo/contents/README.md")) {
+      return new Response("# Demo\n", { status: 200, headers: { "content-type": "text/plain" } });
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+  try {
+    const noListEnv = { MCP_DISPATCH_TOKEN: TEST_SECRET, GATEWAY_GITHUB_TOKEN: TEST_GH_TOKEN };
+    const denied = await mcpWorker.fetch(rpc("tools/call", {
+      name: "get_file",
+      arguments: { repo: "acme-org/workspace-demo", path: "README.md" },
+    }), noListEnv);
+    const deniedBody = await denied.json();
+    assert.match(deniedBody.error?.message, /repository_not_allowlisted/);
+
+    const scopedRes = await mcpWorker.fetch(rpc("tools/call", {
+      name: "get_file",
+      arguments: { repo: "acme-org/workspace-demo", path: "README.md" },
+    }), makeEnv());
+    const scopedBody = await scopedRes.json();
+    assert.ok(scopedBody.result?.content?.[0]?.text?.includes("# Demo"));
   } finally {
     globalThis.fetch = origFetch;
   }

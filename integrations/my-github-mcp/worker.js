@@ -1,23 +1,33 @@
-const REPO = "tianxin1300/openmanus-gateway";
+const REPO_FULL_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const RELAY = "controlled-workflow-dispatch-relay.yml";
 const API = "https://api.github.com";
-function allowedRepositories(env) {
+function configuredDefaultRepo(env) {
+  const raw = String(env?.MCP_DEFAULT_REPO || "").trim();
+  if (REPO_FULL_NAME_RE.test(raw)) return raw;
+  try { const list = [...allowedRepositories(env)]; return list[0] || ""; } catch { return ""; }
+}
+function allowedRepositories(env, context = null) {
+  if (Array.isArray(context?.allowedRepos) && context.allowedRepos.length > 0) {
+    const scoped = context.allowedRepos.filter(value => typeof value === "string" && REPO_FULL_NAME_RE.test(value));
+    if (scoped.length > 0) return new Set(scoped);
+  }
   const raw = env?.MCP_ALLOWED_REPOSITORIES;
-  if (typeof raw !== "string" || !raw.trim()) return new Set([REPO, "tianxin1300/openmanus-v2"]);
+  if (typeof raw !== "string" || !raw.trim()) return new Set();
   let values;
   try { values = JSON.parse(raw); } catch { throw new Error("repository_allowlist_configuration_invalid"); }
   if (!Array.isArray(values) || values.length < 1 ||
-      values.some(value => typeof value !== "string" || !/^tianxin1300\/[A-Za-z0-9_.-]+$/.test(value)) ||
-      new Set(values).size !== values.length || !values.includes(REPO) || !values.includes("tianxin1300/openmanus-v2")) {
+      values.some(value => typeof value !== "string" || !REPO_FULL_NAME_RE.test(value)) ||
+      new Set(values).size !== values.length) {
     throw new Error("repository_allowlist_configuration_invalid");
   }
   return new Set(values);
 }
-function repoAllowed(env, repo) {
-  try { return allowedRepositories(env).has(repo); } catch { return false; }
+function repoAllowed(env, repo, context = null) {
+  if (typeof repo !== "string" || !REPO_FULL_NAME_RE.test(repo)) return false;
+  try { return allowedRepositories(env, context).has(repo); } catch { return false; }
 }
-function requireAllowedRepo(env, repo) {
-  if (!repoAllowed(env, repo)) throw new Error("repository_not_allowlisted");
+function requireAllowedRepo(env, repo, context = null) {
+  if (!repoAllowed(env, repo, context)) throw new Error("repository_not_allowlisted");
   return repo;
 }
 const GATEWAY_TASK_STATUS_INTERNAL_URL = "https://gateway.internal/api/internal/mcp/task-status";
@@ -189,7 +199,7 @@ async function directBearerContext(env, operation, args = {}) {
   const random = crypto.getRandomValues(new Uint8Array(24));
   const requestId = "mcp-" + Array.from(random, value => value.toString(16).padStart(2, "0")).join("");
   return {
-    installation_token: env.GATEWAY_GITHUB_TOKEN, repo: args.repo || REPO, task_id: taskId,
+    installation_token: env.GATEWAY_GITHUB_TOKEN, repo: (args.repo || configuredDefaultRepo(env)), task_id: taskId,
     request_id: requestId, operation, branch: "", base_ref: "main",
     expected_head_sha: "", expected_blob_sha: "", allowed_paths: ["*"],
     direct_bearer: true
@@ -198,7 +208,7 @@ async function directBearerContext(env, operation, args = {}) {
 async function prepareDirectBearerContext(env, name, args) {
   const context = await directBearerContext(env, name, args);
   if (name === "get_branch_protection") {
-    context.repo = requireAllowedRepo(env, args.repo || REPO);
+    context.repo = requireAllowedRepo(env, (args.repo || configuredDefaultRepo(env)));
     if (!validRef(args.branch)) throw new Error("invalid_branch");
     context.operation = "get_branch_protection";
     context.internal_tool = "get_branch_protection";
@@ -214,10 +224,10 @@ async function prepareDirectBearerContext(env, name, args) {
     context.operation = "dispatch_workflow";
     context.branch = String(args.target_ref || "main");
   } else if (name === "get_file") {
-    context.repo = requireAllowedRepo(env, args.repo || REPO);
+    context.repo = requireAllowedRepo(env, (args.repo || configuredDefaultRepo(env)));
     context.branch = String(args.branch || "main");
   } else if (name === "update_file") {
-    context.repo = requireAllowedRepo(env, args.repo || REPO);
+    context.repo = requireAllowedRepo(env, (args.repo || configuredDefaultRepo(env)));
     const targetBranch = String(args.branch || "");
     if (!targetBranch || !validRef(targetBranch)) throw new Error("non_main_branch_required");
     if (targetBranch === "main") throw new Error("direct_main_write_forbidden");
@@ -236,7 +246,7 @@ async function prepareDirectBearerContext(env, name, args) {
     context.expected_head_sha = String(branchResult.data.commit.sha);
     context.expected_blob_sha = fileResult.response.ok ? String(fileResult.data.sha) : "";
   } else if (GENERIC_TOOL_NAMES.has(name)) {
-    const accountTools=["list_repos","search_repos","get_rate_limit","codespaces_list"],repo=args.repo||REPO;
+    const accountTools=["list_repos","search_repos","get_rate_limit","codespaces_list"],repo=(args.repo||configuredDefaultRepo(env));
     if(!accountTools.includes(name))requireAllowedRepo(env,repo);
     context.repo=repo;context.operation=name;
   } else { throw new Error("direct_bearer_tool_not_supported"); }
@@ -255,7 +265,7 @@ async function verifyContext(request, env) {
     const now = Math.floor(Date.now() / 1000);
     if (context.aud !== "my-github-mcp" || !Number.isInteger(context.exp) || context.exp < now || context.exp > now + 120 ||
         !Number.isInteger(context.iat) || context.iat > now + 10 || now - context.iat > 120 ||
-        !/^[-A-Za-z0-9_.]+\/[-A-Za-z0-9_.]+$/.test(String(context.repo || "")) || !repoAllowed(env, context.repo) || typeof context.user !== "string" || !context.user ||
+        !/^[-A-Za-z0-9_.]+\/[-A-Za-z0-9_.]+$/.test(String(context.repo || "")) || !repoAllowed(env, context.repo, context) || typeof context.user !== "string" || !context.user ||
         typeof context.installation_id !== "string" || !context.installation_id ||
         typeof context.installation_token !== "string" || !context.installation_token ||
         typeof context.task_id !== "string" || !context.task_id ||
@@ -263,10 +273,10 @@ async function verifyContext(request, env) {
         !Array.isArray(context.allowed_paths) || context.allowed_paths.length > 500 ||
         context.allowed_paths.some(path => !validPath(path)) ||
         (context.expected_branch_sha !== undefined && !/^[0-9a-f]{40}$/.test(String(context.expected_branch_sha))) ||
-        (context.internal_workbench === true && context.repo !== REPO) ||
+        (context.internal_workbench === true && context.repo !== configuredDefaultRepo(env)) ||
         (context.reconcile_only !== undefined && typeof context.reconcile_only !== "boolean") ||
         (context.dispatch_scope !== undefined && context.dispatch_scope !== "l4_main_only") ||
-        (context.dispatch_scope === "l4_main_only" && (context.operation !== "dispatch_workflow" || context.repo !== REPO))) {
+        (context.dispatch_scope === "l4_main_only" && (context.operation !== "dispatch_workflow" || context.repo !== configuredDefaultRepo(env)))) {
       throw new Error("gateway_context_invalid");
     }
     return context;
@@ -372,7 +382,7 @@ async function dispatchThroughRelay(context, targetWorkflow, targetRef, targetIn
   }
   const repo = context.repo;
   await assertDispatchContracts(context.installation_token, repo, targetWorkflow);
-  if (targetWorkflow === "workbench-github-write.yml" && repo !== REPO) throw new Error("workbench_write_is_fixed_to_gateway_repository");
+  if (targetWorkflow === "workbench-github-write.yml" && repo !== configuredDefaultRepo(env)) throw new Error("workbench_write_is_fixed_to_gateway_repository");
   const inputs = { ...targetInputs };
   if (context.dispatch_scope === "l4_main_only" &&
       (targetWorkflow !== "test-project.yml" || targetRef !== "main")) {
@@ -380,7 +390,7 @@ async function dispatchThroughRelay(context, targetWorkflow, targetRef, targetIn
   }
   if (targetWorkflow === "test-project.yml" && targetRef === "main") {
     const keys = Object.keys(targetInputs).sort().join(",");
-    if (context.dispatch_scope !== "l4_main_only" || context.operation !== "dispatch_workflow" || repo !== REPO ||
+    if (context.dispatch_scope !== "l4_main_only" || context.operation !== "dispatch_workflow" || repo !== configuredDefaultRepo(env) ||
         keys !== "authorize_l4,ref,task_id" || targetInputs.ref !== "main" || targetInputs.authorize_l4 !== "yes" ||
         targetInputs.task_id !== context.task_id) {
       throw new Error("l4_main_dispatch_scope_required");
@@ -393,7 +403,7 @@ async function dispatchThroughRelay(context, targetWorkflow, targetRef, targetIn
   if (targetWorkflow === "workbench-github-write.yml") {
     if (context.operation !== "update_file" && context.internal_workbench !== true) throw new Error("workbench_target_requires_server_generated_operation");
     if (inputs.request_id && inputs.request_id !== context.request_id) throw new Error("request_id_mismatch");
-    if (inputs.repo !== REPO || inputs.branch !== context.branch ||
+    if (inputs.repo !== configuredDefaultRepo(env) || inputs.branch !== context.branch ||
         inputs.expected_head_sha !== context.expected_head_sha ||
         String(inputs.base_ref || "main") !== String(context.base_ref || "main")) {
       throw new Error("workbench_target_scope_or_expected_sha_mismatch");
@@ -620,7 +630,7 @@ async function dispatchL4Validation(env) {
   const serviceContext = {
     iss: "my-github-mcp", aud: "openmanus-gateway-l4-dispatch", scope: "workflow.dispatch.l4",
     method: "POST", path: "/api/internal/mcp/l4-dispatch",
-    iat: now, exp: now + 60, repo: REPO, task_id: taskId, request_id: requestId,
+    iat: now, exp: now + 60, repo: configuredDefaultRepo(env), task_id: taskId, request_id: requestId,
     nonce: crypto.randomUUID()
   };
   const payload = encodeB64url(enc.encode(JSON.stringify(serviceContext)));
@@ -703,7 +713,7 @@ async function fetchBranchProtection(token, repo, branch) {
 
 
 const GENERIC_TOOL_NAMES=new Set("get_repo list_repos search_code search_repos list_branches get_branch get_branch_protection create_branch delete_branch list_commits get_commit get_ref get_tree create_blob create_tree create_commit update_ref update_file compare_commits patch_file create_file delete_file list_directory list_prs get_pr create_pr update_pr close_pr merge_pr list_pr_files list_pr_reviews create_pr_review add_pr_comment list_issues get_issue create_issue update_issue close_issue add_issue_comment list_workflows list_runs get_run list_run_jobs get_job_logs cancel_run rerun_run list_releases get_release list_tags get_rate_limit get_token_permissions codespaces_list".split(" "));
-const validOwnedRepo=v=>typeof v==="string"&&/^tianxin1300\/[A-Za-z0-9_.-]+$/.test(v),ep=v=>encodeURIComponent(String(v));
+const validOwnedRepo=v=>typeof v==="string"&&REPO_FULL_NAME_RE.test(v),ep=v=>encodeURIComponent(String(v));
 const qp=(path,values)=>{const q=new URLSearchParams();for(const[k,v]of Object.entries(values||{}))if(v!==undefined&&v!==null&&v!=="")q.set(k,String(v));return q.size?path+"?"+q.toString():path;};
 const positiveId=(v,k)=>{const n=Number(v);if(!Number.isSafeInteger(n)||n<1)throw new Error("invalid_"+k);return n;};
 async function genericGitHubTool(name,args,context,env){
@@ -715,7 +725,7 @@ async function genericGitHubTool(name,args,context,env){
   const items=Array.isArray(result.data?.codespaces)?result.data.codespaces:[];
   return{status:result.response.status,count:items.length,codespaces:items.map(item=>({name:String(item.name||""),state:String(item.state||""),repository:String(item.repository?.full_name||"")}))};
  }
- const repo=args.repo||context.repo||REPO,account=["list_repos","search_repos","get_rate_limit","codespaces_list"].includes(name);
+ const repo=(args.repo||context.repo||configuredDefaultRepo(env)),account=["list_repos","search_repos","get_rate_limit","codespaces_list"].includes(name);
  if(!account)requireAllowedRepo(env,repo);
  if(context.direct_bearer!==true&&context.repo&&repo!==context.repo)throw new Error("repository_outside_signed_context");
  const rp="/repos/"+repo,bp=b=>rp+"/branches/"+ep(b);
@@ -816,9 +826,9 @@ async function genericGitHubTool(name,args,context,env){
  let path="",method="GET",body;
  if(name==="get_token_permissions"){const[u,r,rr]=await Promise.all([gh("/user",token),gh("/rate_limit",token),gh("/repos/"+repo,token)]);for(const[k,x]of [["user",u],["rate_limit",r],["repository",rr]])if(!x.response.ok)throw new Error(k+"_probe_http_"+x.response.status+":"+String(x.data?.message||x.raw||"").slice(0,160));const a=u.data||{},b=rr.data||{},tokenScopes=u.response.headers.get("x-oauth-scopes"),acceptedScopes=u.response.headers.get("x-accepted-oauth-scopes");return{identity:{login:a.login||null,id:a.id||null,type:a.type||null,html_url:a.html_url||null},token_scopes:tokenScopes,accepted_scopes:acceptedScopes,token_scope_visibility:tokenScopes===null?"header_absent":tokenScopes.trim()?"header_present":"header_empty",repository:{full_name:b.full_name||repo,permissions:b.permissions||null,permissions_semantics:"repository_role_not_token_scopes",private:b.private===true,default_branch:b.default_branch||null},write_permission_verification:"not_individually_verified_by_read_only_probe",token_scope_note:"GitHub may not expose fine-grained token permissions through OAuth scope headers; absent or empty headers do not mean no access.",rate_limit:r.data?.resources||r.data,token_value_returned:false};}
  if(name==="get_rate_limit")return await api("GET","/rate_limit");
- if(name==="list_repos")path=qp("/users/tianxin1300/repos",{type:"owner",sort:args.sort||"updated",direction:args.direction||"desc",per_page:page,page:p});
- else if(name==="search_repos"){if(!args.query?.trim())throw new Error("search_query_required");path=qp("/search/repositories",{q:args.query.trim()+" user:tianxin1300",sort:args.sort,order:args.order,per_page:page,page:p});}
- else if(name==="search_code"){if(!args.query?.trim())throw new Error("search_query_required");const r=args.repo||REPO;if(!validOwnedRepo(r))throw new Error("repository_outside_tianxin1300_account");path=qp("/search/code",{q:args.query.trim()+" repo:"+r,per_page:page,page:p});}
+ if(name==="list_repos")path=env?.MCP_DEFAULT_OWNER?qp("/users/"+ep(env.MCP_DEFAULT_OWNER)+"/repos",{type:"owner",sort:args.sort||"updated",direction:args.direction||"desc",per_page:page,page:p}):qp("/user/repos",{affiliation:"owner,collaborator",sort:args.sort||"updated",direction:args.direction||"desc",per_page:page,page:p});
+ else if(name==="search_repos"){if(!args.query?.trim())throw new Error("search_query_required");path=qp("/search/repositories",{q:env?.MCP_DEFAULT_OWNER?args.query.trim()+" user:"+env.MCP_DEFAULT_OWNER:args.query.trim(),sort:args.sort,order:args.order,per_page:page,page:p});}
+ else if(name==="search_code"){if(!args.query?.trim())throw new Error("search_query_required");const r=(args.repo||configuredDefaultRepo(env));if(!validOwnedRepo(r))throw new Error("repository_not_allowlisted");path=qp("/search/code",{q:args.query.trim()+" repo:"+r,per_page:page,page:p});}
  else if(name==="get_repo")path=rp;
  else if(name==="list_branches")path=qp(rp+"/branches",{per_page:page,page:p});
  else if(name==="get_branch"){if(!validRef(args.branch))throw new Error("invalid_branch");path=bp(args.branch);}
@@ -860,7 +870,7 @@ async function genericGitHubTool(name,args,context,env){
 async function callTool(name, args, context, env) {
   const token = context && context.installation_token;
   if (name === "get_branch_protection") {
-    if (context.operation !== "get_branch_protection" || !repoAllowed(env, context.repo) || args.repo !== context.repo ||
+    if (context.operation !== "get_branch_protection" || !repoAllowed(env, context.repo, context) || args.repo !== context.repo ||
         (context.direct_bearer !== true && context.internal_tool !== "get_branch_protection")) {
       throw new Error("internal_branch_protection_read_only_context_required");
     }
@@ -886,7 +896,7 @@ async function callTool(name, args, context, env) {
     const serviceContext = {
       iss: "my-github-mcp", aud: "openmanus-gateway-task-status", scope: "task.status.read",
       method: "POST", path: "/api/internal/mcp/task-status",
-      iat: now, exp: now + 60, repo: REPO, task_id: taskId,
+      iat: now, exp: now + 60, repo: configuredDefaultRepo(env), task_id: taskId,
       nonce: crypto.randomUUID()
     };
     const payload = encodeB64url(enc.encode(JSON.stringify(serviceContext)));
@@ -914,7 +924,7 @@ async function callTool(name, args, context, env) {
     return { content: [{ type: "text", text: JSON.stringify(data) }] };
   }
   if (name === "get_file") {
-    if (args.repo !== context.repo || !repoAllowed(env, context.repo) || !validPath(args.path)) throw new Error("repository_or_path_not_allowed");
+    if (args.repo !== context.repo || !repoAllowed(env, context.repo, context) || !validPath(args.path)) throw new Error("repository_or_path_not_allowed");
     const branch = args.branch || context.branch || "main";
     if (!validRef(branch)) throw new Error("invalid_branch");
     if (context.branch && branch !== context.branch && branch !== (context.base_ref || "main")) throw new Error("branch_outside_task_scope");
@@ -935,10 +945,10 @@ async function callTool(name, args, context, env) {
     return { content: [{ type: "text", text: content }] };
   }
   if (name === "update_file") {
-    if (context.direct_bearer === true && context.repo !== REPO) {
+    if (context.direct_bearer === true && context.repo !== configuredDefaultRepo(env)) {
       return { content: [{ type: "text", text: JSON.stringify(await genericGitHubTool("update_file", args, context, env)) }] };
     }
-    if (args.repo !== context.repo || !repoAllowed(env, context.repo) || !validPath(args.path) || typeof args.content !== "string" || args.content.length > 1000000) {
+    if (args.repo !== context.repo || !repoAllowed(env, context.repo, context) || !validPath(args.path) || typeof args.content !== "string" || args.content.length > 1000000) {
       throw new Error("repository_path_or_content_invalid");
     }
     if (!context.task_id || !context.branch || (context.direct_bearer === true && context.branch === "main") || !context.expected_head_sha || !/^[0-9a-f]{40}$/.test(context.expected_head_sha) ||
@@ -979,60 +989,60 @@ async function callTool(name, args, context, env) {
 const TOOLS = [
 {name:"dispatch_workflow",description:"Dispatch via the controlled Relay.",inputSchema:{type:"object",properties:{target_workflow:{type:"string"},target_ref:{type:"string"},target_inputs:{type:"object"}},required:["target_workflow","target_ref","target_inputs"],additionalProperties:false}},
 {name:"get_task_status",description:"Read persisted Runner status.",inputSchema:{type:"object",properties:{task_id:{type:"string",pattern:"^task-[A-Za-z0-9][A-Za-z0-9._:-]{7,100}$"}},required:["task_id"],additionalProperties:false}},
-{name:"get_file",description:"Read a file from a configured allowlisted repository.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^tianxin1300/[A-Za-z0-9_.-]+$"},path:{type:"string"},branch:{type:"string"}},required:["repo","path"],additionalProperties:false}},
-{name:"update_file",description:"Update a file in a configured allowlisted repository; non-default and unprotected branches only.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^tianxin1300/[A-Za-z0-9_.-]+$"},path:{type:"string"},branch:{type:"string"},content:{type:"string"},message:{type:"string"}},required:["repo","path","branch","content"],additionalProperties:false}},
-{name:"get_branch_protection",description:"Read branch protection in a configured allowlisted repository.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^tianxin1300/[A-Za-z0-9_.-]+$"},branch:{type:"string"}},required:["repo","branch"],additionalProperties:false}},
-{name:"get_repo",description:"GitHub get_repo operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"}},required:["repo"],additionalProperties:false}},
-{name:"list_repos",description:"GitHub list_repos operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"sort":{"type":"string"},"direction":{"type":"string","enum":["asc","desc"]},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:[],additionalProperties:false}},
-{name:"search_code",description:"Search code in a configured allowlisted repository or across the account.",inputSchema:{type:"object",properties:{"query":{"type":"string"},"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["query"],additionalProperties:false}},
-{name:"search_repos",description:"GitHub search_repos operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"query":{"type":"string"},"sort":{"type":"string"},"order":{"type":"string","enum":["asc","desc"]},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["query"],additionalProperties:false}},
-{name:"list_branches",description:"GitHub list_branches operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo"],additionalProperties:false}},
-{name:"get_branch",description:"GitHub get_branch operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"branch":{"type":"string"}},required:["repo","branch"],additionalProperties:false}},
-{name:"create_branch",description:"GitHub create_branch operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"branch":{"type":"string"},"base_ref":{"type":"string"}},required:["repo","branch"],additionalProperties:false}},
-{name:"delete_branch",description:"Delete an unprotected non-default branch in a configured allowlisted repository and verify absence.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"branch":{"type":"string"}},required:["repo","branch"],additionalProperties:false}},
-{name:"list_commits",description:"GitHub list_commits operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"branch":{"type":"string"},"path":{"type":"string"},"author":{"type":"string"},"since":{"type":"string"},"until":{"type":"string"},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo"],additionalProperties:false}},
-{name:"get_commit",description:"GitHub get_commit operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"ref":{"type":"string"}},required:["repo","ref"],additionalProperties:false}},
+{name:"get_file",description:"Read a file from a configured allowlisted repository.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},path:{type:"string"},branch:{type:"string"}},required:["repo","path"],additionalProperties:false}},
+{name:"update_file",description:"Update a file in a configured allowlisted repository; non-default and unprotected branches only.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},path:{type:"string"},branch:{type:"string"},content:{type:"string"},message:{type:"string"}},required:["repo","path","branch","content"],additionalProperties:false}},
+{name:"get_branch_protection",description:"Read branch protection in a configured allowlisted repository.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},branch:{type:"string"}},required:["repo","branch"],additionalProperties:false}},
+{name:"get_repo",description:"GitHub get_repo operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"}},required:["repo"],additionalProperties:false}},
+{name:"list_repos",description:"GitHub list_repos operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"sort":{"type":"string"},"direction":{"type":"string","enum":["asc","desc"]},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:[],additionalProperties:false}},
+{name:"search_code",description:"Search code in a configured allowlisted repository or across the account.",inputSchema:{type:"object",properties:{"query":{"type":"string"},"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["query"],additionalProperties:false}},
+{name:"search_repos",description:"GitHub search_repos operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"query":{"type":"string"},"sort":{"type":"string"},"order":{"type":"string","enum":["asc","desc"]},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["query"],additionalProperties:false}},
+{name:"list_branches",description:"GitHub list_branches operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo"],additionalProperties:false}},
+{name:"get_branch",description:"GitHub get_branch operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"branch":{"type":"string"}},required:["repo","branch"],additionalProperties:false}},
+{name:"create_branch",description:"GitHub create_branch operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"branch":{"type":"string"},"base_ref":{"type":"string"}},required:["repo","branch"],additionalProperties:false}},
+{name:"delete_branch",description:"Delete an unprotected non-default branch in a configured allowlisted repository and verify absence.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"branch":{"type":"string"}},required:["repo","branch"],additionalProperties:false}},
+{name:"list_commits",description:"GitHub list_commits operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"branch":{"type":"string"},"path":{"type":"string"},"author":{"type":"string"},"since":{"type":"string"},"until":{"type":"string"},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo"],additionalProperties:false}},
+{name:"get_commit",description:"GitHub get_commit operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"ref":{"type":"string"}},required:["repo","ref"],additionalProperties:false}},
 
-{name:"get_ref",description:"Read a Git reference in a tianxin1300-owned repository.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^tianxin1300/[A-Za-z0-9_.-]+$"},ref:{type:"string"}},required:["repo","ref"],additionalProperties:false}},
-{name:"get_tree",description:"Read a Git tree by SHA; recursive=true includes nested entries.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^tianxin1300/[A-Za-z0-9_.-]+$"},tree_sha:{type:"string",pattern:"^[0-9a-fA-F]{40}$"},recursive:{type:"boolean"}},required:["repo","tree_sha"],additionalProperties:false}},
-{name:"create_blob",description:"Create a Git blob from complete UTF-8/base64 content or ordered string chunks (up to 20 MiB total).",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^tianxin1300/[A-Za-z0-9_.-]+$"},content:{type:"string"},chunks:{type:"array",items:{type:"string"},minItems:1,maxItems:256},encoding:{type:"string",enum:["utf-8","base64"]}},required:["repo"],anyOf:[{required:["content"]},{required:["chunks"]}],additionalProperties:false}},
-{name:"create_tree",description:"Create a Git tree from validated blob/tree/commit entries in a tianxin1300-owned repository.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^tianxin1300/[A-Za-z0-9_.-]+$"},base_tree:{type:"string",pattern:"^[0-9a-fA-F]{40}$"},tree:{type:"array",minItems:1,maxItems:1000,items:{type:"object",properties:{path:{type:"string"},mode:{type:"string",enum:["100644","100755","040000","160000","120000"]},type:{type:"string",enum:["blob","tree","commit"]},sha:{type:"string",pattern:"^[0-9a-fA-F]{40}$"}},required:["path","mode","type","sha"],additionalProperties:false}}},required:["repo","tree"],additionalProperties:false}},
-{name:"create_commit",description:"Create a Git commit with a tree and one or more parent commits.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^tianxin1300/[A-Za-z0-9_.-]+$"},message:{type:"string",minLength:1,maxLength:5000},tree_sha:{type:"string",pattern:"^[0-9a-fA-F]{40}$"},parents:{type:"array",items:{type:"string",pattern:"^[0-9a-fA-F]{40}$"},minItems:1,maxItems:20}},required:["repo","message","tree_sha","parents"],additionalProperties:false}},
-{name:"update_ref",description:"Update an existing non-default branch ref; main, master, protected and default branches are rejected. Optional expected_sha checks the current head before updating.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^tianxin1300/[A-Za-z0-9_.-]+$"},ref:{type:"string"},sha:{type:"string",pattern:"^[0-9a-fA-F]{40}$"},force:{type:"boolean"},expected_sha:{type:"string",pattern:"^[0-9a-fA-F]{40}$"}},required:["repo","ref","sha"],additionalProperties:false}},
+{name:"get_ref",description:"Read a Git reference in an authorized repository.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},ref:{type:"string"}},required:["repo","ref"],additionalProperties:false}},
+{name:"get_tree",description:"Read a Git tree by SHA; recursive=true includes nested entries.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},tree_sha:{type:"string",pattern:"^[0-9a-fA-F]{40}$"},recursive:{type:"boolean"}},required:["repo","tree_sha"],additionalProperties:false}},
+{name:"create_blob",description:"Create a Git blob from complete UTF-8/base64 content or ordered string chunks (up to 20 MiB total).",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},content:{type:"string"},chunks:{type:"array",items:{type:"string"},minItems:1,maxItems:256},encoding:{type:"string",enum:["utf-8","base64"]}},required:["repo"],anyOf:[{required:["content"]},{required:["chunks"]}],additionalProperties:false}},
+{name:"create_tree",description:"Create a Git tree from validated blob/tree/commit entries in an authorized repository.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},base_tree:{type:"string",pattern:"^[0-9a-fA-F]{40}$"},tree:{type:"array",minItems:1,maxItems:1000,items:{type:"object",properties:{path:{type:"string"},mode:{type:"string",enum:["100644","100755","040000","160000","120000"]},type:{type:"string",enum:["blob","tree","commit"]},sha:{type:"string",pattern:"^[0-9a-fA-F]{40}$"}},required:["path","mode","type","sha"],additionalProperties:false}}},required:["repo","tree"],additionalProperties:false}},
+{name:"create_commit",description:"Create a Git commit with a tree and one or more parent commits.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},message:{type:"string",minLength:1,maxLength:5000},tree_sha:{type:"string",pattern:"^[0-9a-fA-F]{40}$"},parents:{type:"array",items:{type:"string",pattern:"^[0-9a-fA-F]{40}$"},minItems:1,maxItems:20}},required:["repo","message","tree_sha","parents"],additionalProperties:false}},
+{name:"update_ref",description:"Update an existing non-default branch ref; main, master, protected and default branches are rejected. Optional expected_sha checks the current head before updating.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},ref:{type:"string"},sha:{type:"string",pattern:"^[0-9a-fA-F]{40}$"},force:{type:"boolean"},expected_sha:{type:"string",pattern:"^[0-9a-fA-F]{40}$"}},required:["repo","ref","sha"],additionalProperties:false}},
 
-{name:"patch_file",description:"Apply exact unique-match patches to a file on an existing non-default, unprotected branch using Git Blob/Tree/Commit APIs.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^tianxin1300/[A-Za-z0-9_.-]+$"},branch:{type:"string",minLength:1},path:{type:"string",minLength:1},search:{oneOf:[{type:"string",minLength:1},{type:"array",items:{type:"string",minLength:1},minItems:1,maxItems:50}]},replace:{oneOf:[{type:"string"},{type:"array",items:{type:"string"},minItems:1,maxItems:50}]},message:{type:"string",maxLength:500}},required:["repo","branch","path","search","replace"],additionalProperties:false}},
-{name:"compare_commits",description:"GitHub compare_commits operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"base":{"type":"string"},"head":{"type":"string"}},required:["repo","base","head"],additionalProperties:false}},
-{name:"create_file",description:"GitHub create_file operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"path":{"type":"string"},"content":{"type":"string"},"branch":{"type":"string"},"message":{"type":"string"}},required:["repo","path","content","branch"],additionalProperties:false}},
-{name:"delete_file",description:"GitHub delete_file operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"path":{"type":"string"},"branch":{"type":"string"},"message":{"type":"string"}},required:["repo","path","branch"],additionalProperties:false}},
-{name:"list_directory",description:"GitHub list_directory operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"path":{"type":"string"},"branch":{"type":"string"}},required:["repo"],additionalProperties:false}},
-{name:"list_prs",description:"GitHub list_prs operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"state":{"type":"string","enum":["open","closed","all"]},"head":{"type":"string"},"base":{"type":"string"},"sort":{"type":"string"},"direction":{"type":"string","enum":["asc","desc"]},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo"],additionalProperties:false}},
-{name:"get_pr",description:"GitHub get_pr operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"pr_number":{"type":"integer","minimum":1}},required:["repo","pr_number"],additionalProperties:false}},
-{name:"create_pr",description:"GitHub create_pr operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"title":{"type":"string"},"head":{"type":"string"},"base":{"type":"string"},"body":{"type":"string"},"draft":{"type":"boolean"},"maintainer_can_modify":{"type":"boolean"}},required:["repo","title","head","base"],additionalProperties:false}},
-{name:"update_pr",description:"GitHub update_pr operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"pr_number":{"type":"integer","minimum":1},"title":{"type":"string"},"body":{"type":"string"},"state":{"type":"string","enum":["open","closed"]},"base":{"type":"string"},"maintainer_can_modify":{"type":"boolean"}},required:["repo","pr_number"],additionalProperties:false}},
-{name:"close_pr",description:"GitHub close_pr operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"pr_number":{"type":"integer","minimum":1}},required:["repo","pr_number"],additionalProperties:false}},
-{name:"merge_pr",description:"GitHub merge_pr operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"pr_number":{"type":"integer","minimum":1},"sha":{"type":"string"},"merge_method":{"type":"string","enum":["merge","squash","rebase"]},"commit_title":{"type":"string"},"commit_message":{"type":"string"}},required:["repo","pr_number"],additionalProperties:false}},
-{name:"list_pr_files",description:"GitHub list_pr_files operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"pr_number":{"type":"integer","minimum":1},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo","pr_number"],additionalProperties:false}},
-{name:"list_pr_reviews",description:"GitHub list_pr_reviews operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"pr_number":{"type":"integer","minimum":1},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo","pr_number"],additionalProperties:false}},
-{name:"create_pr_review",description:"GitHub create_pr_review operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"pr_number":{"type":"integer","minimum":1},"event":{"type":"string","enum":["APPROVE","REQUEST_CHANGES","COMMENT"]},"body":{"type":"string"},"comments":{"type":"array","items":{"type":"object"}},"commit_id":{"type":"string"}},required:["repo","pr_number","event"],additionalProperties:false}},
-{name:"add_pr_comment",description:"GitHub add_pr_comment operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"pr_number":{"type":"integer","minimum":1},"comment":{"type":"string"}},required:["repo","pr_number","comment"],additionalProperties:false}},
-{name:"list_issues",description:"GitHub list_issues operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"state":{"type":"string","enum":["open","closed","all"]},"labels":{"type":"string"},"assignee":{"type":"string"},"creator":{"type":"string"},"mentioned":{"type":"string"},"sort":{"type":"string"},"direction":{"type":"string","enum":["asc","desc"]},"since":{"type":"string"},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo"],additionalProperties:false}},
-{name:"get_issue",description:"GitHub get_issue operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"issue_number":{"type":"integer","minimum":1}},required:["repo","issue_number"],additionalProperties:false}},
-{name:"create_issue",description:"GitHub create_issue operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"title":{"type":"string"},"body":{"type":"string"},"assignees":{"type":"array","items":{"type":"string"}},"labels":{"type":"array","items":{"type":"string"}},"milestone":{"type":"integer","minimum":1}},required:["repo","title"],additionalProperties:false}},
-{name:"update_issue",description:"GitHub update_issue operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"issue_number":{"type":"integer","minimum":1},"title":{"type":"string"},"body":{"type":"string"},"state":{"type":"string","enum":["open","closed"]},"assignees":{"type":"array","items":{"type":"string"}},"labels":{"type":"array","items":{"type":"string"}},"milestone":{"type":"integer","minimum":1}},required:["repo","issue_number"],additionalProperties:false}},
-{name:"close_issue",description:"GitHub close_issue operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"issue_number":{"type":"integer","minimum":1}},required:["repo","issue_number"],additionalProperties:false}},
-{name:"add_issue_comment",description:"GitHub add_issue_comment operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"issue_number":{"type":"integer","minimum":1},"comment":{"type":"string"}},required:["repo","issue_number","comment"],additionalProperties:false}},
-{name:"list_workflows",description:"GitHub list_workflows operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo"],additionalProperties:false}},
-{name:"list_runs",description:"GitHub list_runs operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"actor":{"type":"string"},"branch":{"type":"string"},"event":{"type":"string"},"status":{"type":"string"},"created":{"type":"string"},"head_sha":{"type":"string"},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo"],additionalProperties:false}},
-{name:"get_run",description:"GitHub get_run operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"run_id":{"type":"integer","minimum":1}},required:["repo","run_id"],additionalProperties:false}},
-{name:"list_run_jobs",description:"GitHub list_run_jobs operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"run_id":{"type":"integer","minimum":1},"filter":{"type":"string","enum":["latest","all"]},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo","run_id"],additionalProperties:false}},
-{name:"get_job_logs",description:"GitHub get_job_logs operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"job_id":{"type":"integer","minimum":1}},required:["repo","job_id"],additionalProperties:false}},
-{name:"cancel_run",description:"GitHub cancel_run operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"run_id":{"type":"integer","minimum":1}},required:["repo","run_id"],additionalProperties:false}},
-{name:"rerun_run",description:"GitHub rerun_run operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"run_id":{"type":"integer","minimum":1}},required:["repo","run_id"],additionalProperties:false}},
-{name:"list_releases",description:"GitHub list_releases operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo"],additionalProperties:false}},
-{name:"get_release",description:"GitHub get_release operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"release_id":{"type":"integer","minimum":1},"tag":{"type":"string"}},required:["repo"],additionalProperties:false}},
-{name:"list_tags",description:"GitHub list_tags operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^tianxin1300/[A-Za-z0-9_.-]+$"},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo"],additionalProperties:false}},
-{name:"get_rate_limit",description:"GitHub get_rate_limit operation scoped to the tianxin1300 account; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{},required:[],additionalProperties:false}},
-{name:"get_token_permissions",description:"Probe token identity, rate limits and repository permissions without disclosing the token.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^tianxin1300/[A-Za-z0-9_.-]+$"}},required:[],additionalProperties:false}},
+{name:"patch_file",description:"Apply exact unique-match patches to a file on an existing non-default, unprotected branch using Git Blob/Tree/Commit APIs.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},branch:{type:"string",minLength:1},path:{type:"string",minLength:1},search:{oneOf:[{type:"string",minLength:1},{type:"array",items:{type:"string",minLength:1},minItems:1,maxItems:50}]},replace:{oneOf:[{type:"string"},{type:"array",items:{type:"string"},minItems:1,maxItems:50}]},message:{type:"string",maxLength:500}},required:["repo","branch","path","search","replace"],additionalProperties:false}},
+{name:"compare_commits",description:"GitHub compare_commits operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"base":{"type":"string"},"head":{"type":"string"}},required:["repo","base","head"],additionalProperties:false}},
+{name:"create_file",description:"GitHub create_file operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"path":{"type":"string"},"content":{"type":"string"},"branch":{"type":"string"},"message":{"type":"string"}},required:["repo","path","content","branch"],additionalProperties:false}},
+{name:"delete_file",description:"GitHub delete_file operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"path":{"type":"string"},"branch":{"type":"string"},"message":{"type":"string"}},required:["repo","path","branch"],additionalProperties:false}},
+{name:"list_directory",description:"GitHub list_directory operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"path":{"type":"string"},"branch":{"type":"string"}},required:["repo"],additionalProperties:false}},
+{name:"list_prs",description:"GitHub list_prs operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"state":{"type":"string","enum":["open","closed","all"]},"head":{"type":"string"},"base":{"type":"string"},"sort":{"type":"string"},"direction":{"type":"string","enum":["asc","desc"]},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo"],additionalProperties:false}},
+{name:"get_pr",description:"GitHub get_pr operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"pr_number":{"type":"integer","minimum":1}},required:["repo","pr_number"],additionalProperties:false}},
+{name:"create_pr",description:"GitHub create_pr operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"title":{"type":"string"},"head":{"type":"string"},"base":{"type":"string"},"body":{"type":"string"},"draft":{"type":"boolean"},"maintainer_can_modify":{"type":"boolean"}},required:["repo","title","head","base"],additionalProperties:false}},
+{name:"update_pr",description:"GitHub update_pr operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"pr_number":{"type":"integer","minimum":1},"title":{"type":"string"},"body":{"type":"string"},"state":{"type":"string","enum":["open","closed"]},"base":{"type":"string"},"maintainer_can_modify":{"type":"boolean"}},required:["repo","pr_number"],additionalProperties:false}},
+{name:"close_pr",description:"GitHub close_pr operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"pr_number":{"type":"integer","minimum":1}},required:["repo","pr_number"],additionalProperties:false}},
+{name:"merge_pr",description:"GitHub merge_pr operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"pr_number":{"type":"integer","minimum":1},"sha":{"type":"string"},"merge_method":{"type":"string","enum":["merge","squash","rebase"]},"commit_title":{"type":"string"},"commit_message":{"type":"string"}},required:["repo","pr_number"],additionalProperties:false}},
+{name:"list_pr_files",description:"GitHub list_pr_files operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"pr_number":{"type":"integer","minimum":1},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo","pr_number"],additionalProperties:false}},
+{name:"list_pr_reviews",description:"GitHub list_pr_reviews operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"pr_number":{"type":"integer","minimum":1},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo","pr_number"],additionalProperties:false}},
+{name:"create_pr_review",description:"GitHub create_pr_review operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"pr_number":{"type":"integer","minimum":1},"event":{"type":"string","enum":["APPROVE","REQUEST_CHANGES","COMMENT"]},"body":{"type":"string"},"comments":{"type":"array","items":{"type":"object"}},"commit_id":{"type":"string"}},required:["repo","pr_number","event"],additionalProperties:false}},
+{name:"add_pr_comment",description:"GitHub add_pr_comment operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"pr_number":{"type":"integer","minimum":1},"comment":{"type":"string"}},required:["repo","pr_number","comment"],additionalProperties:false}},
+{name:"list_issues",description:"GitHub list_issues operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"state":{"type":"string","enum":["open","closed","all"]},"labels":{"type":"string"},"assignee":{"type":"string"},"creator":{"type":"string"},"mentioned":{"type":"string"},"sort":{"type":"string"},"direction":{"type":"string","enum":["asc","desc"]},"since":{"type":"string"},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo"],additionalProperties:false}},
+{name:"get_issue",description:"GitHub get_issue operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"issue_number":{"type":"integer","minimum":1}},required:["repo","issue_number"],additionalProperties:false}},
+{name:"create_issue",description:"GitHub create_issue operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"title":{"type":"string"},"body":{"type":"string"},"assignees":{"type":"array","items":{"type":"string"}},"labels":{"type":"array","items":{"type":"string"}},"milestone":{"type":"integer","minimum":1}},required:["repo","title"],additionalProperties:false}},
+{name:"update_issue",description:"GitHub update_issue operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"issue_number":{"type":"integer","minimum":1},"title":{"type":"string"},"body":{"type":"string"},"state":{"type":"string","enum":["open","closed"]},"assignees":{"type":"array","items":{"type":"string"}},"labels":{"type":"array","items":{"type":"string"}},"milestone":{"type":"integer","minimum":1}},required:["repo","issue_number"],additionalProperties:false}},
+{name:"close_issue",description:"GitHub close_issue operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"issue_number":{"type":"integer","minimum":1}},required:["repo","issue_number"],additionalProperties:false}},
+{name:"add_issue_comment",description:"GitHub add_issue_comment operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"issue_number":{"type":"integer","minimum":1},"comment":{"type":"string"}},required:["repo","issue_number","comment"],additionalProperties:false}},
+{name:"list_workflows",description:"GitHub list_workflows operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo"],additionalProperties:false}},
+{name:"list_runs",description:"GitHub list_runs operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"actor":{"type":"string"},"branch":{"type":"string"},"event":{"type":"string"},"status":{"type":"string"},"created":{"type":"string"},"head_sha":{"type":"string"},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo"],additionalProperties:false}},
+{name:"get_run",description:"GitHub get_run operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"run_id":{"type":"integer","minimum":1}},required:["repo","run_id"],additionalProperties:false}},
+{name:"list_run_jobs",description:"GitHub list_run_jobs operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"run_id":{"type":"integer","minimum":1},"filter":{"type":"string","enum":["latest","all"]},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo","run_id"],additionalProperties:false}},
+{name:"get_job_logs",description:"GitHub get_job_logs operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"job_id":{"type":"integer","minimum":1}},required:["repo","job_id"],additionalProperties:false}},
+{name:"cancel_run",description:"GitHub cancel_run operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"run_id":{"type":"integer","minimum":1}},required:["repo","run_id"],additionalProperties:false}},
+{name:"rerun_run",description:"GitHub rerun_run operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"run_id":{"type":"integer","minimum":1}},required:["repo","run_id"],additionalProperties:false}},
+{name:"list_releases",description:"GitHub list_releases operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo"],additionalProperties:false}},
+{name:"get_release",description:"GitHub get_release operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"release_id":{"type":"integer","minimum":1},"tag":{"type":"string"}},required:["repo"],additionalProperties:false}},
+{name:"list_tags",description:"GitHub list_tags operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo"],additionalProperties:false}},
+{name:"get_rate_limit",description:"GitHub get_rate_limit operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{},required:[],additionalProperties:false}},
+{name:"get_token_permissions",description:"Probe token identity, rate limits and repository permissions without disclosing the token.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"}},required:[],additionalProperties:false}},
 {name:"codespaces_list",description:"Read the authenticated user Codespaces using the fixed GET /user/codespaces endpoint; returns only status, count, name, state and repository.",inputSchema:{type:"object",properties:{},required:[],additionalProperties:false}}
 ];;
 export default {
@@ -1061,7 +1071,7 @@ export default {
     const l4ValidationRequest = name === "dispatch_workflow" && isExactL4ValidationRequest(args);
     const hasSignedGatewayContext = !!(request.headers.get("X-Openmanus-Context") || request.headers.get("X-Openmanus-Signature"));
     const mainDispatchRequest = name === "dispatch_workflow" && String(args.target_ref || "").trim().toLowerCase() === "main";
-    const bridgeDirectUpdate = name === "update_file" && (args.repo || REPO) === REPO && /^code\/[A-Za-z0-9._/-]+$/.test(String(args.branch || ""));
+    const bridgeDirectUpdate = name === "update_file" && ((args.repo || configuredDefaultRepo(env))) === configuredDefaultRepo(env) && /^code\/[A-Za-z0-9._/-]+$/.test(String(args.branch || ""));
     const bridgeDirectDispatch = name === "dispatch_workflow" && !l4ValidationRequest && !mainDispatchRequest;
     if (!hasSignedGatewayContext && (bridgeDirectUpdate || bridgeDirectDispatch)) {
       try {
