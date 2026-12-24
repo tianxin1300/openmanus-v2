@@ -77,13 +77,13 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
   const message = typeof body.message === "string" ? body.message.trim() : "";
   if (!repo || !taskId || !message) return json({ error: "task_message_invalid", message: "缺少仓库、任务编号或消息内容。" }, 400);
   const access = await githubAppAccess(env, user, repo);
-  if (!access.ok) return json({ error: access.reason, message: "无法确认当前账号仍有权访问这个仓库，请检查 GitHub App 授权范围后重试。" }, access.status || 403);
+  if (!access.ok) return json({ error: access.reason, message: access.message || "无法确认当前账号仍有权访问这个仓库，请检查 GitHub App 授权范围后重试。" }, access.status || 403);
   const resource = { tenantId: user.userId, projectId: repo, resourceId: taskId };
-  if (!allowed(user, "chat:send", resource) || !allowed(user, "task:read", resource)) return json({ error: "policy_denied" }, 403);
+  if (!allowed(user, "chat:send", resource) || !allowed(user, "task:read", resource)) return json({ error: "policy_denied", message: "当前账号没有查看或继续这项任务的权限，任务未被修改。" }, 403);
   const task = await getTaskRecord(env, user.userId, repo, taskId);
-  if (!task || task.userId !== user.userId || task.repo !== repo) return json({ error: "task_not_found" }, 404);
+  if (!task || task.userId !== user.userId || task.repo !== repo) return json({ error: "task_not_found", message: "找不到这项任务，或任务不属于当前账号；没有执行任何改动。" }, 404);
   if (STOP_STATES.has(task.status)) return json({ error: "task_not_active", message: "这项任务已经停止或进入审批阶段，请在新消息中说明下一步要做什么。" }, 409);
-  if (!allowed(user, "audit:append", resource)) return json({ error: "policy_denied" }, 403);
+  if (!allowed(user, "audit:append", resource)) return json({ error: "policy_denied", message: "当前账号没有记录任务操作的权限，任务未被修改。" }, 403);
 
   const progress = progressFor(task);
   const provider = getProvider(env, {
@@ -93,7 +93,7 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     rotateKeysOn429: typeof task.rotateKeysOn429 === "boolean" ? task.rotateKeysOn429 : true,
   });
   if (task.pendingAction?.actionType === "command_confirmation" && !looksLikeCancelIntent(message) && (isCommandExplainIntent(message) || isCommandExecuteIntent(message))) {
-    if (!allowed(user, "task:advance", resource)) return json({ error: "policy_denied" }, 403);
+    if (!allowed(user, "task:advance", resource)) return json({ error: "policy_denied", message: "当前账号没有修改任务要求的权限，任务未被修改。" }, 403);
     const command = task.pendingAction.knownParams?.command || "";
     const explain = isCommandExplainIntent(message);
     await auditFor(env, task).write(buildEventEnvelope(task, "intent.routed", {
