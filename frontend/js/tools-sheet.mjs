@@ -53,7 +53,7 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
     fileView: "文件",
     terminal: "终端",
     preview: "预览",
-    plugins: "授权",
+    plugins: "插件",
     remote: "遥控",
   };
 
