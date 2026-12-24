@@ -363,7 +363,13 @@ async function submitPrompt(text, explicitRepo) {
       preferredProvider: selectedModel.provider || undefined, preferredModel: selectedModel.model || undefined,
       approvalMode: userSettings.approvalMode, attachments: sentAttachments,
     });
-    if (result.kind === "chat" || result.kind === "clarify") {
+    if (activeTaskId && ["running_chat", "running_clarify", "running_correction", "running_cancelled"].includes(result.kind)) {
+      addMessage("assistant", result.reply || "任务消息已处理。");
+      if (result.task) paint(result.task);
+      else if (currentTask?.taskId && currentTask?.repo) {
+        try { paint(await api.task(currentTask.taskId, currentTask.repo)); } catch {}
+      }
+    } else if (result.kind === "chat" || result.kind === "clarify") {
       if (result.rootThreadId) rootThreadId = result.rootThreadId;
       if (result.lastWorkTaskId) lastWorkTaskId = result.lastWorkTaskId;
       if (result.boundBranch) boundBranch = result.boundBranch;
@@ -380,7 +386,7 @@ async function submitPrompt(text, explicitRepo) {
       syncThreadUrl(targetRepo, result.taskId);
       poll(result.taskId, targetRepo);
     } else {
-      addMessage("assistant", "已将补充纠偏指令加入当前任务。");
+      addMessage("assistant", result.reply || "任务状态已更新。");
       if (currentTask?.taskId && currentTask?.repo) {
         try { paint(await api.task(currentTask.taskId, currentTask.repo)); } catch {}
       }
