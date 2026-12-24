@@ -333,7 +333,6 @@ jobs:
       CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
       CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
       EXPECTED_REPO: "tianxin1300/openmanus-v2"
-      DEPLOY_SOURCE: ${{ github.event_name == 'workflow_dispatch' && inputs.source || 'main-push' }}
       DEPLOY_SOURCE_LABEL: ${{ github.event_name == 'workflow_dispatch' && inputs.source == 'task-deploy' && '任务卡手动部署' || github.event_name == 'workflow_dispatch' && '应用内手动部署' || 'main 自动部署' }}
       DEPLOY_TASK_ID: ${{ inputs.task_id || '' }}
       EXPECTED_MERGE_SHA: ${{ inputs.expected_merge_sha || '' }}
