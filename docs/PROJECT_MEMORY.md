@@ -651,8 +651,8 @@ npx --yes wrangler@4 rollback 5d5853b0-e2ea-4aa5-90b4-18242a56baa6 --name openma
 
 ### 6.8 2026-12-24 MCP 部署链迁移与 V2 冒烟复核
 
-- MCP Worker 当前仍由旧 Workers Builds 关联管理：仓库 `tianxin1300/openmanus-gateway`、分支 `main`、Root Directory `/integrations/my-github-mcp`、路径过滤 `integrations/my-github-mcp/**`。本 PR 不修改 Cloudflare Builds 关联；用户须先在 Cloudflare Dashboard 解绑旧仓库，再在 GitHub `production` Environment 设置 `MCP_LEGACY_WORKERS_BUILDS_DISABLED=true`。具体操作见 `integrations/my-github-mcp/README.md`。
-- 新流水线部署源固定为 V2 仓库 `integrations/my-github-mcp/`；使用 GitHub Actions Environment Secrets `CLOUDFLARE_API_TOKEN`、`MCP_DISPATCH_TOKEN`，部署前校验旧链路确认标志，部署后校验唯一 100% 流量 Version，并对生产 `tools/list` 的实际工具名和数量与 `worker.js` 源码声明逐项比对。工具清单不一致自动回滚到部署前 Version 并将 Run 标红。
+- Cloudflare API 已解绑旧 `my-github-mcp` Workers Builds 配置：旧配置 GET 返回 HTTP 404、triggers GET 返回空数组；Worker、现有绑定与活动部署均保留。解绑动作及回读证据见本轮 PR #73 对话记录。
+- PR #73 的 V2 Actions 部署流水线使用 GitHub `production` Environment Secrets `CLOUDFLARE_API_TOKEN`、`MCP_DISPATCH_TOKEN`。部署前只检查两个 Secret 是否存在（缺失按名称报错，不读取或回显值），并通过 Cloudflare API 自检 Builds 配置 HTTP 404 与 triggers 为空；不再依赖人工设置的 `MCP_LEGACY_WORKERS_BUILDS_DISABLED`。部署后校验唯一 100% 流量 Version，并对生产 `tools/list` 的实际工具名和数量与 `worker.js` 源码声明逐项比对。工具清单不一致自动回滚到部署前 Version 并将 Run 标红。
 - V2 Worker `openmanus-v2`：当前 Version 64 `d66168b3-e02d-4bd0-a0cf-15cd7194bce8`、Deployment `3a83e164-48af-4ae8-bc2f-dec4cf795567`，Cloudflare API 显示单一 Version 100%。来源 main SHA `80047dd20997b3d7d46ad6773dd61113bb9b65f5`，部署 Run [51608311553](https://github.com/tianxin1300/openmanus-v2/actions/runs/51608311553) success。Version 62 `b7fb8096-2f99-42c5-80dd-c4c0a39185c9` 已被替代，不再活动。
 - Version 64 配置回读共 29 个 bindings：6 个 Wrangler 声明的资源绑定（`ASSETS`、`CF_VERSION_METADATA`、`TASKS`、`CONNECTIONS`、`AUDIT`、`MY_GITHUB_MCP`）全部存在；另有 11 个 plain-text、12 个 secret-text。只读取绑定名称/类型，未读取任何 Secret 值。
 - Version 64 三项生产冒烟均 PASS，详见 6.3。Version 62 没有单独补测；其后 PR #72 对 main 的部署完成了当前 Version 64 的正式部署与冒烟。未发生回滚。
