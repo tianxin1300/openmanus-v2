@@ -171,6 +171,7 @@ test("move_file creates one tree commit and moves the blob without rewriting con
 
 test("create_tag and create_release use the tag and release APIs", async () => {
   const calls = [];
+  let tagCreated = false;
   await withFetch(async (input, init = {}) => {
     const url = new URL(typeof input === "string" ? input : input.url), method = init.method || "GET";
     calls.push({ path: url.pathname, method });
