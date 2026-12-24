@@ -77,3 +77,17 @@ test("layer three accepts a confident structured work classification", async () 
   assert.equal(result.intent, "work");
   assert.equal(result.confidence, 0.91);
 });
+
+test("semantic threshold is inclusive at the boundary and local routing stays below 300ms", async () => {
+  const examples = { chat: ["边界样例"], work: [], clarify_slot: [], command_execution: [] };
+  const provider = { async complete() { throw new Error("model_fallback_not_expected"); } };
+  const atBoundary = await routeIntent({ message: "边界样例", provider, examples, threshold: 1 });
+  assert.equal(atBoundary.layer, 2);
+  assert.equal(atBoundary.intent, "chat");
+  assert.ok(atBoundary.latencyMs < 300);
+  const belowBoundary = await routeIntent({
+    message: "边界样例", provider, examples, threshold: 1.01,
+    modelThreshold: 0.65,
+  }).catch((error) => ({ error: error.message }));
+  assert.equal(belowBoundary.error, "model_fallback_not_expected");
+});
