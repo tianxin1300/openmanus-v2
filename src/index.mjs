@@ -18,6 +18,7 @@ import {
 } from "./orchestrator/tasks.mjs";
 import { getRuntimeStatus, deployRuntimeManual } from "./orchestrator/deploy.mjs";
 import { getSettings, updateSettings, readUserSettings } from "./orchestrator/settings.mjs";
+import { getGitHubAppStatus, verifyGitHubAppCredentials, startGitHubAppConnection, handleGitHubAppCallback, updateGitHubAppRepositories, disconnectGitHubApp } from "./orchestrator/github-app.mjs";
 import { json } from "./shared/http.mjs";
 import { redactAllSecrets } from "./providers/keys.mjs";
 import { listConfiguredProviders } from "./providers/index.mjs";
