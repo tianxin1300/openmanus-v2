@@ -62,10 +62,6 @@ jobs:
             echo "::error::Missing production Environment secret CLOUDFLARE_API_TOKEN"
             missing=1
           fi
-          if [[ -z "${MCP_DISPATCH_TOKEN:-}" ]]; then
-            echo "::error::Missing production Environment secret MCP_DISPATCH_TOKEN"
-            missing=1
-          fi
           if [[ "${missing}" -ne 0 ]]; then
             echo "::error::Deployment stopped before any Cloudflare mutation; secret values were not read or printed."
             exit 1
