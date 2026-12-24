@@ -53,6 +53,7 @@ export default {
           authenticated: true,
           user: { id: principal.userId, email: principal.email },
           allowedRepos,
+          githubApp: appData,
           settings,
           configuredProviders: listConfiguredProviders(env, {
             providerOrder: settings.providerOrder,
