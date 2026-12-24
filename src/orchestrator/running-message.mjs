@@ -109,7 +109,7 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     const command = task.pendingAction.knownParams?.command || "";
     const explain = isCommandExplainIntent(message);
     await auditFor(env, task).write(buildEventEnvelope(task, "intent.routed", {
-      layer: 1, intent: explain ? "command_explanation" : "command_execution_confirmation", confidence: 1, latencyMs: 0, running: true,
+      layer: 1, intent: explain ? "command_explanation" : "command_execution_confirmation", confidence: 1, latencyMs: Math.max(1, Date.now() - routeStartMs), running: true,
     }));
     if (explain) {
       let explanation = "";
