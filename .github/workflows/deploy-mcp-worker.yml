@@ -75,15 +75,14 @@ jobs:
       - name: Install isolated MCP Worker dependencies
         run: npm ci
 
-      - name: Generate and provision ephemeral tools/list verification token
+      - name: Inspect for a leftover verification token before deployment
+        id: stale
         run: |
           set -euo pipefail
-          token="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))')"
-          echo "::add-mask::${token}"
-          printf 'MCP_VERIFY_TOKEN=%s\n' "${token}" >> "$GITHUB_ENV"
-          export MCP_VERIFY_TOKEN="${token}"
-          node manage-verify-secret.mjs create
-
+          result="$(node manage-verify-secret.mjs inspect)"
+          echo "$result"
+          present="$(node -e 'const d=JSON.parse(process.argv[1]);process.stdout.write(d.status==="present"?"true":"false")' "$result")"
+          echo "present=${present}" >> "$GITHUB_OUTPUT"
       - name: Capture exact previous production Version
         id: previous
         run: |
