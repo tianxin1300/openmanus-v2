@@ -31,6 +31,7 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: node scripts/check-ci-gates.mjs
       - run: npm ci --prefix integrations/my-github-mcp
+      - run: npm run measure:bundle --prefix integrations/my-github-mcp
       - run: npm test
       - run: node --test integrations/my-github-mcp/tests/*.test.mjs
       - run: npm run check:lines
