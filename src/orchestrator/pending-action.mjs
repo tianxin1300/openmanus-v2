@@ -1,3 +1,4 @@
+import { isCommandExplainIntent, isCommandExecuteIntent, buildCommandExecutionUnavailableReply } from "./command-confirmation.mjs";
 import { getPullRequestInfo, listPullRequestFiles } from "../tools/github.mjs";
 import { extractPrNumberHint } from "./continuity.mjs";
 
@@ -175,6 +176,7 @@ export function buildPendingAction({ actionType = "modify_file", knownParams = {
       prUrl: knownParams.prUrl || null,
       branch: knownParams.branch || null,
       targetPaths: Array.isArray(knownParams.targetPaths) ? [...new Set(knownParams.targetPaths)] : [],
+      command: typeof knownParams.command === "string" ? knownParams.command.slice(0, 2000) : null,
     },
     missingSlots: Array.isArray(missingSlots) && missingSlots.length ? [...new Set(missingSlots)] : ["targetPath"],
     candidateOptions: (Array.isArray(candidateOptions) ? candidateOptions : []).slice(0, 20).map((o) => ({
