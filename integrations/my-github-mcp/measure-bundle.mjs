@@ -45,7 +45,7 @@ try {
   await copyFile(join(here, "worker.js"), join(baselineRoot, "worker.js"));
   await copyFile(join(here, "wrangler.toml"), join(baselineRoot, "wrangler.toml"));
   await writeFile(join(baselineRoot, "sealed-box.js"),
-    'export async function sealSecret() { throw new Error("baseline_sealed_box_stub"); }\\n');
+    'export async function sealSecret() { throw new Error("baseline_sealed_box_stub"); }\n');
   const baseline = await measure(baselineRoot, baselineOut);
   const current = await measure(here, currentOut);
   const report = {
