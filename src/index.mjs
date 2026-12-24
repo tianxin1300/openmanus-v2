@@ -20,6 +20,7 @@ import {
 import { getRuntimeStatus, deployRuntimeManual } from "./orchestrator/deploy.mjs";
 import { readTaskEvidence, queryEvidence, recoverAudit } from "./orchestrator/evidence.mjs";
 import { getSettings, updateSettings, readUserSettings } from "./orchestrator/settings.mjs";
+import { listSecretBindingsMetadata, writeSecretBinding } from "./orchestrator/secret-bindings.mjs";
 import { getGitHubAppStatus, verifyGitHubAppCredentials, startGitHubAppConnection, handleGitHubAppCallback, updateGitHubAppRepositories, disconnectGitHubApp } from "./orchestrator/github-app.mjs";
 import { json } from "./shared/http.mjs";
 import { redactAllSecrets } from "./providers/keys.mjs";
@@ -78,6 +79,8 @@ export default {
       if (request.method === "POST" && url.pathname === "/api/connections/github/app/start") return await startGitHubAppConnection(request, env, principal);
       if (request.method === "PUT" && url.pathname === "/api/connections/github/app/repositories") return await updateGitHubAppRepositories(request, env, principal);
       if (request.method === "DELETE" && url.pathname === "/api/connections/github/app") return await disconnectGitHubApp(env, principal);
+      if (request.method === "GET" && url.pathname === "/api/settings/secrets") return await listSecretBindingsMetadata(env, principal);
+      if (request.method === "POST" && url.pathname === "/api/settings/secrets") return await writeSecretBinding(request, env, principal);
       if (request.method === "GET" && url.pathname === "/api/settings") return await getSettings(env, principal);
       if ((request.method === "PATCH" || request.method === "PUT") && url.pathname === "/api/settings") return await updateSettings(request, env, principal);
       if (request.method === "GET" && url.pathname === "/api/plugins") return await listPlugins(env, principal);
