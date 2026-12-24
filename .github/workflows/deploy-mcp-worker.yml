@@ -190,7 +190,7 @@ jobs:
 
       - name: Remove temporary verification token and confirm absence before any rollback
         id: cleanup
-        if: always()
+        if: always() && steps.credentials.outcome == 'success'
         env:
           BASE_VERSION_ID: ${{ steps.verify.outputs.version_id || steps.clean.outputs.version_id || steps.candidate.outputs.version_id }}
         run: |
