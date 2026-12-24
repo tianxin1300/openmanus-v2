@@ -1,0 +1,128 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
+import { TaskRecord } from "../../src/workflow/task-record.mjs";
+import { createTaskRecord, getTaskRecord } from "../../src/workflow/task-store.mjs";
+import { handleRunningTaskMessage } from "../../src/orchestrator/running-message.mjs";
+import { corrections } from "../../src/orchestrator/runner.mjs";
+
+function makeEnv() {
+  const envRef = { env: null };
+  const objects = new Map();
+  const TASKS = {
+    idFromName: (key) => key,
+    get(key) {
+      if (!objects.has(key)) {
+        const values = new Map();
+        const state = { storage: {
+          async get(name) { return values.has(name) ? structuredClone(values.get(name)) : undefined; },
+          async put(name, value) { values.set(name, structuredClone(value)); },
+          async setAlarm() {},
+          async deleteAlarm() {},
+        } };
+        objects.set(key, { state, instance: null });
+      }
+      const entry = objects.get(key);
+      return { fetch(input, init) {
+        if (!entry.instance) entry.instance = new TaskRecord(entry.state, envRef.env);
+        const request = input instanceof Request ? input : new Request(input, init);
+        return entry.instance.fetch(request);
+      } };
+    },
+  };
+  envRef.env = {
+    ...githubAppTestBindings(["tianxin1300/openmanus-v2"]),
+    TASKS,
+    AUDIT: { idFromName: (key) => key, get: () => ({ fetch: async () => Response.json({ ok: true }) }) },
+    PROVIDER: "groq",
+    GROQ_KEYS: "test-key-one,test-key-two",
+    AI_MODEL: "openai/gpt-oss-120b",
+  };
+  return envRef.env;
+}
+
+function makeTask(taskId) {
+  return {
+    taskId, userId: "user-1", repo: "tianxin1300/openmanus-v2",
+    status: "EXECUTING", version: 1, instruction: "修复任务执行期间的消息分类",
+    createdAt: new Date(Date.now() - 90000).toISOString(), updatedAt: new Date().toISOString(),
+    branch: "code/running-fixture", turnMessageStartIndex: 0,
+    messages: [{ role: "user", content: "修复任务执行期间的消息分类" }],
+    steps: [
+      { id: "server-branch", title: "创建工作分支", status: "completed", source: "server" },
+      { id: "write-code", title: "修改消息分类", status: "in_progress", source: "model" },
+      { id: "server-verification", title: "验证改动", status: "pending", source: "server" },
+    ],
+    diff: [{ path: "docs/kept.md", status: "modified" }],
+  };
+}
+
+const user = { userId: "user-1", actorId: "user-1", actorType: "user", authnMethod: "cloudflare-access" };
+
+test("three running questions receive answers and do not enter task corrections", async () => {
+  const env = makeEnv();
+  const task = makeTask("running-questions-0001");
+  await createTaskRecord(env, task);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({
+    choices: [{ message: { content: "你问的是当前改造的执行情况。现在正在修改消息分类，随后会运行测试。" } }],
+  });
+  try {
+    for (const message of ["？", "什么意思？", "现在做到哪一步了？"]) {
+      const response = await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message }, env, user);
+      assert.equal(response.status, 200);
+      const result = await response.json();
+      assert.equal(result.kind, "running_chat");
+      assert.match(result.reply, /正在修改消息分类/);
+      assert.ok(result.progress.elapsedSeconds >= 0);
+    }
+    const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
+    assert.equal(saved.messages.length, 1);
+    assert.equal(saved.version, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("explicit correction is injected into the next execution context, not acknowledged with a fixed receipt", async () => {
+  const env = makeEnv();
+  const task = makeTask("running-correction-0001");
+  await createTaskRecord(env, task);
+  const response = await handleRunningTaskMessage({
+    taskId: task.taskId, repo: task.repo, message: "补充失败重试测试，并在下一步验证超时分支",
+  }, env, user);
+  assert.equal(response.status, 202);
+  const result = await response.json();
+  assert.equal(result.kind, "running_correction");
+  assert.match(result.reply, /补充失败重试测试/);
+  const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
+  assert.equal(saved.messages.length, 2);
+  assert.match(corrections(saved), /补充失败重试测试，并在下一步验证超时分支/);
+});
+
+test("pasted commands ask what to do and do not alter the running task", async () => {
+  const env = makeEnv();
+  const task = makeTask("running-command-0001");
+  await createTaskRecord(env, task);
+  const response = await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "git status" }, env, user);
+  const result = await response.json();
+  assert.equal(result.kind, "running_clarify");
+  assert.match(result.reply, /解释|执行/);
+  const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
+  assert.equal(saved.messages.length, 1);
+  assert.equal(saved.status, "EXECUTING");
+});
+
+test("cancellation reports completed work and preserves already-written files on the branch", async () => {
+  const env = makeEnv();
+  const task = makeTask("running-cancel-0001");
+  await createTaskRecord(env, task);
+  const response = await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "取消" }, env, user);
+  const result = await response.json();
+  assert.equal(result.kind, "running_cancelled");
+  assert.equal(result.status, "CANCELLED");
+  assert.match(result.reply, /docs\\/kept\\.md/);
+  assert.match(result.reply, /保留/);
+  const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
+  assert.equal(saved.status, "CANCELLED");
+});
