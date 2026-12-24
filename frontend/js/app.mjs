@@ -69,8 +69,7 @@ function setRepo(next) { $("#repo").value = next || ""; syncTopbar(); } function
 async function refreshGitHubApp() { githubApp = await api.githubApp(); allowedRepos = uniqueRepos((githubApp.repositories || []).filter((item) => item.selected).map((item) => item.fullName)); renderTopbarRepositories(); homeView?.renderGroups?.(); return githubApp; }
 async function startGitHubApp() { try { const result = await api.startGitHubAppConnection(); if (!result.authorizeUrl) throw new Error("missing_authorize_url"); location.assign(result.authorizeUrl); } catch { showToast(t("connectFailed")); } }
 function showHomeView(opts = {}) { homeViewEl.hidden = false; chatViewEl.hidden = true; if (!opts.skipRefresh) homeView.refresh(); }
-function showChatView() { homeViewEl.hidden = true; chatViewEl.hidden = false; }
-function syncTopbar() {
+function showChatView() { homeViewEl.hidden = true; chatViewEl.hidden = false; } function syncTopbar() {
   const r = repo();
   topbarTitleEl.textContent = r ? (shortRepoName(r) || r) : t("allRepositories");
   topbarTitleEl.title = r || t("allRepositories");
