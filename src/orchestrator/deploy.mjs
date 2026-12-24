@@ -258,7 +258,7 @@ export async function deployRuntimeManual(request, env, user) {
   const repo = typeof body?.repo === "string" ? body.repo.trim() : "";
   if (!repo) return json({ error: "repo_required", message: "请先选择要部署的仓库。" }, 400);
   const access = await githubAppAccess(env, user, repo);
-  if (!access.ok) return json({ error: access.errorCode || "github_installation_validation_failed", message: access.reason }, access.status || 403);
+  if (!access.ok) return json({ error: access.errorCode || "github_installation_validation_failed", message: access.message || access.reason }, access.status || 403);
   const resource = { tenantId: user.userId, projectId: repo, resourceId: "runtime:deploy" };
   if (!authorize(user, "task:approve", resource).allowed) return json({ error: "policy_denied" }, 403);
   const auditTask = { userId: user.userId, repo, taskId: "manual-deploy-" + crypto.randomUUID() };
