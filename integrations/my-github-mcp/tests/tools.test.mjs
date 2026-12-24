@@ -41,13 +41,13 @@ async function withFetch(handler, fn) {
 test("sealed-box implementation matches the RFC 7748 X25519 public-key vector and libsodium sealed-box format", async () => {
   await sodium.ready;
   const seed = sodium.from_hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
-  const keypair = sodium.crypto_box_seed_keypair(seed);
   assert.equal(
-    sodium.to_hex(keypair.publicKey),
+    sodium.to_hex(sodium.crypto_scalarmult_base(seed)),
     "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"
   );
+  const keypair = sodium.crypto_box_keypair();
   const message = "GitHub Actions sealed-box interoperability test";
-  const encrypted = await sealSecret(message, sodium.to_base64(keypair.publicKey));
+  const encrypted = await sealSecret(message, sodium.to_base64(keypair.publicKey, sodium.base64_variants.ORIGINAL));
   const bytes = sodium.from_base64(encrypted, sodium.base64_variants.ORIGINAL);
   assert.equal(bytes.length, sodium.from_string(message).length + sodium.crypto_box_SEALBYTES);
   assert.equal(sodium.to_string(sodium.crypto_box_seal_open(bytes, keypair.publicKey, keypair.privateKey)), message);
