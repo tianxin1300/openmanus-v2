@@ -2,6 +2,7 @@ import { PROVIDERS, FAILOVER_ORDER, listConfiguredProviders } from "../providers
 import { PROVIDER_KEY_ENV_NAMES, parseKeys } from "../providers/keys.mjs";
 import { evaluatePolicy } from "../policy/index.mjs";
 import { json, readJson } from "../shared/http.mjs";
+import { getGitHubAppStatus, githubAppAccess } from "./github-app.mjs";
 
 export const APPROVAL_MODES = Object.freeze(["confirm_each", "pr_only", "auto_merge_docs"]);
 export const ALERT_INTENSITIES = Object.freeze(["soft", "normal", "strong"]);
