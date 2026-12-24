@@ -1279,6 +1279,9 @@ export default {
     let body;
     try { body = await request.json(); } catch { return new Response("Invalid JSON", { status: 400 }); }
     if (!body || body.jsonrpc !== "2.0" || typeof body.method !== "string") return err(body?.id ?? null, -32600, "Invalid Request");
+    if (isVerificationToken(supplied, env) && body.method !== "tools/list") {
+      return new Response("Forbidden", { status: 403, headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+    }
     const id = body.id ?? null;
     if (body.method === "initialize") return out(id, { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "my-github-mcp", version: "2.2.0" } });
     if (body.method === "notifications/initialized") return new Response(null, { status: 202, headers: { "Cache-Control": "no-store" } });
