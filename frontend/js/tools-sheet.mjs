@@ -275,6 +275,84 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
     }
   }
 
+  function openRepositorySettings() {
+    const github = getGitHubApp() || { repositories: [] };
+    const repositories = Array.isArray(github.repositories) ? github.repositories : [];
+    const dialog = el("dialog", "diff-dialog github-repositories-dialog");
+    const header = el("div", "dialog-head");
+    header.append(el("strong", "", t("manageRepositories")));
+    const close = el("button", "quiet-button", "×");
+    close.type = "button";
+    close.setAttribute("aria-label", t("close"));
+    close.addEventListener("click", () => dialog.close());
+    header.append(close);
+
+    const content = el("div", "diff-content github-repository-content");
+    content.append(el("p", "sheet-meta-note", t("manageRepositoriesHint")));
+    const list = el("div", "github-repository-list");
+    if (!repositories.length) list.append(el("p", "sheet-empty", t("noRepositories")));
+    for (const repository of repositories) {
+      const row = el("label", "github-repository-row");
+      const checkbox = el("input", "github-repository-check");
+      checkbox.type = "checkbox";
+      checkbox.value = String(repository.id);
+      checkbox.checked = Boolean(repository.selected);
+      const name = el("span", "github-repository-name", repository.fullName || "");
+      row.append(checkbox, name);
+      list.append(row);
+    }
+    content.append(list);
+    const error = el("p", "sheet-empty github-repository-error");
+    error.hidden = true;
+    content.append(error);
+
+    const actions = el("div", "github-repository-actions");
+    const settingsUrl = String(github.installationSettingsUrl || "");
+    if (settingsUrl) {
+      try {
+        const parsed = new URL(settingsUrl);
+        if (parsed.origin === "https://github.com") {
+          const settings = el("a", "secondary-button", t("openInstallationSettings"));
+          settings.href = parsed.href;
+          settings.target = "_blank";
+          settings.rel = "noopener noreferrer";
+          actions.append(settings);
+        }
+      } catch {}
+    }
+    const reconnect = el("button", "secondary-button", t("reconnect"));
+    reconnect.type = "button";
+    reconnect.addEventListener("click", () => {
+      dialog.close();
+      onConnectGitHub?.();
+    });
+    const save = el("button", "primary-button", t("save"));
+    save.type = "button";
+    save.disabled = repositories.length === 0;
+    save.addEventListener("click", async () => {
+      const selectedRepositoryIds = [...list.querySelectorAll("input[type=checkbox]:checked")].map((input) => input.value);
+      save.disabled = true;
+      save.textContent = t("saving");
+      error.hidden = true;
+      try {
+        await api.updateGitHubAppRepositories(selectedRepositoryIds);
+        const updated = await api.githubApp();
+        onGitHubAppUpdated?.(updated, { refreshHome: true });
+        dialog.close();
+      } catch {
+        error.textContent = t("saveFailed");
+        error.hidden = false;
+        save.disabled = false;
+        save.textContent = t("save");
+      }
+    });
+    actions.append(reconnect, save);
+    dialog.append(header, content, actions);
+    document.body.append(dialog);
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    dialog.showModal();
+  }
+
   function renderPluginsList() {
     const q = searchEl.value.trim().toLowerCase();
     const mcp = pluginsCache?.mcp || { service: "my-github-mcp", connected: false, tools: [] };
