@@ -176,7 +176,6 @@ test("regression: acceptance task with deterministic planner steps runs branch -
 
     const env = {
       ...githubAppTestBindings(),
-    ...githubAppTestBindings(),
       CF_ACCESS_TEAM_DOMAIN: auth.issuer,
       CF_ACCESS_AUD: auth.aud,
       AUTH_ALLOWED_REPOS: REPO,
@@ -280,7 +279,6 @@ test("regression: empty patches triggers one provider/key switch retry and succe
 
     const env = {
       ...githubAppTestBindings(),
-    ...githubAppTestBindings(),
       CF_ACCESS_TEAM_DOMAIN: auth.issuer,
       CF_ACCESS_AUD: auth.aud,
       AUTH_ALLOWED_REPOS: REPO,
