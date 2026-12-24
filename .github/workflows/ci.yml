@@ -178,7 +178,13 @@ jobs:
             const renderedRepos = await allPage.locator(".conv-row").evaluateAll((rows) => rows.map((row) => row.querySelector(".conv-title")?.textContent?.trim()).filter(Boolean));
             assert.equal(renderedRepos.length, 2, "all repositories must load both repository threads");
             await allPage.screenshot({ path: "artifacts/all-repositories-428.png" });
-            console.log(JSON.stringify({ check: "all_repositories_topbar_428", status: "PASS", thread_count: renderedRepos.length, titles: renderedRepos }));
+            await allPage.click("#nav-back");
+            await allPage.waitForSelector("#home-view:not([hidden])");
+            await allPage.waitForFunction(() => document.querySelectorAll("#home-view .conv-row").length === 2);
+            const repositoryMeta = await allPage.locator("#home-view .conv-meta").allTextContents();
+            assert.ok(repositoryMeta.some((value) => value.includes("openmanus-v2")) && repositoryMeta.some((value) => value.includes("openmanus-gateway")), "all repository view must show threads from both repositories");
+            await allPage.screenshot({ path: "artifacts/all-repository-threads-428.png" });
+            console.log(JSON.stringify({ check: "all_repositories_topbar_428", status: "PASS", thread_count: renderedRepos.length, titles: renderedRepos, repository_meta: repositoryMeta }));
             await allPage.close();
           } finally {
             await browser.close();
