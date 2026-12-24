@@ -418,7 +418,9 @@ export async function handleGitHubAppCallback(request, env) {
     const previous = await readConnection(env, userId);
     const liveIds = repositories.map((repo) => repo.id);
     const liveSet = new Set(liveIds);
-    const selected = (previous?.selectedRepositoryIds || []).map(String).filter((id) => liveSet.has(id));
+    const selected = previous?.selectionInitialized === true
+      ? (previous.selectedRepositoryIds || []).map(String).filter((id) => liveSet.has(id))
+      : [...liveIds];
     const record = {
       version: 1, userId, installationId, accountId: String(account.id), accountLogin: String(account.login),
       githubUserId, githubUserLogin, authorizedRepositoryIds: liveIds,
