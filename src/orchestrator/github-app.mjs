@@ -185,7 +185,7 @@ async function installationToken(env, installationId) {
   if (cached?.pending) return cached.pending;
   const pending = (async () => {
     const jwt = await appJwt(env);
-    const created = await githubRequest("/app/installations/" + encodeURIComponent(installationId) + "/access_tokens", jwt, { method: "POST" });
+    const created = await githubRequest("/app/installations/" + encodeURIComponent(installationId) + "/access_tokens", jwt, { method: "POST" }, env);
     const token = String(created.token || "");
     const expiresAt = Date.parse(String(created.expires_at || ""));
     if (!token || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new Error("github_installation_token_invalid");
