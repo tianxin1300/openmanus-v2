@@ -438,7 +438,7 @@ export async function updateGitHubAppRepositories(request, env, user) {
   let body;
   try { body = await readJson(request); } catch { return json({ error: "invalid_json" }, 400); }
   const ids = body.selectedRepositoryIds;
-  if (!Array.isArray(ids) || ids.length > 500 || ids.some((id) => ! /^\d+$/.test(String(id))) ||
+  if (!Array.isArray(ids) || ids.length > 10000 || ids.some((id) => ! /^\d+$/.test(String(id))) ||
       new Set(ids.map(String)).size !== ids.length) return json({ error: "invalid_repository_selection" }, 400);
   try {
     const record = await readConnection(env, user.userId);
