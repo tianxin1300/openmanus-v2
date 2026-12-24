@@ -38,7 +38,7 @@ export function createSettingsSheet({
   const closeBtn = document.querySelector("#settings-close");
   const body = document.querySelector("#settings-body");
 
-  let remoteData = { settings: null, keyBindings: [], providers: null, runtime: null, connections: null };
+  let remoteData = { settings: null, keyBindings: [], providers: null, runtime: null, plugins: null };
   let deployState = "";
   let savingNote = "";
 
@@ -220,33 +220,15 @@ export function createSettingsSheet({
     depWrap.append(dRow);
     body.append(depWrap);
 
-    // 5. 服务端凭据状态
-    body.append(sectionTitle("服务端凭据"));
-    const authWrap = el("div", "cfg-group");
-    const github = remoteData.connections?.github;
-    const cloudflare = remoteData.connections?.cloudflare;
-    const statusText = (item) => item?.status === "connected" ? "服务端凭据可用" : item?.status === "needs_setup" ? "未配置服务端凭据" : item?.status === "error" ? "凭据校验失败" : "未检测";
-    const githubRow = el("div", "cfg-row");
-    githubRow.append(el("span", "cfg-row-label", "GitHub 服务端凭据"));
-    githubRow.append(el("span", "row-status-muted", statusText(github)));
-    authWrap.append(githubRow);
-    authWrap.append(el("p", "sheet-meta-note", "来源：Worker 环境绑定 · " + (github?.bindingName || "MCP_DISPATCH_TOKEN") + "；配置位置：Cloudflare Dashboard → Workers & Pages → openmanus-v2 → Settings → Variables and Secrets。此状态不是 GitHub App 用户授权。"));
-    const cfRow = el("div", "cfg-row");
-    cfRow.append(el("span", "cfg-row-label", "Cloudflare 服务端凭据"));
-    cfRow.append(el("span", "row-status-muted", statusText(cloudflare)));
-    authWrap.append(cfRow);
-    authWrap.append(el("p", "sheet-meta-note", "来源：Worker 环境绑定 · " + (cloudflare?.bindingName || "CLOUDFLARE_API_TOKEN") + "；配置位置：Cloudflare Dashboard → Workers & Pages → openmanus-v2 → Settings → Variables and Secrets。仅表示部署记录读取探针结果。"));
-    const authRefresh = el("button", "secondary-button", "重新检测服务端凭据");
-    authRefresh.type = "button";
-    authRefresh.addEventListener("click", async () => {
-      authRefresh.disabled = true;
-      try { remoteData.connections = await api.testConnections(); }
-      catch (error) { savingNote = "服务端凭据检测失败：" + error.message; }
-      authRefresh.disabled = false;
-      render();
-    });
-    authWrap.append(authRefresh);
-    body.append(authWrap);
+    // 5. 插件
+    body.append(sectionTitle("插件"));
+    const plugWrap = el("div", "cfg-group");
+    const mcp = remoteData.plugins?.mcp;
+    const pRow = el("div", "cfg-row");
+    pRow.append(el("span", "cfg-row-label", mcp?.service || "my-github-mcp"));
+    pRow.append(el("span", "row-status-muted", mcp ? (mcp.connected ? "在线 · " + mcp.toolCount : "离线") : "…"));
+    plugWrap.append(pRow);
+    body.append(plugWrap);
 
     // 6. 外观
     body.append(sectionTitle("外观"));
@@ -290,10 +272,10 @@ export function createSettingsSheet({
     sheet.hidden = false;
     sheet.setAttribute("aria-hidden", "false");
     try {
-      const [sRes, rtRes, cRes] = await Promise.all([
+      const [sRes, rtRes, pRes] = await Promise.all([
         api.settings().catch(() => null),
         api.runtimeStatus().catch(() => null),
-        api.connections().catch(() => null),
+        api.plugins().catch(() => null),
       ]);
       if (sRes) {
         remoteData.settings = sRes.settings || remoteData.settings;
@@ -302,7 +284,7 @@ export function createSettingsSheet({
         if (sRes.settings) applySettings(sRes.settings, sRes.providers);
       }
       if (rtRes) remoteData.runtime = rtRes;
-      if (cRes) remoteData.connections = cRes;
+      if (pRes) remoteData.plugins = pRes;
       render();
     } catch {}
   }

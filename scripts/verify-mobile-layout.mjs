@@ -109,8 +109,8 @@ async function checkHome(page, viewport, fixture, screenshotName) {
     };
   });
 
-  // 0. Required deep-grey #1E1E1E background + dark-grey composer + PR link contrast
-  assert.equal(report.bodyBg, "rgb(30, 30, 30)", `${fixture}@${viewport.width}: expected #1e1e1e bg, got ${report.bodyBg}`);
+  // 0. Near-black #0D0D0F background + dark-grey composer + PR link contrast
+  assert.equal(report.bodyBg, "rgb(13, 13, 15)", `${fixture}@${viewport.width}: expected #0d0d0f bg, got ${report.bodyBg}`);
   assert.equal(report.composerBg, "rgb(23, 23, 26)", `${fixture}@${viewport.width}: expected #17171a composer, got ${report.composerBg}`);
   assert.notEqual(report.avatarBg, "rgb(13, 13, 15)", `${fixture}@${viewport.width}: avatar should have dark-grey pill`);
   if (report.prColor) {
@@ -199,99 +199,6 @@ async function checkHome(page, viewport, fixture, screenshotName) {
   console.log(`PASS ${fixture}@${viewport.width}x${viewport.height} -> ${screenshotName} | bg=${report.bodyBg} spreadX=${spreadX.toFixed(1)}`);
 }
 
-async function checkAuthorizationSheet(page) {
-  await page.setViewportSize({ width: 428, height: 926 });
-  let githubAppStatusCalls = 0;
-  await page.route("**/api/connections/github/app", async (route) => {
-    githubAppStatusCalls += 1;
-    const repositories = githubAppStatusCalls === 1
-      ? [{ id: "1", fullName: "tianxin1300/openmanus-v2", selected: true }, { id: "2", fullName: "tianxin1300/second-repo", selected: false }]
-      : [{ id: "1", fullName: "tianxin1300/openmanus-v2", selected: true }];
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "connected", appConfigured: true, account: { login: "tianxin1300", id: "219831868" }, installationId: "193439823", installationSettingsUrl: "https://github.com/settings/installations/193439823", repositories, selectedRepositoryIds: ["1"] }) });
-  });
-  await page.route("**/api/connections", async (route) => route.fulfill({
-    status: 200,
-    contentType: "application/json",
-    body: JSON.stringify({
-      github: { status: "needs_setup", configured: false, bindingName: "MCP_DISPATCH_TOKEN", repositories: [] },
-      cloudflare: { status: "needs_setup", configured: false, bindingName: "CLOUDFLARE_API_TOKEN", workerName: "openmanus-v2", versionId: null },
-      checkedAt: "fixture",
-    }),
-  }));
-  await page.goto(`${BASE_URL}/?fixture=home`, { waitUntil: "networkidle" });
-  await page.click("#home-plugins-row");
-  await page.waitForFunction(() => {
-    const sheet = document.querySelector("#tools-sheet");
-    return sheet && !sheet.hidden && document.querySelector("#tools-title")?.textContent === "插件";
-  });
-  await page.waitForSelector("#tools-subview .cfg-group");
-  const report = await page.evaluate(() => {
-    const sheet = document.querySelector("#tools-sheet");
-    const body = document.querySelector("#tools-body");
-    const sub = document.querySelector("#tools-subview");
-    const rect = (el) => {
-      const b = el.getBoundingClientRect();
-      return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height };
-    };
-    return {
-      vw: innerWidth, vh: innerHeight,
-      docScrollW: document.documentElement.scrollWidth,
-      docScrollH: document.documentElement.scrollHeight,
-      bodyBg: getComputedStyle(document.body).backgroundColor,
-      sheet: rect(sheet), body: rect(body), sub: rect(sub),
-      bodyScrollH: body.scrollHeight, bodyClientH: body.clientHeight,
-      bodyOverflowY: getComputedStyle(body).overflowY,
-      cardCount: sub.querySelectorAll(".cfg-group").length,
-      repositoryCheckboxCount: sub.querySelectorAll(".github-app-repository input[type=checkbox]").length,
-      reselectButton: Boolean(sub.querySelector(".github-app-card [data-action='reselect']")),
-      text: sub.textContent,
-    };
-  });
-  assert.equal(report.bodyBg, "rgb(30, 30, 30)");
-  assert.ok(report.docScrollW <= report.vw + 1, `authorization sheet horizontal overflow: ${report.docScrollW}`);
-  assert.ok(report.docScrollH <= report.vh + 1, `authorization sheet document overflow: ${report.docScrollH}`);
-  assert.ok(report.sheet.left >= -1 && report.sheet.right <= report.vw + 1, "authorization sheet exceeds viewport width");
-  assert.ok(report.sheet.top >= -1 && report.sheet.bottom <= report.vh + 1, "authorization sheet exceeds viewport height");
-  assert.equal(report.bodyOverflowY, "auto", "authorization content must scroll inside the sheet");
-  assert.ok(report.bodyScrollH > report.bodyClientH, "portrait authorization content should exercise internal scrolling");
-  const scrollCheck = await page.evaluate(() => {
-    const body = document.querySelector("#tools-body");
-    body.scrollTop = body.scrollHeight;
-    return { scrollTop: body.scrollTop, maxScroll: body.scrollHeight - body.clientHeight, lastCardBottom: document.querySelector("#tools-subview .cfg-group:last-child").getBoundingClientRect().bottom, bodyBottom: body.getBoundingClientRect().bottom };
-  });
-  assert.ok(scrollCheck.scrollTop > 0 && scrollCheck.maxScroll > 0, "authorization sheet did not scroll");
-  assert.ok(scrollCheck.lastCardBottom <= scrollCheck.bodyBottom + 1, "last authorization card is unreachable by scrolling");
-  console.log(`PASS authorization-scroll@428x926 | scrollTop=${scrollCheck.scrollTop}/${scrollCheck.maxScroll}`);
-  assert.equal(report.cardCount, 3, "authorization page must show GitHub App and both server credential cards");
-  assert.equal(report.repositoryCheckboxCount, 2, "GitHub App must show live Installation repositories for secondary selection");
-  assert.equal(report.reselectButton, true, "GitHub App must expose the reselect repositories entry point");
-  assert.match(report.text, /GitHub 服务端凭据/);
-  assert.match(report.text, /Cloudflare 服务端凭据/);
-  assert.match(report.text, /未配置服务端凭据/);
-  await page.screenshot({ path: path.join(OUT_DIR, "authorization-428.png"), fullPage: false });
-  await page.context().route("https://github.com/settings/installations/193439823", (route) => route.fulfill({ status: 200, contentType: "text/html", body: "<title>GitHub Installation settings fixture</title>" }));
-  const popupPromise = page.context().waitForEvent("page");
-  await page.click("#tools-subview .github-app-card [data-action='reselect']");
-  const installationPage = await popupPromise;
-  await installationPage.close();
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await page.waitForFunction(() => !document.querySelector("#tools-subview")?.textContent.includes("second-repo"));
-  assert.ok(githubAppStatusCalls >= 2, "returning from GitHub Installation settings must refresh the live repository scope");
-  await page.setViewportSize({ width: 926, height: 428 });
-  const landscape = await page.evaluate(() => {
-    const sheet = document.querySelector("#tools-sheet");
-    const body = document.querySelector("#tools-body");
-    const b = sheet.getBoundingClientRect();
-    return { vw: innerWidth, vh: innerHeight, docW: document.documentElement.scrollWidth, docH: document.documentElement.scrollHeight, left: b.left, right: b.right, top: b.top, bottom: b.bottom, overflowY: getComputedStyle(body).overflowY };
-  });
-  assert.ok(landscape.docW <= landscape.vw + 1, `authorization landscape horizontal overflow: ${landscape.docW}`);
-  assert.ok(landscape.docH <= landscape.vh + 1, `authorization landscape vertical overflow: ${landscape.docH}`);
-  assert.ok(landscape.left >= -1 && landscape.right <= landscape.vw + 1 && landscape.top >= -1 && landscape.bottom <= landscape.vh + 1, "authorization sheet exceeds landscape viewport");
-  assert.equal(landscape.overflowY, "auto", "landscape authorization content must scroll inside the sheet, not the page");
-  await page.screenshot({ path: path.join(OUT_DIR, "authorization-926x428.png"), fullPage: false });
-  console.log(`PASS authorization-sheet@428x926 + 926x428 | cards=${report.cardCount} body=${report.bodyScrollH}/${report.bodyClientH}`);
-}
-
 async function checkHomeSendRepoGuard(page) {
   let chatCalls = 0;
   let lastPayload = null;
@@ -364,9 +271,7 @@ try {
   await checkHome(page, { width: 375, height: 812 }, "home", "home-375.png");
   await checkHome(page, { width: 375, height: 812 }, "home-menu", "home-menu-375.png");
   await checkHome(page, { width: 428, height: 926 }, "home", "home-428.png");
-  await checkHome(page, { width: 926, height: 428 }, "home", "home-landscape.png");
   await checkHome(page, { width: 1440, height: 900 }, "home", "home-desktop.png");
-  await checkAuthorizationSheet(page);
   await checkHomeSendRepoGuard(page);
   await checkChatStates(page);
   await checkTaskViewports(page);
@@ -375,3 +280,5 @@ try {
 } finally {
   await browser.close();
 }
+
+

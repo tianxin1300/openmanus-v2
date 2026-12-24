@@ -23,13 +23,13 @@ class_name = "ConnectionRecord"
 name = "AUDIT"
 class_name = "AuditRecord"
 
-[[services]]
-binding = "MY_GITHUB_MCP"
-service = "my-github-mcp"
-
 [[migrations]]
 tag = "github-app-connections-v1"
 new_sqlite_classes = ["ConnectionRecord"]
+
+[[services]]
+binding = "MY_GITHUB_MCP"
+service = "my-github-mcp"
 
 
 [vars]
@@ -38,9 +38,5 @@ AI_MODEL = "openai/gpt-oss-120b"
 CF_ACCESS_TEAM_DOMAIN = "https://juheti-open-pages.cloudflareaccess.com"
 CF_ACCESS_AUD = "1bf28d1a790b54098eee437b7627654076ce51445eb830852cc31eb390ef7021"
 AUTH_ALLOWED_REPOS = "tianxin1300/openmanus-v2"
-GITHUB_APP_ID = "6239418"
-GITHUB_APP_CLIENT_ID = "Iv23li6nlAA5vJZL4KQE"
-GITHUB_APP_SLUG = "openmanus-gateway-app"
-GITHUB_APP_CALLBACK_URL = "https://openmanus-v2.tianxinyuan881.workers.dev/api/github/app/callback"
 CF_ACCOUNT_ID = "09ed899db903b3657d82a62425f6afec"
 CF_WORKER_NAME = "openmanus-v2"

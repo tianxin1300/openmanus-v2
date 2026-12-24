@@ -122,6 +122,7 @@ export function renderFixtureView({
   if (fixture === "home" || fixture === "home-menu" || fixture === "home-repo-sheet" || fixture === "home-item-menu") {
     showHomeView({ skipRefresh: true });
     homeView?.setSeedData({
+      pluginsCount: 54,
       remoteOnline: true,
       tasks: [
         {
@@ -232,6 +233,7 @@ export function renderFixtureView({
         { provider: "infra", envName: "CLOUDFLARE_API_TOKEN", configured: true, keyCount: 1, lengths: [53] },
       ],
       runtime: { versionId: "419f5b27-2270-45f4-8e7e-fe641d1eb45c", workerName: "openmanus-v2" },
+      plugins: { mcp: { service: "my-github-mcp", connected: true, toolCount: 54 } },
     });
     settingsSheet?.open();
     return;
@@ -276,6 +278,7 @@ export function renderFixtureView({
           { deploymentId: "91fbe1dd-496c-437d-a082-4abe2d91c6c1", versionId: "95671820-c213-4c14-afa2-8b96f9c6acb0", createdOn: new Date(Date.now() - 300000).toISOString(), source: "wrangler" },
         ],
       },
+      mcp: { service: "my-github-mcp", connected: true, toolCount: 54 },
     });
     itemSheet?.open(task, { view: "plugins" });
   }

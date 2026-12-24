@@ -88,7 +88,7 @@ export function createHomeView({
     if (!repos.length) {
       const empty = document.createElement("p");
       empty.className = "sheet-empty";
-      empty.textContent = "暂无可用仓库范围，请先配置服务端 GitHub 凭据并添加仓库。";
+      empty.textContent = "暂无已授权仓库，请先完成登录。";
       repoSheetList.append(empty);
       return;
     }
@@ -389,9 +389,10 @@ export function createHomeView({
   async function refresh() {
     refreshBtn.disabled = true;
     try {
-      const [tasksRes, connectionsRes] = await Promise.all([
+      const [tasksRes, pluginsRes, runtimeRes] = await Promise.all([
         api.tasks().then((data) => ({ ok: true, data })).catch((err) => ({ ok: false, error: err })),
-        api.connections().catch(() => null),
+        api.plugins().catch(() => null),
+        api.runtimeStatus().catch(() => null),
       ]);
       if (tasksRes.ok) {
         cachedTasks = Array.isArray(tasksRes.data?.tasks) ? tasksRes.data.tasks : [];
@@ -399,8 +400,8 @@ export function createHomeView({
       } else {
         tasksLoadError = tasksRes.error?.message || "加载失败";
       }
-      setStatusDot(pluginsDot, connectionsRes?.github?.status === "connected" && connectionsRes?.cloudflare?.status === "connected");
-      setStatusDot(remoteDot, connectionsRes?.cloudflare?.status === "connected");
+      setStatusDot(pluginsDot, Boolean(pluginsRes?.mcp?.connected));
+      setStatusDot(remoteDot, Boolean(runtimeRes));
       renderRepoMenu();
       renderGroups();
     } finally {
@@ -436,10 +437,10 @@ export function createHomeView({
     repoMenu.hidden = false;
     repoBtn.setAttribute("aria-expanded", "true");
   }
-  function setSeedData({ tasks = [] } = {}) {
+  function setSeedData({ tasks = [], pluginsCount = "", remoteOnline = false } = {}) {
     cachedTasks = Array.isArray(tasks) ? tasks : [];
-    setStatusDot(pluginsDot, false);
-    setStatusDot(remoteDot, false);
+    setStatusDot(pluginsDot, Number(pluginsCount) > 0);
+    setStatusDot(remoteDot, Boolean(remoteOnline));
     renderRepoMenu();
     renderGroups();
   }

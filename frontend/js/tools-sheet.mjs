@@ -1,5 +1,4 @@
 import { createFileBadge } from "./icons.mjs";
-import { createGitHubAppCard } from "./github-app-card.mjs";
 
 function bindDragClose(handle, sheet, closeFn) {
   let startY = null;
@@ -44,7 +43,7 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
   let view = "main";
   let fileListCache = [];
   let logsCache = [];
-  let connectionsCache = null;
+  let pluginsCache = null;
   let logTimer = null;
 
   const TITLES = {
@@ -79,7 +78,7 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
     mainView.hidden = next !== "main";
     subView.hidden = next === "main";
     backBtn.hidden = next === "main";
-    searchEl.hidden = !["main", "files", "terminal"].includes(next);
+    searchEl.hidden = !["main", "files", "terminal", "plugins"].includes(next);
     titleEl.textContent = customTitle || TITLES[next] || "工作区工具";
     if (next === "main") filterMainRows();
   }
@@ -276,77 +275,30 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
     }
   }
 
-  function connectionLabel(status) {
-    if (status === "connected") return "服务端凭据可用";
-    if (status === "needs_setup") return "未配置服务端凭据";
-    if (status === "error") return "凭据校验失败";
-    return "未检测";
-  }
-
-  function renderConnectionCard(title, status, rows, action) {
-    const card = el("section", "cfg-group connection-card");
-    const head = el("div", "cfg-row");
-    head.append(el("strong", "cfg-row-label", title), el("span", "row-status-muted", connectionLabel(status)));
-    card.append(head);
-    for (const [label, value] of rows) {
-      const row = el("div", "cfg-row");
-      row.append(el("span", "cfg-row-label", label), el("span", "row-status-muted", value || "—"));
-      card.append(row);
-    }
-    const btn = el("button", "secondary-button", "重新检测服务端凭据");
-    btn.type = "button";
-    btn.addEventListener("click", action);
-    card.append(btn);
-    return card;
-  }
-
   function renderPluginsList() {
-    const data = connectionsCache || {};
-    const github = data.github || {};
-    const cloudflare = data.cloudflare || {};
+    const q = searchEl.value.trim().toLowerCase();
+    const mcp = pluginsCache?.mcp || { service: "my-github-mcp", connected: false, tools: [] };
     subView.replaceChildren();
-    subView.append(createGitHubAppCard({ api }).element);
-    const githubCard = renderConnectionCard("旧任务链 GitHub 服务端凭据", github.status, [
-      ["凭据身份 / 检测仓库", [github.account || "未识别账号", github.checkedRepository || "未检测仓库"].join(" · ")],
-      ["凭据来源", "Worker 环境绑定 · " + (github.bindingName || "MCP_DISPATCH_TOKEN")],
-      ["配置位置", "Cloudflare Dashboard → Workers & Pages → openmanus-v2 → Settings → Variables and Secrets"],
-      ["仓库角色", github.repositoryPermission?.push || github.repositoryPermission?.admin ? (github.writePermissionVerification === "verified" ? "Push/Admin · 写入已实测" : "Push/Admin · 写入未探测") : github.checkedRepository ? "无写权限" : "未验证"],
-    ], refreshConnections);
-
-    githubCard.append(el("p", "sheet-meta-note", "这是旧任务链继续使用的服务端 MCP 凭据状态回读，不代表用户完成了 GitHub App 安装授权。该凭据本阶段保持不变；任务链切换和退役另行验收、批准。"));
-    subView.append(githubCard);
-
-    const cfRows = [
-      ["Worker / 版本", (cloudflare.workerName || "openmanus-v2") + " · " + (cloudflare.versionId || "未读取")],
-      ["凭据来源", "Worker 环境绑定 · " + (cloudflare.bindingName || "CLOUDFLARE_API_TOKEN")],
-      ["配置位置", "Cloudflare Dashboard → Workers & Pages → openmanus-v2 → Settings → Variables and Secrets"],
-      ["部署权限探针", cloudflare.deploymentWriteVerification === "verified" ? "已实测" : cloudflare.status === "connected" ? "记录可读 · 写入未探测" : "未验证"],
-      ["最近部署", cloudflare.deployment?.createdOn || "未读取"],
-    ];
-    const cfCard = renderConnectionCard("Cloudflare 服务端凭据", cloudflare.status, cfRows, refreshConnections);
-    if (cloudflare.error) cfCard.append(el("p", "sheet-empty", "检测结果：" + cloudflare.error));
-    cfCard.append(el("p", "sheet-meta-note", "当前仅回读服务端 API Token 是否可读取部署记录；不代表用户创建或授权了 Token，也未验证部署写入权限。更换凭据需由管理员在上述 Worker 绑定位置操作。"));
-    subView.append(cfCard);
-  }
-
-  async function refreshConnections() {
-    subView.replaceChildren(el("p", "sheet-empty", "正在检测 GitHub 与 Cloudflare 服务端凭据…"));
-    try {
-      connectionsCache = await api.testConnections();
-      renderPluginsList();
-    } catch (error) {
-      subView.replaceChildren(el("p", "sheet-empty", "服务端凭据检测失败：" + error.message));
+    const statusRow = el("div", "cfg-row");
+    statusRow.append(el("span", "cfg-row-label", mcp.service));
+    statusRow.append(el("span", "row-status-muted", mcp.connected ? String(mcp.tools.length) : "离线"));
+    subView.append(statusRow);
+    const list = (mcp.tools || []).filter((t) => !q || (t.name + " " + t.description).toLowerCase().includes(q));
+    for (const t of list) {
+      const row = el("div", "plugin-item");
+      row.append(el("strong", "", t.name));
+      subView.append(row);
     }
   }
 
   async function openPlugins() {
     setView("plugins");
-    subView.replaceChildren(el("p", "sheet-empty", "正在读取 GitHub 与 Cloudflare 服务端凭据状态…"));
+    subView.replaceChildren(el("p", "sheet-empty", "正在查询 MCP 工具清单…"));
     try {
-      connectionsCache = await api.connections();
+      pluginsCache = await api.plugins();
       renderPluginsList();
     } catch (error) {
-      subView.replaceChildren(el("p", "sheet-empty", "服务端凭据状态读取失败：" + error.message));
+      subView.replaceChildren(el("p", "sheet-empty", "MCP 工具读取失败：" + error.message));
     }
   }
 
@@ -407,7 +359,7 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
     if (view === "main") filterMainRows();
     else if (view === "files") renderFilesSublist();
     else if (view === "terminal") renderLogs();
-
+    else if (view === "plugins") renderPluginsList();
   });
 
   document.querySelector("#tool-row-review").addEventListener("click", openReview);

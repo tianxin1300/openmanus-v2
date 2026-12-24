@@ -208,11 +208,11 @@ test("diff viewer omits empty removed lines for newly added files and handles em
   }
 });
 
-test("theme removes assistant bubbles, uses required #1E1E1E deep-grey bg with dark-grey code/composer/sheets, unified blue-grey chips, no gradients or shadows", async () => {
+test("theme removes assistant bubbles, uses Antigravity #0D0D0F near-black bg with dark-grey code/composer/sheets, unified blue-grey chips, no gradients or shadows", async () => {
   const css = await readFile(new URL("../../frontend/styles/app.css", import.meta.url), "utf8");
   const html = await readFile(new URL("../../frontend/index.html", import.meta.url), "utf8");
-  assert.doesNotMatch(css, /#b8f36b|#000000|linear-gradient|radial-gradient/i);
-  assert.match(css, /--bg:\s*#1e1e1e/i);
+  assert.doesNotMatch(css, /#b8f36b|#1e1e1e|#000000|linear-gradient|radial-gradient/i);
+  assert.match(css, /--bg:\s*#0d0d0f/i);
   assert.match(css, /--surface:\s*#17171a/i);
   assert.match(css, /--surface-composer:\s*#17171a/i);
   assert.match(css, /--surface-user:\s*#1c1c20/i);
@@ -220,7 +220,7 @@ test("theme removes assistant bubbles, uses required #1E1E1E deep-grey bg with d
   assert.match(css, /--border:\s*#28282d/i);
   assert.match(css, /--text-row:\s*#c8c8d0/i);
   assert.match(css, /\.msg-body\s*\{[^}]*font-size:\s*16px;[^}]*line-height:\s*1\.68/i);
-  assert.match(html, /name="theme-color" content="#1e1e1e"/i);
+  assert.match(html, /name="theme-color" content="#0d0d0f"/i);
   assert.match(css, /\.message\.assistant\s*\{[^}]*background:\s*transparent/i);
   assert.match(css, /\.message\.user\s*\{[^}]*background:\s*var\(--surface-user\)/i);
   assert.match(css, /\.inline-code\s*\{[^}]*background:\s*var\(--code-chip-bg\)/i);

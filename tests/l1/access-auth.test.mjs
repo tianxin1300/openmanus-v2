@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { authenticate, resolveUserIdentity } from "../../src/identity/access.mjs";
+import { authenticate } from "../../src/identity/access.mjs";
 import { handleChat } from "../../src/orchestrator/entry.mjs";
 
 const ISSUER = "https://juheti-open-pages.cloudflareaccess.com";
@@ -43,25 +43,16 @@ const reqWith = (jwt) => new Request("https://openmanus-v2.example/api/session",
   headers: jwt ? { "cf-access-jwt-assertion": jwt } : {}
 });
 
-test("resolveUserIdentity uses Access email as the current user key and keeps the auth provider boundary centralized", () => {
-  assert.deepEqual(resolveUserIdentity({ sub: "opaque-sub", email: "Owner@Example.com" }), {
-    userId: "owner@example.com", email: "owner@example.com", actorId: "owner@example.com", actorType: "user", authnMethod: "cloudflare-access",
-  });
-  assert.deepEqual(resolveUserIdentity({ sub: "stable-sub" }), {
-    userId: "stable-sub", email: null, actorId: "stable-sub", actorType: "user", authnMethod: "cloudflare-access",
-  });
-});
-
-test("authenticate uses the Access email as the user key after strict RS256 verification", async () => {
+test("authenticate preserves user sub principal path after strict RS256 verification", async () => {
   const { privateKey, publicJwk } = await makeKeyPair();
   const now = Math.floor(Date.now() / 1000);
   const jwt = await signJwt(privateKey, { iss: ISSUER, aud: [AUD], sub: "user-123", email: "owner@example.com", exp: now + 300 });
   await withJwks(publicJwk, async () => {
     const p = await authenticate(reqWith(jwt), env);
     assert.deepEqual(p, {
-      userId: "owner@example.com",
+      userId: "user-123",
       email: "owner@example.com",
-      actorId: "owner@example.com",
+      actorId: "user-123",
       actorType: "user",
       authnMethod: "cloudflare-access"
     });

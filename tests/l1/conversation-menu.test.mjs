@@ -22,7 +22,7 @@ async function makeAccessFixture() {
   const issuer = "https://team.cloudflareaccess.com";
   const now = Math.floor(Date.now() / 1000);
   const header = b64url({ alg: "RS256", typ: "JWT", kid: "kid-menu-1" });
-  const payload = b64url({ sub: "user-menu", email: "user-menu", aud, iss: issuer, iat: now, exp: now + 300 });
+  const payload = b64url({ sub: "user-menu", email: "menu@example.com", aud, iss: issuer, iat: now, exp: now + 300 });
   const signingInput = header + "." + payload;
   const sig = Buffer.from(
     await crypto.subtle.sign("RSASSA-PKCS1-v1_5", keys.privateKey, new TextEncoder().encode(signingInput))
@@ -334,7 +334,7 @@ test("GET /api/tasks/:id/plugins returns real repository, MCP, and Cloudflare de
     assert.equal(data.deployment.latestDeployedAt, "2026-12-23T06:00:00Z");
     assert.equal(data.deployment.deployments.length, 2);
     assert.equal(data.mcp.connected, true);
-    assert.equal("toolCount" in data.mcp, false);
+    assert.equal(data.mcp.toolCount, 2);
     assert.ok(!JSON.stringify(data).includes("secret-cf-token"));
     assert.ok(!JSON.stringify(data).includes("secret-mcp-token"));
 

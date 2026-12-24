@@ -23,10 +23,13 @@ async function rpcMcp(env, method, params = {}) {
   return payload.result;
 }
 
-export async function getTokenPermissions(env, repo) {
-  if (repo) validRepo(repo);
-  const result = await callMcp(env, "get_token_permissions", repo ? { repo } : {});
-  return resultObject(result);
+export async function listMcpTools(env) {
+  const result = await rpcMcp(env, "tools/list", {});
+  const tools = Array.isArray(result?.tools) ? result.tools : [];
+  return tools.map((t) => ({
+    name: String(t?.name || ""),
+    description: String(t?.description || "").slice(0, 220),
+  })).filter((t) => t.name);
 }
 
 async function callMcp(env, name, args) {
