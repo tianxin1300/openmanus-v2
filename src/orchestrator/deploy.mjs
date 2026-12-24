@@ -201,7 +201,7 @@ export async function executeTaskDeploy(task, resource, env, user) {
     const assetsJwt = feFiles.length ? await uploadAssets(accountId, workerName, token, feFiles) : null;
     const plainVars = [
       "PROVIDER", "AI_MODEL", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD",
-      "AUTH_ALLOWED_REPOS", "CF_ACCOUNT_ID", "CF_WORKER_NAME",
+      "CF_ACCOUNT_ID", "CF_WORKER_NAME",
     ].filter((name) => typeof env[name] === "string" && env[name]).map((name) => ({
       type: "plain_text", name, text: env[name],
     }));
@@ -315,7 +315,7 @@ export async function deployRuntimeManual(request, env, user) {
     const assetsJwt = feFiles.length ? await uploadAssets(accountId, workerName, token, feFiles) : null;
     const plainVars = [
       "PROVIDER", "AI_MODEL", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD",
-      "AUTH_ALLOWED_REPOS", "CF_ACCOUNT_ID", "CF_WORKER_NAME",
+      "CF_ACCOUNT_ID", "CF_WORKER_NAME",
     ].filter((name) => typeof env[name] === "string" && env[name]).map((name) => ({
       type: "plain_text", name, text: env[name],
     }));
