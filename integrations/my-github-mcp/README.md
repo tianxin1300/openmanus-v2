@@ -56,7 +56,7 @@ The Worker currently declares **70 MCP tools** in its `tools/list` response. `ge
 
 | Area | Tools |
 | --- | --- |
-| Repository | `get_repo`, `list_repos`, `search_code`, `search_repos` |
+| Repository | `get_repo`, `list_repos`, `search_code`, `search_code_context`, `search_repos` |
 | Branch | `list_branches`, `get_branch`, `create_branch`, `delete_branch` |
 | Commit | `list_commits`, `get_commit`, `compare_commits` |
 | File | `get_file`, `get_file_range`, `create_file`, `update_file`, `patch_file`, `delete_file`, `list_directory` |
