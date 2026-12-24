@@ -236,7 +236,10 @@ async function refreshLiveConnection(env, userId, record) {
   const repositories = await listInstallationRepositories(env, token);
   const liveIds = repositories.map((repo) => repo.id);
   const liveSet = new Set(liveIds);
-  const selected = (record.selectedRepositoryIds || []).map(String).filter((id) => liveSet.has(id));
+  const selectionInitialized = record.selectionInitialized === true;
+  const selected = selectionInitialized
+    ? (record.selectedRepositoryIds || []).map(String).filter((id) => liveSet.has(id))
+    : [...liveIds];
   const previous = (record.authorizedRepositoryIds || []).map(String);
   const added = liveIds.filter((id) => !previous.includes(id));
   const removed = previous.filter((id) => !liveSet.has(id));
