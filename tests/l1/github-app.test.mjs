@@ -466,3 +466,47 @@ test("connection audit failure blocks GitHub App state creation", async () => {
   assert.equal(result.status, 503);
   assert.equal((await result.json()).error, "github_app_connect_start_failed");
 });
+
+
+test("expired GitHub Installation tokens are refreshed once and validation errors stay human-readable", async () => {
+  const env = makeEnv(initialRepositories);
+  env.GITHUB_APP_PRIVATE_KEY = await makePrivateKey();
+  const originalFetch = globalThis.fetch;
+  let failNextRepositoryList = false;
+  let tokenRequests = 0;
+  const baseFetch = env.fetchMock;
+  env.fetchMock = async (input, init = {}) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/app/installations/193439823/access_tokens" && (init.method || "GET") === "POST") tokenRequests += 1;
+    if (url.pathname === "/installation/repositories" && failNextRepositoryList) {
+      failNextRepositoryList = false;
+      return Response.json({ message: "Bad credentials" }, { status: 401 });
+    }
+    return baseFetch(input, init);
+  };
+  globalThis.fetch = env.fetchMock;
+  try {
+    await completeConnection(env, user);
+    const before = tokenRequests;
+    failNextRepositoryList = true;
+    const access = await githubAppAccess(env, user, "tianxin1300/openmanus-v2");
+    assert.equal(access.ok, true);
+    assert.equal(tokenRequests, before + 1, "a rejected cached token must be replaced with a fresh Installation token");
+    assert.equal(access.message, undefined);
+
+    const original = env.fetchMock;
+    env.fetchMock = async (input, init = {}) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/installation/repositories") return Response.json({ message: "Resource not accessible" }, { status: 403 });
+      return original(input, init);
+    };
+    globalThis.fetch = env.fetchMock;
+    const denied = await githubAppAccess(env, user, "tianxin1300/openmanus-v2");
+    assert.equal(denied.ok, false);
+    assert.equal(denied.reason, "github_installation_validation_failed");
+    assert.match(denied.message, /无权访问|授权范围/);
+    assert.doesNotMatch(denied.message, /github_installation_validation_failed|github_api_http_/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
