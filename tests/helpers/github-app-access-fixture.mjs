@@ -61,8 +61,8 @@ export function githubAppTestBindings(repositoryNames = DEFAULT_REPOSITORIES) {
   };
   return {
     GITHUB_APP_ID: APP_ID,
-    GITHUB_APP_CLIENT_ID: "Iv23li6nlAA5vJZL4KQE",
-    GITHUB_APP_CLIENT_SECRET: "test-client-secret",
+    GITHUB_APP_CLIENT_ID: "c".repeat(24),
+    GITHUB_APP_CLIENT_SECRET: "s".repeat(40),
     GITHUB_APP_PRIVATE_KEY: privateKey,
     GITHUB_APP_SLUG: "openmanus-gateway-app",
     GITHUB_APP_CALLBACK_URL: "https://openmanus-v2.example/api/github/app/callback",
