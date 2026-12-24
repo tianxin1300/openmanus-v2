@@ -171,6 +171,7 @@ export async function executeCodeTask(env, task, provider) {
         ]));
         const readPaths = Array.isArray(discovery.readPaths) ? discovery.readPaths.slice(0, 8) : [];
         authorizeTask(task, "github:read");
+        await assertInstallationAccess(env, task);
         const context = await readRepositoryFiles(env, task.repo, branchHead.commit.sha, readPaths);
         const genMessages = () => [
           { role: "system", content: "Implement ONLY the named current step via concrete repository file changes. Return JSON {steps?:[{id,title}],patches:[{action:'create'|'patch',path,content?,search?,replace?}],summary}. Existing files must be patched with exact unique search/replace using supplied source. New files use create. Do not include branch/verification/PR/approval/deploy nodes. No secrets, no weakening CI/security. Every file <=500 lines." },
