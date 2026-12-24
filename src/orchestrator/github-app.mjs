@@ -385,7 +385,7 @@ export async function handleGitHubAppCallback(request, env) {
       if (!githubUserId || !githubUserLogin) throw new Error("github_user_identity_missing");
       const installations = [];
       for (let page = 1; page <= 5; page += 1) {
-        const data = await githubRequest("/user/installations?per_page=100&page=" + page, userToken);
+        const data = await githubRequest("/user/installations?per_page=100&page=" + page, userToken, {}, env);
         const rows = Array.isArray(data.installations) ? data.installations : [];
         installations.push(...rows.filter((item) => String(item.app_id) === config.appId));
         if (rows.length < 100) break;
