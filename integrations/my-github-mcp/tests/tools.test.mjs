@@ -176,7 +176,7 @@ test("create_tag and create_release use the tag and release APIs", async () => {
     const url = new URL(typeof input === "string" ? input : input.url), method = init.method || "GET";
     calls.push({ path: url.pathname, method });
     if (url.pathname === "/repos/" + REPO + "/commits/" + SHA) return json({ sha: SHA });
-    if (url.pathname === "/repos/" + REPO + "/git/ref/tags/v1.0.0") return json({ message: "Not Found" }, 404);
+    if (url.pathname === "/repos/" + REPO + "/git/ref/tags/v1.0.0") return tagCreated ? json({ ref: "refs/tags/v1.0.0", object: { sha: "2".repeat(40) } }) : json({ message: "Not Found" }, 404);
     if (url.pathname === "/repos/" + REPO + "/git/tags" && method === "POST") return json({ sha: "2".repeat(40) }, 201);
     if (url.pathname === "/repos/" + REPO + "/git/refs" && method === "POST") return json({ ref: "refs/tags/v1.0.0" }, 201);
     if (url.pathname === "/repos/" + REPO + "/git/ref/tags/v1.0.0") return json({ ref: "refs/tags/v1.0.0", object: { sha: "2".repeat(40) } });
