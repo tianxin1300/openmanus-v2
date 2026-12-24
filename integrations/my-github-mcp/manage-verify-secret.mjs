@@ -1,3 +1,6 @@
+import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
+
 const API = "https://api.cloudflare.com/client/v4";
 const SCRIPT_NAME = "my-github-mcp";
 const SECRET_NAME = "MCP_VERIFY_TOKEN";
