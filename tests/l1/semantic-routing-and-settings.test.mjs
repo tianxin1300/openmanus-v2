@@ -1,4 +1,5 @@
 import test from "node:test";
+import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import worker from "../../src/index.mjs";
@@ -55,6 +56,7 @@ function makeMemoryTasks(envRef) {
 function makeEnv(access, mcpCalls = []) {
   const envRef = { env: null };
   envRef.env = {
+    ...githubAppTestBindings(["tianxin1300/openmanus-v2", "tianxin1300/other-repo"]),
     CF_ACCESS_TEAM_DOMAIN: access.issuer,
     CF_ACCESS_AUD: access.aud,
     AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2,tianxin1300/other-repo",
@@ -292,6 +294,7 @@ test("readRepositoryFileContent supports chunked offset/limit slicing with expli
   const { readRepositoryFileContent } = await import("../../src/tools/github.mjs");
   const big = "0123456789".repeat(20);
   const env = {
+    ...githubAppTestBindings(),
     MCP_DISPATCH_TOKEN: "tok",
     MY_GITHUB_MCP: {
       fetch: async (req) => { const b = await req.json(); return Response.json({ jsonrpc: "2.0", id: b.id, result: { content: [{ type: "text", text: big }] } }); },

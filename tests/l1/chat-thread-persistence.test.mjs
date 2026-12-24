@@ -1,9 +1,10 @@
 import test from "node:test";
+import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 import assert from "node:assert/strict";
 import worker from "../../src/index.mjs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { AuditRecord } from "../../src/audit/audit-record.mjs";
-import { summarizeTask } from "../../src/workflow/task-store.mjs";
+import { createTaskRecord, summarizeTask } from "../../src/workflow/task-store.mjs";
 import { restoreTaskThread, isChatThread } from "../../frontend/js/task-actions.mjs";
 
 const b64url = (value) =>
@@ -54,6 +55,7 @@ function makeEnv(access) {
   const audit = new FakeNamespace(AuditRecord);
   return {
     env: {
+      ...githubAppTestBindings(["tianxin1300/openmanus-v2"]),
       PROVIDER: "groq",
       GROQ_API_KEY: "test-groq-key",
       AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2",
@@ -176,6 +178,54 @@ test("chat and clarify threads persist in TaskRecord without branch, PR, taskId,
   } finally {
     restore();
   }
+});
+
+test("unconnected GitHub App still allows persisted thread list and single-thread reads", async () => {
+  const access = await makeAccessFixture();
+  const { env } = makeEnv(access);
+  const restore = mockFetch(access, () => { throw new Error("unexpected_fetch"); });
+  const repo = "tianxin1300/openmanus-v2";
+  env.CONNECTIONS = {
+    idFromName: (name) => name,
+    get: () => ({ fetch: async () => Response.json(null) }),
+  };
+  await createTaskRecord(env, {
+    taskId: "chat-existing",
+    userId: "user-1",
+    repo,
+    correlationId: "corr-existing",
+    status: "CHAT",
+    threadType: "chat",
+    instruction: "已有线程",
+    messages: [{ role: "user", content: "已有线程" }, { role: "assistant", content: "保留的回复" }],
+    createdAt: "2026-12-24T00:00:00.000Z",
+    updatedAt: "2026-12-24T00:01:00.000Z",
+  });
+  const headers = { "Cf-Access-Jwt-Assertion": access.jwt };
+  const list = await worker.fetch(new Request(`https://v2.example/api/tasks?repo=${encodeURIComponent(repo)}`, { headers }), env);
+  assert.equal(list.status, 200);
+  const listed = await list.json();
+  assert.equal(listed.tasks.length, 1);
+  assert.equal(listed.tasks[0].taskId, "chat-existing");
+
+  const allThreads = await worker.fetch(new Request("https://v2.example/api/tasks", { headers }), env);
+  assert.equal(allThreads.status, 200);
+  assert.equal((await allThreads.json()).tasks[0].taskId, "chat-existing");
+  const session = await worker.fetch(new Request("https://v2.example/api/session", { headers }), env);
+  assert.equal(session.status, 200);
+  assert.deepEqual((await session.json()).allowedRepos, [repo]);
+
+  const single = await worker.fetch(new Request(`https://v2.example/api/tasks/chat-existing?repo=${encodeURIComponent(repo)}`, { headers }), env);
+  assert.equal(single.status, 200);
+  const thread = await single.json();
+  assert.equal(thread.taskId, "chat-existing");
+  assert.equal(thread.messages.length, 2);
+
+  const plugins = await worker.fetch(new Request(`https://v2.example/api/tasks/chat-existing/plugins?repo=${encodeURIComponent(repo)}`, { headers }), env);
+  assert.equal(plugins.status, 403);
+  const repoFiles = await worker.fetch(new Request(`https://v2.example/api/repo/files?repo=${encodeURIComponent(repo)}`, { headers }), env);
+  assert.equal(repoFiles.status, 403);
+  restore();
 });
 
 test("summarizeTask and restoreTaskThread keep chat threads clean with zero diff fetch", () => {

@@ -1,4 +1,5 @@
 import test from "node:test";
+import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import worker from "../../src/index.mjs";
@@ -55,9 +56,10 @@ function makeEnv(access, extra = {}) {
   const tasks = new FakeNamespace(TaskRecord);
   const audit = new FakeNamespace(AuditRecord);
   const env = {
+    ...githubAppTestBindings(),
     PROVIDER: "groq",
     GROQ_API_KEY: "test-groq-key",
-    AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2,tianxin1300/openmanus-gateway",
+    AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2,tianxin1300/other-repo",
     CF_ACCESS_TEAM_DOMAIN: access.issuer,
     CF_ACCESS_AUD: access.aud,
     TASKS: tasks,
@@ -177,7 +179,7 @@ test("Move to Group moves DELIVERED and CHAT tasks across repos, syncs audit & i
   const access = await makeAccessFixture();
   const { env } = makeEnv(access);
   const repoA = "tianxin1300/openmanus-v2";
-  const repoB = "tianxin1300/openmanus-gateway";
+  const repoB = "tianxin1300/other-repo";
   const restore = withFetch(access, (u) => { throw new Error("unexpected_fetch:" + u); });
   try {
     await seedTask(env, {
@@ -322,7 +324,7 @@ test("GET /api/tasks/:id/plugins returns real repository, MCP, and Cloudflare de
     });
 
     const res = await worker.fetch(req(access, `/api/tasks/t-plug/plugins?repo=${encodeURIComponent(repo)}`), env);
-    assert.equal(res.status, 200);
+    assert.equal(res.status, 200, await res.clone().text());
     const data = await res.json();
     assert.equal(data.repository.name, repo);
     assert.equal(data.repository.branch, "feat/menu");

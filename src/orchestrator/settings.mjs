@@ -2,6 +2,7 @@ import { PROVIDERS, FAILOVER_ORDER, listConfiguredProviders } from "../providers
 import { PROVIDER_KEY_ENV_NAMES, parseKeys } from "../providers/keys.mjs";
 import { evaluatePolicy } from "../policy/index.mjs";
 import { json, readJson } from "../shared/http.mjs";
+import { getGitHubAppStatus, githubAppAccess } from "./github-app.mjs";
 
 export const APPROVAL_MODES = Object.freeze(["confirm_each", "pr_only", "auto_merge_docs"]);
 export const ALERT_INTENSITIES = Object.freeze(["soft", "normal", "strong"]);
@@ -26,10 +27,6 @@ export function defaultSettings(allowedRepos = []) {
     fontSize: "md",
     updatedAt: null,
   };
-}
-
-function allowedReposList(env) {
-  return String(env?.AUTH_ALLOWED_REPOS || "").split(",").map((x) => x.trim()).filter(Boolean);
 }
 
 function settingsObjectKey(userId) {
@@ -118,7 +115,7 @@ function sanitizeSettings(raw, allowedRepos = [], base = null) {
   }
   if (raw.activeRepo !== undefined) {
     const r = String(raw.activeRepo || "").trim();
-    if (!r || allowedRepos.includes(r)) d.activeRepo = r;
+    if (!r || /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(r)) d.activeRepo = r;
   }
   if (typeof raw.showArchived === "boolean") {
     d.showArchived = raw.showArchived;
@@ -136,7 +133,7 @@ function sanitizeSettings(raw, allowedRepos = [], base = null) {
 }
 
 export async function readUserSettings(env, userId) {
-  const allowedRepos = allowedReposList(env);
+  const allowedRepos = [];
   if (!env?.TASKS || !userId) return defaultSettings(allowedRepos);
   try {
     const stub = env.TASKS.get(env.TASKS.idFromName(settingsObjectKey(userId)));
@@ -150,12 +147,13 @@ export async function readUserSettings(env, userId) {
 }
 
 export async function writeUserSettings(env, userId, patch) {
-  const allowedRepos = allowedReposList(env);
+  const allowedRepos = [];
   const current = await readUserSettings(env, userId);
   if (patch.activeRepo !== undefined) {
     const r = String(patch.activeRepo || "").trim();
-    if (r && !allowedRepos.includes(r)) {
-      return { ok: false, error: "repository_not_allowlisted", status: 403 };
+    if (r) {
+      const access = await githubAppAccess(env, { userId }, r);
+      if (!access.ok) return { ok: false, error: access.reason, status: access.status || 403 };
     }
   }
   if (patch.defaultProvider !== undefined) {
@@ -195,10 +193,16 @@ function authorize(user, capability, resource) {
   });
 }
 
+async function selectedRepositories(env, user) {
+  const response = await getGitHubAppStatus(env, user);
+  const connection = await response.json();
+  return connection.status === "connected" ? connection.repositories.filter((repo) => repo.selected).map((repo) => repo.fullName) : [];
+}
+
 export async function getSettings(env, user) {
   const resource = { tenantId: user.userId, projectId: "__settings__", resourceId: user.userId };
   if (!authorize(user, "task:read", resource).allowed) return json({ error: "policy_denied" }, 403);
-  const allowedRepos = allowedReposList(env);
+  const allowedRepos = await selectedRepositories(env, user);
   const settings = await readUserSettings(env, user.userId);
   return json({
     settings,
@@ -218,7 +222,7 @@ export async function updateSettings(request, env, user) {
   const body = await readJson(request);
   const result = await writeUserSettings(env, user.userId, body);
   if (!result.ok) return json({ error: result.error }, result.status || 400);
-  const allowedRepos = allowedReposList(env);
+  const allowedRepos = await selectedRepositories(env, user);
   return json({
     settings: result.settings,
     allowedRepos,

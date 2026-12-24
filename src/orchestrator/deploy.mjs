@@ -1,6 +1,7 @@
 import { getBranch, listAllRepositoryBlobs, readRepositoryFileContent } from "../tools/github.mjs";
 import { updateTaskRecord } from "../workflow/task-store.mjs";
 import { auditFor } from "../audit/index.mjs";
+import { githubAppAccess, githubAppAccessForTask } from "./github-app.mjs";
 import { evaluatePolicy } from "../policy/index.mjs";
 import { json, readJson } from "../shared/http.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
@@ -155,6 +156,8 @@ async function uploadAssets(accountId, workerName, token, assetFiles) {
 }
 
 export async function executeTaskDeploy(task, resource, env, user) {
+  const access = await githubAppAccessForTask(env, task, task.repo);
+  if (!access.ok) return json({ error: access.reason }, access.status || 403);
   const token = env.CLOUDFLARE_API_TOKEN;
   if (typeof token !== "string" || !token) {
     const at = new Date().toISOString();
@@ -198,7 +201,7 @@ export async function executeTaskDeploy(task, resource, env, user) {
     const assetsJwt = feFiles.length ? await uploadAssets(accountId, workerName, token, feFiles) : null;
     const plainVars = [
       "PROVIDER", "AI_MODEL", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD",
-      "AUTH_ALLOWED_REPOS", "CF_ACCOUNT_ID", "CF_WORKER_NAME",
+      "CF_ACCOUNT_ID", "CF_WORKER_NAME",
     ].filter((name) => typeof env[name] === "string" && env[name]).map((name) => ({
       type: "plain_text", name, text: env[name],
     }));
@@ -279,11 +282,10 @@ export async function executeTaskDeploy(task, resource, env, user) {
 
 export async function deployRuntimeManual(request, env, user) {
   const body = await readJson(request).catch(() => ({}));
-  const allowed = String(env.AUTH_ALLOWED_REPOS || "").split(",").map((x) => x.trim()).filter(Boolean);
-  const repo = typeof body?.repo === "string" && body.repo.trim() ? body.repo.trim() : (allowed[0] || "tianxin1300/openmanus-v2");
-  if (allowed.length && !allowed.includes(repo)) {
-    return json({ error: "repository_not_allowlisted" }, 403);
-  }
+  const repo = typeof body?.repo === "string" ? body.repo.trim() : "";
+  if (!repo) return json({ error: "repo_required" }, 400);
+  const access = await githubAppAccess(env, user, repo);
+  if (!access.ok) return json({ error: access.reason }, access.status || 403);
   const resource = { tenantId: user.userId, projectId: repo, resourceId: "runtime:deploy" };
   if (!authorize(user, "task:approve", resource).allowed) {
     return json({ error: "policy_denied" }, 403);
@@ -313,7 +315,7 @@ export async function deployRuntimeManual(request, env, user) {
     const assetsJwt = feFiles.length ? await uploadAssets(accountId, workerName, token, feFiles) : null;
     const plainVars = [
       "PROVIDER", "AI_MODEL", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD",
-      "AUTH_ALLOWED_REPOS", "CF_ACCOUNT_ID", "CF_WORKER_NAME",
+      "CF_ACCOUNT_ID", "CF_WORKER_NAME",
     ].filter((name) => typeof env[name] === "string" && env[name]).map((name) => ({
       type: "plain_text", name, text: env[name],
     }));

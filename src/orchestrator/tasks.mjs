@@ -22,14 +22,27 @@ import {
 } from "../tools/github.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
 import { executeTaskDeploy, listWorkerDeployments } from "./deploy.mjs";
+import { getGitHubAppStatus, githubAppAccess } from "./github-app.mjs";
 
-function allowedReposList(env) {
-  return String(env.AUTH_ALLOWED_REPOS || "").split(",").map((x) => x.trim()).filter(Boolean);
+async function repositoryAccess(env, user, repo) {
+  if (typeof repo !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+    return { ok: false, status: 403, reason: "invalid_repository" };
+  }
+  return githubAppAccess(env, user, repo);
 }
 
-function repoAllowed(repo, env) {
-  const parts = (repo || "").split("/");
-  return parts.length === 2 && parts.every((p) => /^[A-Za-z0-9_.-]+$/.test(p)) && allowedReposList(env).includes(repo);
+async function threadReadAccess(env, user, repo) {
+  if (user.actorType !== "user") return repositoryAccess(env, user, repo);
+  const response = await getGitHubAppStatus(env, user);
+  const connection = await response.json();
+  if (connection.status === "connected") return repositoryAccess(env, user, repo);
+  if (connection.status !== "not_connected" && connection.status !== "needs_setup") {
+    return { ok: false, status: 403, reason: "github_app_access_unavailable" };
+  }
+  const historicalRepos = String(env.AUTH_ALLOWED_REPOS || "").split(",").map((item) => item.trim());
+  return historicalRepos.includes(repo)
+    ? { ok: true, historicalReadOnly: true }
+    : { ok: false, status: 403, reason: "repository_not_available_for_history" };
 }
 
 function authorize(user, capability, resource) {
@@ -40,12 +53,16 @@ function authorize(user, capability, resource) {
   });
 }
 
-async function owned(id, url, env, user, capability) {
+async function owned(id, url, env, user, capability, { requireRepositoryAccess = true } = {}) {
   const repo = url.searchParams.get("repo") || "";
   if (!repo) return { error: json({ error: "repo_required" }, 400) };
   const resource = { tenantId: user.userId, projectId: repo, resourceId: id };
   const policy = authorize(user, capability, resource);
   if (!policy.allowed) return { error: json({ error: "policy_denied" }, 403) };
+  const access = requireRepositoryAccess
+    ? await repositoryAccess(env, user, repo)
+    : await threadReadAccess(env, user, repo);
+  if (!access.ok) return { error: json({ error: access.reason }, access.status || 403) };
   const task = await getTaskRecord(env, user.userId, repo, id);
   if (!task || task.userId !== user.userId || task.repo !== repo || task.taskId !== id) {
     return { error: json({ error: "task_not_found" }, 404) };
@@ -55,14 +72,20 @@ async function owned(id, url, env, user, capability) {
 
 export async function listTasks(url, env, user) {
   const singleRepo = url.searchParams.get("repo") || "";
+  let repos;
   if (singleRepo) {
-    if (!repoAllowed(singleRepo, env)) return json({ error: "repository_not_allowlisted" }, 403);
-    const resource = { tenantId: user.userId, projectId: singleRepo, resourceId: "__index__" };
-    if (!authorize(user, "task:read", resource).allowed) return json({ error: "policy_denied" }, 403);
-    const tasks = await listTaskRecords(env, user.userId, singleRepo);
-    return json({ repo: singleRepo, repos: [singleRepo], tasks });
+    const access = await threadReadAccess(env, user, singleRepo);
+    if (!access.ok) return json({ error: access.reason }, access.status || 403);
+    repos = [singleRepo];
+  } else {
+    const response = await getGitHubAppStatus(env, user);
+    const connection = await response.json();
+    repos = connection.status === "connected"
+      ? connection.repositories.filter((repo) => repo.selected).map((repo) => repo.fullName)
+      : user.actorType === "user"
+        ? String(env.AUTH_ALLOWED_REPOS || "").split(",").map((repo) => repo.trim()).filter((repo) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo))
+        : [];
   }
-  const repos = allowedReposList(env);
   const all = [];
   for (const r of repos) {
     const resource = { tenantId: user.userId, projectId: r, resourceId: "__index__" };
@@ -80,7 +103,8 @@ export async function listTasks(url, env, user) {
 export async function listRepoFiles(url, env, user) {
   const repo = url.searchParams.get("repo") || "";
   if (!repo) return json({ error: "repo_required" }, 400);
-  if (!repoAllowed(repo, env)) return json({ error: "repository_not_allowlisted" }, 403);
+  const access = await repositoryAccess(env, user, repo);
+  if (!access.ok) return json({ error: access.reason }, access.status || 403);
   const resource = { tenantId: user.userId, projectId: repo, resourceId: "tree" };
   if (!authorize(user, "github:read", resource).allowed) return json({ error: "policy_denied" }, 403);
   const main = await getBranch(env, repo, "main");
@@ -97,7 +121,8 @@ export async function readRepoFile(url, env, user) {
   if (!repo) return json({ error: "repo_required" }, 400);
   if (!path) return json({ error: "path_required" }, 400);
   if (!rawRef || rawRef.includes("..") || /[\s\\]/.test(rawRef)) return json({ error: "invalid_ref" }, 400);
-  if (!repoAllowed(repo, env)) return json({ error: "repository_not_allowlisted" }, 403);
+  const access = await repositoryAccess(env, user, repo);
+  if (!access.ok) return json({ error: access.reason }, access.status || 403);
   const resource = { tenantId: user.userId, projectId: repo, resourceId: "file:" + path };
   if (!authorize(user, "github:read", resource).allowed) return json({ error: "policy_denied" }, 403);
   let resolvedSha = rawRef;
@@ -117,9 +142,11 @@ export async function readRepoFile(url, env, user) {
 }
 
 export async function listPlugins(env, user) {
-  const repos = allowedReposList(env);
-  const scopeRepo = repos[0] || "openmanus-v2";
-  const resource = { tenantId: user.userId, projectId: scopeRepo, resourceId: "plugins" };
+  const response = await getGitHubAppStatus(env, user);
+  const connection = await response.json();
+  const allowedRepos = connection.status === "connected" ? connection.repositories.filter((repo) => repo.selected).map((repo) => repo.fullName) : [];
+  if (!allowedRepos.length) return json({ error: "github_app_not_connected" }, 403);
+  const resource = { tenantId: user.userId, projectId: allowedRepos[0], resourceId: "plugins" };
   if (!authorize(user, "github:read", resource).allowed) return json({ error: "policy_denied" }, 403);
   try {
     const tools = await listMcpTools(env);
@@ -131,7 +158,7 @@ export async function listPlugins(env, user) {
 }
 
 export async function readTask(id, url, env, user) {
-  const r = await owned(id, url, env, user, "task:read");
+  const r = await owned(id, url, env, user, "task:read", { requireRepositoryAccess: false });
   return r.error || json(r.task);
 }
 
@@ -228,7 +255,8 @@ export async function moveTask(id, request, url, env, user) {
   const body = await readJson(request);
   const targetRepo = typeof body.targetRepo === "string" ? body.targetRepo.trim() : "";
   if (!targetRepo || targetRepo === r.repo) return json({ error: "invalid_target_repo" }, 400);
-  if (!repoAllowed(targetRepo, env)) return json({ error: "repository_not_allowlisted" }, 403);
+  const targetAccess = await repositoryAccess(env, user, targetRepo);
+  if (!targetAccess.ok) return json({ error: targetAccess.reason }, targetAccess.status || 403);
   const targetRes = { tenantId: user.userId, projectId: targetRepo, resourceId: id };
   if (!authorize(user, "task:create", targetRes).allowed) return json({ error: "policy_denied" }, 403);
   const at = new Date().toISOString();
@@ -299,6 +327,9 @@ export async function readTaskPlugins(id, url, env, user) {
       ? listMcpTools(env).then((tools) => ({ service: "my-github-mcp", connected: true, toolCount: tools.length, error: null })).catch((err) => ({ service: "my-github-mcp", connected: false, toolCount: 0, error: redactAllSecrets(err instanceof Error ? err.message : String(err), env) }))
       : Promise.resolve({ service: "my-github-mcp", connected: false, toolCount: 0, error: "mcp_not_configured" }),
   ]);
+  const connectionResponse = await getGitHubAppStatus(env, user);
+  const connection = await connectionResponse.json();
+  const allowedRepos = connection.status === "connected" ? connection.repositories.filter((repo) => repo.selected).map((repo) => repo.fullName) : [];
   return json({
     taskId: id,
     repo: r.repo,
@@ -329,7 +360,7 @@ export async function readTaskPlugins(id, url, env, user) {
       deployments: dep.deployments,
     },
     mcp: mcpRes,
-    allowedRepos: allowedReposList(env),
+    allowedRepos,
   });
 }
 

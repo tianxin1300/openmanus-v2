@@ -7,15 +7,7 @@ import { auditFor } from "../audit/index.mjs";
 import { json, readJson } from "../shared/http.mjs";
 import { sanitizePlan, serverSteps } from "./plan.mjs";
 import { normalizeApprovalMode, readUserSettings } from "./settings.mjs";
-
-function repoAllowed(repo, env) {
-  const parts = (repo || "").split("/");
-  return (
-    parts.length === 2 &&
-    parts.every((part) => /^[A-Za-z0-9_.-]+$/.test(part)) &&
-    String(env.AUTH_ALLOWED_REPOS || "").split(",").map((x) => x.trim()).includes(repo)
-  );
-}
+import { githubAppAccess } from "./github-app.mjs";
 
 function actor(user) {
   return {
@@ -80,6 +72,8 @@ function formatAttachmentSummary(attachments) {
 }
 
 async function continueTask(body, env, user, attachments) {
+  const access = await githubAppAccess(env, user, body.repo);
+  if (!access.ok) return json({ error: access.reason }, access.status || 403);
   const resource = { tenantId: user.userId, projectId: body.repo, resourceId: body.taskId };
   const decision = authorize(user, "chat:send", resource);
   const readDecision = authorize(user, "task:read", resource);
@@ -122,7 +116,8 @@ export async function handleChat(request, env, user) {
   const rotateKeysOn429 = typeof userSettings.rotateKeysOn429 === "boolean" ? userSettings.rotateKeysOn429 : true;
 
   const requestedThreadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
-  const canPersistChat = Boolean(env?.TASKS && repo && repoAllowed(repo, env));
+  const repoAccess = repo ? await githubAppAccess(env, user, repo) : null;
+  const canPersistChat = Boolean(env?.TASKS && repo && repoAccess?.ok);
   let existingThread = null;
   if (requestedThreadId) {
     if (!canPersistChat) return json({ error: "repository_not_allowlisted" }, 403);
@@ -264,7 +259,8 @@ async function persistChatTurn({ env, user, repo, chatTask, existingThread, inst
 }
 
 async function startTask(instruction, repo, env, user, provider, options = {}) {
-  if (!repoAllowed(repo, env)) return json({ error: "repository_not_allowlisted" }, 403);
+  const access = await githubAppAccess(env, user, repo);
+  if (!access.ok) return json({ error: access.reason }, access.status || 403);
   const id = crypto.randomUUID().replace(/-/g, "");
   const priorThread = options.priorThread || null;
   const priorMessages = Array.isArray(priorThread?.messages) ? priorThread.messages : [];

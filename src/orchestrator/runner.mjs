@@ -15,6 +15,7 @@ import { auditFor } from "../audit/index.mjs";
 import { mergeModelPlan, normalizeTaskSteps } from "./plan.mjs";
 import { evaluatePolicy } from "../policy/index.mjs";
 import { parseModelJson } from "../providers/keys.mjs";
+import { githubAppAccessForTask } from "./github-app.mjs";
 
 const RESUME_STOP_STATES = new Set([
   "AWAITING_APPROVAL",
@@ -25,6 +26,15 @@ const RESUME_STOP_STATES = new Set([
   "TIMED_OUT",
   "PARTIALLY_DELIVERED",
 ]);
+
+async function assertInstallationAccess(env, task) {
+  const access = await githubAppAccessForTask(env, task, task.repo);
+  if (!access.ok) {
+    const error = new Error(access.reason || "github_installation_access_denied");
+    error.status = access.status || 403;
+    throw error;
+  }
+}
 
 function authorizeTask(task, capability) {
   const context = task.executionContext;
@@ -107,6 +117,7 @@ export async function executeCodeTask(env, task, provider) {
         await save(env, task, "AUTHORIZED", { steps: task.steps });
       }
       authorizeTask(task, "github:read");
+      await assertInstallationAccess(env, task);
       const [main, existingBranch] = await Promise.all([
         getBranch(env, task.repo, "main"),
         findBranch(env, task.repo, branch),
@@ -117,6 +128,7 @@ export async function executeCodeTask(env, task, provider) {
       } else {
         await audit(env, task, "git.branch.create.requested", { branch, baseSha: main.commit.sha });
         authorizeTask(task, "github:branch:create");
+        await assertInstallationAccess(env, task);
         await createBranch(env, task.repo, branch, main.commit.sha);
       }
       const nextSteps = task.steps.map((s) => (
@@ -147,8 +159,10 @@ export async function executeCodeTask(env, task, provider) {
           await save(env, task, "EXECUTING", { steps: task.steps });
         }
         authorizeTask(task, "github:read");
+        await assertInstallationAccess(env, task);
         const branchHead = await getBranch(env, task.repo, branch);
         authorizeTask(task, "github:read");
+        await assertInstallationAccess(env, task);
         const files = await listRepositoryFiles(env, task.repo, branchHead.commit.sha);
         authorizeTask(task, "provider:invoke");
         const discovery = parseModelJson(await provider.complete([
@@ -157,6 +171,7 @@ export async function executeCodeTask(env, task, provider) {
         ]));
         const readPaths = Array.isArray(discovery.readPaths) ? discovery.readPaths.slice(0, 8) : [];
         authorizeTask(task, "github:read");
+        await assertInstallationAccess(env, task);
         const context = await readRepositoryFiles(env, task.repo, branchHead.commit.sha, readPaths);
         const genMessages = () => [
           { role: "system", content: "Implement ONLY the named current step via concrete repository file changes. Return JSON {steps?:[{id,title}],patches:[{action:'create'|'patch',path,content?,search?,replace?}],summary}. Existing files must be patched with exact unique search/replace using supplied source. New files use create. Do not include branch/verification/PR/approval/deploy nodes. No secrets, no weakening CI/security. Every file <=500 lines." },
@@ -218,9 +233,11 @@ export async function executeCodeTask(env, task, provider) {
         }
         await checkCancel(env, task);
         authorizeTask(task, "github:read");
+        await assertInstallationAccess(env, task);
         const latest = await getBranch(env, task.repo, branch);
         await audit(env, task, "git.patch.requested", { stepId: next.id, paths: patches.map((p) => p.path) });
         authorizeTask(task, "github:file:write");
+        await assertInstallationAccess(env, task);
         const result = await patchFiles(env, task.repo, latest.commit.sha, branch, patches);
         totalChanges += result.changes.length;
         const completed = task.steps.map((s) => (s.id === next.id && s.source === "model" ? { ...s, status: "completed", evidence: { headSha: result.headSha, paths: result.changes.map((x) => x.path) } } : s));
@@ -247,6 +264,7 @@ export async function executeCodeTask(env, task, provider) {
         await save(env, task, "VERIFYING", { steps: task.steps });
       }
       authorizeTask(task, "github:checks:read");
+      await assertInstallationAccess(env, task);
       ci = await waitForChecks(env, task.repo, task.headSha);
       const verify = { ...task.steps.find((s) => s.id === "server-verification"), status: "completed", evidence: { headSha: task.headSha, runUrl: ci.runUrl, conclusion: "success" } };
       task.steps = task.steps.map((s) => (s.id === verify.id ? verify : s));
@@ -268,6 +286,7 @@ export async function executeCodeTask(env, task, provider) {
       const artifacts = (ci?.artifacts || []).map((a) => "- [" + a.name + "](" + a.url + ")").join("\n");
       authorizeTask(task, "github:read");
       authorizeTask(task, "github:pr:create");
+      await assertInstallationAccess(env, task);
       pr = await createPullRequest(
         env,
         task.repo,
@@ -285,6 +304,7 @@ export async function executeCodeTask(env, task, provider) {
     if (task.approvalMode === "auto_merge_docs" && docsOnly && ci?.conclusion === "success") {
       try {
         authorizeTask(task, "github:pr:merge");
+        await assertInstallationAccess(env, task);
         const merged = await mergePullRequest(env, task.repo, pr.number, {
           sha: task.headSha,
           mergeMethod: "squash",

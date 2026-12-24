@@ -121,7 +121,7 @@ test("service principal remains restricted to AUTH_ALLOWED_REPOS when creating t
       body: JSON.stringify({ message: "Add a small test file", repo: "tianxin1300/not-allowed-repo" })
     }), fakeEnv, serviceUser);
     assert.equal(res.status, 403);
-    assert.deepEqual(await res.json(), { error: "repository_not_allowlisted" });
+    assert.deepEqual(await res.json(), { error: "human_user_required" });
   } finally {
     globalThis.fetch = origFetch;
   }

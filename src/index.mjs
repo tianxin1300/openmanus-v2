@@ -18,6 +18,7 @@ import {
 } from "./orchestrator/tasks.mjs";
 import { getRuntimeStatus, deployRuntimeManual } from "./orchestrator/deploy.mjs";
 import { getSettings, updateSettings, readUserSettings } from "./orchestrator/settings.mjs";
+import { getGitHubAppStatus, verifyGitHubAppCredentials, startGitHubAppConnection, handleGitHubAppCallback, updateGitHubAppRepositories, disconnectGitHubApp } from "./orchestrator/github-app.mjs";
 import { json } from "./shared/http.mjs";
 import { redactAllSecrets } from "./providers/keys.mjs";
 import { listConfiguredProviders } from "./providers/index.mjs";
@@ -39,16 +40,24 @@ export default {
     if (request.method === "GET" && url.pathname === "/api/login") {
       return Response.redirect(new URL("/cdn-cgi/access/login", url.origin), 302);
     }
+    if (request.method === "GET" && url.pathname === "/api/github/app/callback") return await handleGitHubAppCallback(request, env);
     try {
       const principal = await authenticate(request, env);
       if (!principal) return json({ error: "unauthorized" }, 401);
       if (request.method === "GET" && url.pathname === "/api/session") {
-        const allowedRepos = String(env.AUTH_ALLOWED_REPOS || "").split(",").map((x) => x.trim()).filter(Boolean);
+        const appStatus = await getGitHubAppStatus(env, principal);
+        const appData = await appStatus.json();
+        const allowedRepos = appData.status === "connected"
+          ? appData.repositories.filter((repo) => repo.selected).map((repo) => repo.fullName)
+          : principal.actorType === "user"
+            ? String(env.AUTH_ALLOWED_REPOS || "").split(",").map((repo) => repo.trim()).filter((repo) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo))
+            : [];
         const settings = await readUserSettings(env, principal.userId);
         return json({
           authenticated: true,
           user: { id: principal.userId, email: principal.email },
           allowedRepos,
+          githubApp: appData,
           settings,
           configuredProviders: listConfiguredProviders(env, {
             providerOrder: settings.providerOrder,
@@ -57,6 +66,11 @@ export default {
           }),
         });
       }
+      if (request.method === "GET" && url.pathname === "/api/connections/github/app/self-check") return await verifyGitHubAppCredentials(env, principal);
+      if (request.method === "GET" && url.pathname === "/api/connections/github/app") return await getGitHubAppStatus(env, principal);
+      if (request.method === "POST" && url.pathname === "/api/connections/github/app/start") return await startGitHubAppConnection(request, env, principal);
+      if (request.method === "PUT" && url.pathname === "/api/connections/github/app/repositories") return await updateGitHubAppRepositories(request, env, principal);
+      if (request.method === "DELETE" && url.pathname === "/api/connections/github/app") return await disconnectGitHubApp(env, principal);
       if (request.method === "GET" && url.pathname === "/api/settings") return await getSettings(env, principal);
       if ((request.method === "PATCH" || request.method === "PUT") && url.pathname === "/api/settings") return await updateSettings(request, env, principal);
       if (request.method === "GET" && url.pathname === "/api/plugins") return await listPlugins(env, principal);
