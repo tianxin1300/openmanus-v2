@@ -110,7 +110,7 @@ export async function readTaskEvidence(id, url, env, user) {
   const repo = url.searchParams.get("repo") || "";
   if (!repo) return json({ error: "repo_required" }, 400);
   const access = await evidenceReadAccess(env, user, repo);
-  if (!access.ok) return json({ error: access.reason }, access.status || 403);
+  if (!access.ok) return json({ error: access.reason, message: access.message || "GitHub App 仓库授权校验未通过。" }, access.status || 403);
   const resource = { tenantId: user.userId, projectId: repo, resourceId: id };
   const policy = authorize(user, "task:read", resource);
   if (!policy.allowed) return json({ error: "policy_denied", reason: policy.reason }, 403);
