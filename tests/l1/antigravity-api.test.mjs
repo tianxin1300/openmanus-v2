@@ -21,7 +21,7 @@ async function makeAccessFixture() {
     iss: issuer,
     aud: [aud],
     sub: "user-1",
-    email: "owner@example.com",
+    email: "user-1",
     exp: now + 300,
   });
   const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", keyPair.privateKey, new TextEncoder().encode(data));

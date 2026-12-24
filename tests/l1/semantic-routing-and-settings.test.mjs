@@ -21,7 +21,7 @@ async function makeAccessFixture() {
   const aud = "aud-test";
   const now = Math.floor(Date.now() / 1000);
   const data = b64u({ alg: "RS256", kid: "kid-1" }) + "." + b64u({
-    iss: issuer, aud: [aud], sub: "user-1", email: "owner@example.com", exp: now + 300,
+    iss: issuer, aud: [aud], sub: "user-1", email: "user-1", exp: now + 300,
   });
   const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", keyPair.privateKey, new TextEncoder().encode(data));
   return { issuer, aud, pubJwk, jwt: data + "." + Buffer.from(sig).toString("base64url") };

@@ -1,0 +1,20 @@
+.github-app-repository-list {
+  display: grid;
+  gap: 4px;
+  max-height: 38dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.github-app-repository {
+  justify-content: flex-start;
+  gap: 10px;
+}
+.github-app-repository input {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  accent-color: #8b9bb4;
+}
+.github-app-card .quiet-button {
+  justify-self: start;
+}

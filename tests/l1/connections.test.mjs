@@ -159,6 +159,9 @@ test("missing credentials are reported as needs_setup, never as connected", asyn
 
 test("homepage plugin entry shows only GitHub and Cloudflare authorization, never MCP tool names", async () => {
   const tools = await readFile(new URL("../../frontend/js/tools-sheet.mjs", import.meta.url), "utf8");
+  const settings = await readFile(new URL("../../frontend/js/settings-sheet.mjs", import.meta.url), "utf8");
+  const appCard = await readFile(new URL("../../frontend/js/github-app-card.mjs", import.meta.url), "utf8");
+  const githubApp = await readFile(new URL("../../src/orchestrator/github-app.mjs", import.meta.url), "utf8");
   const api = await readFile(new URL("../../frontend/js/api.mjs", import.meta.url), "utf8");
   const home = await readFile(new URL("../../frontend/js/home.mjs", import.meta.url), "utf8");
   const fixture = await readFile(new URL("../../frontend/js/fixture.mjs", import.meta.url), "utf8");
@@ -171,6 +174,16 @@ test("homepage plugin entry shows only GitHub and Cloudflare authorization, neve
   assert.doesNotMatch(tools, /api\.plugins\(\)|mcp\.tools|工具清单/);
   assert.match(api, /connections: \(\) => request\("\/api\/connections"\)/);
   assert.doesNotMatch(api, /plugins:\s*\(\)\s*=>\s*request\("\/api\/plugins"\)/);
+  assert.doesNotMatch(settings, /已连接|GitHub 仓库授权|Cloudflare 部署授权|重新验证授权/);
+  assert.match(settings, /Worker 环境绑定/);
+  assert.match(appCard, /重新选择仓库/);
+  assert.ok(appCard.includes("installationSettingsUrl"));
+  assert.ok(githubApp.includes("https://github.com/settings/installations/"));
+  assert.match(appCard, /visibilitychange/);
+  assert.ok(appCard.includes('window.addEventListener("focus", refreshOnReturn)'));
+  assert.match(appCard, /产品内二次选择/);
+  assert.match(appCard, /解除本产品绑定/);
+  assert.match(appCard, /不会卸载 GitHub App/);
   assert.match(home, /connectionsRes\?\.github\?\.status === "connected"/);
   assert.doesNotMatch(home, /Number\(pluginsCount\) > 0/);
   assert.doesNotMatch(fixture, /pluginsCount:\s*54|toolCount:\s*54/);

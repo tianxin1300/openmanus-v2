@@ -220,26 +220,28 @@ export function createSettingsSheet({
     depWrap.append(dRow);
     body.append(depWrap);
 
-    // 5. 授权状态
-    body.append(sectionTitle("授权"));
+    // 5. 服务端凭据状态
+    body.append(sectionTitle("服务端凭据"));
     const authWrap = el("div", "cfg-group");
     const github = remoteData.connections?.github;
     const cloudflare = remoteData.connections?.cloudflare;
-    const statusText = (item) => item?.status === "connected" ? "已连接" : item?.status === "needs_setup" ? "需要设置" : item?.status === "error" ? "连接失败" : "未检测";
+    const statusText = (item) => item?.status === "connected" ? "服务端凭据可用" : item?.status === "needs_setup" ? "未配置服务端凭据" : item?.status === "error" ? "凭据校验失败" : "未检测";
     const githubRow = el("div", "cfg-row");
-    githubRow.append(el("span", "cfg-row-label", "GitHub 仓库授权"));
+    githubRow.append(el("span", "cfg-row-label", "GitHub 服务端凭据"));
     githubRow.append(el("span", "row-status-muted", statusText(github)));
     authWrap.append(githubRow);
+    authWrap.append(el("p", "sheet-meta-note", "来源：Worker 环境绑定 · " + (github?.bindingName || "MCP_DISPATCH_TOKEN") + "；配置位置：Cloudflare Dashboard → Workers & Pages → openmanus-v2 → Settings → Variables and Secrets。此状态不是 GitHub App 用户授权。"));
     const cfRow = el("div", "cfg-row");
-    cfRow.append(el("span", "cfg-row-label", "Cloudflare 部署授权"));
+    cfRow.append(el("span", "cfg-row-label", "Cloudflare 服务端凭据"));
     cfRow.append(el("span", "row-status-muted", statusText(cloudflare)));
     authWrap.append(cfRow);
-    const authRefresh = el("button", "secondary-button", "重新验证授权");
+    authWrap.append(el("p", "sheet-meta-note", "来源：Worker 环境绑定 · " + (cloudflare?.bindingName || "CLOUDFLARE_API_TOKEN") + "；配置位置：Cloudflare Dashboard → Workers & Pages → openmanus-v2 → Settings → Variables and Secrets。仅表示部署记录读取探针结果。"));
+    const authRefresh = el("button", "secondary-button", "重新检测服务端凭据");
     authRefresh.type = "button";
     authRefresh.addEventListener("click", async () => {
       authRefresh.disabled = true;
       try { remoteData.connections = await api.testConnections(); }
-      catch (error) { savingNote = "授权检测失败：" + error.message; }
+      catch (error) { savingNote = "服务端凭据检测失败：" + error.message; }
       authRefresh.disabled = false;
       render();
     });

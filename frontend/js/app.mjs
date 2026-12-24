@@ -279,13 +279,6 @@ const toolsSheet = createToolsSheet({
     if (diffPayload) fileViewer.openReview(diffPayload);
     else if (path) fileViewer.openFileTab(path, mode || "full");
   },
-  onRepositoriesChanged: (repos) => {
-    allowedRepos = uniqueRepos(repos);
-    if (!allowedRepos.includes(repo())) setRepo(allowedRepos[0] || "");
-    userSettings.activeRepo = allowedRepos.includes(userSettings.activeRepo) ? userSettings.activeRepo : (allowedRepos[0] || "");
-    menus.renderTopbarRepos();
-    homeView.refresh();
-  },
 });
 const itemSheet = createItemSheet({
   api,

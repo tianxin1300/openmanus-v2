@@ -17,19 +17,21 @@ import {
 } from "./orchestrator/tasks.mjs";
 import { getRuntimeStatus, deployRuntimeManual } from "./orchestrator/deploy.mjs";
 import { getConnections, testConnections, addAuthorizedRepository, removeAuthorizedRepository } from "./orchestrator/connections.mjs";
+import { getGitHubAppStatus, verifyGitHubAppCredentials, startGitHubAppConnection, handleGitHubAppCallback, updateGitHubAppRepositories, disconnectGitHubApp } from "./orchestrator/github-app.mjs";
 import { getSettings, updateSettings, readUserSettings } from "./orchestrator/settings.mjs";
 import { json } from "./shared/http.mjs";
 import { redactAllSecrets } from "./providers/keys.mjs";
 import { listConfiguredProviders } from "./providers/index.mjs";
 import { TaskRecord } from "./workflow/task-record.mjs";
 import { AuditRecord } from "./audit/audit-record.mjs";
+import { ConnectionRecord } from "./workflow/connection-record.mjs";
 
 export function safeErrorMessage(error, env = {}) {
   const message = error instanceof Error ? error.message : String(error);
   return redactAllSecrets(message, env);
 }
 
-export { TaskRecord, AuditRecord };
+export { TaskRecord, AuditRecord, ConnectionRecord };
 
 export default {
   async fetch(request, env) {
@@ -38,6 +40,7 @@ export default {
     if (request.method === "GET" && url.pathname === "/api/login") {
       return Response.redirect(new URL("/cdn-cgi/access/login", url.origin), 302);
     }
+    if (request.method === "GET" && url.pathname === "/api/github/app/callback") return await handleGitHubAppCallback(request, env);
     try {
       const principal = await authenticate(request, env);
       if (!principal) return json({ error: "unauthorized" }, 401);
@@ -58,6 +61,11 @@ export default {
       }
       if (request.method === "GET" && url.pathname === "/api/settings") return await getSettings(env, principal);
       if ((request.method === "PATCH" || request.method === "PUT") && url.pathname === "/api/settings") return await updateSettings(request, env, principal);
+      if (request.method === "GET" && url.pathname === "/api/connections/github/app/self-check") return await verifyGitHubAppCredentials(env, principal);
+      if (request.method === "GET" && url.pathname === "/api/connections/github/app") return await getGitHubAppStatus(env, principal);
+      if (request.method === "POST" && url.pathname === "/api/connections/github/app/start") return await startGitHubAppConnection(request, env, principal);
+      if (request.method === "PUT" && url.pathname === "/api/connections/github/app/repositories") return await updateGitHubAppRepositories(request, env, principal);
+      if (request.method === "DELETE" && url.pathname === "/api/connections/github/app") return await disconnectGitHubApp(env, principal);
       if (request.method === "GET" && url.pathname === "/api/connections") return await getConnections(env, principal);
       if (request.method === "POST" && url.pathname === "/api/connections/test") return await testConnections(env, principal);
       if (request.method === "POST" && url.pathname === "/api/connections/repos") return await addAuthorizedRepository(request, env, principal);
