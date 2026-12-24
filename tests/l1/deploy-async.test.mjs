@@ -1,0 +1,87 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { TaskRecord } from "../../src/workflow/task-record.mjs";
+import { createTaskRecord, getTaskRecord } from "../../src/workflow/task-store.mjs";
+import { syncPendingDeployment, scheduleDeployFollowUpAlarm } from "../../src/orchestrator/deploy.mjs";
+
+function makeEnv(taskId) {
+  const envRef = { env: null };
+  const objects = new Map();
+  const alarms = [];
+  const TASKS = {
+    idFromName: (key) => key,
+    get(key) {
+      if (!objects.has(key)) {
+        const values = new Map();
+        const state = { storage: {
+          async get(name) { return values.has(name) ? structuredClone(values.get(name)) : undefined; },
+          async put(name, value) { values.set(name, structuredClone(value)); },
+          async setAlarm(value) { alarms.push(value); },
+          async deleteAlarm() {},
+        } };
+        objects.set(key, { state, instance: null });
+      }
+      const entry = objects.get(key);
+      return { fetch(input, init) {
+        if (!entry.instance) entry.instance = new TaskRecord(entry.state, envRef.env);
+        const request = input instanceof Request ? input : new Request(input, init);
+        return entry.instance.fetch(request);
+      } };
+    },
+  };
+  const versionId = "84eb57fd-7159-49a7-93b6-2b6bb24fe7f5";
+  const deploymentId = "58697dd5-eb40-4adf-9edc-4474aaa8f66a";
+  const MY_GITHUB_MCP = {
+    async fetch(request) {
+      const rpc = await request.json();
+      const name = rpc.params.name;
+      const data = name === "list_runs"
+        ? { workflow_runs: [{ id: 771, event: "workflow_dispatch", display_title: "手动部署 " + taskId, head_sha: "newer-main-sha", created_at: new Date(Date.now() - 5000).toISOString(), status: "completed", conclusion: "success", html_url: "https://github.com/tianxin1300/openmanus-v2/actions/runs/771" }] }
+        : name === "list_run_jobs"
+          ? { jobs: [{ id: 991, name: "deploy", status: "completed", conclusion: "success" }] }
+          : name === "get_job_logs"
+            ? { logs: "candidate_version_id=" + versionId + "\ncandidate_deployment_id=" + deploymentId + "\nProduction smoke PASS; candidate remains active." }
+            : {};
+      return Response.json({
+        jsonrpc: "2.0", id: rpc.id,
+        result: { content: [{ type: "text", text: JSON.stringify(data) }] },
+      });
+    },
+  };
+  envRef.env = {
+    TASKS, MY_GITHUB_MCP, MCP_DISPATCH_TOKEN: "test-dispatch-token",
+    AUDIT: { idFromName: (key) => key, get: () => ({ fetch: async () => Response.json({ ok: true }) }) },
+    CF_VERSION_METADATA: { id: versionId, timestamp: new Date().toISOString() },
+  };
+  return { env: envRef.env, alarms };
+}
+
+test("task deployment polling correlates the unique workflow run and records its verified production Version", async () => {
+  const taskId = "task-deploy-async-0001";
+  const { env } = makeEnv(taskId);
+  const task = {
+    taskId, userId: "user-1", repo: "tianxin1300/openmanus-v2", branch: "code/example",
+    status: "DELIVERED", version: 1, createdAt: new Date(Date.now() - 60000).toISOString(),
+    steps: [], messages: [], deployStatus: "pending", deploySource: "task-deploy",
+    deployRequestedAt: new Date(Date.now() - 10000).toISOString(),
+    deployExpectedMergeSha: "older-merge-sha",
+  };
+  await createTaskRecord(env, task);
+  const saved = await getTaskRecord(env, task.userId, task.repo, task.taskId);
+  const updated = await syncPendingDeployment(env, saved);
+  assert.equal(updated.deployStatus, "completed");
+  assert.equal(updated.deployedVersionId, "84eb57fd-7159-49a7-93b6-2b6bb24fe7f5");
+  assert.equal(updated.deployDeploymentId, "58697dd5-eb40-4adf-9edc-4474aaa8f66a");
+  assert.equal(updated.deployTrafficPercent, 100);
+  assert.equal(updated.deployRunId, 771);
+  assert.match(updated.deployRunUrl, /actions\/runs\/771/);
+});
+
+test("deployment alarm only schedules while a task is awaiting production reconciliation", async () => {
+  const { alarms } = makeEnv("task-deploy-alarm-0001");
+  const state = { storage: { async setAlarm(value) { alarms.push(value); } } };
+  await scheduleDeployFollowUpAlarm(state, { deployStatus: "pending" });
+  assert.equal(alarms.length, 1);
+  await scheduleDeployFollowUpAlarm(state, { deployStatus: "completed" });
+  assert.equal(alarms.length, 1);
+});
