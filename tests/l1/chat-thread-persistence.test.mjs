@@ -10,7 +10,7 @@ import { restoreTaskThread, isChatThread } from "../../frontend/js/task-actions.
 const b64url = (value) =>
   Buffer.from(typeof value === "string" ? value : JSON.stringify(value)).toString("base64url");
 
-async function makeAccessFixture() {
+async function makeAccessFixture(serviceName = null) {
   const keys = await crypto.subtle.generateKey(
     { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
     true,
@@ -22,7 +22,8 @@ async function makeAccessFixture() {
   const issuer = "https://team.cloudflareaccess.com";
   const now = Math.floor(Date.now() / 1000);
   const header = b64url({ alg: "RS256", typ: "JWT", kid: "kid-chat-1" });
-  const payload = b64url({ sub: "user-1", email: "dev@example.com", aud, iss: issuer, iat: now, exp: now + 300 });
+  const identity = serviceName ? { common_name: serviceName } : { sub: "user-1", email: "dev@example.com" };
+  const payload = b64url({ ...identity, aud, iss: issuer, iat: now, exp: now + 300 });
   const signingInput = header + "." + payload;
   const sig = Buffer.from(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", keys.privateKey, new TextEncoder().encode(signingInput))).toString("base64url");
   return { jwt: signingInput + "." + sig, jwks: { keys: [jwk] }, issuer, aud };
@@ -226,6 +227,58 @@ test("unconnected GitHub App still allows persisted thread list and single-threa
   const repoFiles = await worker.fetch(new Request(`https://v2.example/api/repo/files?repo=${encodeURIComponent(repo)}`, { headers }), env);
   assert.equal(repoFiles.status, 403);
   restore();
+});
+
+test("service Access identity can only read allowlisted thread index summaries", async () => {
+  const access = await makeAccessFixture("postdeploy-smoke");
+  const { env } = makeEnv(access);
+  const repo = "tianxin1300/openmanus-v2";
+  const serviceUserId = "service:postdeploy-smoke";
+  await createTaskRecord(env, {
+    taskId: "service-index-thread",
+    userId: serviceUserId,
+    repo,
+    correlationId: "corr-service-index",
+    status: "CHAT",
+    threadType: "chat",
+    instruction: "服务身份只能看到摘要",
+    messages: [{ role: "user", content: "不可读取的线程正文" }],
+    createdAt: "2026-12-24T00:00:00.000Z",
+    updatedAt: "2026-12-24T00:01:00.000Z",
+  });
+  const restore = mockFetch(access, () => { throw new Error("unexpected_provider_call"); });
+  try {
+    const headers = { "Cf-Access-Jwt-Assertion": access.jwt };
+    const session = await worker.fetch(new Request("https://v2.example/api/session", { headers }), env);
+  assert.equal(session.status, 200);
+
+  const list = await worker.fetch(new Request(`https://v2.example/api/tasks?repo=${encodeURIComponent(repo)}`, { headers }), env);
+  assert.equal(list.status, 200);
+  const index = await list.json();
+  assert.equal(index.tasks.length, 1);
+  assert.equal(index.tasks[0].taskId, "service-index-thread");
+  assert.equal(Object.hasOwn(index.tasks[0], "messages"), false);
+  assert.equal(JSON.stringify(index).includes("不可读取的线程正文"), false);
+
+  const unscopedList = await worker.fetch(new Request("https://v2.example/api/tasks", { headers }), env);
+  assert.equal(unscopedList.status, 403);
+  const otherRepo = await worker.fetch(new Request("https://v2.example/api/tasks?repo=tianxin1300/other-repo", { headers }), env);
+  assert.equal(otherRepo.status, 403);
+  const single = await worker.fetch(new Request(`https://v2.example/api/tasks/service-index-thread?repo=${encodeURIComponent(repo)}`, { headers }), env);
+  assert.equal(single.status, 403);
+  const update = await worker.fetch(new Request(`https://v2.example/api/tasks/service-index-thread?repo=${encodeURIComponent(repo)}`, {
+    method: "PATCH", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ pinned: true }),
+  }), env);
+  assert.equal(update.status, 403);
+  const chat = await worker.fetch(new Request("https://v2.example/api/chat", {
+    method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ message: "不允许写入" }),
+  }), env);
+  assert.equal(chat.status, 403);
+    const repoFiles = await worker.fetch(new Request(`https://v2.example/api/repo/files?repo=${encodeURIComponent(repo)}`, { headers }), env);
+    assert.equal(repoFiles.status, 403);
+  } finally {
+    restore();
+  }
 });
 
 test("summarizeTask and restoreTaskThread keep chat threads clean with zero diff fetch", () => {
