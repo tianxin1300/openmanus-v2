@@ -133,7 +133,7 @@ function sanitizeSettings(raw, allowedRepos = [], base = null) {
 }
 
 export async function readUserSettings(env, userId) {
-  const allowedRepos = allowedReposList(env);
+  const allowedRepos = [];
   if (!env?.TASKS || !userId) return defaultSettings(allowedRepos);
   try {
     const stub = env.TASKS.get(env.TASKS.idFromName(settingsObjectKey(userId)));
