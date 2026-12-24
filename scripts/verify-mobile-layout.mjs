@@ -109,8 +109,8 @@ async function checkHome(page, viewport, fixture, screenshotName) {
     };
   });
 
-  // 0. Near-black #0D0D0F background + dark-grey composer + PR link contrast
-  assert.equal(report.bodyBg, "rgb(13, 13, 15)", `${fixture}@${viewport.width}: expected #0d0d0f bg, got ${report.bodyBg}`);
+  // 0. Required deep-grey #1E1E1E background + dark-grey composer + PR link contrast
+  assert.equal(report.bodyBg, "rgb(30, 30, 30)", `${fixture}@${viewport.width}: expected #1e1e1e bg, got ${report.bodyBg}`);
   assert.equal(report.composerBg, "rgb(23, 23, 26)", `${fixture}@${viewport.width}: expected #17171a composer, got ${report.composerBg}`);
   assert.notEqual(report.avatarBg, "rgb(13, 13, 15)", `${fixture}@${viewport.width}: avatar should have dark-grey pill`);
   if (report.prColor) {
@@ -152,7 +152,7 @@ async function checkHome(page, viewport, fixture, screenshotName) {
   assert.ok(spreadY <= 4, `${fixture}@${viewport.width}: topbar icons misaligned (spreadY=${spreadY})`);
 
   // 5. Home redesign invariants + bare plus icons + repo picker bar
-  assert.deepEqual(report.quickTexts, ["插件", "遥控"]);
+  assert.deepEqual(report.quickTexts, ["授权", "遥控"]);
   assert.deepEqual(report.groupTitles, ["项目", "对话"]);
   assert.deepEqual(report.groupHeads, [
     { title: "项目", hasAdd: false },
@@ -197,6 +197,69 @@ async function checkHome(page, viewport, fixture, screenshotName) {
 
   await page.screenshot({ path: path.join(OUT_DIR, screenshotName), fullPage: false });
   console.log(`PASS ${fixture}@${viewport.width}x${viewport.height} -> ${screenshotName} | bg=${report.bodyBg} spreadX=${spreadX.toFixed(1)}`);
+}
+
+async function checkAuthorizationSheet(page) {
+  await page.setViewportSize({ width: 428, height: 926 });
+  await page.route("**/api/connections", async (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({
+      github: { status: "needs_setup", configured: false, bindingName: "MCP_DISPATCH_TOKEN", repositories: [] },
+      cloudflare: { status: "needs_setup", configured: false, bindingName: "CLOUDFLARE_API_TOKEN", workerName: "openmanus-v2", versionId: null },
+      checkedAt: "fixture",
+    }),
+  }));
+  await page.goto(`${BASE_URL}/?fixture=home`, { waitUntil: "networkidle" });
+  await page.click("#home-plugins-row");
+  await page.waitForFunction(() => {
+    const sheet = document.querySelector("#tools-sheet");
+    return sheet && !sheet.hidden && document.querySelector("#tools-title")?.textContent === "授权";
+  });
+  await page.waitForSelector("#tools-subview .cfg-group");
+  const report = await page.evaluate(() => {
+    const sheet = document.querySelector("#tools-sheet");
+    const body = document.querySelector("#tools-body");
+    const sub = document.querySelector("#tools-subview");
+    const rect = (el) => {
+      const b = el.getBoundingClientRect();
+      return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height };
+    };
+    return {
+      vw: innerWidth, vh: innerHeight,
+      docScrollW: document.documentElement.scrollWidth,
+      docScrollH: document.documentElement.scrollHeight,
+      bodyBg: getComputedStyle(document.body).backgroundColor,
+      sheet: rect(sheet), body: rect(body), sub: rect(sub),
+      bodyScrollH: body.scrollHeight, bodyClientH: body.clientHeight,
+      cardCount: sub.querySelectorAll(".cfg-group").length,
+      text: sub.textContent,
+    };
+  });
+  assert.equal(report.bodyBg, "rgb(30, 30, 30)");
+  assert.ok(report.docScrollW <= report.vw + 1, `authorization sheet horizontal overflow: ${report.docScrollW}`);
+  assert.ok(report.docScrollH <= report.vh + 1, `authorization sheet document overflow: ${report.docScrollH}`);
+  assert.ok(report.sheet.left >= -1 && report.sheet.right <= report.vw + 1, "authorization sheet exceeds viewport width");
+  assert.ok(report.sheet.top >= -1 && report.sheet.bottom <= report.vh + 1, "authorization sheet exceeds viewport height");
+  assert.ok(report.bodyScrollH <= report.bodyClientH + 1, `authorization controls require scrolling: ${report.bodyScrollH}/${report.bodyClientH}`);
+  assert.equal(report.cardCount, 2, "authorization page must contain exactly two service cards");
+  assert.match(report.text, /GitHub 仓库授权/);
+  assert.match(report.text, /Cloudflare 部署授权/);
+  assert.match(report.text, /需要设置/);
+  await page.screenshot({ path: path.join(OUT_DIR, "authorization-428.png"), fullPage: false });
+  await page.setViewportSize({ width: 926, height: 428 });
+  const landscape = await page.evaluate(() => {
+    const sheet = document.querySelector("#tools-sheet");
+    const body = document.querySelector("#tools-body");
+    const b = sheet.getBoundingClientRect();
+    return { vw: innerWidth, vh: innerHeight, docW: document.documentElement.scrollWidth, docH: document.documentElement.scrollHeight, left: b.left, right: b.right, top: b.top, bottom: b.bottom, overflowY: getComputedStyle(body).overflowY };
+  });
+  assert.ok(landscape.docW <= landscape.vw + 1, `authorization landscape horizontal overflow: ${landscape.docW}`);
+  assert.ok(landscape.docH <= landscape.vh + 1, `authorization landscape vertical overflow: ${landscape.docH}`);
+  assert.ok(landscape.left >= -1 && landscape.right <= landscape.vw + 1 && landscape.top >= -1 && landscape.bottom <= landscape.vh + 1, "authorization sheet exceeds landscape viewport");
+  assert.equal(landscape.overflowY, "auto", "landscape authorization content must scroll inside the sheet, not the page");
+  await page.screenshot({ path: path.join(OUT_DIR, "authorization-926x428.png"), fullPage: false });
+  console.log(`PASS authorization-sheet@428x926 + 926x428 | cards=${report.cardCount} body=${report.bodyScrollH}/${report.bodyClientH}`);
 }
 
 async function checkHomeSendRepoGuard(page) {
@@ -271,7 +334,9 @@ try {
   await checkHome(page, { width: 375, height: 812 }, "home", "home-375.png");
   await checkHome(page, { width: 375, height: 812 }, "home-menu", "home-menu-375.png");
   await checkHome(page, { width: 428, height: 926 }, "home", "home-428.png");
+  await checkHome(page, { width: 926, height: 428 }, "home", "home-landscape.png");
   await checkHome(page, { width: 1440, height: 900 }, "home", "home-desktop.png");
+  await checkAuthorizationSheet(page);
   await checkHomeSendRepoGuard(page);
   await checkChatStates(page);
   await checkTaskViewports(page);
@@ -280,5 +345,3 @@ try {
 } finally {
   await browser.close();
 }
-
-
