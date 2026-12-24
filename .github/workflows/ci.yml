@@ -163,7 +163,7 @@ jobs:
             assert.ok(taskFetches > 0, "saving repository scope must refresh the home thread index");
             console.log(JSON.stringify({ check: "github_repository_settings_428", status: "PASS", saved_selection: savedSelection, task_refreshes: taskFetches }));
 
-            const allPage = await browser.newPage({ viewport: { width: 428, height: 926 } });
+            const allPage = await browser.newPage({ viewport: { width: 428, height: 926 }, locale: "zh-CN" });
             await allPage.route("**/api/tasks", async (route) => route.fulfill({ json: { tasks } }));
             await allPage.route("**/api/plugins", async (route) => route.fulfill({ json: { mcp: { service: "my-github-mcp", connected: true, tools: [] } } }));
             await allPage.route("**/api/runtime/status", async (route) => route.fulfill({ json: { workerName: "openmanus-v2", status: "active" } }));
