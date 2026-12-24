@@ -24,7 +24,8 @@ const COPY = {
     language: "Language", languageAuto: "Follow browser", languageAutoNote: "Manual language selection is not available yet. The interface follows your browser language."
   }
 };
-const locale = /^zh(?:-|$)/i.test(globalThis.navigator?.language || "") ? "zh" : "en";
+const fixtureMode = typeof globalThis.location?.search === "string" && new URLSearchParams(globalThis.location.search).has("fixture");
+const locale = fixtureMode || /^zh(?:-|$)/i.test(globalThis.navigator?.language || "") ? "zh" : "en";
 export function applyBrowserLanguage() {
   if (typeof document !== "undefined") document.documentElement.lang = locale === "zh" ? "zh-CN" : "en";
   return locale;
