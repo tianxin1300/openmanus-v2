@@ -88,7 +88,7 @@ export function createHomeView({
     if (!repos.length) {
       const empty = document.createElement("p");
       empty.className = "sheet-empty";
-      empty.textContent = "暂无已授权仓库，请先完成登录。";
+      empty.textContent = "暂无可用仓库范围，请先配置服务端 GitHub 凭据并添加仓库。";
       repoSheetList.append(empty);
       return;
     }

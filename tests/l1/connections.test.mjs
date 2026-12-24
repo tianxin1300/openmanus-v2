@@ -162,9 +162,12 @@ test("homepage plugin entry shows only GitHub and Cloudflare authorization, neve
   const api = await readFile(new URL("../../frontend/js/api.mjs", import.meta.url), "utf8");
   const home = await readFile(new URL("../../frontend/js/home.mjs", import.meta.url), "utf8");
   const fixture = await readFile(new URL("../../frontend/js/fixture.mjs", import.meta.url), "utf8");
-  assert.match(tools, /GitHub 仓库授权/);
-  assert.match(tools, /Cloudflare 部署授权/);
+  assert.match(tools, /GitHub 服务端凭据/);
+  assert.match(tools, /Cloudflare 服务端凭据/);
   assert.match(tools, /api\.testConnections\(\)/);
+  assert.match(tools, /凭据来源/);
+  assert.match(tools, /配置位置/);
+  assert.doesNotMatch(tools, /已连接|重新验证授权|GitHub 仓库授权|Cloudflare 部署授权/);
   assert.doesNotMatch(tools, /api\.plugins\(\)|mcp\.tools|工具清单/);
   assert.match(api, /connections: \(\) => request\("\/api\/connections"\)/);
   assert.doesNotMatch(api, /plugins:\s*\(\)\s*=>\s*request\("\/api\/plugins"\)/);

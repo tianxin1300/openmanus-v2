@@ -232,6 +232,7 @@ async function checkAuthorizationSheet(page) {
       bodyBg: getComputedStyle(document.body).backgroundColor,
       sheet: rect(sheet), body: rect(body), sub: rect(sub),
       bodyScrollH: body.scrollHeight, bodyClientH: body.clientHeight,
+      bodyOverflowY: getComputedStyle(body).overflowY,
       cardCount: sub.querySelectorAll(".cfg-group").length,
       text: sub.textContent,
     };
@@ -241,11 +242,20 @@ async function checkAuthorizationSheet(page) {
   assert.ok(report.docScrollH <= report.vh + 1, `authorization sheet document overflow: ${report.docScrollH}`);
   assert.ok(report.sheet.left >= -1 && report.sheet.right <= report.vw + 1, "authorization sheet exceeds viewport width");
   assert.ok(report.sheet.top >= -1 && report.sheet.bottom <= report.vh + 1, "authorization sheet exceeds viewport height");
-  assert.ok(report.bodyScrollH <= report.bodyClientH + 1, `authorization controls require scrolling: ${report.bodyScrollH}/${report.bodyClientH}`);
+  assert.equal(report.bodyOverflowY, "auto", "authorization content must scroll inside the sheet");
+  assert.ok(report.bodyScrollH > report.bodyClientH, "portrait authorization content should exercise internal scrolling");
+  const scrollCheck = await page.evaluate(() => {
+    const body = document.querySelector("#tools-body");
+    body.scrollTop = body.scrollHeight;
+    return { scrollTop: body.scrollTop, maxScroll: body.scrollHeight - body.clientHeight, lastCardBottom: document.querySelector("#tools-subview .cfg-group:last-child").getBoundingClientRect().bottom, bodyBottom: body.getBoundingClientRect().bottom };
+  });
+  assert.ok(scrollCheck.scrollTop > 0 && scrollCheck.maxScroll > 0, "authorization sheet did not scroll");
+  assert.ok(scrollCheck.lastCardBottom <= scrollCheck.bodyBottom + 1, "last authorization card is unreachable by scrolling");
+  console.log(`PASS authorization-scroll@428x926 | scrollTop=${scrollCheck.scrollTop}/${scrollCheck.maxScroll}`);
   assert.equal(report.cardCount, 2, "authorization page must contain exactly two service cards");
-  assert.match(report.text, /GitHub 仓库授权/);
-  assert.match(report.text, /Cloudflare 部署授权/);
-  assert.match(report.text, /需要设置/);
+  assert.match(report.text, /GitHub 服务端凭据/);
+  assert.match(report.text, /Cloudflare 服务端凭据/);
+  assert.match(report.text, /未配置服务端凭据/);
   await page.screenshot({ path: path.join(OUT_DIR, "authorization-428.png"), fullPage: false });
   await page.setViewportSize({ width: 926, height: 428 });
   const landscape = await page.evaluate(() => {
