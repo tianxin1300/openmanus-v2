@@ -102,6 +102,7 @@ test("alarm resumes from 3 interrupts without redoing completed nodes and create
 
   function makeEnv(attempt) {
     return {
+      ...githubAppTestBindings(["tianxin1300/openmanus-v2"]),
       MCP_DISPATCH_TOKEN: "test-mcp-token",
       TASKS: {
         idFromName() { return "singleton-task"; },
