@@ -1,4 +1,5 @@
 import test from "node:test";
+import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 import assert from "node:assert/strict";
 import { getProvider } from "../../src/providers/index.mjs";
 import { parseModelJson, redactAllSecrets } from "../../src/providers/keys.mjs";
