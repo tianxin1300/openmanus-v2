@@ -144,11 +144,17 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     return json({ kind: "running_chat", taskId, status: task.status, reply: String(reply || "").trim() || formatProgress(progress), progress, task });
   }
 
-  if (routed.intent === "command_execution" || routed.intent === "clarify_slot" || routed.needsClarification || routed.intent === "work") {
-    const command = routed.intent === "command_execution";
-    const reply = command
-      ? "你贴的是一条命令或回滚/部署指令：「" + message.slice(0, 180) + "」。你希望我先解释它的作用，还是在确认影响范围后执行？我不会把它自动写成脚本，也不会直接运行。\n\n" + formatProgress(progress)
-      : "我还不能确定这句话是要改变当前任务，还是另开一项工作。请说明要补充到当前任务的具体要求；当前任务不会因此改变。\n\n" + formatProgress(progress);
+  if (routed.intent === "command_execution") {
+    if (!allowed(user, "task:advance", resource)) return json({ error: "policy_denied" }, 403);
+    const command = redactAllSecrets(message, env);
+    const question = buildCommandConfirmationQuestion(command, repo, task.branch);
+    const pendingAction = buildPendingAction({ actionType: "command_confirmation", knownParams: { repo, branch: task.branch, command }, missingSlots: ["action"], question });
+    const next = await updateTaskRecord(env, task, null, { pendingAction });
+    await auditFor(env, next).write(buildEventEnvelope(next, "task.command.confirmation_requested", { commandLength: command.length, intent: "command_execution" }));
+    return json({ kind: "running_clarify", taskId, status: next.status, task: next, pendingAction, reply: question + "\n\n" + formatProgress(progress), progress });
+  }
+  if (routed.intent === "clarify_slot" || routed.needsClarification || routed.intent === "work") {
+    const reply = "我还不能确定这句话是要改变当前任务，还是另开一项工作。请说明要补充到当前任务的具体要求；当前任务不会因此改变。\n\n" + formatProgress(progress);
     return json({ kind: "running_clarify", taskId, status: task.status, reply, progress, missingSlots: routed.missingSlots || [] });
   }
 
