@@ -37,7 +37,7 @@ const RESUME_STOP_STATES = new Set([
 async function assertInstallationAccess(env, task) {
   const access = await githubAppAccessForTask(env, task, task.repo);
   if (!access.ok) {
-    const error = new Error(access.reason || "github_installation_access_denied");
+    const error = new Error(access.message || access.reason || "GitHub App 仓库授权校验未通过。");
     error.status = access.status || 403;
     throw error;
   }
