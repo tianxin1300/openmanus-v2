@@ -175,6 +175,8 @@ test("regression: acceptance task with deterministic planner steps runs branch -
     };
 
     const env = {
+      ...githubAppTestBindings(),
+    ...githubAppTestBindings(),
       CF_ACCESS_TEAM_DOMAIN: auth.issuer,
       CF_ACCESS_AUD: auth.aud,
       AUTH_ALLOWED_REPOS: REPO,
@@ -277,6 +279,8 @@ test("regression: empty patches triggers one provider/key switch retry and succe
     };
 
     const env = {
+      ...githubAppTestBindings(),
+    ...githubAppTestBindings(),
       CF_ACCESS_TEAM_DOMAIN: auth.issuer,
       CF_ACCESS_AUD: auth.aud,
       AUTH_ALLOWED_REPOS: REPO,
@@ -358,6 +362,7 @@ test("regression: empty patches on both primary and switched provider fails once
   };
   store.set("task", savedTask);
   const env = {
+    ...githubAppTestBindings(),
     PROVIDER: "groq",
     GROQ_KEYS: "gsk-1",
     OPENROUTER_KEYS: "or-1",
