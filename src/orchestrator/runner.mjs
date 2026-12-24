@@ -376,6 +376,19 @@ export async function executeCodeTask(env, task, provider) {
       if (task.status === "EXECUTING") await save(env, task, "VERIFYING", { steps: task.steps, ci, ...nextOpPatch(task, "task.verifying") });
     } else {
       const verifyStartIso = new Date().toISOString();
+      if (task.longDoc?.enabled && !task.longDocState?.verificationStartedAt && task.longDocState?.finalWrittenAt) {
+        const writtenAt = Date.parse(task.longDocState.finalWrittenAt);
+        const writeToVerifyMs = Number.isFinite(writtenAt) ? Math.max(1, Date.now() - writtenAt) : null;
+        if (writeToVerifyMs !== null && writeToVerifyMs > 30000) {
+          throw new Error("长文文件落盘后超过 30 秒仍未进入验证，任务停在验证入口；请检查执行器是否被其他步骤阻塞。");
+        }
+        task.longDocState = { ...task.longDocState, verificationStartedAt: verifyStartIso, writeToVerifyMs };
+        await audit(env, task, "longdoc.verification.started", { path: task.longDocState.path, writeToVerifyMs });
+        await save(env, task, "VERIFYING", {
+          longDocState: task.longDocState,
+          timings: { ...(task.timings || {}), ...(writeToVerifyMs !== null ? { longDocToVerifyMs: writeToVerifyMs } : {}) },
+        });
+      }
       if (task.status !== "VERIFYING" || verifyNode?.status !== "in_progress") {
         await audit(env, task, "task.verification.started", { headSha: task.headSha, async: docsOnly });
         task.steps = startStepTiming(task.steps, verifyNode.id);
