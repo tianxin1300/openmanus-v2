@@ -102,41 +102,134 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID || '09ed899db903b3657d82a62425f6afec' }}
 
-      - name: Verify 100 percent traffic and production tools/list; rollback on mismatch
+      - name: Wait for the code-only Worker deployment to reach 100 percent
+        id: candidate
         env:
-          PREVIOUS_DEPLOYMENT_ID: ${{ steps.previous.outputs.deployment_id }}
           PREVIOUS_VERSION_ID: ${{ steps.previous.outputs.version_id }}
         run: |
           set -euo pipefail
-          response=$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/my-github-mcp/deployments?per_page=1") || response=""
-          candidate=$(printf '%s' "$response" | node -e '
-            const d=JSON.parse(require("fs").readFileSync(0,"utf8"));
-            const active=d.result?.deployments?.[0];
-            if(!d.success||!active?.id||active.id===process.env.PREVIOUS_DEPLOYMENT_ID||!Array.isArray(active.versions)||active.versions.length!==1||active.versions[0].percentage!==100||!active.versions[0].version_id||active.versions[0].version_id===process.env.PREVIOUS_VERSION_ID)process.exit(1);
-            process.stdout.write(JSON.stringify({deployment_id:active.id,version_id:active.versions[0].version_id}));
-          ' 2>/dev/null) || candidate=""
+          candidate=""
+          for attempt in $(seq 1 30); do
+            response="$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/my-github-mcp/deployments?per_page=1")"
+            candidate="$(printf '%s' "$response" | node -e '
+              const d=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+              const a=d.result?.deployments?.[0];
+              if(d.success&&a?.id&&Array.isArray(a.versions)&&a.versions.length===1&&a.versions[0].percentage===100&&a.versions[0].version_id!==process.env.PREVIOUS_VERSION_ID)process.stdout.write(a.versions[0].version_id);
+            ')"
+            if [[ -n "$candidate" ]]; then break; fi
+            sleep 2
+          done
+          test -n "$candidate" || { echo "::error::Code-only Worker deployment did not reach a new sole 100% version."; exit 1; }
+          echo "version_id=$candidate" >> "$GITHUB_OUTPUT"
+          echo "Code-only Worker deployment active at 100%: $candidate"
 
-          rollback_and_fail() {
-            echo "::error::$1"
-            echo "Rollback target: ${PREVIOUS_VERSION_ID}"
-            npx --yes wrangler@4 rollback "${PREVIOUS_VERSION_ID}" --name my-github-mcp --message "Automatic rollback: MCP production tools/list verification failed"
-            rollback=$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/my-github-mcp/deployments?per_page=1")
-            printf '%s' "$rollback" | node -e '
-              const d=JSON.parse(require("fs").readFileSync(0,"utf8"));
-              const active=d.result?.deployments?.[0];
-              if(!d.success||!active?.id||!Array.isArray(active.versions)||active.versions.length!==1||active.versions[0].percentage!==100||active.versions[0].version_id!==process.env.PREVIOUS_VERSION_ID)process.exit(1);
-              process.stdout.write(JSON.stringify({rollback_deployment_id:active.id,rollback_version_id:active.versions[0].version_id})+"\n");
-            '
-            exit 1
-          }
+      - name: Remove any leftover verification token and confirm absence
+        id: stale_cleanup
+        run: |
+          set -euo pipefail
+          result="$(node manage-verify-secret.mjs delete)"
+          echo "$result"
+          present="$(node -e 'const d=JSON.parse(process.argv[1]);process.stdout.write(d.was_present?"true":"false")' "$result")"
+          echo "was_present=$present" >> "$GITHUB_OUTPUT"
 
-          test -n "$candidate" || rollback_and_fail "Candidate is not proven as the new sole 100% production version."
-          echo "candidate=$candidate"
-          if ! node verify-production-tools.mjs; then
-            rollback_and_fail "Production tools/list does not exactly match the source-declared tool inventory."
-          fi
-          echo "Production MCP deployment and exact tools/list verification PASS."
+      - name: Confirm the clean code version is active after stale-token cleanup
+        id: clean
+        env:
+          CANDIDATE_VERSION_ID: ${{ steps.candidate.outputs.version_id }}
+          STALE_SECRET_REMOVED: ${{ steps.stale_cleanup.outputs.was_present }}
+        run: |
+          set -euo pipefail
+          clean=""
+          for attempt in $(seq 1 30); do
+            response="$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/my-github-mcp/deployments?per_page=1")"
+            clean="$(printf '%s' "$response" | node -e '
+              const d=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+              const a=d.result?.deployments?.[0];
+              const changed=process.env.STALE_SECRET_REMOVED==="true";
+              if(d.success&&a?.id&&Array.isArray(a.versions)&&a.versions.length===1&&a.versions[0].percentage===100&&(!changed||a.versions[0].version_id!==process.env.CANDIDATE_VERSION_ID))process.stdout.write(a.versions[0].version_id);
+            ')"
+            if [[ -n "$clean" ]]; then break; fi
+            sleep 2
+          done
+          test -n "$clean" || { echo "::error::Clean code version was not confirmed at 100% after stale-token cleanup."; exit 1; }
+          echo "version_id=$clean" >> "$GITHUB_OUTPUT"
+          echo "Clean code version active at 100%: $clean"
 
-      - name: Remove ephemeral verification token and confirm absence
+      - name: Generate and provision a fresh verification token after Worker deployment
+        run: |
+          set -euo pipefail
+          token="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))')"
+          echo "::add-mask::${token}"
+          printf 'MCP_VERIFY_TOKEN=%s\\n' "${token}" >> "$GITHUB_ENV"
+          export MCP_VERIFY_TOKEN="${token}"
+          node manage-verify-secret.mjs create
+
+      - name: Wait for the secret-backed version and verify production tools/list
+        id: verify
+        env:
+          CLEAN_VERSION_ID: ${{ steps.clean.outputs.version_id }}
+        run: |
+          set -euo pipefail
+          verified_version=""
+          for attempt in $(seq 1 30); do
+            response="$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/my-github-mcp/deployments?per_page=1")"
+            verified_version="$(printf '%s' "$response" | node -e '
+              const d=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+              const a=d.result?.deployments?.[0];
+              if(d.success&&a?.id&&Array.isArray(a.versions)&&a.versions.length===1&&a.versions[0].percentage===100&&a.versions[0].version_id!==process.env.CLEAN_VERSION_ID)process.stdout.write(a.versions[0].version_id);
+            ')"
+            if [[ -n "$verified_version" ]]; then break; fi
+            sleep 2
+          done
+          test -n "$verified_version" || { echo "::error::Secret-backed Worker version did not reach 100% traffic."; exit 1; }
+          echo "version_id=$verified_version" >> "$GITHUB_OUTPUT"
+          echo "Secret-backed version active at 100%: $verified_version"
+          node verify-production-tools.mjs
+          echo "Production tools/list exactly matches the source inventory."
+
+      - name: Remove temporary verification token and confirm absence before any rollback
+        id: cleanup
         if: always()
-        run: node manage-verify-secret.mjs delete
+        env:
+          BASE_VERSION_ID: ${{ steps.verify.outputs.version_id || steps.clean.outputs.version_id || steps.candidate.outputs.version_id }}
+        run: |
+          set -euo pipefail
+          result="$(node manage-verify-secret.mjs delete)"
+          echo "$result"
+          present="$(node -e 'const d=JSON.parse(process.argv[1]);process.stdout.write(d.was_present?"true":"false")' "$result")"
+          echo "was_present=$present" >> "$GITHUB_OUTPUT"
+          if [[ "$present" == "true" ]]; then
+            cleaned=""
+            for attempt in $(seq 1 30); do
+              response="$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/my-github-mcp/deployments?per_page=1")"
+              cleaned="$(printf '%s' "$response" | node -e '
+                const d=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+                const a=d.result?.deployments?.[0];
+                if(d.success&&a?.id&&Array.isArray(a.versions)&&a.versions.length===1&&a.versions[0].percentage===100&&a.versions[0].version_id!==process.env.BASE_VERSION_ID)process.stdout.write(a.versions[0].version_id);
+              ')"
+              if [[ -n "$cleaned" ]]; then break; fi
+              sleep 2
+            done
+            test -n "$cleaned" || { echo "::error::Secret deletion succeeded but its clean 100% version was not confirmed; rollback is blocked."; exit 1; }
+            echo "Post-cleanup version active at 100%: $cleaned"
+          fi
+          echo "Temporary verification secret absence confirmed before rollback decision."
+
+      - name: Roll back only after cleanup is confirmed and the previous version had no stale token
+        if: failure() && steps.cleanup.outcome == 'success' && steps.stale.outcome == 'success' && steps.stale.outputs.present == 'false'
+        env:
+          PREVIOUS_VERSION_ID: ${{ steps.previous.outputs.version_id }}
+        run: |
+          set -euo pipefail
+          npx --yes wrangler@4 rollback "${PREVIOUS_VERSION_ID}" --name my-github-mcp --message "Automatic rollback after verified temporary-secret cleanup"
+          rollback="$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/my-github-mcp/deployments?per_page=1")"
+          printf '%s' "$rollback" | node -e '
+            const d=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+            const a=d.result?.deployments?.[0];
+            if(!d.success||!a?.id||!Array.isArray(a.versions)||a.versions.length!==1||a.versions[0].percentage!==100||a.versions[0].version_id!==process.env.PREVIOUS_VERSION_ID)process.exit(1);
+            process.stdout.write(JSON.stringify({rollback_deployment_id:a.id,rollback_version_id:a.versions[0].version_id})+"\\n");
+          '
+
+      - name: Keep the cleaned candidate active rather than reintroducing a pre-existing token
+        if: failure() && steps.cleanup.outcome == 'success' && steps.stale.outputs.present == 'true'
+        run: echo "::warning::Rollback intentionally skipped because the previous production version contained the stale verification secret; cleanup is confirmed and rollback would reintroduce it."
