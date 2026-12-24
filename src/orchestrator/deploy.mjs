@@ -156,6 +156,8 @@ async function uploadAssets(accountId, workerName, token, assetFiles) {
 }
 
 export async function executeTaskDeploy(task, resource, env, user) {
+  const access = await githubAppAccessForTask(env, task, task.repo);
+  if (!access.ok) return json({ error: access.reason }, access.status || 403);
   const token = env.CLOUDFLARE_API_TOKEN;
   if (typeof token !== "string" || !token) {
     const at = new Date().toISOString();
