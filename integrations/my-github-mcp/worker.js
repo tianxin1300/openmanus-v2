@@ -900,7 +900,7 @@ const page=Math.min(100,Math.max(1,Number(args.per_page||30))),p=Math.max(1,Numb
    if(typeof encryptedValue!=="string"||!encryptedValue||encryptedValue===args.secret_value)throw new Error("github_secret_encryption_failed");
    const result=await gh(rp+"/actions/secrets/"+ep(secretName),token,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({encrypted_value:encryptedValue,key_id:publicKey.key_id})});
    if(result.response.status!==201&&result.response.status!==204)throw new Error("github_secret_write_failed_http_"+result.response.status);
-   return{repository:repo,secret_name:secretName,updated:result.response.status===204,encrypted:true,plaintext_returned:false};
+   return{repository:repo,secret_name:secretName,created:result.response.status===201,updated:result.response.status===204,encrypted:true,plaintext_returned:false};
   }
 
   if(name==="list_variable_names"){
