@@ -957,7 +957,7 @@ const page=Math.min(100,Math.max(1,Number(args.per_page||30))),p=Math.max(1,Numb
   return await api("POST",rp+"/git/commits",{message,tree:gitSha(args.tree_sha,"tree_sha"),parents});
  }
 
- const writable=async b=>{if(!validRef(b)||["main","master"].includes(String(b).toLowerCase()))throw new Error("non_main_branch_required");const [x,repository]=await Promise.all([api("GET",bp(b)),api("GET",rp)]);if(b===repository.default_branch)throw new Error("default_branch_write_forbidden");if(x.protected===true)throw new Error("protected_branch_write_forbidden");const z=await gh(rp+"/branches/"+ep(b)+"/protection",token);if(z.response.status===200)throw new Error("protected_branch_write_forbidden");if(z.response.status!==404)throw new Error("branch_protection_check_failed_http_"+z.response.status);return x;};
+ async function writable(b){if(!validRef(b)||["main","master"].includes(String(b).toLowerCase()))throw new Error("non_main_branch_required");const [x,repository]=await Promise.all([api("GET",bp(b)),api("GET",rp)]);if(b===repository.default_branch)throw new Error("default_branch_write_forbidden");if(x.protected===true)throw new Error("protected_branch_write_forbidden");const z=await gh(rp+"/branches/"+ep(b)+"/protection",token);if(z.response.status===200)throw new Error("protected_branch_write_forbidden");if(z.response.status!==404)throw new Error("branch_protection_check_failed_http_"+z.response.status);return x;}
  if(name==="update_file"){
   const branchName=String(args.branch||"");
   if(!validPath(args.path)||typeof args.content!=="string"||args.content.length>1000000)throw new Error("invalid_file_path_or_content");
