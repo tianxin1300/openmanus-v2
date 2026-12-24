@@ -50,3 +50,12 @@ Secrets must remain in the GitHub Environment secret store and must never appear
 
 - [Cloudflare Workers rollback command](https://developers.cloudflare.com/workers/wrangler/commands/workers/#rollback)
 - [Cloudflare List Worker Deployments API](https://developers.cloudflare.com/api/workers/deployments/methods/list/)
+## Branch cleanup policy
+
+The repository-level **Automatically delete head branches** setting is required for merged PRs. The setting was read from the GitHub repository API on 2026-12-24 and is currently `false`. The available GitHub connection exposes repository reads but no repository-settings update operation, so this setting has not been changed. A repository administrator must enable it at:
+
+`Settings → General → Pull Requests → Automatically delete head branches`
+
+A separate workflow, `.github/workflows/cleanup-closed-pr-branch.yml`, handles PRs closed without merging. It deletes only the source branch when all of the following are true: the PR is not merged; the source repository is this repository (not a fork); the branch exists; the branch is neither `main` nor the repository default branch; and GitHub reports the branch as unprotected. It verifies the branch is absent after deletion. Any lookup or deletion error other than an already-absent branch fails closed. The workflow never deletes a fork branch, default branch, or protected branch.
+
+The CI browser smoke also verifies the rendered home screen, not just API responses: the repository filter label and its selected menu item must both be `全部仓库`, and at least two real fixture thread rows must render with task IDs and visible titles. This catches a UI filter regression even when the task-list API is healthy.
