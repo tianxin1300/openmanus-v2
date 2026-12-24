@@ -333,7 +333,7 @@ export async function executeLongDocWorkStep({
       source: "longdoc", status: "in_progress", startedAt: chapterStartedAt,
     }, ...serverTail];
     await save(env, task, "EXECUTING", {
-      steps: task.steps, heartbeatAt: chapterStartedAt, heartbeatStep: "第 " + (idx + 1) + " 章：" + ch.title,
+      steps: task.steps, heartbeatAt: chapterStartedAt, heartbeatStep: "第 " + (idx + 1) + " 章：" + chapterName,
       longDocState: { ...task.longDocState, path: targetPath, totalChapters: chapters.length, currentChapterIndex: idx, completedChapters: completed, chaptersEvidence },
     });
     const perChapterMin = chapters.length === 1 && spec.minTotalChars > 0
@@ -345,13 +345,13 @@ export async function executeLongDocWorkStep({
     const priorTail = completed.length ? completed[completed.length - 1].text.slice(-1200) : "";
 
     const chResult = await generateChapterWithContinuation({
-      env, provider, instruction: task.instruction, chapterTitle: ch.title, chapterIndex: idx, totalChapters: chapters.length,
+      env, provider, instruction: task.instruction, chapterTitle: chapterName, chapterIndex: idx, totalChapters: chapters.length,
       chapterSummary: ch.summary, priorTail, initialPartial: resumePartial, targetChars: ch.targetChars, minChars: perChapterMin,
       requiredParts: chapters.length === 1 ? spec.requiredParts : [],
       onGateRejected: async (info) => audit(env, task, "longdoc.gate.rejected", { path: targetPath, ...info }),
       onHeartbeat: async (info) => {
         const at = new Date().toISOString();
-        await save(env, task, "EXECUTING", { heartbeatAt: at, heartbeatStep: "第 " + (idx + 1) + " 章：" + ch.title, heartbeatDetail: info.phase });
+        await save(env, task, "EXECUTING", { heartbeatAt: at, heartbeatStep: "第 " + (idx + 1) + " 章：" + chapterName, heartbeatDetail: info.phase });
         await audit(env, task, "task.heartbeat", { stepId: chapterId, phase: info.phase, provider: info.provider || null });
         if (typeof onHeartbeat === "function") await onHeartbeat({ ...info, stepId: chapterId });
       },
@@ -368,12 +368,12 @@ export async function executeLongDocWorkStep({
         writtenToBranch = true;
         lastBranchSha = writeRes.headSha;
         const evItem = {
-          chapterIndex: idx, title: ch.title, targetChars: ch.targetChars,
+          chapterIndex: idx, title: chapterName, targetChars: ch.targetChars,
           actualChars: Array.from(stripCommentsAndWhitespace(partial.partialText)).length,
           continuations: partial.continuations, finishReason: partial.finishReason,
           gatePassed: false, partial: true, modelsUsed: partial.modelsUsed,
         };
-        await audit(env, task, "longdoc.partial.preserved", { path: targetPath, chapterIndex: idx, title: ch.title, charsPreserved: evItem.actualChars, reason: partial.reason });
+        await audit(env, task, "longdoc.partial.preserved", { path: targetPath, chapterIndex: idx, title: chapterName, charsPreserved: evItem.actualChars, reason: partial.reason });
         chapterChanges = writeRes.changes || chapterChanges;
         await save(env, task, "EXECUTING", {
           steps: task.steps, heartbeatAt: new Date().toISOString(),
@@ -384,9 +384,9 @@ export async function executeLongDocWorkStep({
     });
 
     await checkCancel(env, task);
-    completed.push({ index: idx, title: ch.title, text: chResult.text });
+    completed.push({ index: idx, title: chapterName, text: chResult.text });
     const ev = {
-      chapterIndex: idx, title: ch.title, targetChars: chResult.targetChars, actualChars: chResult.actualChars,
+      chapterIndex: idx, title: chapterName, targetChars: chResult.targetChars, actualChars: chResult.actualChars,
       continuations: chResult.continuations, finishReason: chResult.finishReason, gatePassed: true, modelsUsed: chResult.modelsUsed,
     };
     chaptersEvidence.push(ev);
