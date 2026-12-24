@@ -45,7 +45,9 @@ export default {
       const principal = await authenticate(request, env);
       if (!principal) return json({ error: "unauthorized" }, 401);
       if (request.method === "GET" && url.pathname === "/api/session") {
-        const allowedRepos = String(env.AUTH_ALLOWED_REPOS || "").split(",").map((x) => x.trim()).filter(Boolean);
+        const appStatus = await getGitHubAppStatus(env, principal);
+        const appData = await appStatus.json();
+        const allowedRepos = appData.status === "connected" ? appData.repositories.filter((repo) => repo.selected).map((repo) => repo.fullName) : [];
         const settings = await readUserSettings(env, principal.userId);
         return json({
           authenticated: true,
