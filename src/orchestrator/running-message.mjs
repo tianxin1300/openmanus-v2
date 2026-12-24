@@ -29,11 +29,21 @@ function progressFor(task) {
   const elapsedSeconds = Number.isFinite(start) ? Math.max(0, Math.floor((Date.now() - start) / 1000)) : null;
   const longDoc = task.longDocState;
   const writtenChars = (longDoc?.chaptersEvidence || []).reduce((sum, item) => sum + (Number(item.actualChars) || 0), 0);
+  const currentStepNumber = steps.length ? Math.min(done + (active ? 1 : 0), steps.length) : 0;
+  const waitingFor = task.status === "CANCELLED" ? "任务已停止"
+    : task.status === "AWAITING_APPROVAL" ? "等待你审批代码变更"
+      : task.deployStatus === "pending" ? "生产部署流水线返回结果"
+        : task.status === "VERIFYING" ? "自动化验证结果"
+          : task.status === "EXECUTING" && task.longDoc?.enabled ? "模型返回本章正文或章节结构"
+            : task.status === "EXECUTING" ? "模型返回当前步骤结果"
+              : task.status === "DELIVERED" ? "没有待办，任务已交付"
+                : active ? "当前步骤完成后继续" : "下一步调度";
   return {
     completedSteps: done,
     totalVisibleSteps: steps.length,
+    currentStepNumber,
     currentStep: active?.title || (task.status === "VERIFYING" ? "检查文件和测试" : "准备下一步"),
-    waitingFor: active?.title || "等待执行器推进",
+    waitingFor,
     elapsedSeconds,
     ...(longDoc ? {
       chapter: Math.min((longDoc.currentChapterIndex || 0) + 1, longDoc.totalChapters || (longDoc.currentChapterIndex || 1)),
@@ -49,7 +59,8 @@ function formatProgress(progress) {
   const longDoc = progress.totalChapters
     ? "；长文第 " + progress.chapter + "/" + progress.totalChapters + " 章，已写约 " + progress.writtenChars + " 字"
     : "";
-  return "当前任务进度：已完成 " + progress.completedSteps + " 项，正在「" + progress.currentStep + "」，目前在等：" + progress.waitingFor + "；" + elapsed + longDoc + "。";
+  const step = progress.totalVisibleSteps ? "第 " + progress.currentStepNumber + "/" + progress.totalVisibleSteps + " 步" : "步骤尚未生成";
+  return "当前任务进度：" + step + "，已完成 " + progress.completedSteps + " 项，当前步骤「" + progress.currentStep + "」；目前在等：" + progress.waitingFor + "；" + elapsed + longDoc + "。";
 }
 
 function filesOnBranch(task) {
