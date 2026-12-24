@@ -175,7 +175,6 @@ async function writeAudit(env, user, type, payload = {}) {
     schemaVersion: "v1", payload,
   });
 }
-
 async function installationToken(env, installationId) {
   const config = appConfig(env);
   if (!config.ok) throw new Error("github_app_not_configured");
@@ -199,7 +198,6 @@ async function installationToken(env, installationId) {
     throw error;
   }
 }
-
 async function listInstallationRepositories(env, token) {
   const repositories = [];
   for (let page = 1; page <= 100; page += 1) {
@@ -219,7 +217,6 @@ async function listInstallationRepositories(env, token) {
     htmlUrl: String(repo.html_url || ""),
   })).filter((repo) => /^\d+$/.test(repo.id) && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo.fullName));
 }
-
 async function refreshLiveConnection(env, userId, record) {
   const jwt = await appJwt(env);
   const installation = await githubRequest("/app/installations/" + encodeURIComponent(record.installationId), jwt, {}, env);
@@ -236,7 +233,10 @@ async function refreshLiveConnection(env, userId, record) {
   const repositories = await listInstallationRepositories(env, token);
   const liveIds = repositories.map((repo) => repo.id);
   const liveSet = new Set(liveIds);
-  const selected = (record.selectedRepositoryIds || []).map(String).filter((id) => liveSet.has(id));
+  const selectionInitialized = record.selectionInitialized === true;
+  const selected = selectionInitialized
+    ? (record.selectedRepositoryIds || []).map(String).filter((id) => liveSet.has(id))
+    : [...liveIds];
   const previous = (record.authorizedRepositoryIds || []).map(String);
   const added = liveIds.filter((id) => !previous.includes(id));
   const removed = previous.filter((id) => !liveSet.has(id));
@@ -249,6 +249,7 @@ async function refreshLiveConnection(env, userId, record) {
     permissions,
     authorizedRepositoryIds: liveIds,
     selectedRepositoryIds: selected,
+    selectionInitialized: true,
     lastVerifiedAt: new Date().toISOString(),
   };
   if (changed) {
@@ -259,7 +260,6 @@ async function refreshLiveConnection(env, userId, record) {
   }
   return { record: next, token, repositories };
 }
-
 export async function verifyGitHubAppCredentials(env, user) {
   if (!permitted(user, "task:read", "github-app-self-check")) return json({ error: "policy_denied" }, 403);
   const config = appConfig(env);
@@ -274,7 +274,6 @@ export async function verifyGitHubAppCredentials(env, user) {
     return json({ ok: false, githubStatus: error.status || null, error: safeError(error, env) }, error.status || 502);
   }
 }
-
 export async function getGitHubAppStatus(env, user) {
   if (!permitted(user, "task:read", "github-app-status")) return json({ error: "policy_denied" }, 403);
   const config = appConfig(env);
@@ -414,11 +413,14 @@ export async function handleGitHubAppCallback(request, env) {
     const previous = await readConnection(env, userId);
     const liveIds = repositories.map((repo) => repo.id);
     const liveSet = new Set(liveIds);
-    const selected = (previous?.selectedRepositoryIds || []).map(String).filter((id) => liveSet.has(id));
+    const selected = previous?.selectionInitialized === true
+      ? (previous.selectedRepositoryIds || []).map(String).filter((id) => liveSet.has(id))
+      : [...liveIds];
     const record = {
       version: 1, userId, installationId, accountId: String(account.id), accountLogin: String(account.login),
       githubUserId, githubUserLogin, authorizedRepositoryIds: liveIds,
-      selectedRepositoryIds: [...new Set(selected)], permissions: installation.permissions || {},
+      selectedRepositoryIds: [...new Set(selected)], selectionInitialized: true,
+      permissions: installation.permissions || {},
       connectedAt: previous?.connectedAt || new Date().toISOString(), updatedAt: new Date().toISOString(),
       lastVerifiedAt: new Date().toISOString(),
     };
@@ -448,7 +450,7 @@ export async function updateGitHubAppRepositories(request, env, user) {
     const live = await refreshLiveConnection(env, user.userId, record);
     const available = new Set(live.repositories.map((repo) => repo.id));
     if (ids.some((id) => !available.has(String(id)))) return json({ error: "repository_outside_live_installation_scope" }, 403);
-    const next = { ...live.record, selectedRepositoryIds: ids.map(String), updatedAt: new Date().toISOString() };
+    const next = { ...live.record, selectedRepositoryIds: ids.map(String), selectionInitialized: true, updatedAt: new Date().toISOString() };
     await writeAudit(env, user, "github.app.repository_selection.updated", {
       installationId: next.installationId, selectedRepositoryIds: next.selectedRepositoryIds,
     });
