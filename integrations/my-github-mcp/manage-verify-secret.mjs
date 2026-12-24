@@ -69,13 +69,7 @@ async function main() {
     console.log(JSON.stringify(await inspectVerificationSecret(common)));
     return;
   }
-  if (mode === "inspect") {
-    const payload = await request(endpoint(common.accountId), "GET", common.apiToken, undefined, fetch);
-    if (!Array.isArray(payload.result)) throw new Error("cloudflare_verification_secret_inventory_invalid");
-    const present = payload.result.some(item => item?.name === SECRET_NAME);
-    console.log(JSON.stringify({ status: present ? "present" : "absent", secret_name: SECRET_NAME }));
-    return;
-  }
+
   if (mode === "create") {
     console.log(JSON.stringify(await provisionVerificationSecret({ ...common, token: process.env.MCP_VERIFY_TOKEN })));
     return;
