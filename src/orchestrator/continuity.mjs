@@ -23,6 +23,8 @@ export function extractPrNumberHint(text, associatedPrNumbers = []) {
   const s = String(text || "");
   if (!s) return null;
   const known = new Set((associatedPrNumbers || []).map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0));
+  const prUrlMatch = s.match(/github\.com\/[^/\s]+\/[^/\s]+\/pull\/(\d{1,6})\b/i) || s.match(/(?:^|[\s(])\/?pull\/(\d{1,6})\b/i);
+  if (prUrlMatch) return Number(prUrlMatch[1]);
   const explicit = s.match(/(?:pr\s*#?|#)\s*(\d{1,6})\b/i);
   if (explicit) return Number(explicit[1]);
   const contextual = s.match(/(?:在|去|进|看|改|删|合并)\s*(\d{1,6})(?!\s*(?:行|列|字|个|秒|分钟|页|步|轮|次|条|MB|KB))/);
@@ -148,6 +150,10 @@ export async function resolveAncestorContext(env, userId, repo, startTask, { max
   const boundPr = associatedPrs[0] || ancestorTask?.pr || ancestorTask?.inheritPr || null;
   const boundBranch = branchInfo.inheritBranch || (branchInfo.branchState === "merged_main" ? "main" : (ancestorTask?.branch || null));
 
+  const activePendingAction = isChatOrClarify(startTask) && startTask?.pendingAction?.status === "pending"
+    ? startTask.pendingAction
+    : null;
+
   return {
     chain,
     rootThreadId,
@@ -168,24 +174,32 @@ export async function resolveAncestorContext(env, userId, repo, startTask, { max
     associatedPrs,
     associatedPrNumbers: associatedPrs.map((p) => p.number),
     historyMessages,
+    pendingAction: activePendingAction,
   };
 }
 
-export function buildContinuityPromptBlock(ctx, userMessage = "") {
-  if (!ctx) return "";
-  const prHint = extractPrNumberHint(userMessage, ctx.associatedPrNumbers || []);
+export function buildContinuityPromptBlock(ctx, userMessage = "", resolvedPrCtx = null) {
+  if (!ctx && !resolvedPrCtx) return "";
+  const prHint = extractPrNumberHint(userMessage, ctx?.associatedPrNumbers || []);
   const lines = [];
-  if (ctx.boundBranch || ctx.boundPr || ctx.inheritDiff?.length || ctx.ancestorStatus) {
+  const prFiles = Array.isArray(resolvedPrCtx?.files) ? resolvedPrCtx.files : [];
+  if (ctx?.boundBranch || ctx?.boundPr || ctx?.inheritDiff?.length || ctx?.ancestorStatus || resolvedPrCtx?.pr?.number || prFiles.length) {
     lines.push("Conversation Continuity Context:");
-    if (ctx.rootThreadId) lines.push("- threadId: " + ctx.rootThreadId);
-    if (ctx.ancestorTaskId) lines.push("- lastWorkTaskId: " + ctx.ancestorTaskId + (ctx.ancestorStatus ? " (status: " + ctx.ancestorStatus + ")" : ""));
-    if (ctx.boundBranch) lines.push("- activeBranch: " + ctx.boundBranch + " (state: " + ctx.branchState + ")");
-    if (ctx.boundPr?.number) {
+    if (ctx?.rootThreadId) lines.push("- threadId: " + ctx.rootThreadId);
+    if (ctx?.ancestorTaskId) lines.push("- lastWorkTaskId: " + ctx.ancestorTaskId + (ctx.ancestorStatus ? " (status: " + ctx.ancestorStatus + ")" : ""));
+    if (ctx?.boundBranch) lines.push("- activeBranch: " + ctx.boundBranch + " (state: " + ctx.branchState + ")");
+    if (ctx?.boundPr?.number) {
       lines.push("- associatedPR: #" + ctx.boundPr.number + (ctx.boundPr.merged ? " (MERGED)" : " (OPEN)") + (ctx.boundPr.url ? " " + ctx.boundPr.url : ""));
     }
-    if (ctx.mergedFromSha) lines.push("- mergedCommitSha: " + ctx.mergedFromSha + " (base follow-ups on latest main containing the merged file)");
-    if (ctx.inheritDiff?.length) {
+    if (resolvedPrCtx?.pr?.number && resolvedPrCtx.pr.number !== ctx?.boundPr?.number) {
+      lines.push("- referencedPR: #" + resolvedPrCtx.pr.number + (resolvedPrCtx.pr.merged ? " (MERGED)" : " (OPEN)") + (resolvedPrCtx.pr.url ? " " + resolvedPrCtx.pr.url : ""));
+    }
+    if (ctx?.mergedFromSha) lines.push("- mergedCommitSha: " + ctx.mergedFromSha + " (base follow-ups on latest main containing the merged file)");
+    if (ctx?.inheritDiff?.length) {
       lines.push("- filesChangedInThread: " + ctx.inheritDiff.map((f) => `${f.path} (${f.status})`).join(", "));
+    }
+    if (prFiles.length) {
+      lines.push("- resolvedPrFiles: " + prFiles.map((f) => f.path).join(", "));
     }
     if (prHint) {
       lines.push("- DISAMBIGUATION HIT: user message references #" + prHint + " -> interpret this as PR #" + prHint + ", NOT a line number!");

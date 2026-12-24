@@ -114,12 +114,12 @@ test("regression: create thesis.md -> clarify turn -> delete keeps same rootThre
   };
 
   try {
-    // Round 2: user asks follow-up -> model asks clarifying question (chat/clarify turn)
+    // Round 2: user asks ambiguous question about PR #65 -> model asks clarifying question (chat/clarify turn) & persists pendingAction
     const r2 = await handleChat(new Request("https://v2.example.com/api/chat", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        message: "在65删掉这个",
+        message: "在65看下这个，怎么处理合适？",
         repo: REPO,
         threadId: "task-29a2b7674897",
         parentTaskId: "task-29a2b7674897",
@@ -128,6 +128,8 @@ test("regression: create thesis.md -> clarify turn -> delete keeps same rootThre
     assert.equal(r2.status, 200);
     const d2 = await r2.json();
     assert.equal(d2.kind, "clarify");
+    assert.equal(d2.pendingAction?.status, "pending");
+    assert.equal(d2.pendingAction?.actionType, "delete_file");
     assert.equal(d2.rootThreadId, "thread-thesis-1");
     assert.equal(d2.boundBranch, "code/task-29a2b7674897");
     assert.equal(d2.boundPr?.number, 65);
@@ -136,17 +138,13 @@ test("regression: create thesis.md -> clarify turn -> delete keeps same rootThre
     assert.ok(seenPrompts[0].includes("DISAMBIGUATION HIT") && seenPrompts[0].includes("#65"));
     assert.ok(seenPrompts[0].includes("docs/thesis.md"));
 
-    // Round 3: user answers confirmation WITHOUT passing parentTaskId (only threadId!) — simulates page reload!
-    replyPayload = JSON.stringify({ kind: "work" });
+    // Round 3: user answers confirmation WITHOUT passing parentTaskId (only threadId!) — slot fills directly without re-routing!
     let callIdx = 0;
     globalThis.fetch = async (_url, init) => {
       callIdx++;
       const body = JSON.parse(init.body);
       seenPrompts.push(JSON.stringify(body.messages));
-      const content = callIdx === 1
-        ? JSON.stringify({ kind: "work" })
-        : JSON.stringify({ steps: [{ id: "delete-thesis", title: "删除 docs/thesis.md" }] });
-      return Response.json({ choices: [{ message: { content } }], model: "openai/gpt-oss-120b" });
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ kind: "work" }) } }], model: "openai/gpt-oss-120b" });
     };
     const r3 = await handleChat(new Request("https://v2.example.com/api/chat", {
       method: "POST",
@@ -158,7 +156,11 @@ test("regression: create thesis.md -> clarify turn -> delete keeps same rootThre
       }),
     }), env, USER);
     assert.equal(r3.status, 202);
+    assert.equal(callIdx, 0, "pendingAction slot-fill must NOT re-call classifier");
     const d3 = await r3.json();
+    assert.equal(d3.pendingActionCleared, true);
+    assert.equal(d3.resolvedAction?.actionType, "delete_file");
+    assert.deepEqual(d3.resolvedAction?.targetPaths, ["docs/thesis.md"]);
     assert.equal(d3.rootThreadId, "thread-thesis-1");
     assert.equal(d3.ref, "code/task-29a2b7674897");
     assert.equal(d3.branchState, "unmerged_branch");

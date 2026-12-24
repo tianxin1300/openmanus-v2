@@ -1,0 +1,339 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { handleChat, startTask } from "../../src/orchestrator/entry.mjs";
+import { executeCodeTask } from "../../src/orchestrator/runner.mjs";
+import { humanizeToolError } from "../../src/orchestrator/humanize-error.mjs";
+import { applyWorkspaceChanges } from "../../src/workspace/file-ops.mjs";
+import { TaskRecord } from "../../src/workflow/task-record.mjs";
+import { createTaskRecord, getTaskRecord } from "../../src/workflow/task-store.mjs";
+import { auditFor } from "../../src/audit/index.mjs";
+import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
+
+const USER = { userId: "user-1", actorId: "user-1", actorType: "user", authnMethod: "cloudflare-access", email: "owner@example.com" };
+const REPO = "org-a/repo-a";
+
+function makeMemoryStorage() {
+  const store = new Map();
+  return {
+    store,
+    get: async (k) => (store.has(k) ? structuredClone(store.get(k)) : undefined),
+    put: async (k, v) => { store.set(k, structuredClone(v)); },
+    delete: async (k) => store.delete(k),
+    setAlarm: async () => {},
+  };
+}
+
+function makeTasksBinding(envRef) {
+  const instances = new Map();
+  const stateOf = (name) => {
+    if (!instances.has(name)) {
+      const storage = makeMemoryStorage();
+      instances.set(name, { storage, instance: new TaskRecord({ storage }, envRef) });
+    }
+    return instances.get(name);
+  };
+  return {
+    idFromName: (name) => name,
+    get: (name) => ({ fetch: (i, init) => stateOf(name).instance.fetch(i instanceof Request ? i : new Request(i, init)) }),
+  };
+}
+
+function makeAuditBinding() {
+  const logs = new Map();
+  return {
+    idFromName: (name) => name,
+    get: (name) => ({
+      fetch: async (input, init) => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        const p = new URL(req.url).pathname;
+        if (!logs.has(name)) logs.set(name, []);
+        if (p.endsWith("/append")) { const ev = await req.json(); logs.get(name).push(ev); return Response.json({ ok: true, seq: logs.get(name).length }); }
+        if (p.endsWith("/events")) return Response.json({ events: logs.get(name) });
+        return Response.json({ ok: true });
+      },
+    }),
+  };
+}
+
+const rpcOk = (id, obj) => new Response(JSON.stringify({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: typeof obj === "string" ? obj : JSON.stringify(obj) }] } }), { status: 200, headers: { "content-type": "application/json" } });
+const rpcErr = (id, text) => new Response(JSON.stringify({ jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text }] } }), { status: 200, headers: { "content-type": "application/json" } });
+
+function makeEnv(extra = {}) {
+  const env = { ...githubAppTestBindings([REPO]), ...extra };
+  env.TASKS = makeTasksBinding(env);
+  env.AUDIT = makeAuditBinding();
+  return env;
+}
+
+function createFakeRepoMcp({ files = {}, prFiles = {} } = {}) {
+  const branches = new Map([["main", { sha: "a".repeat(40), files: new Map(Object.entries(files)) }]]);
+  const calls = [];
+  let seq = 1;
+  return {
+    calls,
+    branches,
+    binding: {
+      async fetch(req) {
+        const rpc = await req.json();
+        const { name, arguments: args } = rpc.params;
+        calls.push({ name, args });
+        if (name === "get_branch") {
+          const b = branches.get(args.branch);
+          return b ? rpcOk(rpc.id, { name: args.branch, commit: { sha: b.sha } }) : rpcErr(rpc.id, "branch_not_found_404");
+        }
+        if (name === "create_branch") {
+          const base = branches.get(args.base_ref || "main");
+          branches.set(args.branch, { sha: base.sha, files: new Map(base.files) });
+          return rpcOk(rpc.id, { ok: true });
+        }
+        if (name === "get_commit") return rpcOk(rpc.id, { sha: args.ref, tree: { sha: "tree-" + args.ref } });
+        if (name === "get_tree") {
+          const shaRef = String(args.tree_sha || "").replace(/^tree-/, "");
+          const entry = [...branches.values()].find((b) => b.sha === shaRef) || branches.get("main");
+          return rpcOk(rpc.id, { truncated: false, tree: [...entry.files.entries()].map(([p, c]) => ({ path: p, type: "blob", sha: "blob-" + p, size: c.length })) });
+        }
+        if (name === "get_file") {
+          const b = branches.get(args.branch) || [...branches.values()].find((x) => x.sha === args.branch);
+          return b?.files.has(args.path) ? rpcOk(rpc.id, b.files.get(args.path)) : rpcErr(rpc.id, "github_read_failed_http_404");
+        }
+        if (name === "delete_file") {
+          const b = branches.get(args.branch);
+          if (!b?.files.has(args.path)) return rpcErr(rpc.id, "github_read_failed_http_404");
+          b.files.delete(args.path);
+          b.sha = String(++seq).padStart(40, "b");
+          return rpcOk(rpc.id, { commit: { sha: b.sha } });
+        }
+        if (name === "create_file") {
+          const b = branches.get(args.branch);
+          if (b.files.has(args.path)) return rpcErr(rpc.id, "file_already_exists:" + args.path);
+          b.files.set(args.path, args.content);
+          b.sha = String(++seq).padStart(40, "b");
+          return rpcOk(rpc.id, { commit: { sha: b.sha } });
+        }
+        if (name === "list_runs") return rpcOk(rpc.id, [{ id: 901, head_sha: args.head_sha, status: "completed", conclusion: "success", html_url: "https://example.com/runs/901" }]);
+        if (name === "list_run_jobs") return rpcOk(rpc.id, [{ id: 902, name: "l1-guardrails", status: "completed", conclusion: "success" }]);
+        if (name === "list_prs") return rpcOk(rpc.id, []);
+        if (name === "get_pr") return rpcOk(rpc.id, { number: args.pr_number, merged: true, html_url: "https://example.com/pull/" + args.pr_number, head: { ref: "code/old" }, merge_commit_sha: "c".repeat(40) });
+        if (name === "list_pr_files") return rpcOk(rpc.id, (prFiles[args.pr_number] || []).map((filename) => ({ filename })));
+        if (name === "create_pr") return rpcOk(rpc.id, { number: 71, html_url: "https://example.com/pull/71" });
+        return rpcOk(rpc.id, { ok: true });
+      },
+    },
+  };
+}
+
+test("1. full repro E2E: merged PR #65 single file thesis.md -> '删掉' executes direct delete without asking or replaying round 1", async () => {
+  const mcp = createFakeRepoMcp({ files: { "thesis.md": "# Academic Paper\nLong content...\n", "README.md": "# Repo\n" } });
+  const env = makeEnv({ GROQ_API_KEY: "fixture-" + "repro", MCP_DISPATCH_TOKEN: "test-token", MY_GITHUB_MCP: mcp.binding });
+  const now = new Date().toISOString();
+  await createTaskRecord(env, {
+    taskId: "task-29a2b7674897", rootThreadId: "thread-repro-65", threadType: "work", userId: USER.userId, repo: REPO, ref: "main",
+    branch: "code/task-29a2b7674897", mergeSha: "d".repeat(40), diff: [{ path: "thesis.md", status: "added", before: "", after: "# Academic Paper\n" }],
+    pr: { number: 65, url: "https://example.com/pull/65", merged: true }, status: "DELIVERED", version: 1,
+    instruction: "请写一篇关于分布式系统的学术论文，保存为 thesis.md",
+    messages: [{ role: "user", content: "请写一篇关于分布式系统的学术论文，保存为 thesis.md" }],
+    attachments: [], steps: [], correlationId: "corr-repro-65", createdAt: now, updatedAt: now,
+  });
+
+  const origFetch = globalThis.fetch;
+  let classifierCalls = 0;
+  globalThis.fetch = async () => { classifierCalls++; return Response.json({ choices: [{ message: { content: JSON.stringify({ kind: "clarify", question: "你要删哪个？" }) } }] }); };
+  try {
+    const res = await handleChat(new Request("https://v2.example.com/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "删掉", repo: REPO, threadId: "task-29a2b7674897" }),
+    }), env, USER);
+    assert.equal(res.status, 202);
+    assert.equal(classifierCalls, 0);
+    const body = await res.json();
+    assert.equal(body.kind, "work");
+    assert.equal(body.resolvedAction?.actionType, "delete_file");
+    assert.deepEqual(body.resolvedAction?.targetPaths, ["thesis.md"]);
+
+    const task = await getTaskRecord(env, USER.userId, REPO, body.taskId);
+    assert.equal(task.skipReplayHistory, true);
+    assert.equal(task.longDoc?.enabled ?? false, false);
+    assert.equal(task.steps.find((s) => s.source === "model")?.id, "delete-target-files");
+
+    await executeCodeTask(env, structuredClone(task), { provider: "fake", model: "fake-1", complete: async () => { throw new Error("unexpected LLM call"); } });
+    const done = await getTaskRecord(env, USER.userId, REPO, body.taskId);
+    assert.equal(done.status, "AWAITING_APPROVAL");
+    assert.equal(done.pr?.number, 71);
+    assert.equal(done.diff?.[0]?.path, "thesis.md");
+    assert.equal(done.diff?.[0]?.status, "deleted");
+    assert.ok(mcp.calls.some((c) => c.name === "delete_file" && c.args.path === "thesis.md"));
+    assert.equal(mcp.calls.some((c) => c.name === "create_file"), false);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("2. clarify persists pendingAction, slot-fill skips classifier & clears pendingAction without replaying round 1, cancel clears pendingAction", async () => {
+  const env = makeEnv({ GROQ_API_KEY: "fixture-" + "clarify" });
+  const now = new Date().toISOString();
+  await createTaskRecord(env, {
+    taskId: "task-multi-1", rootThreadId: "thread-multi-1", threadType: "work", userId: USER.userId, repo: REPO, ref: "main",
+    branch: "code/task-multi-1", mergeSha: "e".repeat(40), diff: [{ path: "notes.md", status: "added" }, { path: "thesis.md", status: "added" }],
+    pr: { number: 65, url: "https://example.com/pull/65", merged: true }, status: "DELIVERED", version: 1,
+    instruction: "请写一篇长篇学术论文和笔记", messages: [{ role: "user", content: "请写一篇长篇学术论文和笔记" }],
+    attachments: [], steps: [], correlationId: "corr-multi-1", createdAt: now, updatedAt: now,
+  });
+
+  const origFetch = globalThis.fetch;
+  let llmCalls = 0;
+  globalThis.fetch = async () => { llmCalls++; return Response.json({ choices: [{ message: { content: JSON.stringify({ kind: "work" }) } }] }); };
+  try {
+    const r1 = await handleChat(new Request("https://v2.example.com/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "删掉", repo: REPO, threadId: "task-multi-1" }),
+    }), env, USER);
+    assert.equal(r1.status, 200);
+    assert.equal(llmCalls, 0);
+    const d1 = await r1.json();
+    assert.equal(d1.kind, "clarify");
+    assert.equal(d1.pendingAction?.status, "pending");
+    assert.equal(d1.pendingAction?.actionType, "delete_file");
+    assert.deepEqual(d1.pendingAction?.missingSlots, ["targetPath"]);
+    assert.ok(d1.reply.includes("1. notes.md") && d1.reply.includes("2. thesis.md"));
+
+    const rCancel = await handleChat(new Request("https://v2.example.com/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "算了", repo: REPO, threadId: d1.threadId }),
+    }), env, USER);
+    assert.equal(rCancel.status, 200);
+    const dCancel = await rCancel.json();
+    assert.equal(dCancel.kind, "chat");
+    assert.equal(dCancel.pendingAction, null);
+    assert.equal(dCancel.pendingActionCleared, true);
+
+    const r2 = await handleChat(new Request("https://v2.example.com/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "删掉", repo: REPO, threadId: d1.threadId }),
+    }), env, USER);
+    const d2 = await r2.json();
+    assert.equal(d2.pendingAction?.status, "pending");
+
+    const r3 = await handleChat(new Request("https://v2.example.com/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "thesis.md", repo: REPO, threadId: d2.threadId }),
+    }), env, USER);
+    assert.equal(r3.status, 202);
+    assert.equal(llmCalls, 0);
+    const d3 = await r3.json();
+    assert.equal(d3.pendingActionCleared, true);
+    assert.deepEqual(d3.resolvedAction?.targetPaths, ["thesis.md"]);
+    const task3 = await getTaskRecord(env, USER.userId, REPO, d3.taskId);
+    assert.equal(task3.skipReplayHistory, true);
+    assert.equal(task3.instruction, "删除目标文件：thesis.md");
+    assert.ok(task3.turnMessageStartIndex >= 1);
+    assert.equal((await getTaskRecord(env, USER.userId, REPO, d2.threadId)).pendingAction, null);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("3. pasting GitHub PR URL during clarify resolves PR changed files on server (1 file auto-executes, >1 lists options)", async () => {
+  const mcp = createFakeRepoMcp({ files: { "thesis.md": "# Paper" }, prFiles: { 65: ["thesis.md"], 66: ["a.md", "b.md"] } });
+  const env = makeEnv({ GROQ_API_KEY: "fixture-" + "prurl", MCP_DISPATCH_TOKEN: "test-token", MY_GITHUB_MCP: mcp.binding });
+  const now = new Date().toISOString();
+  await createTaskRecord(env, {
+    taskId: "chat-prurl-1", rootThreadId: "thread-prurl-1", threadType: "chat", userId: USER.userId, repo: REPO, ref: "main",
+    status: "CHAT", version: 1, instruction: "删掉文件",
+    messages: [{ role: "user", content: "删掉" }, { role: "assistant", content: "请告知要删除哪一个文件或 PR 链接。" }],
+    pendingAction: { actionId: "pa-wait-pr", status: "pending", actionType: "delete_file", knownParams: { repo: REPO, targetPaths: [] }, missingSlots: ["targetPath"], candidateOptions: [], question: "请告知" },
+    attachments: [], steps: [], diff: [], branch: null, pr: null, correlationId: "corr-prurl-1", createdAt: now, updatedAt: now,
+  });
+
+  const rMulti = await handleChat(new Request("https://v2.example.com/api/chat", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ message: "https://github.com/org-a/repo-a/pull/66", repo: REPO, threadId: "chat-prurl-1" }),
+  }), env, USER);
+  assert.equal(rMulti.status, 200);
+  const dMulti = await rMulti.json();
+  assert.equal(dMulti.kind, "clarify");
+  assert.deepEqual(dMulti.pendingAction?.candidateOptions?.map((o) => o.path), ["a.md", "b.md"]);
+
+  const origFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return Response.json({ choices: [{ message: { content: "{}" } }] }); };
+  try {
+    const rSingle = await handleChat(new Request("https://v2.example.com/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "在 https://github.com/org-a/repo-a/pull/65 里面", repo: REPO, threadId: "chat-prurl-1" }),
+    }), env, USER);
+    assert.equal(rSingle.status, 202);
+    assert.equal(calls, 0);
+    const dSingle = await rSingle.json();
+    assert.equal(dSingle.kind, "work");
+    assert.equal(dSingle.pendingActionCleared, true);
+    assert.deepEqual(dSingle.resolvedAction?.targetPaths, ["thesis.md"]);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("4. action vs file state auto-reconciliation handles file_already_exists for both update and delete intents", async () => {
+  const files = new Map([["thesis.md", "old content\n"], ["dup.md", "to delete\n"]]);
+  let sha = "a".repeat(40);
+  let seq = 1;
+  const reconciledEvents = [];
+  const adapter = {
+    branch: "code/reconcile",
+    validatePath() {},
+    async getBranchHead() { return sha; },
+    async readFile(p) { return files.get(p) || ""; },
+    async createFile(p) { if (files.has(p)) throw new Error("github_mcp_tool_failed:file_already_exists:" + p); files.set(p, "new"); sha = String(++seq).padStart(40, "c"); },
+    async patchFile(p, search, replace) { assert.equal(files.get(p), search); files.set(p, replace); sha = String(++seq).padStart(40, "c"); },
+    async deleteFile(p) { files.delete(p); sha = String(++seq).padStart(40, "c"); },
+  };
+  const upd = await applyWorkspaceChanges(adapter, sha, [{ action: "create", path: "thesis.md", content: "updated content\n" }], { intent: "auto", onReconcile: (ev) => reconciledEvents.push(ev) });
+  assert.equal(upd.changes[0].status, "modified");
+  assert.equal(upd.changes[0].reconciledFrom, "create_to_update");
+  assert.equal(files.get("thesis.md"), "updated content\n");
+
+  const del = await applyWorkspaceChanges(adapter, sha, [{ action: "create", path: "dup.md", content: "irrelevant" }], { intent: "delete", onReconcile: (ev) => reconciledEvents.push(ev) });
+  assert.equal(del.changes[0].status, "deleted");
+  assert.equal(del.changes[0].reconciledFrom, "create_to_delete");
+  assert.equal(files.has("dup.md"), false);
+  assert.equal(reconciledEvents.length, 2);
+});
+
+test("5. tool error humanization keeps raw machine code in audit while showing plain Chinese on task.error and step.error", async () => {
+  const h = humanizeToolError("patch_match_count_0:src/app.mjs");
+  assert.equal(h.machineCode, "patch_match_count_0");
+  assert.ok(!h.humanMessage.includes("patch_match_count_0"));
+  assert.ok(h.humanMessage.includes("src/app.mjs"));
+
+  const mcp = createFakeRepoMcp({ files: { "src/x.mjs": "export const a = 1;\n" } });
+  const env = makeEnv({ MCP_DISPATCH_TOKEN: "test-token", MY_GITHUB_MCP: mcp.binding });
+  const provider = {
+    provider: "fake",
+    model: "fake-1",
+    async complete(msgs) {
+      if (msgs[0].content.includes("readPaths")) return JSON.stringify({ readPaths: ["src/x.mjs"] });
+      if (msgs[0].content.includes("patches")) {
+        return JSON.stringify({ summary: "patch", patches: [{ action: "patch", path: "src/x.mjs", search: "NON_EXISTENT_SNIPPET", replace: "export const a = 2;" }] });
+      }
+      return JSON.stringify({ steps: [{ id: "edit-x", title: "修改 src/x.mjs" }] });
+    },
+  };
+  const startRes = await startTask("修改 src/x.mjs", REPO, env, USER, provider);
+  assert.equal(startRes.status, 202);
+  const { taskId } = await startRes.json();
+  const created = await getTaskRecord(env, USER.userId, REPO, taskId);
+
+  await executeCodeTask(env, structuredClone(created), provider);
+  const failed = await getTaskRecord(env, USER.userId, REPO, taskId);
+  assert.equal(failed.status, "FAILED");
+  assert.ok(!failed.error.includes("patch_match_count_0"), "user-facing task.error must not expose raw machine code");
+  assert.ok(failed.error.includes("src/x.mjs"));
+  const failedStep = failed.steps.find((s) => s.id === "edit-x");
+  assert.equal(failedStep.status, "failed");
+  assert.equal(failedStep.error, failed.error);
+
+  const auditEvents = await auditFor(env, failed).read();
+  const failEv = (auditEvents || []).find((e) => e.type === "task.failed");
+  assert.ok(failEv);
+  assert.equal(failEv.payload.machineCode, "patch_match_count_0");
+  assert.ok(String(failEv.payload.error || "").includes("patch_match_count_0"));
+});
