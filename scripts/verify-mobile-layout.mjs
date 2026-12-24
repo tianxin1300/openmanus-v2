@@ -243,8 +243,8 @@ async function checkAuthorizationSheet(page) {
   assert.ok(report.sheet.top >= -1 && report.sheet.bottom <= report.vh + 1, "authorization sheet exceeds viewport height");
   assert.ok(report.bodyScrollH <= report.bodyClientH + 1, `authorization controls require scrolling: ${report.bodyScrollH}/${report.bodyClientH}`);
   assert.equal(report.cardCount, 2, "authorization page must contain exactly two service cards");
-  assert.match(report.text, /GitHub 仓库授权/);
-  assert.match(report.text, /Cloudflare 部署授权/);
+  assert.match(report.text, /GitHub 服务端凭据/);
+  assert.match(report.text, /Cloudflare 服务端凭据/);
   assert.match(report.text, /需要设置/);
   await page.screenshot({ path: path.join(OUT_DIR, "authorization-428.png"), fullPage: false });
   await page.setViewportSize({ width: 926, height: 428 });
