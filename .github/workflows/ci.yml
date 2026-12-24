@@ -28,7 +28,11 @@ jobs:
             File.write(path, step["run"])
             abort("Invalid bash syntax in deploy step #{index}") unless system("bash", "-n", path)
           end
-          puts "PASS: production deployment shell syntax"
+          cleanup = YAML.load_file(".github/workflows/cleanup-closed-pr-branch.yml")
+          cleanup_script = cleanup.fetch("jobs").fetch("delete-unmerged-same-repo-head").fetch("steps").first.fetch("with").fetch("script")
+          File.write("/tmp/cleanup-closed-pr-branch.js", cleanup_script)
+          abort("Invalid JavaScript in cleanup workflow") unless system("node", "--check", "/tmp/cleanup-closed-pr-branch.js")
+          puts "PASS: deployment shell syntax and branch-cleanup workflow YAML/JavaScript syntax"
           RUBY
   ui-screenshots:
     runs-on: ubuntu-24.04
