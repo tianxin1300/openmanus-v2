@@ -324,7 +324,7 @@ test("GET /api/tasks/:id/plugins returns real repository, MCP, and Cloudflare de
     });
 
     const res = await worker.fetch(req(access, `/api/tasks/t-plug/plugins?repo=${encodeURIComponent(repo)}`), env);
-    assert.equal(res.status, 200);
+    assert.equal(res.status, 200, await res.clone().text());
     const data = await res.json();
     assert.equal(data.repository.name, repo);
     assert.equal(data.repository.branch, "feat/menu");
