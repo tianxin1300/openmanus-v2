@@ -269,10 +269,16 @@ export async function executeLongDocWorkStep({
     authorizeTask(task, "provider:invoke");
     let rawPlan = "";
     try {
+      await save(env, task, "EXECUTING", {
+        heartbeatAt: new Date().toISOString(), heartbeatStep: "拆分文章章节", heartbeatDetail: "正在确定章节结构",
+      });
       rawPlan = await provider.complete([
         { role: "system", content: "Return JSON {chapters:[{title,summary,targetChars}]}. Split the long document into ordered chapters targeting 2000-3000 chars each. Include any user-requested parts verbatim in chapter titles. Chapter titles must be Chinese. Only return valid JSON." },
         { role: "user", content: task.instruction },
       ], { timeoutMs: 60000 });
+      await save(env, task, "EXECUTING", {
+        heartbeatAt: new Date().toISOString(), heartbeatStep: "拆分文章章节", heartbeatDetail: "章节结构已返回",
+      });
       const parsed = parseModelJson(rawPlan);
       const list = Array.isArray(parsed?.chapters) ? parsed.chapters : [];
       chapters = list.slice(0, 12).map((c, idx) => ({
@@ -280,7 +286,10 @@ export async function executeLongDocWorkStep({
         summary: String(c?.summary || "").slice(0, 300),
         targetChars: Math.max(LONGDOC_CHAPTER_MIN_CHARS, Math.min(LONGDOC_CHAPTER_MAX_CHARS, Number(c?.targetChars) || 2500)),
       }));
-    } catch {
+    } catch (error) {
+      if (/provider_all_unavailable|provider_timeout|timeout/i.test(String(error?.message || ""))) {
+        throw new Error("章节规划在等待 60 秒后仍未获得模型响应。系统已尝试切换可用模型，但仍无结果；任务停在章节规划，未开始写入正文。");
+      }
       if (rawPlan && rawPlan.trim().length >= 80 && !rawPlan.trim().startsWith("{")) {
         await preservePartialProseOnJsonError({ env, task, branch, rawText: rawPlan, reason: "planner_json_parse_failed", getBranch, patchFiles, audit, save });
       }
