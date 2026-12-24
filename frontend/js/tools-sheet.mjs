@@ -295,8 +295,9 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
   async function openPlugins() {
     setView("plugins"); subView.replaceChildren(el("p", "sheet-empty", t("loading")));
     const [plugins, github] = await Promise.all([api.plugins().catch(() => null), api.githubApp().catch(() => null)]);
-    pluginsCache = plugins; if (github) onGitHubAppUpdated?.(github);
-    if (!github) { subView.replaceChildren(el("p", "sheet-empty", t("loadFailed"))); return; }
+    pluginsCache = plugins;
+    if (github) onGitHubAppUpdated?.(github);
+    if (!github && !getGitHubApp()) { subView.replaceChildren(el("p", "sheet-empty", t("loadFailed"))); return; }
     renderPluginsList();
   }
 
