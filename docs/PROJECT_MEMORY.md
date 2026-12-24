@@ -607,19 +607,19 @@ const selected = selectionInitialized
 ### 6.2 生产状态
 
 - Worker：`openmanus-v2`。
-- 当前生产 Version ID：`2f853f5a-d5c9-4bd6-aec1-d2b331b730c2`（Version 63；Cloudflare API 回读 Deployment ID `06c8fc2c-7224-487d-9ee8-01ce955cb6ca`，单版本 100% 流量）。
+- 当前生产 Version ID：`d66168b3-e02d-4bd0-a0cf-15cd7194bce8`（Version 64；Cloudflare API 回读 Deployment ID `3a83e164-48af-4ae8-bc2f-dec4cf795567`，单版本 100% 流量）。
 - 上一条已留存完整部署记录的 Version ID：`4a63d77f-48e2-49e3-914b-3a7983888fe9`；Deployment ID：`fb1d9e79-3025-451d-b252-e96ac5b40b33`。
-- Version 63 的部署记录来源为 `wrangler`，但 Cloudflare Version 元数据未暴露 Git source SHA/Actions Run；不能据版本相邻关系推断其来源。Version 63 与 Version 62 的 script ETag 相同。
+- Version 64 来源 SHA：`80047dd20997b3d7d46ad6773dd61113bb9b65f5`；部署 Run [51608311553](https://github.com/tianxin1300/openmanus-v2/actions/runs/51608311553) success；部署前 Version 63 为 `2f853f5a-d5c9-4bd6-aec1-d2b331b730c2`，Deployment `06c8fc2c-7224-487d-9ee8-01ce955cb6ca`。
 - 上一条完整部署记录 Run：[51537242239](https://github.com/tianxin1300/openmanus-v2/actions/runs/51537242239)，completed/success；独立 `smoke-only-production` skipped，但 deploy job 内 mandatory smoke 有实际执行结果。
 - PR #56 是源码迁入，不包含生产部署；其 deploy job skipped。
 
 ### 6.3 最近生产冒烟结果
 
-- 当前生产 Version：`2f853f5a-d5c9-4bd6-aec1-d2b331b730c2`（Version 63；Deployment `06c8fc2c-7224-487d-9ee8-01ce955cb6ca`）。
-- 当前 Service Token 线程索引 query 冒烟返回：`repos=["tianxin1300/openmanus-v2"]`（本次按用户提供的结果登记）。该结果只说明该 Service Token/query 请求返回的索引范围；**不代表**当前用户 GitHub App 的已选仓库集合，也不能用于证明 `openmanus-gateway` 未被选中或未获 Installation 授权。
-- 当前 Version 的线程索引 HTTP 状态码、请求 ID、完整 JSON 与其他冒烟项，本次未取得独立 Run/日志证据；不将旧 Version 的结果冒充为当前 Version 验收。
+- 当前生产 Version：`d66168b3-e02d-4bd0-a0cf-15cd7194bce8`（Version 64；Deployment `3a83e164-48af-4ae8-bc2f-dec4cf795567`；100% 流量）。
+- Version 64 当前 Service Token 线程索引冒烟 Run [51608311553](https://github.com/tianxin1300/openmanus-v2/actions/runs/51608311553)：HTTP 200、JSON 解析成功，`repos=["tianxin1300/openmanus-v2"]`、`tasks_length=0`、request ID `cc15c31e-44e8-4ee6-99d1-c71eea41c57e`。该结果只说明该 Service Token/query 请求返回的索引范围；**不代表**当前用户 GitHub App 的已选仓库集合，也不能用于证明 `openmanus-gateway` 未被选中或未获 Installation 授权。
+- 同一 Run 的匿名访问 HTTP 302 PASS；Access Service Token 会话 HTTP 200 PASS；线程索引 HTTP 200 / JSON 解析成功 PASS。Run 日志显示 Version 64 `d66168b3-e02d-4bd0-a0cf-15cd7194bce8`。
 - 上一条已完整留存的生产冒烟（Version `4a63d77f-48e2-49e3-914b-3a7983888fe9`，Run #51537242239）：未认证 HTTP 302 PASS；Service Token 会话 HTTP 200 PASS；线程索引 HTTP 200、JSON 解析成功 PASS；`repos=["tianxin1300/openmanus-v2"]`；`task_count=0`；请求 ID `c0b5144c-b26c-4e88-adc4-911c961d0165`。
-- 上述旧 Version 冒烟仅为历史记录，不能替代对当前 Version 的完整冒烟。
+- Version 62 `b7fb8096-2f99-42c5-80dd-c4c0a39185c9` 本身未取得独立冒烟结果，之后已被 Version 63、64 替代；当前生产 Version 64 的完整冒烟已通过。
 - 当前已报告仓库结果仍只有 v2；本次没有当前 Version 的失败项或回滚执行证据。
 
 ### 6.4 当前已选仓库异常
@@ -653,9 +653,9 @@ npx --yes wrangler@4 rollback 5d5853b0-e2ea-4aa5-90b4-18242a56baa6 --name openma
 
 - MCP Worker 当前仍由旧 Workers Builds 关联管理：仓库 `tianxin1300/openmanus-gateway`、分支 `main`、Root Directory `/integrations/my-github-mcp`、路径过滤 `integrations/my-github-mcp/**`。本 PR 不修改 Cloudflare Builds 关联；用户须先在 Cloudflare Dashboard 解绑旧仓库，再在 GitHub `production` Environment 设置 `MCP_LEGACY_WORKERS_BUILDS_DISABLED=true`。具体操作见 `integrations/my-github-mcp/README.md`。
 - 新流水线部署源固定为 V2 仓库 `integrations/my-github-mcp/`；使用 GitHub Actions Environment Secrets `CLOUDFLARE_API_TOKEN`、`MCP_DISPATCH_TOKEN`，部署前校验旧链路确认标志，部署后校验唯一 100% 流量 Version，并对生产 `tools/list` 的实际工具名和数量与 `worker.js` 源码声明逐项比对。工具清单不一致自动回滚到部署前 Version 并将 Run 标红。
-- V2 Worker `openmanus-v2`：Cloudflare API 回读 Version 63 `2f853f5a-d5c9-4bd6-aec1-d2b331b730c2`、Deployment `06c8fc2c-7224-487d-9ee8-01ce955cb6ca`，显示单一 Version 100%。Version 62 `b7fb8096-2f99-42c5-80dd-c4c0a39185c9` 仍在部署历史中，不再是当前活动版本。Version 63 与 62 的 script ETag 相同；Cloudflare 元数据未给出 Git source SHA。
-- Version 63 的配置回读包含 `ASSETS`、`TASKS`、`CONNECTIONS`、`AUDIT`、`CF_VERSION_METADATA`、`MY_GITHUB_MCP` 等绑定；这只证明绑定配置存在，不证明真实服务请求成功。
-- 当前没有取得 Version 63 的匿名访问、Access Service Token 会话和仓库线程索引三项生产冒烟的实际 Run/日志证据。尝试经当前连接的 MCP Relay 触发 `ci.yml` 的 `smoke-only` workflow_dispatch 时返回 `repository_source_unavailable:.github/workflows/ci.yml`；当前可用 GitHub 工具没有独立 workflow_dispatch 接口。故冒烟状态为 NOT_RUN，不报 PASS，也未执行回滚。不得把 Version 62 的取消记录当作 Version 63 的冒烟结果。
+- V2 Worker `openmanus-v2`：当前 Version 64 `d66168b3-e02d-4bd0-a0cf-15cd7194bce8`、Deployment `3a83e164-48af-4ae8-bc2f-dec4cf795567`，Cloudflare API 显示单一 Version 100%。来源 main SHA `80047dd20997b3d7d46ad6773dd61113bb9b65f5`，部署 Run [51608311553](https://github.com/tianxin1300/openmanus-v2/actions/runs/51608311553) success。Version 62 `b7fb8096-2f99-42c5-80dd-c4c0a39185c9` 已被替代，不再活动。
+- Version 64 配置回读共 29 个 bindings：6 个 Wrangler 声明的资源绑定（`ASSETS`、`CF_VERSION_METADATA`、`TASKS`、`CONNECTIONS`、`AUDIT`、`MY_GITHUB_MCP`）全部存在；另有 11 个 plain-text、12 个 secret-text。只读取绑定名称/类型，未读取任何 Secret 值。
+- Version 64 三项生产冒烟均 PASS，详见 6.3。Version 62 没有单独补测；其后 PR #72 对 main 的部署完成了当前 Version 64 的正式部署与冒烟。未发生回滚。
 - 本 PR 对 `.github/workflows/ci.yml` 的 push 事件增加 MCP-only 路径忽略，避免 MCP 迁移合并意外触发 V2 Worker 生产部署；PR 事件仍运行原有完整 CI。
 
 ## 7. 本次文档 PR 验收边界
