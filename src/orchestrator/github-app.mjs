@@ -379,7 +379,7 @@ export async function handleGitHubAppCallback(request, env) {
       const oauth = await tokenResponse.json().catch(() => ({}));
       if (!tokenResponse.ok || !oauth.access_token) throw new Error("github_oauth_code_exchange_failed");
       const userToken = String(oauth.access_token);
-      const githubUser = await githubRequest("/user", userToken);
+      const githubUser = await githubRequest("/user", userToken, {}, env);
       githubUserId = String(githubUser.id || "");
       githubUserLogin = String(githubUser.login || "");
       if (!githubUserId || !githubUserLogin) throw new Error("github_user_identity_missing");
