@@ -13,7 +13,10 @@ import {
 import { updateTaskRecord, getTaskRecord } from "../workflow/task-store.mjs";
 import { auditFor } from "../audit/index.mjs";
 import { mergeModelPlan, normalizeTaskSteps } from "./plan.mjs";
-import { evaluatePolicy } from "../policy/index.mjs";
+import { evaluatePolicy, assertPolicyBinding } from "../policy/index.mjs";
+import { updateExecutionOperation } from "../contracts/v1/execution-context.mjs";
+import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
+import { persistTerminalAuditOrPartial } from "./evidence.mjs";
 import { parseModelJson } from "../providers/keys.mjs";
 import { githubAppAccessForTask } from "./github-app.mjs";
 
@@ -44,13 +47,35 @@ function authorizeTask(task, capability) {
     capabilitySet: context.authorization.capabilitySet,
     resourceScope: context.authorization.resourceScope,
   };
-  const decision = evaluatePolicy({ principal, capability, resource: context.authorization.resourceScope });
+  const resource = context.authorization.resourceScope;
+  const decision = evaluatePolicy({ principal, capability, resource });
   if (!decision.allowed) throw new Error("policy_denied:" + decision.reason);
+  const envCheck = assertPolicyBinding({
+    context: {
+      user: context.user || context.identity.userId,
+      repo: context.repo || resource.projectId,
+      ref: context.ref || task.ref || "main",
+      task_id: context.task_id || task.taskId,
+    },
+    policyDecision: decision,
+    scope: {
+      principal: resource.tenantId,
+      repo: resource.projectId,
+      ref: context.ref || task.ref || "main",
+      task: resource.resourceId,
+    },
+  });
+  if (!envCheck.ok) throw new Error("policy_denied:" + envCheck.reason);
 }
 
 async function readTask(env, task) {
   authorizeTask(task, "task:read");
   return getTaskRecord(env, task.userId, task.repo, task.taskId);
+}
+
+function nextOpPatch(task, op) {
+  if (!task?.executionContext) return {};
+  return { executionContext: updateExecutionOperation(task.executionContext, op) };
 }
 
 async function save(env, task, status = null, patch = {}) {
@@ -60,16 +85,7 @@ async function save(env, task, status = null, patch = {}) {
 
 async function audit(env, task, type, payload) {
   authorizeTask(task, "audit:append");
-  await auditFor(env, task).write({
-    eventId: crypto.randomUUID(),
-    type,
-    occurredAt: new Date().toISOString(),
-    tenantId: task.userId,
-    taskId: task.taskId,
-    correlationId: task.correlationId,
-    schemaVersion: "v1",
-    payload,
-  });
+  await auditFor(env, task).write(buildEventEnvelope(task, type, payload));
 }
 
 async function checkCancel(env, task) {
@@ -268,7 +284,7 @@ export async function executeCodeTask(env, task, provider) {
       ci = await waitForChecks(env, task.repo, task.headSha, { task });
       const verify = { ...task.steps.find((s) => s.id === "server-verification"), status: "completed", evidence: { headSha: task.headSha, runUrl: ci.runUrl, conclusion: "success" } };
       task.steps = task.steps.map((s) => (s.id === verify.id ? verify : s));
-      await audit(env, task, "task.verification.passed", { headSha: task.headSha, runId: ci.runId });
+      await audit(env, task, "task.verification.passed", { headSha: task.headSha, runId: ci.runId, runUrl: ci.runUrl, conclusion: "success" });
       await save(env, task, "VERIFYING", { steps: task.steps, ci });
     }
 
@@ -315,17 +331,21 @@ export async function executeCodeTask(env, task, provider) {
         const at = new Date().toISOString();
         const approvalDone = { ...task.steps.find((s) => s.id === "server-approval"), status: "completed", evidence: { autoMerged: true, mode: "auto_merge_docs", at, prNumber: pr.number, mergeSha: merged.sha } };
         task.steps = task.steps.map((s) => (s.id === prStep.id ? prStep : s.id === approvalDone.id ? approvalDone : s));
-        await audit(env, task, "git.pr.merged", { prNumber: pr.number, mergeSha: merged.sha, autoMerged: true, needsDeploy: false });
-        await save(env, task, "DELIVERED", {
-          steps: task.steps,
-          pr: { number: pr.number, url: pr.html_url, merged: true, mergeSha: merged.sha },
-          ci,
-          approvedAt: at,
-          approvedBy: "policy:auto_merge_docs",
-          mergedAt: at,
-          mergeSha: merged.sha,
-          needsDeploy: false,
-          autoMerged: true,
+        const mergePayload = { prNumber: pr.number, url: pr.html_url, branch, headSha: task.headSha, mergeSha: merged.sha, autoMerged: true, needsDeploy: false };
+        authorizeTask(task, "audit:append");
+        authorizeTask(task, "task:advance");
+        await persistTerminalAuditOrPartial({
+          env,
+          task,
+          events: [{ type: "git.pr.merged", payload: mergePayload }],
+          patch: {
+            steps: task.steps, pr: { number: pr.number, url: pr.html_url, merged: true, mergeSha: merged.sha }, ci,
+            approvedAt: at, approvedBy: "policy:auto_merge_docs", mergedAt: at, mergeSha: merged.sha, needsDeploy: false, autoMerged: true,
+          },
+          sideEffect: "pr_merge",
+          completeOp: "task.delivered",
+          partialOp: "git.pr.merge.audit_partial",
+          partialMessage: "PR 已自动合并但终态审计写入失败。",
         });
         return;
       } catch (mergeErr) {
@@ -334,7 +354,7 @@ export async function executeCodeTask(env, task, provider) {
     }
     const approval = { ...task.steps.find((s) => s.id === "server-approval"), status: "in_progress" };
     task.steps = task.steps.map((s) => (s.id === prStep.id ? prStep : s.id === approval.id ? approval : s));
-    await audit(env, task, "task.awaiting_approval", { prNumber: pr.number, headSha: task.headSha, runUrl: ci.runUrl });
+    await audit(env, task, "task.awaiting_approval", { prNumber: pr.number, url: pr.html_url, branch, headSha: task.headSha, runId: ci.runId, runUrl: ci.runUrl });
     await save(env, task, "AWAITING_APPROVAL", { steps: task.steps, pr: { number: pr.number, url: pr.html_url }, ci });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

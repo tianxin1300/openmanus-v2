@@ -1,1 +1,1 @@
-export { evaluatePolicy } from "./decision.mjs";
+export { evaluatePolicy, assertPolicyBinding } from "./decision.mjs";

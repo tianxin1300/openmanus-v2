@@ -13,9 +13,13 @@ function stubFor(env, userId, repo, taskId) {
 export function summarizeTask(task) {
   return {
     taskId: task.taskId,
+    parentTaskId: task.parentTaskId ?? null,
+    correlationId: task.correlationId || null,
     repo: task.repo,
+    ref: task.ref || task.executionContext?.ref || "main",
     threadType: task.threadType === "chat" || task.status === "CHAT" ? "chat" : "work",
     status: task.status,
+    auditState: task.auditState || (task.status === "PARTIALLY_DELIVERED" ? "partial" : "complete"),
     instruction: String(task.instruction || "").slice(0, 140),
     customTitle: typeof task.customTitle === "string" && task.customTitle ? task.customTitle : null,
     summary: String(task.summary || "").slice(0, 140),
@@ -126,6 +130,10 @@ export async function updateTaskRecord(env, task, status = null, patch = {}) {
       return next;
     }
     if (response.status !== 409) throw new Error("task_update_http_" + response.status);
+    const errBody = await response.json().catch(() => ({}));
+    if (errBody?.error === "immutable_context_field") {
+      throw new Error(errBody.reason || "immutable_context_field");
+    }
   }
   throw new Error("task_update_conflict");
 }
