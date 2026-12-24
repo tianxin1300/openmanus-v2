@@ -146,7 +146,7 @@ export async function queryEvidence(url, env, user) {
   const correlationId = (url.searchParams.get("correlationId") || url.searchParams.get("correlation_id") || "").trim();
   if (!repo) return json({ error: "repo_required" }, 400);
   const access = await evidenceReadAccess(env, user, repo);
-  if (!access.ok) return json({ error: access.reason }, access.status || 403);
+  if (!access.ok) return json({ error: access.reason, message: access.message || "GitHub App 仓库授权校验未通过。" }, access.status || 403);
   if (taskId) return readTaskEvidence(taskId, url, env, user);
   if (!correlationId) return json({ error: "task_id_or_correlation_id_required" }, 400);
 
@@ -192,7 +192,7 @@ export async function recoverAudit(id, url, env, user) {
   if (!repo) return json({ error: "repo_required" }, 400);
   if (!isValidRepo(repo)) return json({ error: "invalid_repository" }, 403);
   const access = await githubAppAccess(env, user, repo);
-  if (!access.ok) return json({ error: access.reason }, access.status || 403);
+  if (!access.ok) return json({ error: access.reason, message: access.message || "GitHub App 仓库授权校验未通过。" }, access.status || 403);
   const resource = { tenantId: user.userId, projectId: repo, resourceId: id };
   const policy = authorize(user, "audit:append", resource);
   const task = await getTaskRecord(env, user.userId, repo, id);
