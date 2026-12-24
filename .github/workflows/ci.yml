@@ -11,11 +11,27 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Run read-only smoke checks against current production
+        description: Choose a read-only smoke check or a production deployment
         required: true
         type: choice
         options:
           - smoke-only
+          - deploy-manual
+      source:
+        description: Origin of a manual deployment request
+        required: false
+        default: app-manual
+        type: string
+      task_id:
+        description: Optional task identifier for deployment traceability
+        required: false
+        default: ""
+        type: string
+      expected_merge_sha:
+        description: Optional merge SHA that must already be contained in main
+        required: false
+        default: ""
+        type: string
 permissions:
   contents: read
   actions: read
@@ -266,7 +282,7 @@ jobs:
           if-no-files-found: error
 
   credential-preflight:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'deploy-manual')
     runs-on: ubuntu-24.04
     environment: production
     env:
@@ -303,7 +319,7 @@ jobs:
           echo "Credential preflight PASS; Access credentials are present. Service Auth policy is verified by the post-deploy authenticated smoke check."
 
   deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'deploy-manual')
     runs-on: ubuntu-24.04
     needs: [l1-guardrails, ui-screenshots, credential-preflight]
     environment: production
@@ -318,11 +334,28 @@ jobs:
       CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
       CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
       EXPECTED_REPO: "tianxin1300/openmanus-v2"
+      DEPLOY_SOURCE: \${{ github.event_name == 'workflow_dispatch' && inputs.source || 'main-push' }}
+      DEPLOY_TASK_ID: \${{ inputs.task_id || '' }}
+      EXPECTED_MERGE_SHA: \${{ inputs.expected_merge_sha || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      - name: Confirm requested merge is already on main
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'deploy-manual' && inputs.expected_merge_sha != ''
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "\${EXPECTED_MERGE_SHA}" HEAD || {
+            echo "::error::The requested merge SHA is not contained in current main; refusing deployment."
+            exit 1
+          }
+
+      - name: Record deployment source
+        run: |
+          echo "Deployment source: \${DEPLOY_SOURCE}"
+          if [ -n "\${DEPLOY_TASK_ID}" ]; then echo "Task: \${DEPLOY_TASK_ID}"; fi
 
       - name: Capture exact active production version before deployment
         id: previous
@@ -407,6 +440,15 @@ jobs:
           fi
           if [ "${smoke_failed}" = "false" ] && [ "${smoke_passed}" = "true" ]; then
             echo "Production smoke PASS; candidate remains active."
+            {
+              echo "## Production deployment"
+              echo "- Source channel: \${DEPLOY_SOURCE}"
+              echo "- Task: \${DEPLOY_TASK_ID:-not-applicable}"
+              echo "- Source SHA: \${GITHUB_SHA}"
+              echo "- Worker Version: \${candidate_version}"
+              echo "- Deployment ID: $(printf '%s' "$candidate_response" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).result.deployments[0].id')"
+              echo "- Traffic: 100%"
+            } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
