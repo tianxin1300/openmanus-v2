@@ -276,7 +276,6 @@ export function renderFixtureView({
           { deploymentId: "91fbe1dd-496c-437d-a082-4abe2d91c6c1", versionId: "95671820-c213-4c14-afa2-8b96f9c6acb0", createdOn: new Date(Date.now() - 300000).toISOString(), source: "wrangler" },
         ],
       },
-      mcp: { service: "my-github-mcp", connected: true, toolCount: 54 },
     });
     itemSheet?.open(task, { view: "plugins" });
   }
