@@ -152,7 +152,7 @@ async function checkHome(page, viewport, fixture, screenshotName) {
   assert.ok(spreadY <= 4, `${fixture}@${viewport.width}: topbar icons misaligned (spreadY=${spreadY})`);
 
   // 5. Home redesign invariants + bare plus icons + repo picker bar
-  assert.deepEqual(report.quickTexts, ["授权", "遥控"]);
+  assert.deepEqual(report.quickTexts, ["插件", "遥控"]);
   assert.deepEqual(report.groupTitles, ["项目", "对话"]);
   assert.deepEqual(report.groupHeads, [
     { title: "项目", hasAdd: false },
@@ -214,7 +214,7 @@ async function checkAuthorizationSheet(page) {
   await page.click("#home-plugins-row");
   await page.waitForFunction(() => {
     const sheet = document.querySelector("#tools-sheet");
-    return sheet && !sheet.hidden && document.querySelector("#tools-title")?.textContent === "授权";
+    return sheet && !sheet.hidden && document.querySelector("#tools-title")?.textContent === "插件";
   });
   await page.waitForSelector("#tools-subview .cfg-group");
   const report = await page.evaluate(() => {
