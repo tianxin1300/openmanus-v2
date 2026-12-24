@@ -213,7 +213,7 @@ async function poll(taskId, targetRepo) {
       const task = await api.task(taskId, targetRepo);
       if (ctrl.signal.aborted) return;
       paint(task, { notify: true });
-      if (isTerminalStatus(task.status)) return;
+      if (isTerminalStatus(task.status) && task.deployStatus !== "pending") return;
     } catch {}
     await new Promise((resolve) => setTimeout(resolve, 2500));
   }
