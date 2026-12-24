@@ -304,6 +304,9 @@ export async function readTaskPlugins(id, url, env, user) {
       ? listMcpTools(env).then((tools) => ({ service: "my-github-mcp", connected: true, toolCount: tools.length, error: null })).catch((err) => ({ service: "my-github-mcp", connected: false, toolCount: 0, error: redactAllSecrets(err instanceof Error ? err.message : String(err), env) }))
       : Promise.resolve({ service: "my-github-mcp", connected: false, toolCount: 0, error: "mcp_not_configured" }),
   ]);
+  const connectionResponse = await getGitHubAppStatus(env, user);
+  const connection = await connectionResponse.json();
+  const allowedRepos = connection.status === "connected" ? connection.repositories.filter((repo) => repo.selected).map((repo) => repo.fullName) : [];
   return json({
     taskId: id,
     repo: r.repo,
