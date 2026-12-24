@@ -59,8 +59,7 @@ let userSettings = {
   activeRepo: "",
 };
 const notifiedStates = new Set(); function repo() { return $("#repo").value.trim(); }
-function setRepo(next) { $("#repo").value = next || ""; syncTopbar(); }
-function renderTopbarRepositories() {
+function setRepo(next) { $("#repo").value = next || ""; syncTopbar(); } function renderTopbarRepositories() {
   menus["renderTopbarRepos"]();
   const list = $("#topbar-repo-list"), all = document.createElement("button");
   all.type = "button"; all.className = "popover-item" + (!repo() ? " active" : ""); all.textContent = t("allRepositories");
