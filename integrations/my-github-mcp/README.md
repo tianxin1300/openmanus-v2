@@ -61,7 +61,7 @@ The Worker currently declares **70 MCP tools** in its `tools/list` response. `ge
 | Commit | `list_commits`, `list_file_commits`, `get_commit`, `compare_commits` |
 | File | `get_file`, `get_file_range`, `create_file`, `update_file`, `patch_file`, `delete_file`, `list_directory` |
 | Pull request | `list_prs`, `get_pr`, `get_pr_diff`, `create_pr`, `update_pr`, `close_pr`, `merge_pr`, `list_pr_files`, `list_pr_reviews`, `create_pr_review`, `add_pr_comment` |
-| Issue | `list_issues`, `get_issue`, `create_issue`, `update_issue`, `close_issue`, `add_issue_comment` |
+| Issue | `list_issues`, `get_issue`, `create_issue`, `update_issue` (labels/assignees), `close_issue`, `add_issue_comment` |
 | Actions and task status | `dispatch_workflow`, `get_task_status`, `list_workflows`, `list_runs`, `get_run`, `list_run_jobs`, `get_job_logs`, `cancel_run`, `rerun_run` |
 | Release and tags | `list_releases`, `get_release`, `list_tags` |
 | Other | `get_branch_protection`, `get_rate_limit`, `get_token_permissions`, `codespaces_list` |
