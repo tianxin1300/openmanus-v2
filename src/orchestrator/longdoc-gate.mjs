@@ -3,7 +3,7 @@ export const LONGDOC_CHAPTER_MIN_CHARS = 2000;
 export const LONGDOC_CHAPTER_MAX_CHARS = 3000;
 export const LONGDOC_AUTO_CONT_MAX = 4;
 export const LONGDOC_CHAPTER_COMPLETE_MARKER = "<!-- CHAPTER_COMPLETE -->";
-export const LONGDOC_DEFAULT_TIMEOUT_MS = 45000;
+export const LONGDOC_DEFAULT_TIMEOUT_MS = 60000;
 
 export const LONGDOC_SYSTEM_RULES = [
   "【交付动词硬约束】用户要求「写 / 起草 / 生成 / 撰写」时，必须交付完整成品正文；禁止写作思路、大纲、框架、模板或「可以这样写」的建议。",
@@ -87,13 +87,33 @@ function parseRequiredParts(text) {
   return parts.slice(0, 12);
 }
 
-function extractTargetFilename(text, taskId = "") {
-  const m = /\b([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*\.md)\b/i.exec(String(text || ""));
-  if (m) {
-    const p = m[1].replace(/^\/+/, "");
-    if (!p.includes("..")) return p;
+export function extractTargetFilename(text) {
+  const source = String(text || "").trim();
+  const explicit = /\b([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*\.md)\b/i.exec(source);
+  if (explicit) {
+    const path = explicit[1].replace(/^\/+/, "");
+    if (!path.includes("..")) return path;
   }
-  return "docs/longdoc-" + String(taskId || "draft").slice(0, 8) + ".md";
+  const quoted = source.match(/[《「“"']([^》」”"']{2,80})[》」”"']/u);
+  const titled = source.match(/(?:标题|题目|论文名|文章名|报告名)\s*[：:]\s*([^，。！？\n]{2,80})/u);
+  let title = (titled?.[1] || quoted?.[1] || "").trim();
+  if (!title) {
+    title = source
+      .replace(/^(?:请|帮我|给我)?\s*(?:写|撰写|创作|起草|编写|生成|整理成文)\s*(?:一篇|一份|一个)?/u, "")
+      .replace(/^(?:关于|围绕|基于)\s*/u, "")
+      .replace(/(?:的)?(?:毕业论文|学位论文|论文|研究报告|分析报告|报告|白皮书|长文|文章|小说)\s*.*$/u, "")
+      .split(/[，。！？\n,;；]/u)[0]
+      .trim();
+  }
+  title = title.replace(/^(?:关于|围绕|基于)\s*/u, "").replace(/^(?:写|撰写|创作|起草|编写|生成)\s*/u, "");
+  const slug = title
+    .replace(/[^\p{L}\p{N}._ -]+/gu, "")
+    .trim()
+    .replace(/\s+/gu, "-")
+    .replace(/-+/g, "-")
+    .slice(0, 72)
+    .replace(/^[.-]+|[.-]+$/g, "");
+  return "docs/" + (slug || "新论文") + ".md";
 }
 
 export function extractLongDocSpec(instruction, attachments = [], taskId = "") {
@@ -102,7 +122,7 @@ export function extractLongDocSpec(instruction, attachments = [], taskId = "") {
   const targetTotalChars = parseRequestedCharCount(text);
   const minTotalChars = targetTotalChars > 0 ? Math.ceil(targetTotalChars * 0.9) : 0;
   const requiredParts = parseRequiredParts(text);
-  const targetPath = extractTargetFilename(text, taskId);
+  const targetPath = extractTargetFilename(text);
   return {
     enabled,
     targetTotalChars,
