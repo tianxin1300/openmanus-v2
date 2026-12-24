@@ -87,7 +87,7 @@ test("tools/list declares 56 tools with strict schemas and includes get_file_ran
 
   const names = new Set(tools.map((t) => t.name));
   for (const required of [
-    "dispatch_workflow", "get_task_status", "get_file", "update_file", "patch_file",
+    "dispatch_workflow", "get_task_status", "get_file", "get_file_range", "update_file", "patch_file",
     "create_file", "delete_file", "create_branch", "delete_branch", "list_branches",
     "get_branch", "list_commits", "get_commit", "get_tree", "create_tree",
     "create_blob", "create_commit", "update_ref", "compare_commits", "list_prs",
