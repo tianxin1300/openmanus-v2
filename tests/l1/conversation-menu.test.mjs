@@ -56,6 +56,7 @@ function makeEnv(access, extra = {}) {
   const tasks = new FakeNamespace(TaskRecord);
   const audit = new FakeNamespace(AuditRecord);
   const env = {
+    ...githubAppTestBindings(),
     PROVIDER: "groq",
     GROQ_API_KEY: "test-groq-key",
     AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2,tianxin1300/openmanus-gateway",
