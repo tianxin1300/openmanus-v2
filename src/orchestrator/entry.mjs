@@ -1,5 +1,5 @@
 import { PROVIDERS, getProvider } from "../providers/index.mjs";
-import { parseModelJson } from "../providers/keys.mjs";
+import { parseModelJson, redactAllSecrets } from "../providers/keys.mjs";
 import { evaluatePolicy, assertPolicyBinding } from "../policy/index.mjs";
 import { bindExecutionContext, deriveCorrelationId, isValidRef } from "../contracts/v1/execution-context.mjs";
 import { createTaskRecord, scheduleTask, getTaskRecord, updateTaskRecord, removeTaskIndexEntry } from "../workflow/task-store.mjs";
@@ -197,12 +197,13 @@ export async function handleChat(request, env, user) {
   if (deterministicRoute?.intent === "command_execution" || deterministicRoute?.intent === "clarify_slot") {
     await audit(env, chatTask, "intent.routed", { layer: 1, intent: deterministicRoute.intent, confidence: deterministicRoute.confidence, latencyMs: Date.now() - routeStartMs, running: false });
     const command = deterministicRoute.intent === "command_execution";
+    const commandText = command ? redactAllSecrets(message, env) : message;
     const branch = resolvedPrCtx?.branch || continuity?.boundBranch || null;
-    const question = command ? buildCommandConfirmationQuestion(message, repo, branch) : "我看到了 PR 编号或链接。你希望我查看、解释、审查，还是对它做具体修改？";
+    const question = command ? buildCommandConfirmationQuestion(commandText, repo, branch) : "我看到了 PR 编号或链接。你希望我查看、解释、审查，还是对它做具体修改？";
     const pendingAction = command
-      ? buildPendingAction({ actionType: "command_confirmation", knownParams: { repo, branch, command: message }, missingSlots: ["action"], question })
+      ? buildPendingAction({ actionType: "command_confirmation", knownParams: { repo, branch, command: commandText }, missingSlots: ["action"], question })
       : buildClarifyForResult({ message, question, repo, continuity, resolvedPrCtx });
-    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply: question, kind: "clarify", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction } });
+    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: commandText, userPrompt: command ? redactAllSecrets(userPrompt, env) : userPrompt, reply: question, kind: "clarify", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction } });
     return json({ kind: "clarify", reply: question, question, pendingAction, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
   }
 
@@ -237,12 +238,13 @@ export async function handleChat(request, env, user) {
   let modelUsed = provider.lastUsed || { provider: provider.provider, model: provider.model };
   if (routed.intent === "clarify_slot" || routed.intent === "command_execution") {
     const command = routed.intent === "command_execution";
+    const commandText = command ? redactAllSecrets(message, env) : message;
     const branch = resolvedPrCtx?.branch || continuity?.boundBranch || null;
-    const question = command ? buildCommandConfirmationQuestion(message, repo, branch) : "我还缺少明确的执行目标。请说明要改哪个文件、做什么改动，或选择先分析还是直接执行。";
+    const question = command ? buildCommandConfirmationQuestion(commandText, repo, branch) : "我还缺少明确的执行目标。请说明要改哪个文件、做什么改动，或选择先分析还是直接执行。";
     const pendingAction = command
-      ? buildPendingAction({ actionType: "command_confirmation", knownParams: { repo, branch, command: message }, missingSlots: ["action"], question })
+      ? buildPendingAction({ actionType: "command_confirmation", knownParams: { repo, branch, command: commandText }, missingSlots: ["action"], question })
       : buildClarifyForResult({ message, question, repo, continuity, resolvedPrCtx });
-    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply: question, kind: "clarify", attachments: parsedAtt.items, modelUsed, canPersistChat, turnMeta: { ...turnMeta, pendingAction } });
+    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: commandText, userPrompt: command ? redactAllSecrets(userPrompt, env) : userPrompt, reply: question, kind: "clarify", attachments: parsedAtt.items, modelUsed, canPersistChat, turnMeta: { ...turnMeta, pendingAction } });
     return json({ kind: "clarify", reply: question, question, pendingAction, modelUsed, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
   }
   if (routed.intent !== "work") {
