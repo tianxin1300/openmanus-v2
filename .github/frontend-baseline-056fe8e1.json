@@ -24,18 +24,18 @@
     "frontend/js/syntax.mjs": "59adf093cc119a2ebfc4cc8d168d6c8321bb2f3cfacae077c24cb8f2d7dfe18e",
     "frontend/js/task-actions.mjs": "cba9194a3677b16889c02b4a7dc6d9263f562b3f36886cfd6e81e8e729da3305",
     "frontend/js/tools-sheet.mjs": "6d563550da3e2012df663c3ab07172e87849fa751c047e5b73db64458a77e056",
-    "frontend/styles/app.css": "a0a53fe4718dfceb9f2f4e20ce7e4159c6eebc282b6244a97e4679b6de056b31"
+    "frontend/styles/app.css": "e26ea5e7e53c0e068c565eb4d807f385ac5df8e631b118da4697271f2562ed40"
   },
   "allowlist": {
     "frontend/js/api.mjs": {
-      "currentMainSha256": "76b0c6fe5f8db7bb1746283c15f62e5c0878675d52c77d1e13d6a12d18681ded",
+      "currentMainSha256": "50265f5dc082ab6d98d7d9acfc1f8a94f7ce4e0cd4efbb07299b33932b1efbbd",
       "baselineSha256": "9270c7c7d64695e1cc7fffe275182cab71fa398486d43b914bde9dc921d0e0a6",
-      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling; Forward parentTaskId and ref in api.chat for same-conversation follow-up branch inheritance"
+      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling; Forward parentTaskId and ref in api.chat for same-conversation follow-up branch inheritance; Forward rootThreadId in api.chat to keep follow-ups in one continuous conversation"
     },
     "frontend/js/app.mjs": {
-      "currentMainSha256": "5ef10438c73463cd0edf515b57bea5c8db63fa59a982528dc7f30e2c63c722c1",
+      "currentMainSha256": "d4befb35124e15d17733c4eb90998c394fd0863a06be1c068381ed8a2596e63f",
       "baselineSha256": "2a82d4a7a39a5042e2f0165749abd98ac648889e61359f031017680623a0250a",
-      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling; Pass parentTaskId and ref on follow-up chat messages to inherit prior task branch and file state (compact formatting <= 500 lines)"
+      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling; Pass parentTaskId and ref on follow-up chat messages to inherit prior task branch and file state (compact formatting <= 500 lines); Preserve rootThreadId/lastWorkTaskId/boundBranch/boundPr across follow-ups and render #thread-binding-bar"
     },
     "frontend/js/tools-sheet.mjs": {
       "currentMainSha256": "489d537eae1ddc93f143c69cfacdc104f2a2fa636e8293222d6ee385d579600c",
@@ -48,9 +48,9 @@
       "reason": "Added after 056fe8e1 for bilingual GitHub connection and repository settings copy; Add bilingual i18n keys for file viewer menu actions and copy-path success/fallback notices"
     },
     "frontend/styles/app.css": {
-      "currentMainSha256": "2d07f29c5d0b35f603435db33c6296a308825a22613e76cebdd616d6f98375e7",
+      "currentMainSha256": "43887869609474a88a10a7e03d2c603bfbf77baf08f44663cb9d2dd5e9d6f164",
       "baselineSha256": "a0a53fe4718dfceb9f2f4e20ce7e4159c6eebc282b6244a97e4679b6de056b31",
-      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling; Tighten #item-sheet menu density (width, padding, row height 44px, icon/label alignment, top item visible) and copy-path feedback styles"
+      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling; Tighten #item-sheet menu density (width, padding, row height 44px, icon/label alignment, top item visible) and copy-path feedback styles; Add compact styles for #thread-binding-bar and branch/PR chips"
     },
     "frontend/js/file-viewer-menu.mjs": {
       "currentMainSha256": "cf431622d8b3f3283f4699d884b5ae45f8ad70ace2480b0731ea4e60a904884d",
@@ -61,6 +61,11 @@
       "currentMainSha256": "3eeef03bc357bf90ee3e6b668ebad3ff4a25f4ef66d99691b6a137e2b9120b25",
       "baselineSha256": "af7ea15116da3433508fc3d80a582700fddaf61d12edd3267b02bcb5f5928efc",
       "reason": "Wire copy-path notice banner and selectable fallback input into file viewer"
+    },
+    "frontend/index.html": {
+      "currentMainSha256": "17b1fdee851857d2abf8e1f34e7f4c25e52a158ef58dba0bbd41db700d3ae1b8",
+      "baselineSha256": "a570c671e60553339629e57ca392f393dcd0e3f4e9aa04c29af38b91d6f27d4c",
+      "reason": "Add compact single-line #thread-binding-bar below chat topbar to display bound branch and PR"
     }
   }
 }

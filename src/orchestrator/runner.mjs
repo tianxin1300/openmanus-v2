@@ -11,6 +11,7 @@ import {
   requiresDeployment,
   isFileNotFoundError,
   describeMissingFile,
+  locateFileAcrossCandidates,
 } from "../tools/github.mjs";
 import { updateTaskRecord, getTaskRecord } from "../workflow/task-store.mjs";
 import { auditFor } from "../audit/index.mjs";
@@ -22,6 +23,7 @@ import { persistTerminalAuditOrPartial } from "./evidence.mjs";
 import { parseModelJson } from "../providers/keys.mjs";
 import { githubAppAccessForTask } from "./github-app.mjs";
 import { LONGDOC_SYSTEM_RULES, executeLongDocWorkStep, isLongDocRequest, preservePartialProseOnJsonError } from "./longdoc.mjs";
+import { buildContinuityPromptBlock } from "./continuity.mjs";
 
 const RESUME_STOP_STATES = new Set([
   "AWAITING_APPROVAL",
@@ -128,7 +130,7 @@ export async function executeCodeTask(env, task, provider) {
     }
 
     await checkCancel(env, task);
-    const branch = task.branch || task.inheritBranch || ("code/task-" + task.taskId.slice(0, 12));
+    let branch = task.branch || (task.branchState === "merged_main" ? ("code/task-" + task.taskId.slice(0, 12)) : (task.inheritBranch || ("code/task-" + task.taskId.slice(0, 12))));
     if (task.status === "AUTHORIZED") {
       const branchNode = task.steps.find((s) => s.id === "server-branch");
       if (branchNode && branchNode.status !== "in_progress") {
@@ -172,6 +174,17 @@ export async function executeCodeTask(env, task, provider) {
         await audit(env, task, "task.plan.normalized", { modelStepCount: task.steps.filter((s) => s.source === "model").length });
         await save(env, task, "EXECUTING", { steps: task.steps });
       }
+      const continuityBlock = buildContinuityPromptBlock({
+        rootThreadId: task.rootThreadId || task.taskId,
+        ancestorTaskId: task.lastWorkTaskId || task.parentTaskId || null,
+        ancestorStatus: task.status,
+        branchState: task.branchState || "none",
+        boundBranch: task.boundBranch || branch,
+        boundPr: task.boundPr || task.inheritPr || task.mergedFromPr || null,
+        mergedFromSha: task.mergedFromSha || null,
+        inheritDiff: Array.isArray(task.inheritDiff) ? task.inheritDiff : [],
+        associatedPrNumbers: Array.isArray(task.associatedPrNumbers) ? task.associatedPrNumbers : (task.preferredPrNumber ? [task.preferredPrNumber] : []),
+      }, task.instruction);
       for (let iteration = 0; iteration < 12; iteration++) {
         await checkCancel(env, task);
         const current = task.steps.filter((s) => s.source === "model");
@@ -184,14 +197,14 @@ export async function executeCodeTask(env, task, provider) {
         }
         authorizeTask(task, "github:read");
         await assertInstallationAccess(env, task);
-        const branchHead = await getBranch(env, task.repo, branch, { task });
+        let branchHead = await getBranch(env, task.repo, branch, { task });
         authorizeTask(task, "github:read");
         await assertInstallationAccess(env, task);
         const files = await listRepositoryFiles(env, task.repo, branchHead.commit.sha, { task });
         authorizeTask(task, "provider:invoke");
         const discovery = parseModelJson(await provider.complete([
-          { role: "system", content: "Return JSON {readPaths:[...],steps?:[{id,title}]}. Select up to 8 existing repository files needed for the current implementation step. Use exact paths from the supplied file list. You may revise/add/remove future model-owned file-edit steps. Never create branch, verification, test-running, CI, PR, approval, merge or deployment nodes." },
-          { role: "user", content: JSON.stringify({ instruction: task.instruction, corrections: corrections(task), attachments: attachmentContext(task), currentStep: next, plan: current, repositoryFiles: files }) },
+          { role: "system", content: "Return JSON {readPaths:[...],steps?:[{id,title}]}. Select up to 8 existing repository files needed for the current implementation step. Use exact paths from the supplied file list. You may revise/add/remove future model-owned file-edit steps. Never create branch, verification, test-running, CI, PR, approval, merge or deployment nodes." + (continuityBlock ? "\n\n" + continuityBlock : "") },
+          { role: "user", content: JSON.stringify({ instruction: task.instruction, corrections: corrections(task), attachments: attachmentContext(task), currentStep: next, plan: current, branch, inheritedFiles: (Array.isArray(task.inheritDiff) ? task.inheritDiff : []).map((d) => ({ path: d.path, status: d.status })), associatedPr: task.boundPr || task.inheritPr || null, repositoryFiles: files }) },
         ]));
         const readPaths = Array.isArray(discovery.readPaths) ? discovery.readPaths.slice(0, 8) : [];
         authorizeTask(task, "github:read");
@@ -202,13 +215,30 @@ export async function executeCodeTask(env, task, provider) {
         } catch (readErr) {
           if (isFileNotFoundError(readErr)) {
             const m = String(readErr?.message || "").match(/file_not_found:(.+)$/); const missingPath = m ? m[1] : (readPaths[0] || "");
-            const friendly = await describeMissingFile(env, task.repo, branch, missingPath, { task });
-            throw new Error(friendly.message);
+            const located = await locateFileAcrossCandidates(env, task.repo, missingPath, { task }, {
+              currentBranch: branch,
+              parentBranch: task.inheritBranch || task.boundBranch || null,
+              parentPr: task.inheritPr || task.boundPr || null,
+              preferredPrNumber: task.preferredPrNumber || task.boundPr?.number || task.inheritPr?.number || null,
+            });
+            if (located.found) {
+              const targetNote = located.pr?.number ? "（PR #" + located.pr.number + "，分支「" + located.branch + "」）" : "（分支「" + located.branch + "」）";
+              const notice = "已在" + targetNote + "自动定位到文件「" + missingPath + "」并自动切换执行。";
+              await audit(env, task, "git.branch.auto_switched", { path: missingPath, fromBranch: branch, toBranch: located.branch, source: located.source, prNumber: located.pr?.number || null });
+              const nextPatch = { branchSwitchNotice: notice, ...(located.branch !== "main" ? { branch: located.branch, headSha: located.headSha } : {}), ...(located.pr ? { boundPr: located.pr } : {}) };
+              await save(env, task, "EXECUTING", nextPatch);
+              if (located.branch !== "main") { branch = located.branch; branchHead = { commit: { sha: located.headSha } }; }
+              context = [{ path: missingPath, content: located.content }];
+            } else {
+              const friendly = await describeMissingFile(env, task.repo, branch, missingPath, { task });
+              throw new Error(friendly.message);
+            }
+          } else {
+            throw readErr;
           }
-          throw readErr;
         }
         const genMessages = () => [
-          { role: "system", content: "Implement ONLY the named current step via concrete repository file changes. Return JSON {steps?:[{id,title}],patches:[{action:'create'|'patch'|'delete',path,content?,search?,replace?}],summary}. Existing files must be patched with exact unique search/replace using supplied source, or removed with action:'delete' (no search/replace/content needed). New files use create. Do not include branch/verification/PR/approval/deploy nodes. No secrets, no weakening CI/security. Every code file <=500 lines. Long-form prose (novels, papers, essays, long reports) must be written in full as .md file(s) on the task branch (split by chapter if very long); put only a concise summary plus the file path(s) in summary, never truncate or paste the full document into chat.\n\n" + LONGDOC_SYSTEM_RULES },
+          { role: "system", content: "Implement ONLY the named current step via concrete repository file changes. Return JSON {steps?:[{id,title}],patches:[{action:'create'|'patch'|'delete',path,content?,search?,replace?}],summary}. Existing files must be patched with exact unique search/replace using supplied source, or removed with action:'delete' (no search/replace/content needed). New files use create. Do not include branch/verification/PR/approval/deploy nodes. No secrets, no weakening CI/security. Every code file <=500 lines. Long-form prose (novels, papers, essays, long reports) must be written in full as .md file(s) on the task branch (split by chapter if very long); put only a concise summary plus the file path(s) in summary, never truncate or paste the full document into chat.\n\n" + LONGDOC_SYSTEM_RULES + (continuityBlock ? "\n\n" + continuityBlock : "") },
           { role: "user", content: JSON.stringify({ instruction: task.instruction, corrections: corrections(task), attachments: attachmentContext(task), currentStep: next, plan: task.steps.filter((s) => s.source === "model"), branch, inheritedFiles: (Array.isArray(task.inheritDiff) ? task.inheritDiff : []).map((d) => ({ path: d.path, status: d.status })), sourceFiles: context }) },
         ];
         const validPatches = (raw) => (Array.isArray(raw) ? raw : []).filter((p) => p && typeof p.path === "string" && p.path.trim()).slice(0, 20);

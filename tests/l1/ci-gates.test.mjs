@@ -179,6 +179,7 @@ test("repository governance baseline and hardcode allowlist match approved contr
   assert.equal(baseline.baselineCommit, "056fe8e1f46c93fa95aa7a8f29ede8805f4bd6f2");
   assert.equal(Object.keys(baseline.frozenFiles).length, 23);
   assert.deepEqual(Object.keys(baseline.allowlist).sort(), [
+    "frontend/index.html",
     "frontend/js/api.mjs",
     "frontend/js/app.mjs",
     "frontend/js/file-viewer-menu.mjs",
