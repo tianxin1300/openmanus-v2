@@ -58,8 +58,7 @@ let userSettings = {
   rotateKeysOn429: true,
   activeRepo: "",
 };
-const notifiedStates = new Set();
-function repo() { return $("#repo").value.trim(); }
+const notifiedStates = new Set(); function repo() { return $("#repo").value.trim(); }
 function setRepo(next) { $("#repo").value = next || ""; syncTopbar(); }
 function renderTopbarRepositories() {
   menus["renderTopbarRepos"]();
