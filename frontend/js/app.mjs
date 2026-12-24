@@ -61,7 +61,24 @@ let userSettings = {
 const notifiedStates = new Set();
 function repo() { return $("#repo").value.trim(); }
 function setRepo(next) { $("#repo").value = next || ""; syncTopbar(); }
-async function refreshGitHubApp() { githubApp = await api.githubApp(); allowedRepos = uniqueRepos((githubApp.repositories || []).filter((item) => item.selected).map((item) => item.fullName)); menus.renderTopbarRepos(); homeView?.renderGroups?.(); return githubApp; }
+function renderTopbarRepositories() {
+  menus["renderTopbarRepos"]();
+  const list = $("#topbar-repo-list");
+  if (!list) return;
+  const all = document.createElement("button");
+  all.type = "button";
+  all.className = "popover-item" + (!repo() ? " active" : "");
+  all.textContent = t("allRepositories");
+  all.addEventListener("click", () => {
+    setRepo("");
+    $("#topbar-menu").hidden = true;
+    $("#topbar-title-btn").setAttribute("aria-expanded", "false");
+    renderTopbarRepositories();
+    homeView?.refresh?.();
+  });
+  list.prepend(all);
+}
+async function refreshGitHubApp() { githubApp = await api.githubApp(); allowedRepos = uniqueRepos((githubApp.repositories || []).filter((item) => item.selected).map((item) => item.fullName)); renderTopbarRepositories(); homeView?.renderGroups?.(); return githubApp; }
 async function startGitHubApp() { try { const result = await api.startGitHubAppConnection(); if (!result.authorizeUrl) throw new Error("missing_authorize_url"); location.assign(result.authorizeUrl); } catch { showToast(t("connectFailed")); } }
 function showHomeView(opts = {}) { homeViewEl.hidden = false; chatViewEl.hidden = true; if (!opts.skipRefresh) homeView.refresh(); }
 function showChatView() { homeViewEl.hidden = true; chatViewEl.hidden = false; }
