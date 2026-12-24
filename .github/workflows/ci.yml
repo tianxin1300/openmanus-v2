@@ -3,6 +3,11 @@ on:
   pull_request:
   push:
     branches: [main, "code/**", "work/**"]
+    paths-ignore:
+      - "integrations/my-github-mcp/**"
+      - ".github/workflows/deploy-mcp-worker.yml"
+      - ".github/workflows/ci.yml"
+      - "docs/PROJECT_MEMORY.md"
   workflow_dispatch:
     inputs:
       mode:
