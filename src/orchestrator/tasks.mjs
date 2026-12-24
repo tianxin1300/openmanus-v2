@@ -79,7 +79,7 @@ async function owned(id, url, env, user, capability, { requireRepositoryAccess =
   const access = requireRepositoryAccess
     ? await repositoryAccess(env, user, repo)
     : await threadReadAccess(env, user, repo);
-  if (!access.ok) return { error: json({ error: access.reason }, access.status || 403) };
+  if (!access.ok) return { error: json({ error: access.reason, message: access.message || "GitHub App 仓库授权校验未通过。" }, access.status || 403) };
   const task = await getTaskRecord(env, user.userId, repo, id);
   if (!task || task.userId !== user.userId || task.repo !== repo || task.taskId !== id) {
     return { error: json({ error: "task_not_found" }, 404) };
