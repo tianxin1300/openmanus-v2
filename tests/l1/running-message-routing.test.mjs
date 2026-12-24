@@ -160,12 +160,20 @@ test("explaining a pasted command answers in chat without changing the running t
   const task = makeTask("running-command-explain-0001");
   await createTaskRecord(env, task);
   await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "git status" }, env, user);
-  const response = await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "解释" }, env, user);
-  const result = await response.json();
-  assert.equal(result.kind, "running_chat");
-  assert.match(result.reply, /当前分支/);
-  const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
-  assert.equal(saved.status, "EXECUTING");
-  assert.equal(saved.messages.length, 1);
-  assert.equal(saved.pendingAction, null);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({
+    choices: [{ message: { content: "git status 会显示当前分支、工作区改动和暂存区状态。" } }],
+  });
+  try {
+    const response = await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "解释" }, env, user);
+    const result = await response.json();
+    assert.equal(result.kind, "running_chat");
+    assert.match(result.reply, /当前分支/);
+    const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
+    assert.equal(saved.status, "EXECUTING");
+    assert.equal(saved.messages.length, 1);
+    assert.equal(saved.pendingAction, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
