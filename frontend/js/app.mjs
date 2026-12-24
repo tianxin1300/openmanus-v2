@@ -84,8 +84,8 @@ function showHomeView(opts = {}) { homeViewEl.hidden = false; chatViewEl.hidden 
 function showChatView() { homeViewEl.hidden = true; chatViewEl.hidden = false; }
 function syncTopbar() {
   const r = repo();
-  topbarTitleEl.textContent = shortRepoName(r) || "OpenManus V2";
-  topbarTitleEl.title = r || "";
+  topbarTitleEl.textContent = r ? (shortRepoName(r) || r) : t("allRepositories");
+  topbarTitleEl.title = r || t("allRepositories");
   topbarDotEl.dataset.state = currentTask ? (panel.dataset.state || "active") : "idle";
 }
 function applyAppearance() { document.documentElement.dataset.alert = userSettings.alertIntensity || "normal"; document.documentElement.dataset.font = userSettings.fontSize || "md"; }
