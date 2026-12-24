@@ -147,6 +147,7 @@ export async function readUserSettings(env, userId) {
 }
 
 export async function writeUserSettings(env, userId, patch) {
+  const allowedRepos = [];
   const current = await readUserSettings(env, userId);
   if (patch.activeRepo !== undefined) {
     const r = String(patch.activeRepo || "").trim();
