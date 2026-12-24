@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import worker from "../../src/index.mjs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { AuditRecord } from "../../src/audit/audit-record.mjs";
-import { summarizeTask } from "../../src/workflow/task-store.mjs";
+import { createTaskRecord, summarizeTask } from "../../src/workflow/task-store.mjs";
 import { restoreTaskThread, isChatThread } from "../../frontend/js/task-actions.mjs";
 
 const b64url = (value) =>
