@@ -472,19 +472,19 @@ export async function disconnectGitHubApp(env, user) {
 }
 export async function githubAppAccessForTask(env, task, repositoryFullName) {
   if (!task || typeof task.userId !== "string" || !task.userId.trim()) {
-    return { ok: false, status: 403, reason: "task_owner_missing" };
+    return { ok: false, status: 403, reason: "task_owner_missing", message: "任务缺少负责人信息，已停止访问 GitHub。" };
   }
   return githubAppAccess(env, { userId: task.userId }, repositoryFullName);
 }
 export async function githubAppAccess(env, user, repositoryFullName) {
-  if (user?.actorType && user.actorType !== "user") return { ok: false, status: 403, reason: "只有已登录用户可以使用 GitHub App 仓库授权。" };
+  if (user?.actorType && user.actorType !== "user") return { ok: false, status: 403, reason: "human_user_required", message: "只有已登录用户可以使用 GitHub App 仓库授权。" };
   try {
     const record = await readConnection(env, user.userId);
-    if (!record) return { ok: false, status: 403, reason: "尚未连接 GitHub App，请先完成 GitHub 授权。" };
+    if (!record) return { ok: false, status: 403, reason: "github_app_not_connected", message: "尚未连接 GitHub App，请先完成 GitHub 授权。" };
     const live = await refreshLiveConnection(env, user.userId, record);
     const repo = live.repositories.find((item) => item.fullName.toLowerCase() === String(repositoryFullName || "").toLowerCase());
-    if (!repo) return { ok: false, status: 403, reason: "当前 GitHub App 安装未授予该仓库访问权限，请检查安装范围。" };
-    if (!live.record.selectedRepositoryIds.includes(repo.id)) return { ok: false, status: 403, reason: "该仓库尚未在插件面板中选中，请先启用仓库访问。" };
+    if (!repo) return { ok: false, status: 403, reason: "repository_not_in_live_installation_scope", message: "当前 GitHub App 安装未授予该仓库访问权限，请检查安装范围。" };
+    if (!live.record.selectedRepositoryIds.includes(repo.id)) return { ok: false, status: 403, reason: "repository_not_selected", message: "该仓库尚未在插件面板中选中，请先启用仓库访问。" };
     return { ok: true, token: live.token, installationId: live.record.installationId, repository: repo };
   } catch (error) {
     const status = error.status || 503, detail = safeError(error, env);
@@ -493,6 +493,6 @@ export async function githubAppAccess(env, user, repositoryFullName) {
       : status === 403 ? "GitHub App 安装无权访问该仓库，请检查安装账号和仓库授权范围。"
       : status === 404 ? "找不到 GitHub App 安装或目标仓库，请确认安装仍存在且仓库名称正确。"
       : "暂时无法验证 GitHub App 安装状态（HTTP " + status + "），请稍后重试。";
-    return { ok: false, status, reason, errorCode: "github_installation_validation_failed" };
+    return { ok: false, status, reason: "github_installation_validation_failed", message: reason, errorCode: "github_installation_validation_failed" };
   }
 }
