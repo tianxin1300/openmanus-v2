@@ -502,3 +502,81 @@ npx --yes wrangler@4 rollback 5d5853b0-e2ea-4aa5-90b4-18242a56baa6 --name openma
 - 禁止改动：任何其他文件，包括现有 `docs/PROJECT-MEMORY.md`、代码、测试、CI、配置和截图。
 - 本 PR 只负责建立项目记忆文档，不实施第 3 节待批准方案。
 - CI 全绿后停止，等待用户明确批准合并。
+
+
+## 附录 A：旧版项目记忆的历史记录（来源：原 docs/PROJECT-MEMORY.md）
+
+本附录回收旧文件中仍有价值的项目事实。原文件最早可核实于 2026-12-23 08:05:13 UTC 的 PR #1 合并提交 `dc988c41adc6bf3dac9d16521f3d074ed41932cf`；旧文件共 77 行。以下记录属于当时状态，不代表当前生产状态或当前授权。
+
+### A.1 项目定位与范围（与正文合并后的权威规则）
+
+- 唯一开发仓库：`tianxin1300/openmanus-v2`；长期收敛分支为 `main`。
+- 旧仓库 `openmanus-gateway` 已冻结，只作历史取证与必要的旧凭据读取；不开发、不搬运、不回收其分支。
+- BYOA：用户连接自己有权使用的 AI 账户/API Key/本地 Runtime，由唯一 Total Agent 统筹规划、分工、交接、互审、验证、交付。
+- 不转售 Token、不池化用户 Key；网页订阅不等于 API 权限；禁止 Cookie、浏览器会话和登录态抓取。
+- ACP、Agent Network、Marketplace、Agent Store 本版不做，排到 P7 再议。
+- 聊天是唯一用户工作入口；聊天、执行、审批共用同一执行信封、Policy、Audit、任务状态机和 Durable Object 任务记录。
+- 主链：Access 身份 → task_id → 项目/仓库绑定与执行信封 → Default Deny Policy → Audit → 临时分支 → 精确文件补丁 → CI 验证 → PR → `AWAITING_APPROVAL`。
+- `POST /api/tasks` 只能是同一 orchestrator 的 API 别名，不得形成第二执行器。
+- 任务按 authenticated user + repo + task_id 隔离；禁止单槽覆盖。
+- 服务端独占验证、PR、审批节点状态写入权。模型只能生成和调整普通计划节点。
+- 合并与生产部署分别需要用户明确授权；真实验收 PR 不得自行合并。
+- GitHub 操作只允许经 `MY_GITHUB_MCP` Service Binding 和 MCP 工具完成；V2 中禁止 `GITHUB_TOKEN`、直连 GitHub API 和平行旧实现。
+- `MCP_DISPATCH_TOKEN`、`AI_API_KEY`、Access Service Token Secret 只能作为 Cloudflare Worker Secrets，不得进源码、Vars、日志、PR、Artifact 或用户可见输出。
+
+### A.2 PR #1—#5 历史合并基线（历史记录，不代表当前 main）
+
+以下 SHA 是旧文档在 2026-12-23 记录的合并历史：
+- PR #1：`dc988c41adc6bf3dac9d16521f3d074ed41932cf`。
+- PR #2：`08a67c1a40bc402994defa57956d0e0de2b277a9`。
+- PR #3：`2b86f232c0dc31b3902644099a3b771ce6cbb5ce`。
+- PR #4：`89b2f058448d78f270c5c90eaad1218661a27ac2`。
+- PR #5：`c46e8628b82616492aba181f38348a7abb3c4b07`。
+- PR #5 CI 历史 Run：[51297900715](https://github.com/tianxin1300/openmanus-v2/actions/runs/51297900715)。当时 L1 guardrails 与 UI screenshots 成功；credential-preflight/deploy 为有意禁用的 skipped，不计为通过。
+- 旧文档曾记载“PR #1 OPEN / 唯一 PR / 只允许 code/v2-p0-foundation 分支”等状态；这些记录已经过期，不得作为当前分支或 PR 状态依据。
+
+### A.3 GitHub MCP Service Binding 历史实施（PR #5）
+
+- PR #5 [feat(v2): route GitHub execution through my-github-mcp Service Binding](https://github.com/tianxin1300/openmanus-v2/pull/5) 已合并。
+- 当时 `src/tools/github.mjs` 的直接 GitHub REST/token 实现替换为 MCP `tools/call`，覆盖 `get_branch`、`get_commit`、`get_tree`、`get_file`、`create_branch`、`patch_file`、`create_file`、`list_runs`、`list_run_jobs`、`create_pr`。
+- 当时 `wrangler.toml` 的 `MY_GITHUB_MCP` Service Binding 指向 `my-github-mcp` production environment。
+- 当时 V2 不再读取 `GITHUB_TOKEN`，不再直连 GitHub REST API；旧实现函数和读写路径已删除，不留兼容层。
+- 当时 `tests/l1/github-mcp.test.mjs` 覆盖 MCP Service Binding 调用、分支/补丁/CI/PR 流程和 fail-closed；README 已说明 V2 GitHub 操作走 MCP Service Binding。
+
+### A.4 初期 Cloudflare 部署与配置记录（仅历史快照）
+
+旧文档于 2026-12-23 记录的初期状态如下，**不得覆盖正文当前状态，也不得据此执行 Secret 或 Access 操作**：
+- Cloudflare 账户标识：`09ed899db903b3657d82a62425f6afec`。
+- 当时 V2 Worker `openmanus-v2` 来源 main SHA：`c46e8628b82616492aba181f38348a7abb3c4b07`。
+- 当时 Worker Version ID：`f383a07e-7f7c-4bda-94e9-7cf676b3e243`。
+- 上传内容：24 个 ES modules、6 个静态资源；6/6 资产上传完成。
+- Durable Object：`TASKS` → `TaskRecord`、`AUDIT` → `AuditRecord`，migration tag `v1`，`new_sqlite_classes` 随版本上传。
+- 当时回读绑定：`ASSETS`、`TASKS`、`AUDIT`、`MY_GITHUB_MCP`；Vars 曾包含 `PROVIDER=groq`、`AI_MODEL=openai/gpt-oss-120b`、Access Team Domain/AUD、`AUTH_ALLOWED_REPOS=tianxin1300/openmanus-v2`。
+- 当时 V2 专属 Cloudflare Access 应用 ID：`6fdabd5d-369c-49e1-83b1-b7d54f9a806f`，域名 `openmanus-v2.tianxinyuan881.workers.dev`；旧文档记录当时只有邮箱 allow policy，尚无 Service Token/Service Auth policy。
+- 当时旧 Worker `openmanus-gateway` 的 `GROQ_KEYS` 是可读 plain_text binding，记录长度 56；旧文档称尚未转移到 V2。不得据此读取、迁移或输出任何 Secret。
+- 当时旧文档记录 V2 Worker Secret 列表为空，`AI_API_KEY` 与 `MCP_DISPATCH_TOKEN` 未写入。
+- 当时记录 `my-github-mcp` Worker 为现有生产 Worker；其原 `MCP_DISPATCH_TOKEN` 和旧 Gateway 连接未修改。
+- V2 的 `MY_GITHUB_MCP` Service Binding 当时已部署，但真实 MCP 工具调用尚未验证。
+- 当时 GitHub Actions 的 `credential-preflight` 与 `deploy` jobs 在 PR #5 中显式设置 `if: false`；生产部署由已授权 Cloudflare API 直接执行，不经过 Actions deploy job。
+
+### A.5 初期未完成项与后续顺序（历史待办，需重新取证）
+
+旧文档当时记录的阻塞与待办：
+- Cloudflare 工具安全检查拦截了将 MCP dispatch token 与旧 `GROQ_KEYS` 转写为 Worker Secrets 的组合写入；当时调用在执行前被拦截，未产生 Secret 写入。
+- 当时 `AI_API_KEY` 未设置；旧 `GROQ_KEYS` 长度 56 仍在旧 Worker。
+- 当时 V2 `MCP_DISPATCH_TOKEN` 未设置，V2 → `my-github-mcp` 的真实 MCP 工具调用未验证。
+- 当时 Access Service Token 与 `non_identity`/Service Auth policy 尚未创建。
+- 当时匿名请求拦截状态码、Service Token 请求的 `/api/session` 状态码尚未实测。
+- 当时真实聊天端到端任务尚未运行，没有 task_id、临时分支、任务 CI Run、测试 PR 或 `AWAITING_APPROVAL` 状态轨迹。
+- 当时后续顺序为：通过受支持安全操作配置 AI 与独立 MCP dispatch Secret；验证 MCP Service Binding；创建并实测 Access Service Token；验证匿名拦截和 Service Token 会话；执行真实聊天小任务并停在 `AWAITING_APPROVAL`；按证据更新记忆文档。
+- 上述状态均是历史快照；是否仍未完成必须以当前 Cloudflare/GitHub 实测证据重新确认，不得将其当成当前状态。
+
+### A.6 历史授权记录（不构成当前授权）
+
+旧文档曾记录用户当时批准 PR #5 合并、Cloudflare API 直接部署 V2、读取旧 `GROQ_KEYS` 并写入 V2 `AI_API_KEY` Secret、配置 MCP Service Binding、创建/实测 Access Service Token，以及执行真实端到端小任务。**这些授权仅属于当时任务背景，不是当前授权，不得据此进行任何 Secret 读取/写入、Access 改动、部署、合并或生产操作。**当前所有高影响操作必须重新取得明确授权。
+
+### A.7 旧文档回收说明
+
+- 本附录回收原 `docs/PROJECT-MEMORY.md` 中仍有效的项目定位、执行链、安全规则、PR #1—#5 历史、MCP Service Binding 实施历史、初期 Cloudflare 部署快照、初期未完成项和历史授权边界。
+- 与正文重复的规则以正文为唯一权威表述；本附录保留历史细节和时间语境。
+- 原文件删除后，`docs/PROJECT_MEMORY.md` 成为唯一项目记忆文档。
