@@ -50,6 +50,7 @@ function makeHarness({ initialTask, mergeHandler }) {
   getDoState(key).storage.put("task", initialTask);
 
   const env = {
+    ...githubAppTestBindings(),
     CF_ACCESS_TEAM_DOMAIN: ISSUER,
     CF_ACCESS_AUD: AUD,
     AUTH_ALLOWED_REPOS: REPO,
