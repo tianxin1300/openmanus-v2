@@ -67,7 +67,9 @@ export async function listTasks(url, env, user) {
     const connection = await response.json();
     repos = connection.status === "connected"
       ? connection.repositories.filter((repo) => repo.selected).map((repo) => repo.fullName)
-      : String(env.AUTH_ALLOWED_REPOS || "").split(",").map((repo) => repo.trim()).filter((repo) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo));
+      : user.actorType === "user"
+        ? String(env.AUTH_ALLOWED_REPOS || "").split(",").map((repo) => repo.trim()).filter((repo) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo))
+        : [];
   }
   const all = [];
   for (const r of repos) {
