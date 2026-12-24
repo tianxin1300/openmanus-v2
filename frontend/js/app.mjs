@@ -58,17 +58,21 @@ let userSettings = {
   rotateKeysOn429: true,
   activeRepo: "",
 };
-const notifiedStates = new Set();
-function repo() { return $("#repo").value.trim(); }
-function setRepo(next) { $("#repo").value = next || ""; syncTopbar(); }
-async function refreshGitHubApp() { githubApp = await api.githubApp(); allowedRepos = uniqueRepos((githubApp.repositories || []).filter((item) => item.selected).map((item) => item.fullName)); menus.renderTopbarRepos(); homeView?.renderGroups?.(); return githubApp; }
+const notifiedStates = new Set(); function repo() { return $("#repo").value.trim(); }
+function setRepo(next) { $("#repo").value = next || ""; syncTopbar(); } function renderTopbarRepositories() {
+  menus["renderTopbarRepos"]();
+  const list = $("#topbar-repo-list"), all = document.createElement("button");
+  all.type = "button"; all.className = "popover-item" + (!repo() ? " active" : ""); all.textContent = t("allRepositories");
+  all.addEventListener("click", () => { setRepo(""); $("#topbar-menu").hidden = true; $("#topbar-title-btn").setAttribute("aria-expanded", "false"); renderTopbarRepositories(); homeView?.refresh?.(); });
+  list?.prepend(all);
+}
+async function refreshGitHubApp() { githubApp = await api.githubApp(); allowedRepos = uniqueRepos((githubApp.repositories || []).filter((item) => item.selected).map((item) => item.fullName)); renderTopbarRepositories(); homeView?.renderGroups?.(); return githubApp; }
 async function startGitHubApp() { try { const result = await api.startGitHubAppConnection(); if (!result.authorizeUrl) throw new Error("missing_authorize_url"); location.assign(result.authorizeUrl); } catch { showToast(t("connectFailed")); } }
 function showHomeView(opts = {}) { homeViewEl.hidden = false; chatViewEl.hidden = true; if (!opts.skipRefresh) homeView.refresh(); }
-function showChatView() { homeViewEl.hidden = true; chatViewEl.hidden = false; }
-function syncTopbar() {
+function showChatView() { homeViewEl.hidden = true; chatViewEl.hidden = false; } function syncTopbar() {
   const r = repo();
-  topbarTitleEl.textContent = shortRepoName(r) || "OpenManus V2";
-  topbarTitleEl.title = r || "";
+  topbarTitleEl.textContent = r ? (shortRepoName(r) || r) : t("allRepositories");
+  topbarTitleEl.title = r || t("allRepositories");
   topbarDotEl.dataset.state = currentTask ? (panel.dataset.state || "active") : "idle";
 }
 function applyAppearance() { document.documentElement.dataset.alert = userSettings.alertIntensity || "normal"; document.documentElement.dataset.font = userSettings.fontSize || "md"; }
@@ -266,7 +270,7 @@ const contextSheet = createContextSheet({
   api,
   getRepo: repo,
   getAllowedRepos: () => allowedRepos,
-  onChangeRepo: (next) => { setRepo(next); menus.renderTopbarRepos(); },
+  onChangeRepo: (next) => { setRepo(next); renderTopbarRepositories(); },
   onAddAttachment: addAttachment,
   onSelectTask: (item) => loadTaskById(item.taskId, item.repo || repo(), { markRead: true }),
   onShowDiff: handleShowDiff,
@@ -279,11 +283,12 @@ const toolsSheet = createToolsSheet({
   t,
   getGitHubApp: () => githubApp,
   onConnectGitHub: startGitHubApp,
-  onGitHubAppUpdated: (data) => {
+  onGitHubAppUpdated: (data, options = {}) => {
     githubApp = data;
-    allowedRepos = uniqueRepos((data.repositories || []).filter((item) => item.selected).map((item) => item.fullName));
-    menus.renderTopbarRepos();
-    homeView?.renderGroups?.();
+    allowedRepos = uniqueRepos((data.repositories || []).filter((item) => item.selected).map((item) => item.fullName)); if (repo() && !allowedRepos.includes(repo())) setRepo(allowedRepos[0] || "");
+    renderTopbarRepositories();
+    if (options.refreshHome) homeView?.refresh?.();
+    else homeView?.renderGroups?.();
   },
   getRepo: repo,
   getTask: () => currentTask,
@@ -308,7 +313,7 @@ const itemSheet = createItemSheet({
       if (currentTask?.taskId === taskId) currentTask = { ...currentTask, ...(task || {}), repo: nextRepo };
       if (activeChatThread?.taskId === taskId) activeChatThread = { ...activeChatThread, ...(task || {}), repo: nextRepo };
       setRepo(nextRepo);
-      menus.renderTopbarRepos();
+      renderTopbarRepositories();
       syncThreadUrl(nextRepo, taskId);
     }
   },
@@ -318,7 +323,7 @@ const homeView = createHomeView({
   getAllowedRepos: () => allowedRepos,
   getShowArchived: () => Boolean(userSettings.showArchived),
   onNewChat: () => { homeInput?.focus(); },
-  onEnterRepo: (nextRepo) => { setRepo(nextRepo); menus.renderTopbarRepos(); },
+  onEnterRepo: (nextRepo) => { setRepo(nextRepo); renderTopbarRepositories(); },
   onOpenTask: (item) => loadTaskById(item.taskId, item.repo, { markRead: true }),
   onOpenItemMenu: (item) => itemSheet.open(item),
   onOpenTools: (target) => toolsSheet.open(target),
@@ -331,7 +336,7 @@ const settingsSheet = createSettingsSheet({
   applySettings,
   getAllowedRepos: () => allowedRepos,
   getRepo: repo,
-  onChangeRepo: (next) => { setRepo(next); menus.renderTopbarRepos(); },
+  onChangeRepo: (next) => { setRepo(next); renderTopbarRepositories(); },
   onRefreshHome: () => homeView.renderGroups(),
 });
 $("#chat-more-btn")?.addEventListener("click", () => {
@@ -451,8 +456,9 @@ if (fixture) {
     fixture, setRepo, addMessage, paint, fileViewer, contextSheet, toolsSheet, settingsSheet, itemSheet,
     showHomeView, showChatView, setExpanded: (v) => { expanded = v; }, menus,
     homeView,
-    setAllowedRepos: (repos) => { allowedRepos = uniqueRepos(repos); githubApp = { status: "connected", repositories: allowedRepos.map((fullName, index) => ({ id: String(index + 1), fullName, selected: true })) }; },
+    setAllowedRepos: (repos) => { allowedRepos = uniqueRepos(repos); githubApp = { status: "connected", installationSettingsUrl: "https://github.com/settings/installations/193439823", repositories: allowedRepos.map((fullName, index) => ({ id: String(index + 1), fullName, selected: true })) }; },
   });
+  renderTopbarRepositories();
   if (fixture === "tools-sheet") toolsSheet.open("plugins");
 } else {
   try {
@@ -482,7 +488,7 @@ if (fixture) {
     if (repository) setRepo(repository);
     else if (userSettings.activeRepo && allowedRepos.includes(userSettings.activeRepo)) setRepo(userSettings.activeRepo);
     else if (!repo() && allowedRepos.length) setRepo(allowedRepos[0]);
-    menus.renderTopbarRepos();
+    renderTopbarRepositories();
     if (id && repo()) await loadTaskById(id, repo());
     else if (viewParam === "chat") showChatView();
     else showHomeView();
