@@ -5,7 +5,7 @@ import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
 import { evaluatePolicy } from "../policy/index.mjs";
 import { getProvider } from "../providers/index.mjs";
 import { routeIntent } from "./intent-router.mjs";
-import { buildPendingAction } from "./pending-action.mjs";
+import { buildPendingAction, looksLikeCancelIntent } from "./pending-action.mjs";
 import { buildCommandConfirmationQuestion, buildCommandExecutionUnavailableReply, isCommandExplainIntent, isCommandExecuteIntent } from "./command-confirmation.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
 import { json } from "../shared/http.mjs";
@@ -115,22 +115,7 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     return json({ kind: "running_cancelled", taskId, status: next.status, reply: buildCancelReply(task, progress), task: next, progress });
   }
 
-  if (task.pendingAction?.actionType === "command_confirmation" && (isCommandExplainIntent(message) || isCommandExecuteIntent(message))) {
-    if (!allowed(user, "task:advance", resource)) return json({ error: "policy_denied" }, 403);
-    const command = task.pendingAction.knownParams?.command || "";
-    const next = await updateTaskRecord(env, task, null, { pendingAction: null });
-    if (isCommandExplainIntent(message)) {
-      const explanation = await provider.complete([
-        { role: "system", content: "Explain the command's purpose, important arguments, likely effects and risks. Do not execute it or suggest saving it as a script. Answer in Chinese and distinguish verified behavior from assumptions.\nCommand: " + command },
-        { role: "user", content: "请解释这条命令。" },
-      ], { timeoutMs: 30000 });
-      return json({ kind: "running_chat", taskId, status: next.status, task: next, progress, reply: String(explanation || "").trim() + "\n\n" + formatProgress(progress) });
-    }
-    return json({
-      kind: "running_clarify", taskId, status: next.status, task: next, progress,
-      reply: buildCommandExecutionUnavailableReply(command, repo, task.branch) + "\n\n" + formatProgress(progress),
-    });
-  }
+
 
   if (routed.intent === "running_question" || routed.intent === "chat") {
     const history = (Array.isArray(task.messages) ? task.messages.slice(-8) : [])
