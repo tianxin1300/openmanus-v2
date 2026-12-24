@@ -203,7 +203,7 @@ async function installationToken(env, installationId) {
 async function listInstallationRepositories(env, token) {
   const repositories = [];
   for (let page = 1; page <= 100; page += 1) {
-    const data = await githubRequest("/installation/repositories?per_page=100&page=" + page, token);
+    const data = await githubRequest("/installation/repositories?per_page=100&page=" + page, token, {}, env);
     const rows = Array.isArray(data.repositories) ? data.repositories : [];
     repositories.push(...rows);
     if (rows.length < 100 || repositories.length >= Number(data.total_count || 0)) break;
