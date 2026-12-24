@@ -458,7 +458,7 @@ if (fixture) {
     fixture, setRepo, addMessage, paint, fileViewer, contextSheet, toolsSheet, settingsSheet, itemSheet,
     showHomeView, showChatView, setExpanded: (v) => { expanded = v; }, menus,
     homeView,
-    setAllowedRepos: (repos) => { allowedRepos = uniqueRepos(repos); githubApp = { status: "connected", repositories: allowedRepos.map((fullName, index) => ({ id: String(index + 1), fullName, selected: true })) }; },
+    setAllowedRepos: (repos) => { allowedRepos = uniqueRepos(repos); githubApp = { status: "connected", installationSettingsUrl: "https://github.com/settings/installations/193439823", repositories: allowedRepos.map((fullName, index) => ({ id: String(index + 1), fullName, selected: true })) }; },
   });
   renderTopbarRepositories();
   if (fixture === "tools-sheet") toolsSheet.open("plugins");
