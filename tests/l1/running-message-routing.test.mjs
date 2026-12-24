@@ -74,6 +74,9 @@ test("three running questions receive answers and do not enter task corrections"
       const result = await response.json();
       assert.equal(result.kind, "running_chat");
       assert.match(result.reply, /正在修改消息分类/);
+      assert.match(result.reply, /第 \d+\/\d+ 步/);
+      assert.match(result.reply, /目前在等/);
+      assert.match(result.reply, /已耗时/);
       assert.ok(result.progress.elapsedSeconds >= 0);
     }
     const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
