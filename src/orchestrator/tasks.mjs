@@ -104,7 +104,7 @@ export async function listTasks(url, env, user) {
         : [];
   }
   for (const r of repos) {
-    if (!authorize(user, "task:read", { tenantId: user.userId, projectId: r, resourceId: "__index__" }).allowed) return json({ error: "policy_denied" }, 403);
+    if (!authorize(user, "task:read", { tenantId: user.userId, projectId: r, resourceId: "__index__" }).allowed) return json({ error: "policy_denied", message: "当前账号没有取消这项任务的权限，任务状态未改变。" }, 403);
   }
   const all = (await Promise.all(repos.map((r) => listTaskRecords(env, user.userId, r)))).flat();
   all.sort((a, b) => {
@@ -453,7 +453,7 @@ export async function cancelTask(id, url, env, user) {
   const r = await owned(id, url, env, user, "task:cancel");
   if (r.error) return r.error;
   if (["AWAITING_APPROVAL", "DELIVERED", "PARTIALLY_DELIVERED", "BLOCKED", "FAILED", "CANCELLED", "TIMED_OUT"].includes(r.task.status)) {
-    return json({ error: "task_not_cancellable" }, 409);
+    return json({ error: "task_not_cancellable", message: "当前任务状态为「" + r.task.status + "」，已不能取消；已有文件改动仍保留在分支中。" }, 409);
   }
   if (!authorize(user, "audit:append", r.resource).allowed || !authorize(user, "task:advance", r.resource).allowed) {
     return json({ error: "policy_denied" }, 403);
@@ -463,7 +463,7 @@ export async function cancelTask(id, url, env, user) {
   } catch {
     return json({ error: "audit_unavailable", message: "取消前审计写入失败，已停止。" }, 503);
   }
-  const next = await updateTaskRecord(env, r.task, "CANCELLED", { cancelRequestedAt: new Date().toISOString() });
+  const next = await updateTaskRecord(env, r.task, "CANCELLED", { cancelRequestedAt: new Date().toISOString(), pendingAction: null });
   return json({ taskId: id, status: next.status });
 }
 
