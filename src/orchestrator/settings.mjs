@@ -115,7 +115,7 @@ function sanitizeSettings(raw, allowedRepos = [], base = null) {
   }
   if (raw.activeRepo !== undefined) {
     const r = String(raw.activeRepo || "").trim();
-    if (!r || allowedRepos.includes(r)) d.activeRepo = r;
+    if (!r || /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(r)) d.activeRepo = r;
   }
   if (typeof raw.showArchived === "boolean") {
     d.showArchived = raw.showArchived;
