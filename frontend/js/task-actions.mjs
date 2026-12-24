@@ -26,7 +26,17 @@ function buildStatusSummaryText(task) {
   if (task.status === "FAILED") return "任务失败：" + (task.error || "未知错误");
   if (task.status === "BLOCKED") return "任务已阻塞：" + (task.error || "等待解除阻塞");
   if (task.status === "TIMED_OUT") return "任务已超时：" + (task.error || "超出执行时限");
-  if (task.status === "CANCELLED") return "任务已取消。";
+  if (task.status === "CANCELLED") {
+    const done = (task.steps || []).filter((step) => step.status === "completed").length;
+    const active = (task.steps || []).find((step) => step.status === "in_progress");
+    const files = [...new Set([...(task.diff || []).map((item) => item?.path), ...(task.longDocState?.writtenToBranch && task.longDocState.path ? [task.longDocState.path] : [])].filter(Boolean))];
+    const elapsed = Number.isFinite(Date.parse(task.createdAt || "")) ? Math.max(1, Math.floor((Date.now() - Date.parse(task.createdAt)) / 1000)) : null;
+    const chapters = task.longDocState ? "已完成 " + (task.longDocState.completedChapters || []).length + " 章，累计约 " + (task.longDocState.chaptersEvidence || []).reduce((sum, item) => sum + (Number(item.actualChars) || 0), 0) + " 字。" : "";
+    const fileState = files.length
+      ? "文件改动保留在分支「" + (task.branch || "当前分支") + "」：" + files.join("、") + "；没有自动删除。"
+      : "目前没有已落盘的文件改动。";
+    return "任务已停止。已完成 " + done + " 项；" + (active?.title ? "停止时正在「" + active.title + "」。" : "停止时没有正在运行的步骤。") + chapters + fileState + (elapsed === null ? "" : "本次共耗时约 " + elapsed + " 秒。");
+  }
   return "";
 }
 
@@ -166,7 +176,13 @@ export function restoreTaskThread({ task, notifiedStates, addMessage, api, onDif
       });
     } else if (diff.length) {
       const pr = task.pr?.url || task.prUrl || "";
-      addMessage("assistant", pr ? "当前变更与 PR：\n" + pr : "已恢复任务变更文件。", {
+      const paths = diff.map((item) => item?.path).filter(Boolean);
+      const restoredText = pr
+        ? "当前分支「" + (task.branch || "main") + "」的变更关联 PR：" + pr
+        : paths.length
+          ? "已重新读取分支「" + (task.branch || "main") + "」上的文件改动：" + paths.join("、") + "。"
+          : "已重新读取任务记录，目前没有可展示的文件改动。";
+      addMessage("assistant", restoredText, {
         modelUsed: task.modelUsed,
         retryText: task.instruction,
         at: task.updatedAt || task.createdAt,
@@ -200,10 +216,11 @@ export async function runTaskCancel({ api, task, pollController, addMessage, pai
   const btn = document.querySelector("#cancel-task");
   btn.disabled = true;
   try {
-    const result = await api.cancel(task.taskId, task.repo);
+    await api.cancel(task.taskId, task.repo);
     pollController?.abort();
-    addMessage("assistant", "已发送取消请求：" + result.status);
-    paint(await api.task(task.taskId, task.repo), { notify: true });
+    const latest = await api.task(task.taskId, task.repo);
+    addMessage("assistant", buildStatusSummaryText(latest) || "任务状态已更新，请查看当前步骤和文件改动。");
+    paint(latest, { notify: false });
   } catch (error) {
     addMessage("assistant", "取消失败：" + error.message);
   } finally {
