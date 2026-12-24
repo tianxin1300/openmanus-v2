@@ -381,12 +381,12 @@ const selected = selectionInitialized
 - `frontend/js/i18n.mjs`
 
 明确禁止：
-- `frontend/js/home.mjs)
-- `frontend/js/menus.mjs)
+- `frontend/js/home.mjs`
+- `frontend/js/menus.mjs`
 - 服务端存储结构、Durable Object schema、连接记录索引
 - 与本闭环无关的其他功能、依赖和重构
 
-<badge>待批准</badge> 本节方案仅供用户审阅。未得到明确批准前，不得开始代码修改。任何实现如需偏离本节，必须先停工、更新本文件并取得批准。
+**[待批准]** 本节方案仅供用户审阅。未得到明确批准前，不得开始代码修改。任何实现如需偏离本节，必须先停工、更新本文件并取得批准。
 
 ## 4. 执行铁律
 
@@ -409,7 +409,7 @@ const selected = selectionInitialized
 
 ### 5.1 GitHub 跳转闭环修复
 
-- 边界：按第 3 节待批准方案；仅限 `src/orchestrator/github-app.mjs`、`frontend/js/app.mjs`、`frontend/js/tools-sheet.mjs`、`frontend/js/i18n.mjs`。不改 `home.mjs)、`menus.mjs)、存储结构。
+- 边界：按第 3 节待批准方案；仅限 `src/orchestrator/github-app.mjs`、`frontend/js/app.mjs`、`frontend/js/tools-sheet.mjs`、`frontend/js/i18n.mjs`。不改 `home.mjs`、`menus.mjs`、存储结构。
 - 验收：
   - 模拟 `setup_action=update`：callback 最终 302 到 `/?github_app=updated`，不写连接记录；前端以登录身份刷新并打开仓库设置弹窗。
   - OAuth 成功：最终 302 到首页 connected 状态；登录后刷新并打开仓库设置弹窗。
