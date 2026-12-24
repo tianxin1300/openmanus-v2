@@ -46,7 +46,6 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID || '09ed899db903b3657d82a62425f6afec' }}
       MCP_DISPATCH_TOKEN: ${{ secrets.MCP_DISPATCH_TOKEN }}
       MCP_WORKER_URL: "https://my-github-mcp.tianxinyuan881.workers.dev/mcp"
-      MCP_LEGACY_WORKERS_BUILDS_DISABLED: ${{ vars.MCP_LEGACY_WORKERS_BUILDS_DISABLED }}
     defaults:
       run:
         working-directory: integrations/my-github-mcp
