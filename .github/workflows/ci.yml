@@ -121,7 +121,7 @@ jobs:
           const browser = await chromium.launch();
           const repositories = [
             { id: "193", fullName: "tianxin1300/openmanus-v2" },
-            { id: "194", fullName: "tianxin1300/openmanus-gateway" }
+            { id: "194", fullName: "tianxin1300/agent-workbench" }
           ];
           const tasks = [
             { taskId: "repo-thread-v2", repo: repositories[0].fullName, instruction: "V2 repository thread", status: "DELIVERED", updatedAt: new Date().toISOString() },
