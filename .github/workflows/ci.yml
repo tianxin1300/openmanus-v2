@@ -335,6 +335,7 @@ jobs:
       CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
       EXPECTED_REPO: "tianxin1300/openmanus-v2"
       DEPLOY_SOURCE: ${{ github.event_name == 'workflow_dispatch' && inputs.source || 'main-push' }}
+      DEPLOY_SOURCE_LABEL: ${{ github.event_name == 'workflow_dispatch' && inputs.source == 'task-deploy' && '任务卡手动部署' || github.event_name == 'workflow_dispatch' && '应用内手动部署' || 'main 自动部署' }}
       DEPLOY_TASK_ID: ${{ inputs.task_id || '' }}
       EXPECTED_MERGE_SHA: ${{ inputs.expected_merge_sha || '' }}
     steps:
@@ -354,7 +355,7 @@ jobs:
 
       - name: Record deployment source
         run: |
-          echo "Deployment source: ${DEPLOY_SOURCE}"
+          echo "部署来源：${DEPLOY_SOURCE_LABEL}"
           if [ -n "${DEPLOY_TASK_ID}" ]; then echo "Task: ${DEPLOY_TASK_ID}"; fi
 
       - name: Capture exact active production version before deployment
@@ -442,7 +443,7 @@ jobs:
             echo "Production smoke PASS; candidate remains active."
             {
               echo "## Production deployment"
-              echo "- Source channel: ${DEPLOY_SOURCE}"
+              echo "- 部署来源：${DEPLOY_SOURCE_LABEL}"
               echo "- Task: ${DEPLOY_TASK_ID:-not-applicable}"
               echo "- Source SHA: ${GITHUB_SHA}"
               echo "- Worker Version: ${candidate_version}"
