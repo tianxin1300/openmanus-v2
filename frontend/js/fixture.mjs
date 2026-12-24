@@ -141,7 +141,7 @@ export function renderFixtureView({
     providers: [{ provider: "groq", keyCount: 2, models: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"] }],
   });
 
-  if (fixture === "home" || fixture === "home-menu" || fixture === "home-repo-sheet" || fixture === "home-item-menu") {
+  if (fixture === "home" || fixture === "home-menu" || fixture === "home-repo-sheet" || fixture === "home-item-menu" || fixture === "home-delete-confirm") {
     showHomeView({ skipRefresh: true });
     homeView?.setSeedData({
       pluginsCount: 1,
@@ -170,6 +170,9 @@ export function renderFixtureView({
     if (fixture === "home-repo-sheet") {
       homeView?.setComposerRepo("tianxin1300/openmanus-v2");
       homeView?.openComposerRepoSheet();
+    }
+    if (fixture === "home-delete-confirm") {
+      itemSheet?.open({ taskId: "ui-home-002", repo: "tianxin1300/openmanus-v2", instruction: "文件详情面板与标注色标统一", status: "DELIVERED", prNumber: 26 }, { view: "delete" });
     }
     if (fixture === "home-item-menu") {
       itemSheet?.open({

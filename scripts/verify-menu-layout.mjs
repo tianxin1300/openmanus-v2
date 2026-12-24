@@ -58,9 +58,9 @@ async function checkMenuFixtures428(page) {
     return { labels, rowBorders, dividersInStack, totalDividers, headerHidden, moreBtn };
   });
 
-  assert.deepEqual(menuInspect.labels, ["Rename", "Pin", "Mark Unread", "Archive", "Move to Group", "Copy", "Plugins"]);
+  assert.deepEqual(menuInspect.labels, ["Rename", "Pin", "Mark Unread", "Archive", "Move to Group", "Copy", "Plugins", "Delete"]);
   assert.equal(menuInspect.dividersInStack, 0, "top 5 menu rows must have zero dividers");
-  assert.equal(menuInspect.totalDividers, 2, "only Copy and Plugins have top hairline dividers");
+  assert.equal(menuInspect.totalDividers, 3, "Copy, Plugins, and Delete have top hairline dividers");
   assert.equal(menuInspect.headerHidden, true, "main action sheet matches IMG_2796 without subheader clutter");
   assert.ok(menuInspect.moreBtn && menuInspect.moreBtn.width >= 44 && menuInspect.moreBtn.height >= 44, "conv-more-btn >= 44x44");
   for (const rb of menuInspect.rowBorders) {
@@ -75,7 +75,7 @@ async function checkMenuFixtures428(page) {
   const pluginsText = await page.locator("#item-sheet-body").textContent();
   assert.ok(pluginsText.includes("openmanus-v2") && pluginsText.includes("PR #25") && pluginsText.includes("95671820-c213"));
   await page.screenshot({ path: path.join(OUT_DIR, "task-plugins-428.png"), fullPage: false });
-  console.log("PASS menu-fixtures@428x926 | labels=7 dividerFreeTop5=true pluginsCards=true");
+  console.log("PASS menu-fixtures@428x926 | labels=8 dividerFreeTop5=true pluginsCards=true");
 }
 
 async function checkMenuInteractive428(page) {
@@ -247,7 +247,7 @@ async function checkMenuInteractive428(page) {
   await page.waitForSelector(".deploy-history-list");
   await assertSheetWithinViewport(page, "deploy-history@428");
   await page.click("#item-sheet-back");
-  await page.click('#item-sheet button:has-text("改绑仓库")');
+  await page.click("#plugins-rebind-repo-btn");
   await page.click(`#item-sheet button:has-text("${repoB}")`);
   await page.waitForFunction((r) => document.querySelector("#topbar-title")?.title === r, repoB);
   await page.waitForSelector(".plugins-panel");

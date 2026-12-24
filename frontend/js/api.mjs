@@ -79,6 +79,8 @@ export const api = {
       method: "POST",
       body: "{}",
     }),
+  deleteTask: (id, repo) =>
+    request("/api/tasks/" + encodeURIComponent(id) + "?repo=" + encodeURIComponent(repo), { method: "DELETE" }),
   cancel: (id, repo) =>
     request("/api/tasks/" + encodeURIComponent(id) + "/cancel?repo=" + encodeURIComponent(repo), {
       method: "POST",
