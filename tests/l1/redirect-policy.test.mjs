@@ -18,7 +18,7 @@ async function sourceFiles(directory) {
 test("src contains no fetch redirect:error configuration", async () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../src");
   const files = await sourceFiles(root);
-  const forbidden = new RegExp(String.raw`\\bredirect\\s*:\\s*["']error["']`);
+  const forbidden = /\bredirect\s*:\s*["']error["']/;
   const matches = [];
   for (const path of files) {
     const source = await readFile(path, "utf8");
