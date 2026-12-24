@@ -19,7 +19,8 @@ test("each long-document model call emits heartbeats around the bounded request"
   const provider = {
     provider: "test",
     model: "test-model",
-    async completeDetailed() {
+    async completeDetailed(_messages, options) {
+      assert.equal(options.timeoutMs, 60000);
       return { text: body, finish_reason: "stop", usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }, provider: "test", model: "test-model" };
     },
   };
@@ -39,5 +40,6 @@ test("long-form tasks bypass the generic dynamic planner and use chapter progres
   assert.match(entry, /else if \(longDocSpec\.enabled\)\s*\{\s*modelSteps = \[\];/);
   assert.match(runner, /!task\.longDoc\?\.enabled\) throw new Error\("model_plan_empty"\)/);
   assert.match(runner, /executeLongDocWorkStep/);
+  assert.match(runner, /writeToVerifyMs > 30000/);
   assert.doesNotMatch(runner, /waitForChecks\(/);
 });
