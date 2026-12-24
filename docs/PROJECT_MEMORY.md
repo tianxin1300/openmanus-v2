@@ -586,7 +586,7 @@ const selected = selectionInitialized
 - `set_secret` 仅 mock/只读验证；没有调用真实 GitHub Secret PUT，不代表已验证生产写入。加密失败必须 fail-closed，禁止明文回退或在响应/日志中输出 Secret 值。
 - 子目录依赖隔离：`integrations/my-github-mcp/package.json` 锁定 `libsodium-wrappers-sumo@0.8.4`；`package-lock.json` 同时精确锁定 `libsodium-sumo@0.8.4`，不修改根 `package.json`/`package-lock.json`。CI 在运行 L1 前仅对该子目录执行 `npm ci --prefix integrations/my-github-mcp`。
 - 加密兼容测试：使用 RFC 7748 X25519 固定公钥向量校验 keypair 派生，再以 libsodium sealed-box encrypt/decrypt 验证 `crypto_box_seal` 输出格式与 48-byte overhead；另对 `set_secret` API 做 mock PUT，解密 mock 捕获的 ciphertext 验证 plaintext 与输入一致。此为标准原语向量 + mock 兼容性验证，不是生产 Secret 写入测试。
-- 打包增量：由 `integrations/my-github-mcp/measure-bundle.mjs` 使用 Wrangler dry-run 比较带真实依赖与 sealed-box stub 基线的输出字节和 gzip 字节；需以 CI 日志中的实际值报告，不能用 npm 包下载大小代替 Worker bundle 增量。
+- 打包增量（Wrangler dry-run 实测，Run #51603342015）：stub 基线 136,740 bytes / 26,825 gzip bytes；带 pinned libsodium 的 Worker 719,614 bytes / 217,855 gzip bytes；增量 **+582,874 bytes（约 569.2 KiB）/ +191,030 gzip bytes（约 186.6 KiB）**。两侧均为 2 个输出文件；该增量是实际 Worker dry-run bundle 输出差，不是 npm 包下载大小。
 - 本 PR 不合并、不部署 MCP；真实 Secret 写入测试仍需用户另行授权。
 
 ### 5.6 基线 tag 与线程备份
