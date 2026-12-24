@@ -17,6 +17,7 @@ import {
   requestDeploy,
 } from "./orchestrator/tasks.mjs";
 import { getRuntimeStatus, deployRuntimeManual } from "./orchestrator/deploy.mjs";
+import { recoverAudit } from "./orchestrator/evidence.mjs";
 import { getSettings, updateSettings, readUserSettings } from "./orchestrator/settings.mjs";
 import { getGitHubAppStatus, verifyGitHubAppCredentials, startGitHubAppConnection, handleGitHubAppCallback, updateGitHubAppRepositories, disconnectGitHubApp } from "./orchestrator/github-app.mjs";
 import { json } from "./shared/http.mjs";
@@ -88,6 +89,9 @@ export default {
       const parts = url.pathname.split("/").filter(Boolean);
       if (parts[0] === "api" && parts[1] === "tasks" && parts.length === 2 && request.method === "GET") {
         return await listTasks(url, env, principal);
+      }
+      if (parts[0] === "api" && parts[1] === "tasks" && parts[2] && parts.length === 5 && parts[3] === "audit" && parts[4] === "recover" && request.method === "POST") {
+        return await recoverAudit(parts[2], url, env, principal);
       }
       if (parts[0] === "api" && parts[1] === "tasks" && parts[2] && parts.length <= 4) {
         const [id, action] = parts.slice(2);

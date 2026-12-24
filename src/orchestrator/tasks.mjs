@@ -23,6 +23,8 @@ import {
 } from "../tools/github.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
 import { executeTaskDeploy, listWorkerDeployments } from "./deploy.mjs";
+import { persistTerminalAuditOrPartial } from "./evidence.mjs";
+import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
 import { getGitHubAppStatus, githubAppAccess } from "./github-app.mjs";
 
 async function repositoryAccess(env, user, repo) {
@@ -294,16 +296,7 @@ export async function moveTask(id, request, url, env, user) {
       for (const ev of oldEvents) {
         if (ev?.eventId && !seenIds.has(ev.eventId)) await targetAudit.write(ev);
       }
-      await targetAudit.write({
-        eventId: crypto.randomUUID(),
-        type: "task.moved",
-        occurredAt: at,
-        tenantId: user.userId,
-        taskId: id,
-        correlationId: movedTask.correlationId || crypto.randomUUID(),
-        schemaVersion: "v1",
-        payload: { fromRepo: r.repo, toRepo: targetRepo },
-      });
+      await targetAudit.write(buildEventEnvelope(movedTask, "task.moved", { fromRepo: r.repo, toRepo: targetRepo }));
     } catch {}
   }
   await updateTaskRecord(env, r.task, null, { movedToRepo: targetRepo }).catch(() => {});
@@ -387,6 +380,13 @@ export async function approveTask(id, url, env, user) {
     scope: { principal: user.userId, repo: r.repo, ref: mergeCtx.ref, task: id },
   });
   if (!bindCheck.ok) return json({ error: "policy_denied", reason: bindCheck.reason }, 403);
+  try {
+    await auditFor(env, r.task).write(buildEventEnvelope(r.task, "git.pr.merge.requested", {
+      prNumber, headSha: r.task.headSha || null, branch: r.task.branch || null,
+    }));
+  } catch {
+    return json({ error: "audit_unavailable", message: "合并前审计写入失败，已停止合并。" }, 503);
+  }
   let merged;
   try {
     merged = await mergePullRequest(env, r.repo, prNumber, {
@@ -396,11 +396,7 @@ export async function approveTask(id, url, env, user) {
     }, { user });
   } catch (error) {
     const safeError = redactAllSecrets(error instanceof Error ? error.message : String(error), env);
-    await auditFor(env, r.task).write({
-      eventId: crypto.randomUUID(), type: "git.pr.merge_failed", occurredAt: new Date().toISOString(),
-      tenantId: user.userId, taskId: id, correlationId: r.task.correlationId, schemaVersion: "v1",
-      payload: { prNumber, error: safeError },
-    });
+    await auditFor(env, r.task).write(buildEventEnvelope(r.task, "git.pr.merge_failed", { prNumber, error: safeError })).catch(() => {});
     return json({ error: "pr_merge_failed", message: safeError, status: "AWAITING_APPROVAL" }, 409);
   }
   let paths = Array.isArray(r.task.diff) ? r.task.diff.map((d) => d?.path).filter(Boolean) : [];
@@ -409,23 +405,20 @@ export async function approveTask(id, url, env, user) {
   }
   const needsDeploy = requiresDeployment(paths);
   const at = new Date().toISOString();
-  await auditFor(env, r.task).write({
-    eventId: crypto.randomUUID(), type: "task.approved", occurredAt: at,
-    tenantId: user.userId, taskId: id, correlationId: r.task.correlationId, schemaVersion: "v1",
-    payload: { prNumber, mergeSha: merged.sha, needsDeploy },
-  });
-  await auditFor(env, r.task).write({
-    eventId: crypto.randomUUID(), type: "git.pr.merged", occurredAt: at,
-    tenantId: user.userId, taskId: id, correlationId: r.task.correlationId, schemaVersion: "v1",
-    payload: { prNumber, mergeSha: merged.sha, needsDeploy },
-  });
+  const approvedPayload = { prNumber, url: r.task.pr?.url || null, branch: r.task.branch || null, headSha: r.task.headSha || null, mergeSha: merged.sha, needsDeploy };
   const steps = (r.task.steps || []).map((s) =>
     s.id === "server-approval" ? { ...s, status: "completed", evidence: { approvedBy: user.userId, at, prNumber, mergeSha: merged.sha } } : s
   );
-  const next = await updateTaskRecord(env, r.task, "DELIVERED", {
-    approvedAt: at, approvedBy: user.userId, mergedAt: at, mergeSha: merged.sha,
-    needsDeploy, deployRequestedAt: null, pr: { ...r.task.pr, merged: true, mergeSha: merged.sha }, steps,
+  const persisted = await persistTerminalAuditOrPartial({
+    env, task: r.task,
+    events: [{ type: "task.approved", payload: approvedPayload }, { type: "git.pr.merged", payload: approvedPayload }],
+    patch: { approvedAt: at, approvedBy: user.userId, mergedAt: at, mergeSha: merged.sha, needsDeploy, deployRequestedAt: null, pr: { ...r.task.pr, merged: true, mergeSha: merged.sha }, steps },
+    sideEffect: "pr_merge", completeOp: "git.pr.merged", partialOp: "git.pr.merge.audit_partial",
+    partialMessage: "PR 已合并但终态审计写入失败，任务已标记 partial 待恢复。",
+    responseFields: { prNumber, mergeSha: merged.sha },
   });
+  if (!persisted.ok) return persisted.response;
+  const next = persisted.task;
   return json({
     taskId: id, status: next.status, approved: true, merged: true, prNumber, mergeSha: merged.sha, needsDeploy,
     message: needsDeploy
@@ -461,10 +454,11 @@ export async function cancelTask(id, url, env, user) {
   if (!authorize(user, "audit:append", r.resource).allowed || !authorize(user, "task:advance", r.resource).allowed) {
     return json({ error: "policy_denied" }, 403);
   }
-  await auditFor(env, r.task).write({
-    eventId: crypto.randomUUID(), type: "task.cancel.requested", occurredAt: new Date().toISOString(),
-    tenantId: user.userId, taskId: id, correlationId: r.task.correlationId, schemaVersion: "v1", payload: {},
-  });
+  try {
+    await auditFor(env, r.task).write(buildEventEnvelope(r.task, "task.cancel.requested", {}));
+  } catch {
+    return json({ error: "audit_unavailable", message: "取消前审计写入失败，已停止。" }, 503);
+  }
   const next = await updateTaskRecord(env, r.task, "CANCELLED", { cancelRequestedAt: new Date().toISOString() });
   return json({ taskId: id, status: next.status });
 }
