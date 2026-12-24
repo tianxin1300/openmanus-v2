@@ -72,6 +72,8 @@ function formatAttachmentSummary(attachments) {
 }
 
 async function continueTask(body, env, user, attachments) {
+  const access = await githubAppAccess(env, user, body.repo);
+  if (!access.ok) return json({ error: access.reason }, access.status || 403);
   const resource = { tenantId: user.userId, projectId: body.repo, resourceId: body.taskId };
   const decision = authorize(user, "chat:send", resource);
   const readDecision = authorize(user, "task:read", resource);
