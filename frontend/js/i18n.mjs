@@ -19,5 +19,5 @@ const COPY = {
 const locale = /^zh(?:-|$)/i.test(globalThis.navigator?.language || "") ? "zh" : "en";
 export function t(key, values = {}) {
   const template = COPY[locale][key] || COPY.en[key] || key;
-  return template.replace(/\\{(\\w+)\\}/g, (_, name) => String(values[name] ?? ""));
+  return template.replace(/\{(\w+)\}/g, (_, name) => String(values[name] ?? ""));
 }
