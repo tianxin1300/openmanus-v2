@@ -106,6 +106,81 @@ test("tools/list declares 56 tools with strict schemas and includes get_file_ran
   }
 });
 
+test("get_file_range reads exact lines, reports middle offsets, enforces caps, and rejects out-of-range requests", async () => {
+  const env = makeEnv({ MCP_FILE_RANGE_MAX_LINES: "200" });
+  const source = await readFile(new URL("../../integrations/my-github-mcp/worker.js", import.meta.url), "utf8");
+  const lines = source.split(/\r?\n/);
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    assert.match(url.pathname, /\/contents\/integrations\/my-github-mcp\/worker\.js$/);
+    assert.equal(url.searchParams.get("ref"), "main");
+    return new Response(source, { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } });
+  };
+  const call = async (arguments_) => {
+    const res = await mcpWorker.fetch(rpc("tools/call", { name: "get_file_range", arguments: arguments_ }), env);
+    return res.json();
+  };
+  try {
+    const first = await call({
+      repo: "tianxin1300/openmanus-v2",
+      path: "integrations/my-github-mcp/worker.js",
+      start_line: 1,
+      end_line: 20,
+    });
+    assert.equal(first.error, undefined);
+    const firstData = JSON.parse(first.result.content[0].text);
+    assert.equal(firstData.start_line, 1);
+    assert.equal(firstData.end_line, 20);
+    assert.equal(firstData.total_lines, lines.length - (lines.at(-1) === "" ? 1 : 0));
+    assert.equal(firstData.total_bytes, new TextEncoder().encode(source).byteLength);
+    assert.deepEqual(firstData.content.split("\n"), lines.slice(0, 20));
+    assert.equal(firstData.truncated, false);
+    assert.equal(firstData.next_start_line, null);
+
+    const middleStart = 410;
+    const middle = await call({
+      repo: "tianxin1300/openmanus-v2",
+      path: "integrations/my-github-mcp/worker.js",
+      branch: "main",
+      start_line: middleStart,
+      end_line: middleStart + 4,
+    });
+    assert.equal(middle.error, undefined);
+    const middleData = JSON.parse(middle.result.content[0].text);
+    assert.equal(middleData.start_line, middleStart);
+    assert.equal(middleData.end_line, middleStart + 4);
+    assert.deepEqual(middleData.content.split("\n"), lines.slice(middleStart - 1, middleStart + 4));
+
+    const cappedEnv = { ...env, MCP_FILE_RANGE_MAX_LINES: "3" };
+    const cappedRes = await mcpWorker.fetch(rpc("tools/call", {
+      name: "get_file_range",
+      arguments: {
+        repo: "tianxin1300/openmanus-v2",
+        path: "integrations/my-github-mcp/worker.js",
+        start_line: 1,
+        end_line: 10,
+      },
+    }), cappedEnv);
+    const cappedBody = await cappedRes.json();
+    const cappedData = JSON.parse(cappedBody.result.content[0].text);
+    assert.equal(cappedData.end_line, 3);
+    assert.equal(cappedData.truncated, true);
+    assert.equal(cappedData.next_start_line, 4);
+    assert.equal(cappedData.content.split("\n").length, 3);
+
+    const outOfRange = await call({
+      repo: "tianxin1300/openmanus-v2",
+      path: "integrations/my-github-mcp/worker.js",
+      start_line: lines.length + 5,
+      end_line: lines.length + 6,
+    });
+    assert.match(outOfRange.error?.message || "", /start_line_out_of_range: file has \d+ lines/);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 test("external calling direct bearer permits allowed repos and denies non-allowlisted repos", async () => {
   const env = makeEnv();
   const origFetch = globalThis.fetch;
