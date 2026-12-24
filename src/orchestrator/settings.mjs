@@ -21,6 +21,7 @@ export function defaultSettings(allowedRepos = []) {
     rotateKeysOn429: true,
     approvalMode: "confirm_each",
     activeRepo: allowedRepos[0] || "",
+    authorizedRepos: [...allowedRepos],
     showArchived: false,
     alertIntensity: "normal",
     fontSize: "md",
@@ -116,9 +117,12 @@ function sanitizeSettings(raw, allowedRepos = [], base = null) {
   if (raw.approvalMode !== undefined) {
     d.approvalMode = normalizeApprovalMode(String(raw.approvalMode || "").trim());
   }
+  if (Array.isArray(raw.authorizedRepos)) {
+    d.authorizedRepos = [...new Set(raw.authorizedRepos.map((x) => String(x || "").trim()).filter((x) => /^tianxin1300\/[A-Za-z0-9_.-]+$/.test(x)))].slice(0, 100);
+  }
   if (raw.activeRepo !== undefined) {
     const r = String(raw.activeRepo || "").trim();
-    if (!r || allowedRepos.includes(r)) d.activeRepo = r;
+    if (!r || d.authorizedRepos.includes(r)) d.activeRepo = r;
   }
   if (typeof raw.showArchived === "boolean") {
     d.showArchived = raw.showArchived;
@@ -156,6 +160,11 @@ export async function writeUserSettings(env, userId, patch) {
     const r = String(patch.activeRepo || "").trim();
     if (r && !allowedRepos.includes(r)) {
       return { ok: false, error: "repository_not_allowlisted", status: 403 };
+    }
+  }
+  if (patch.authorizedRepos !== undefined) {
+    if (!Array.isArray(patch.authorizedRepos) || patch.authorizedRepos.length > 100 || patch.authorizedRepos.some((x) => typeof x !== "string" || !/^tianxin1300\/[A-Za-z0-9_.-]+$/.test(x.trim()))) {
+      return { ok: false, error: "invalid_authorized_repositories", status: 400 };
     }
   }
   if (patch.defaultProvider !== undefined) {
@@ -198,8 +207,8 @@ function authorize(user, capability, resource) {
 export async function getSettings(env, user) {
   const resource = { tenantId: user.userId, projectId: "__settings__", resourceId: user.userId };
   if (!authorize(user, "task:read", resource).allowed) return json({ error: "policy_denied" }, 403);
-  const allowedRepos = allowedReposList(env);
   const settings = await readUserSettings(env, user.userId);
+  const allowedRepos = settings.authorizedRepos || allowedReposList(env);
   return json({
     settings,
     allowedRepos,
@@ -216,9 +225,10 @@ export async function updateSettings(request, env, user) {
   const resource = { tenantId: user.userId, projectId: "__settings__", resourceId: user.userId };
   if (!authorize(user, "task:advance", resource).allowed) return json({ error: "policy_denied" }, 403);
   const body = await readJson(request);
+  if (body.authorizedRepos !== undefined) return json({ error: "repository_authorization_requires_live_github_check" }, 400);
   const result = await writeUserSettings(env, user.userId, body);
   if (!result.ok) return json({ error: result.error }, result.status || 400);
-  const allowedRepos = allowedReposList(env);
+  const allowedRepos = result.settings.authorizedRepos || allowedReposList(env);
   return json({
     settings: result.settings,
     allowedRepos,
