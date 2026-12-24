@@ -140,7 +140,7 @@ export async function listPlugins(env, user) {
 }
 
 export async function readTask(id, url, env, user) {
-  const r = await owned(id, url, env, user, "task:read");
+  const r = await owned(id, url, env, user, "task:read", { requireRepositoryAccess: false });
   return r.error || json(r.task);
 }
 
