@@ -1,0 +1,64 @@
+name: Cleanup Closed PR Branch
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+permissions:
+  contents: write
+  pull-requests: read
+jobs:
+  delete-unmerged-same-repo-head:
+    if: github.event.pull_request.merged == false
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Delete only an unmerged same-repository unprotected head branch
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const { owner, repo } = context.repo;
+            const repository = `${owner}/${repo}`;
+            if (pr.merged || pr.merged_at) {
+              core.info("Skip: pull request was merged.");
+              return;
+            }
+
+            const headRepo = pr.head?.repo;
+            if (!headRepo || headRepo.full_name !== repository || headRepo.fork === true) {
+              core.info("Skip: source branch belongs to a fork or source repository is unavailable.");
+              return;
+            }
+
+            const branch = pr.head.ref;
+            const repoInfo = await github.rest.repos.get({ owner, repo });
+            const defaultBranch = repoInfo.data.default_branch;
+            if (!branch || branch === "main" || branch === defaultBranch) {
+              core.info(`Skip protected default branch: ${branch || "(empty)"}.`);
+              return;
+            }
+
+            let branchInfo;
+            try {
+              branchInfo = await github.rest.repos.getBranch({ owner, repo, branch });
+            } catch (error) {
+              if (error.status === 404) {
+                core.info(`Skip: source branch ${branch} is already absent.`);
+                return;
+              }
+              throw error;
+            }
+
+            if (branchInfo.data.protected) {
+              core.info(`Skip: source branch ${branch} is protected.`);
+              return;
+            }
+
+            await github.rest.git.deleteRef({ owner, repo, ref: `heads/${branch}` });
+
+            try {
+              await github.rest.repos.getBranch({ owner, repo, branch });
+              throw new Error(`Branch deletion verification failed: ${branch} still exists.`);
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            core.notice(`Deleted and verified unmerged PR #${pr.number} source branch ${branch} in ${repository}.`);
