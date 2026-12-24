@@ -159,7 +159,7 @@
 
 #### 2.1.4 callback 五条路径的实际行为
 
-当前处理函数：`src/orchestrator/github-app.mjs`，约第 328–460 行。
+当前处理函数：`src/orchestrator/github-app.mjs` 的 `handleGitHubAppCallback()`，定义于第 328 行，函数在第 438 行结束。审计只将该函数体（328–438 行）作为 callback 行为依据，不把后续模块代码归入 callback。
 
 | 路径 | 当前代码执行 | HTTP / Location | 最终页面 |
 |---|---|---|---|
@@ -190,14 +190,14 @@
 **1. 配置文件不是连接成功后的仓库列表来源**
 
 `src/index.mjs` 的 `/api/session` 逻辑：
-- GitHub App 已连接：从 `appData.repositories` 取 `selected=true` 的仓库，作为 `allowedRepos`。
-- GitHub App 未连接：才回退到 `AUTH_ALLOWED_REPOS`。
+- `appData.status === "connected"`：从 `appData.repositories` 取 `selected=true` 的仓库，作为 `allowedRepos`。
+- **任何非 `connected` 状态**（包括 `not_connected`、`error` 等）：对普通用户回退到 `AUTH_ALLOWED_REPOS`；非 user 服务身份则返回空列表。
 
-因此，连接状态正常时，左上角仓库列表不由 `AUTH_ALLOWED_REPOS` 决定。
+因此，不能把回退条件简写成“未连接”：状态异常/错误时同样会走 `AUTH_ALLOWED_REPOS` 回退。只有 `connected` 状态才使用 GitHub App 已选仓库列表。
 
 **2. Installation 更新回调**
 
-当前 callback 不识别 `setup_action=update`，因此：
+当前 `handleGitHubAppCallback()`（第 328–438 行）不识别 `setup_action=update`，因此：
 - 不刷新 Installation 仓库列表。
 - 不更新 `authorizedRepositoryIds`。
 - 不会把新授权仓库合并到当前可选列表。
@@ -253,7 +253,7 @@ const selected = selectionInitialized
 **6. 目前能证明什么，不能证明什么**
 
 已由源码证明：
-- `AUTH_ALLOWED_REPOS` 不是连接成功后的仓库列表来源。
+- `AUTH_ALLOWED_REPOS` 只在 `appData.status !== "connected"` 时作为普通用户回退来源；不能据此推断 error 状态下不会回退。
 - `setup_action=update` 不会触发刷新。
 - PUT 保存接口会整体替换已选仓库 ID。
 - 普通状态刷新会保留原已选且仍获授权的仓库。
@@ -308,6 +308,16 @@ const selected = selectionInitialized
 - 回退结论：PR #44 对上述 10 项均是 PR 描述明确要求的 V29 整树恢复动作，故均分类为“当时有意删除”；其中 MCP 三文件和测试已由 PR #56 重新迁入。PR #38 tree→当前 main 比较没有剩余缺失项，未发现疑似误冲。
 - 旧记录修正：97/97 与 Version `e8854cf5` 标注为上次迁入历史；整树回退后源码曾被删除，PR #56 已重新迁入并通过 116/116；当前生产 Version 与冒烟另见第 6 节。
 
+### 2.2 2026-12-24：callback 与前端仓库状态审计纠错补充
+
+- 依据：PR #55 当前记录的基线 main `2e9a2abf0e9ebf80230f4a096e735e7abaa2b499`；只读复核 `src/orchestrator/github-app.mjs`、`src/index.mjs`、`frontend/js/app.mjs`、`frontend/js/tools-sheet.mjs`。
+- callback 边界纠正：`handleGitHubAppCallback()` 从 `src/orchestrator/github-app.mjs:328` 开始，在第 `438` 行结束；此前文档写成约 `328–460` 行不准确，现限定为函数真实范围。
+- `AUTH_ALLOWED_REPOS` 条件纠正：`/api/session` 仅在 `appData.status === "connected"` 时使用已选 GitHub App 仓库；对普通用户，所有 `status !== "connected"` 状态（包括 `error`）都会回退到 `AUTH_ALLOWED_REPOS`。非 user 服务身份不走该回退。
+- 线程索引证据纠正：生产冒烟中的 `repos` 是 Service Token 请求通过 query 参数得到的线程索引范围，不是用户 GitHub App 连接记录或 `selectedRepositoryIds` 的回读；不得据此证明用户已选仓库异常，也不得据此证明 Installation 授权缺失。
+- 前端重复请求补充：首次 `/api/session` 已调用 `getGitHubAppStatus()`；若 URL 带 `github_app=connected`，`app.mjs` 又调用 `refreshGitHubApp()` 请求 `/api/connections/github/app`；随后打开插件面板时，`tools-sheet.mjs` 的插件加载流程再次调用 `api.githubApp()`。该成功回跳路径存在重复读取 GitHub App 状态的请求链，当前未做去重。
+- 当前仓库失效处理补充：`refreshGitHubApp()` 更新 `allowedRepos` 后只重绘顶部仓库菜单和首页分组，没有像 `onGitHubAppUpdated()` 那样检查当前 `repo()` 是否仍在 `allowedRepos` 中并切换/清空；因此刷新后当前仓库可能残留为不再允许的仓库。此处是前端状态同步缺口，不等同于服务端授权已被修改。
+- PKCE 阶段纠正：Installation 阶段 callback 消费 installation state 后生成 `codeVerifier` 与 S256 challenge，并保存新的 `phase: "oauth"` state；随后 OAuth callback 才使用该 verifier 交换 code。state 校验/消费贯穿阶段，PKCE verifier 属于 OAuth 阶段，不应笼统描述为 Installation 初始跳转本身的 PKCE。
+- 本次仅修正文档和证据边界；未修改业务代码、测试、CI、Secret 或生产资源，未部署。
 ## 3. 修复方案（全部待批准，未授权实施）
 
 以下是基于本次审计提出的方案，不是已实施事实。任何一项未获批准前，不得据此修改代码。用户已明确限定：`home.mjs`、`menus.mjs`、服务端存储结构不许动。
@@ -448,7 +458,7 @@ const selected = selectionInitialized
   - 拒绝/失败：最终 302 到首页 error 状态；登录后打开弹窗并显示双语错误提示。
   - 三条路径逐条报告最终落点 URL、登录状态、刷新结果和弹窗是否打开，不许只报状态码。
   - 已选仓库排在列表前面，新授权仓库默认未勾选。
-  - 所有回调不返回纯文本；OAuth 正常成功仍验证 state/PKCE。
+  - 所有回调不返回纯文本；每个阶段均验证并消费对应 state。PKCE 只用于 Installation 阶段之后的 OAuth 授权阶段：Installation callback 生成 `codeVerifier` 与 S256 challenge，并为 `phase: "oauth"` 保存新的 state；OAuth callback 再用该阶段保存的 verifier 交换 authorization code。不能把 PKCE 描述成 Installation 初始跳转阶段就已完成。
   - gateway 由用户重新勾选后，选择器、项目区和线程索引均包含两个仓库。
 - 状态：待批准、未实施。
 
@@ -512,7 +522,7 @@ const selected = selectionInitialized
 ### 6.3 最近生产冒烟结果
 
 - 当前生产 Version：`e9a6c695-1c88-46f8-aa4b-991f24ab46ad`。
-- 当前线程索引仓库结果：`repos=["tianxin1300/openmanus-v2"]`，仍只有 V2 一项（本次按用户提供的最新冒烟结果登记）。
+- 当前 Service Token 线程索引 query 冒烟返回：`repos=["tianxin1300/openmanus-v2"]`（本次按用户提供的结果登记）。该结果只说明该 Service Token/query 请求返回的索引范围；**不代表**当前用户 GitHub App 的已选仓库集合，也不能用于证明 `openmanus-gateway` 未被选中或未获 Installation 授权。
 - 当前 Version 的线程索引 HTTP 状态码、请求 ID、完整 JSON 与其他冒烟项，本次未取得独立 Run/日志证据；不将旧 Version 的结果冒充为当前 Version 验收。
 - 上一条已完整留存的生产冒烟（Version `4a63d77f-48e2-49e3-914b-3a7983888fe9`，Run #51537242239）：未认证 HTTP 302 PASS；Service Token 会话 HTTP 200 PASS；线程索引 HTTP 200、JSON 解析成功 PASS；`repos=["tianxin1300/openmanus-v2"]`；`task_count=0`；请求 ID `c0b5144c-b26c-4e88-adc4-911c961d0165`。
 - 上述旧 Version 冒烟仅为历史记录，不能替代对当前 Version 的完整冒烟。
