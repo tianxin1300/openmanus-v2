@@ -147,12 +147,12 @@ export async function readUserSettings(env, userId) {
 }
 
 export async function writeUserSettings(env, userId, patch) {
-  const allowedRepos = allowedReposList(env);
   const current = await readUserSettings(env, userId);
   if (patch.activeRepo !== undefined) {
     const r = String(patch.activeRepo || "").trim();
-    if (r && !allowedRepos.includes(r)) {
-      return { ok: false, error: "repository_not_allowlisted", status: 403 };
+    if (r) {
+      const access = await githubAppAccess(env, { userId }, r);
+      if (!access.ok) return { ok: false, error: access.reason, status: access.status || 403 };
     }
   }
   if (patch.defaultProvider !== undefined) {
