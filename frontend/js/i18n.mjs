@@ -16,7 +16,10 @@ const COPY = {
     connectUnavailable: "GitHub App is not configured on the server yet. Contact an administrator.",
     connectFailed: "Could not start GitHub authorization. Please try again.",
     account: "GitHub account", repositoryCount: "Selected repositories: {count}",
-    loading: "Loading connection status…", loadFailed: "Could not load GitHub connection status. Refresh and try again."
+    loading: "Loading connection status…", loadFailed: "Could not load GitHub connection status. Refresh and try again.",
+    allRepositories: "All repositories", manageRepositories: "Repository settings", manageRepositoriesHint: "Choose which repositories from this Installation OpenManus may access.",
+    openInstallationSettings: "Manage authorized repositories on GitHub", reconnect: "Reconnect", save: "Save", saving: "Saving…",
+    saveFailed: "Could not save repository selection. Please try again.", noRepositories: "This GitHub Installation currently has no repositories.",
   }
 };
 const locale = /^zh(?:-|$)/i.test(globalThis.navigator?.language || "") ? "zh" : "en";
