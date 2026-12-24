@@ -124,9 +124,7 @@ export async function readRepoFile(url, env, user) {
 }
 
 export async function listPlugins(env, user) {
-  const repos = allowedReposList(env);
-  const scopeRepo = repos[0] || "openmanus-v2";
-  const resource = { tenantId: user.userId, projectId: scopeRepo, resourceId: "plugins" };
+  const resource = { tenantId: user.userId, projectId: "__plugins__", resourceId: "plugins" };
   if (!authorize(user, "github:read", resource).allowed) return json({ error: "policy_denied" }, 403);
   try {
     const tools = await listMcpTools(env);
