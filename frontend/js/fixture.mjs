@@ -299,7 +299,7 @@ export function renderFixtureView({
     addMessage("user", "补充：下一章加入失败重试测试，并说明超时后如何切换模型。");
     addMessage("assistant", "已把“下一章加入失败重试测试，并说明超时后如何切换模型”加入后续章节要求；当前第 3 章继续写作，不会重做前两章。");
     addMessage("user", "取消");
-    addMessage("assistant", "任务已停止。已完成 3 项；停止时正在“第 3 章：失败重试设计”。已完成 2 章，累计约 5000 字。文件改动保留在分支“code/longdoc-intent-flow”：docs/聚合体V2任务调度架构.md；没有自动删除。本次共耗时约 203 秒。");
+    addMessage("assistant", "任务已停止。已完成 3 项；停止时正在“第 3 章：失败重试设计”。已完成 2 章，累计约 5000 字。文件改动保留在分支“code/longdoc-intent-flow”：docs/聚合体V2任务调度架构.md；没有自动删除。本次共耗时约 203 秒。下一步可从第 3 章继续，或先检查已保留的论文文件。");
     setExpanded(true);
     paint(task);
     return;
