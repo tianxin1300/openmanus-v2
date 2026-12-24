@@ -337,7 +337,7 @@ export async function readTaskPlugins(id, url, env, user) {
       deployments: dep.deployments,
     },
     mcp: mcpRes,
-    allowedRepos: allowedReposList(env),
+    allowedRepos,
   });
 }
 
