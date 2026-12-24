@@ -31,6 +31,20 @@ async function repositoryAccess(env, user, repo) {
   return githubAppAccess(env, user, repo);
 }
 
+async function threadReadAccess(env, user, repo) {
+  if (user.actorType !== "user") return repositoryAccess(env, user, repo);
+  const response = await getGitHubAppStatus(env, user);
+  const connection = await response.json();
+  if (connection.status === "connected") return repositoryAccess(env, user, repo);
+  if (connection.status !== "not_connected" && connection.status !== "needs_setup") {
+    return { ok: false, status: 403, reason: "github_app_access_unavailable" };
+  }
+  const historicalRepos = String(env.AUTH_ALLOWED_REPOS || "").split(",").map((item) => item.trim());
+  return historicalRepos.includes(repo)
+    ? { ok: true, historicalReadOnly: true }
+    : { ok: false, status: 403, reason: "repository_not_available_for_history" };
+}
+
 function authorize(user, capability, resource) {
   return evaluatePolicy({
     principal: { tenantId: user.userId, userId: user.userId, actorId: user.actorId, capabilitySet: [capability], resourceScope: resource },
