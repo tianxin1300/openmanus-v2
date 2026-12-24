@@ -201,7 +201,7 @@ async function selectedRepositories(env, user) {
 export async function getSettings(env, user) {
   const resource = { tenantId: user.userId, projectId: "__settings__", resourceId: user.userId };
   if (!authorize(user, "task:read", resource).allowed) return json({ error: "policy_denied" }, 403);
-  const allowedRepos = allowedReposList(env);
+  const allowedRepos = await selectedRepositories(env, user);
   const settings = await readUserSettings(env, user.userId);
   return json({
     settings,
