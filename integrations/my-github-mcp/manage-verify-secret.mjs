@@ -70,7 +70,7 @@ async function main() {
   throw new Error("usage: node manage-verify-secret.mjs <create|delete>");
 }
 
-if (process.argv[1] && new URL(import.meta.url).pathname === process.argv[1]) {
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   main().catch(error => {
     console.error(error.message);
     process.exitCode = 1;
