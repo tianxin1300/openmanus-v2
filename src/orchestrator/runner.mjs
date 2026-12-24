@@ -89,7 +89,7 @@ async function checkCancel(env, task) {
   Object.assign(task, current);
 }
 
-function corrections(task) {
+export function corrections(task) {
   const start = Number.isInteger(task?.turnMessageStartIndex) ? task.turnMessageStartIndex + 1 : 1;
   return (task.messages || []).slice(start).map((m) => m.content).join("\n");
 }
