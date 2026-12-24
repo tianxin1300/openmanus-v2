@@ -104,7 +104,7 @@ export async function listTasks(url, env, user) {
         : [];
   }
   for (const r of repos) {
-    if (!authorize(user, "task:read", { tenantId: user.userId, projectId: r, resourceId: "__index__" }).allowed) return json({ error: "policy_denied", message: "当前账号没有取消这项任务的权限，任务状态未改变。" }, 403);
+    if (!authorize(user, "task:read", { tenantId: user.userId, projectId: r, resourceId: "__index__" }).allowed) return json({ error: "policy_denied", message: "当前账号没有查看任务列表的权限。" }, 403);
   }
   const all = (await Promise.all(repos.map((r) => listTaskRecords(env, user.userId, r)))).flat();
   all.sort((a, b) => {
@@ -437,7 +437,7 @@ export async function requestDeploy(id, url, env, user) {
   if (r.task.status !== "DELIVERED" || !r.task.mergeSha) return json({ error: "task_not_merged" }, 409);
   if (!r.task.needsDeploy) return json({ error: "deploy_not_needed_for_docs" }, 409);
   if (!authorize(user, "audit:append", r.resource).allowed || !authorize(user, "task:advance", r.resource).allowed) {
-    return json({ error: "policy_denied" }, 403);
+    return json({ error: "policy_denied", message: "当前账号没有取消这项任务的权限，任务状态未改变。" }, 403);
   }
   if (r.task.deployedVersionId) {
     return json({
