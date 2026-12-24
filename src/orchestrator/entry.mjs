@@ -16,11 +16,13 @@ import {
   resolvePrTargetContext,
   evaluateDeterministicTurn,
   buildClarifyForResult,
+  buildPendingAction,
   looksLikeDeleteIntent,
 } from "./pending-action.mjs";
 import { tryFastLaneChat, tryFastLaneWork } from "./fast-lane.mjs";
 import { handleRunningTaskMessage } from "./running-message.mjs";
 import { routeIntent, classifyDeterministicIntent } from "./intent-router.mjs";
+import { buildCommandConfirmationQuestion } from "./command-confirmation.mjs";
 
 function actor(user) {
   return {
@@ -194,11 +196,14 @@ export async function handleChat(request, env, user) {
   const deterministicRoute = classifyDeterministicIntent(message, { running: false });
   if (deterministicRoute?.intent === "command_execution" || deterministicRoute?.intent === "clarify_slot") {
     await audit(env, chatTask, "intent.routed", { layer: 1, intent: deterministicRoute.intent, confidence: deterministicRoute.confidence, latencyMs: Date.now() - routeStartMs, running: false });
-    const question = deterministicRoute.intent === "command_execution"
-      ? "你贴的是命令：「" + message.slice(0, 180) + "」。你希望我先解释命令作用，还是确认影响范围后执行？在你确认前，我不会运行命令，也不会把它改写成脚本文件。"
-      : "我看到了 PR 编号或链接。你希望我查看、解释、审查，还是对它做具体修改？";
-    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply: question, kind: "clarify", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction: null } });
-    return json({ kind: "clarify", reply: question, question, pendingAction: null, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
+    const command = deterministicRoute.intent === "command_execution";
+    const branch = resolvedPrCtx?.branch || continuity?.boundBranch || null;
+    const question = command ? buildCommandConfirmationQuestion(message, repo, branch) : "我看到了 PR 编号或链接。你希望我查看、解释、审查，还是对它做具体修改？";
+    const pendingAction = command
+      ? buildPendingAction({ actionType: "command_confirmation", knownParams: { repo, branch, command: message }, missingSlots: ["action"], question })
+      : buildClarifyForResult({ message, question, repo, continuity, resolvedPrCtx });
+    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply: question, kind: "clarify", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction } });
+    return json({ kind: "clarify", reply: question, question, pendingAction, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
   }
 
   const fastChat = await tryFastLaneChat({ env, user, repo, message, continuity, resolvedPrCtx, routeStartMs, contextMs });
@@ -231,12 +236,14 @@ export async function handleChat(request, env, user) {
   if (longDocIntent && routed.intent === "chat") routed.intent = "work";
   let modelUsed = provider.lastUsed || { provider: provider.provider, model: provider.model };
   if (routed.intent === "clarify_slot" || routed.intent === "command_execution") {
-    const question = routed.intent === "command_execution"
-      ? "你贴的是一条命令：「" + message.slice(0, 180) + "」。你希望我先解释它的作用，还是确认影响范围后执行？确认前不会运行，也不会写成脚本。"
-      : "我还缺少明确的执行目标。请说明要改哪个文件、做什么改动，或选择先分析还是直接执行。";
-    const pendingAction = buildClarifyForResult({ message, question, repo, continuity, resolvedPrCtx });
-    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply: question, kind: "clarify", attachments: parsedAtt.items, modelUsed, canPersistChat, turnMeta: { ...turnMeta, pendingAction: { status: "pending", actionType: routed.intent, missingSlots: routed.missingSlots || ["intent"], question } } });
-    return json({ kind: "clarify", reply: question, question, pendingAction: { actionType: routed.intent, missingSlots: routed.missingSlots || ["intent"] }, modelUsed, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
+    const command = routed.intent === "command_execution";
+    const branch = resolvedPrCtx?.branch || continuity?.boundBranch || null;
+    const question = command ? buildCommandConfirmationQuestion(message, repo, branch) : "我还缺少明确的执行目标。请说明要改哪个文件、做什么改动，或选择先分析还是直接执行。";
+    const pendingAction = command
+      ? buildPendingAction({ actionType: "command_confirmation", knownParams: { repo, branch, command: message }, missingSlots: ["action"], question })
+      : buildClarifyForResult({ message, question, repo, continuity, resolvedPrCtx });
+    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply: question, kind: "clarify", attachments: parsedAtt.items, modelUsed, canPersistChat, turnMeta: { ...turnMeta, pendingAction } });
+    return json({ kind: "clarify", reply: question, question, pendingAction, modelUsed, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
   }
   if (routed.intent !== "work") {
     let reply = "";
