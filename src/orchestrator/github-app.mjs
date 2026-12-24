@@ -455,7 +455,7 @@ export async function updateGitHubAppRepositories(request, env, user) {
     const live = await refreshLiveConnection(env, user.userId, record);
     const available = new Set(live.repositories.map((repo) => repo.id));
     if (ids.some((id) => !available.has(String(id)))) return json({ error: "repository_outside_live_installation_scope" }, 403);
-    const next = { ...live.record, selectedRepositoryIds: ids.map(String), updatedAt: new Date().toISOString() };
+    const next = { ...live.record, selectedRepositoryIds: ids.map(String), selectionInitialized: true, updatedAt: new Date().toISOString() };
     await writeAudit(env, user, "github.app.repository_selection.updated", {
       installationId: next.installationId, selectedRepositoryIds: next.selectedRepositoryIds,
     });
