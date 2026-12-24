@@ -1,4 +1,5 @@
 import { createFileBadge } from "./icons.mjs";
+import { createGitHubAppCard } from "./github-app-card.mjs";
 
 function bindDragClose(handle, sheet, closeFn) {
   let startY = null;
@@ -29,7 +30,7 @@ function el(tag, className, text) {
   return node;
 }
 
-export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenFileViewer, onRepositoriesChanged }) {
+export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenFileViewer }) {
   const sheet = document.querySelector("#tools-sheet");
   const backdrop = document.querySelector("#sheet-backdrop");
   const handle = document.querySelector("#tools-handle");
@@ -78,7 +79,7 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
     mainView.hidden = next !== "main";
     subView.hidden = next === "main";
     backBtn.hidden = next === "main";
-    searchEl.hidden = !["main", "files", "terminal", "plugins"].includes(next);
+    searchEl.hidden = !["main", "files", "terminal"].includes(next);
     titleEl.textContent = customTitle || TITLES[next] || "工作区工具";
     if (next === "main") filterMainRows();
   }
@@ -304,58 +305,15 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
     const github = data.github || {};
     const cloudflare = data.cloudflare || {};
     subView.replaceChildren();
-    const githubCard = renderConnectionCard("GitHub 服务端凭据", github.status, [
+    subView.append(createGitHubAppCard({ api }).element);
+    const githubCard = renderConnectionCard("旧任务链 GitHub 服务端凭据", github.status, [
       ["凭据身份 / 检测仓库", [github.account || "未识别账号", github.checkedRepository || "未检测仓库"].join(" · ")],
       ["凭据来源", "Worker 环境绑定 · " + (github.bindingName || "MCP_DISPATCH_TOKEN")],
       ["配置位置", "Cloudflare Dashboard → Workers & Pages → openmanus-v2 → Settings → Variables and Secrets"],
       ["仓库角色", github.repositoryPermission?.push || github.repositoryPermission?.admin ? (github.writePermissionVerification === "verified" ? "Push/Admin · 写入已实测" : "Push/Admin · 写入未探测") : github.checkedRepository ? "无写权限" : "未验证"],
     ], refreshConnections);
-    const repoTitle = el("p", "cfg-section-title", "服务端凭据可访问的仓库范围");
-    githubCard.append(repoTitle);
-    const query = searchEl.value.trim().toLowerCase();
-    const repos = Array.isArray(github.repositories) ? github.repositories : [];
-    for (const repo of repos.filter((item) => !query || item.toLowerCase().includes(query))) {
-      const row = el("div", "cfg-row");
-      row.append(el("span", "cfg-row-label", repo));
-      const remove = el("button", "code-copy-btn", "移除");
-      remove.type = "button";
-      remove.addEventListener("click", async () => {
-        remove.disabled = true;
-        try {
-          connectionsCache = await api.removeRepository(repo).then(async (result) => { onRepositoriesChanged?.(result.allowedRepos || []); return api.connections(); });
-          renderPluginsList();
-        } catch (error) {
-          remove.disabled = false;
-          subView.prepend(el("p", "sheet-empty", "移除仓库范围失败：" + error.message));
-        }
-      });
-      row.append(remove);
-      githubCard.append(row);
-    }
-    const addRow = el("div", "cfg-row connection-add-row");
-    const repoInput = el("input", "sheet-search");
-    repoInput.type = "text";
-    repoInput.placeholder = "tianxin1300/repository";
-    repoInput.autocomplete = "off";
-    repoInput.setAttribute("aria-label", "GitHub 仓库");
-    const addBtn = el("button", "secondary-button", "添加仓库");
-    addBtn.type = "button";
-    addBtn.addEventListener("click", async () => {
-      const value = repoInput.value.trim();
-      addBtn.disabled = true;
-      try {
-        const result = await api.addRepository(value);
-        onRepositoriesChanged?.(result.allowedRepos || []);
-        connectionsCache = await api.connections();
-        renderPluginsList();
-      } catch (error) {
-        addBtn.disabled = false;
-        subView.prepend(el("p", "sheet-empty", "添加仓库范围失败：" + error.message));
-      }
-    });
-    addRow.append(repoInput, addBtn);
-    githubCard.append(addRow);
-    githubCard.append(el("p", "sheet-meta-note", "这是服务端预置凭据的实时可用性与仓库权限回读，不代表用户完成了 GitHub App 安装授权。账号来自该服务端令牌身份；仓库范围是本应用保存的允许列表。"));
+
+    githubCard.append(el("p", "sheet-meta-note", "这是旧任务链继续使用的服务端 MCP 凭据状态回读，不代表用户完成了 GitHub App 安装授权。该凭据本阶段保持不变；任务链切换和退役另行验收、批准。"));
     subView.append(githubCard);
 
     const cfRows = [
@@ -449,7 +407,7 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
     if (view === "main") filterMainRows();
     else if (view === "files") renderFilesSublist();
     else if (view === "terminal") renderLogs();
-    else if (view === "plugins") renderPluginsList();
+
   });
 
   document.querySelector("#tool-row-review").addEventListener("click", openReview);

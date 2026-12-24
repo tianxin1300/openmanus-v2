@@ -21,7 +21,7 @@ async function makeSignedUserToken() {
   const publicJwk = { ...(await crypto.subtle.exportKey("jwk", pair.publicKey)), kid: KID, kty: "RSA" };
   const now = Math.floor(Date.now() / 1000);
   const header = b64url(JSON.stringify({ alg: "RS256", typ: "JWT", kid: KID }));
-  const payload = b64url(JSON.stringify({ iss: ISSUER, aud: [AUD], sub: "user-approve-1", email: "owner@example.com", exp: now + 300 }));
+  const payload = b64url(JSON.stringify({ iss: ISSUER, aud: [AUD], sub: "user-approve-1", email: "user-approve-1", exp: now + 300 }));
   const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, new TextEncoder().encode(header + "." + payload));
   return { jwt: header + "." + payload + "." + b64url(sig), publicJwk };
 }

@@ -22,7 +22,7 @@ async function makeAccessFixture() {
   const issuer = "https://team.cloudflareaccess.com";
   const now = Math.floor(Date.now() / 1000);
   const header = b64url({ alg: "RS256", typ: "JWT", kid: "kid-menu-1" });
-  const payload = b64url({ sub: "user-menu", email: "menu@example.com", aud, iss: issuer, iat: now, exp: now + 300 });
+  const payload = b64url({ sub: "user-menu", email: "user-menu", aud, iss: issuer, iat: now, exp: now + 300 });
   const signingInput = header + "." + payload;
   const sig = Buffer.from(
     await crypto.subtle.sign("RSASSA-PKCS1-v1_5", keys.privateKey, new TextEncoder().encode(signingInput))

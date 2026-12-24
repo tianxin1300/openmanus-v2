@@ -201,6 +201,14 @@ async function checkHome(page, viewport, fixture, screenshotName) {
 
 async function checkAuthorizationSheet(page) {
   await page.setViewportSize({ width: 428, height: 926 });
+  let githubAppStatusCalls = 0;
+  await page.route("**/api/connections/github/app", async (route) => {
+    githubAppStatusCalls += 1;
+    const repositories = githubAppStatusCalls === 1
+      ? [{ id: "1", fullName: "tianxin1300/openmanus-v2", selected: true }, { id: "2", fullName: "tianxin1300/second-repo", selected: false }]
+      : [{ id: "1", fullName: "tianxin1300/openmanus-v2", selected: true }];
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "connected", appConfigured: true, account: { login: "tianxin1300", id: "219831868" }, installationId: "193439823", installationSettingsUrl: "https://github.com/settings/installations/193439823", repositories, selectedRepositoryIds: ["1"] }) });
+  });
   await page.route("**/api/connections", async (route) => route.fulfill({
     status: 200,
     contentType: "application/json",
@@ -234,6 +242,8 @@ async function checkAuthorizationSheet(page) {
       bodyScrollH: body.scrollHeight, bodyClientH: body.clientHeight,
       bodyOverflowY: getComputedStyle(body).overflowY,
       cardCount: sub.querySelectorAll(".cfg-group").length,
+      repositoryCheckboxCount: sub.querySelectorAll(".github-app-repository input[type=checkbox]").length,
+      reselectButton: Boolean(sub.querySelector(".github-app-card [data-action='reselect']")),
       text: sub.textContent,
     };
   });
@@ -252,11 +262,21 @@ async function checkAuthorizationSheet(page) {
   assert.ok(scrollCheck.scrollTop > 0 && scrollCheck.maxScroll > 0, "authorization sheet did not scroll");
   assert.ok(scrollCheck.lastCardBottom <= scrollCheck.bodyBottom + 1, "last authorization card is unreachable by scrolling");
   console.log(`PASS authorization-scroll@428x926 | scrollTop=${scrollCheck.scrollTop}/${scrollCheck.maxScroll}`);
-  assert.equal(report.cardCount, 2, "authorization page must contain exactly two service cards");
+  assert.equal(report.cardCount, 3, "authorization page must show GitHub App and both server credential cards");
+  assert.equal(report.repositoryCheckboxCount, 2, "GitHub App must show live Installation repositories for secondary selection");
+  assert.equal(report.reselectButton, true, "GitHub App must expose the reselect repositories entry point");
   assert.match(report.text, /GitHub 服务端凭据/);
   assert.match(report.text, /Cloudflare 服务端凭据/);
   assert.match(report.text, /未配置服务端凭据/);
   await page.screenshot({ path: path.join(OUT_DIR, "authorization-428.png"), fullPage: false });
+  await page.context().route("https://github.com/settings/installations/193439823", (route) => route.fulfill({ status: 200, contentType: "text/html", body: "<title>GitHub Installation settings fixture</title>" }));
+  const popupPromise = page.context().waitForEvent("page");
+  await page.click("#tools-subview .github-app-card [data-action='reselect']");
+  const installationPage = await popupPromise;
+  await installationPage.close();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction(() => !document.querySelector("#tools-subview")?.textContent.includes("second-repo"));
+  assert.ok(githubAppStatusCalls >= 2, "returning from GitHub Installation settings must refresh the live repository scope");
   await page.setViewportSize({ width: 926, height: 428 });
   const landscape = await page.evaluate(() => {
     const sheet = document.querySelector("#tools-sheet");

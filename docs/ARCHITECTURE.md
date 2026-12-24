@@ -101,3 +101,12 @@ P7 生态：Manifest/Capability、签名、Registry、非商业分发。支付�
 冻结为历史资产与取证来源，不删、不再投入。已核销可复用语义（ContextBuilder、飞书绑定、
 Capability 门禁、Manifest、结构化输出、Secret Canary）按契约重写，不搬代码。
 PR #2440（Git Data+patch_file）可合并部署供旧仓库过渡，V2 不依赖它。
+
+## 十、GitHub App 用户授权底座（V2）
+
+- 仅授权底座可直接调用 GitHub REST：App 身份校验、OAuth code exchange、用户可见 Installation 枚举、Installation 校验/Token 签发、Installation 实时仓库范围读取。禁止用此例外读取或写入仓库文件、分支、Actions、PR、评论；这些任务操作仍只走 `MY_GITHUB_MCP`。
+- `CONNECTIONS` Durable Object 按 V2 用户保存 Installation 元数据和一次性 OAuth state；state 10 分钟过期并单次消费。App 私钥与 Client Secret 只存 Cloudflare Worker Secrets；Installation Token 仅在 Worker isolate 内存缓存，到期前 60 秒重新签发；OAuth user token 只用于 callback 身份/Installation 发现，不持久化。
+- GitHub Installation 的实时仓库范围是上限；V2 产品内选择必须是实时范围的子集。新增仓库先出现在列表、默认不自动选中；GitHub 移除的仓库在下一次实时回读后立即消失并从产品选择中剔除。
+- “重新选择仓库”必须打开 `https://github.com/settings/installations/{installation_id}`；回到 V2 或页面重新可见时自动重新回读，不得只 PUT 本地列表。
+- 本地解绑只删除 V2 用户绑定，不卸载 GitHub App；GitHub 卸载由用户在 GitHub Installation 设置页完成，之后 V2 实时校验必须拒绝该 Installation。
+- 本阶段只建立授权底座；任务链继续使用现有服务端 MCP 凭据。任务链切换和旧凭据退役分别作为后续阶段，单独验收与批准。

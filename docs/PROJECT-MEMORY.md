@@ -51,7 +51,7 @@
 - 任务按 authenticated user + repo + task_id 隔离；禁止单槽覆盖。
 - 服务端独占验证、PR、审批节点状态写入权。模型只能生成和调整普通计划节点。
 - 合并与生产部署分别需要用户明确授权；真实验收 PR 不得自行合并。
-- GitHub 操作只允许经 `MY_GITHUB_MCP` Service Binding 和 MCP 工具完成；V2 中禁止 `GITHUB_TOKEN`、直连 GitHub API 和平行旧实现。
+- 任务级 GitHub 仓库操作只允许经 `MY_GITHUB_MCP` Service Binding 和 MCP 工具完成；唯一直接 GitHub REST 例外是 GitHub App OAuth/Installation 身份、Token 与实时范围读取。禁止直连仓库文件、分支、Actions、PR、评论 API，也禁止 `GITHUB_TOKEN` 和平行任务实现。
 - `MCP_DISPATCH_TOKEN`、`AI_API_KEY`、Access Service Token Secret 只能作为 Cloudflare Worker Secrets，不得进源码、Vars、日志、PR、Artifact 或用户可见输出。
 
 ## 当前未完成（不得报 PASS）
@@ -74,3 +74,12 @@
 ## 授权边界
 - 本轮用户已批准：PR #5 CI 全绿后 squash 合并；Cloudflare API 直接部署 V2；读取旧 `GROQ_KEYS` 并写入 V2 `AI_API_KEY` Secret；配置 MCP Service Binding；创建/实测 Access Service Token；真实端到端小任务。
 - 测试 PR 必须保持未合并。除本条明确授权外，不得扩大到旧仓库代码修改、旧 Gateway/MCP 原有认证 Secret 轮换、生产数据清理或架构范围扩张。
+
+## GitHub App 授权底座迁移（阶段一，PR 待验收）
+- 目标 App：现有 `openmanus-gateway-app`，不新建 App；V2 仅新增 OAuth/Installation 授权底座。
+- 直接 GitHub REST API 的唯一例外限于 App/OAuth/Installation/Token/实时仓库范围；仓库内容、分支、Actions、PR、评论仍走 `MY_GITHUB_MCP`。
+- V2 `CONNECTIONS` DO 保存 user-scoped Installation 元数据和短时单次 OAuth state；OAuth user token 不落库，Installation Token 仅 isolate 内存缓存；App 私钥/Client Secret 只存 Cloudflare Secrets。
+- GitHub 实时 Installation 范围为上限；新增仓库出现但默认不选，移除仓库立即从产品范围剔除；产品内二次选择不得超出实时范围。重新选择按钮打开 GitHub `settings/installations/{id}`，返回时自动刷新。
+- 本阶段不切换任务链，旧 MCP 服务端凭据不动；任务链切换与旧 Token 退役各自另行验收、批准。
+- 用户需自行完成：增加 V2 Callback URL、生成新的 App 私钥/Client Secret 并填入 V2 Secrets、把 `tianxin1300/openmanus-v2` 加入现有 Installation。禁止在聊天提供私钥或 Secret。
+
