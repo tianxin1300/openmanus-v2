@@ -82,7 +82,7 @@ export async function listTasks(url, env, user) {
   const singleRepo = url.searchParams.get("repo") || "";
   let repos;
   if (singleRepo) {
-    const access = await threadReadAccess(env, user, singleRepo);
+    const access = await threadListAccess(env, user, singleRepo);
     if (!access.ok) return json({ error: access.reason }, access.status || 403);
     repos = [singleRepo];
   } else {
