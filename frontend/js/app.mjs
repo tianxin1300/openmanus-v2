@@ -500,7 +500,7 @@ if (fixture) {
     if (repository) setRepo(repository);
     else if (userSettings.activeRepo && allowedRepos.includes(userSettings.activeRepo)) setRepo(userSettings.activeRepo);
     else if (!repo() && allowedRepos.length) setRepo(allowedRepos[0]);
-    menus.renderTopbarRepos();
+    renderTopbarRepositories();
     if (id && repo()) await loadTaskById(id, repo());
     else if (viewParam === "chat") showChatView();
     else showHomeView();
