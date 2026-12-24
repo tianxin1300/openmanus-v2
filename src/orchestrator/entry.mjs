@@ -251,7 +251,7 @@ export async function handleChat(request, env, user) {
   if (routed.intent !== "work") {
     let reply = "";
     if (!reply) {
-      reply = await provider.complete([{ role: "system", content: (longDocIntent ? LONGDOC_CHAT_GUARD_PROMPT : "You are a concise engineering assistant. Keep short answers directly in chat with clear Markdown, fenced code blocks, and inline code where helpful.") + (continuityBlock ? "\n\n" + continuityBlock : "") }, ...historyMsgs, { role: "user", content: userPrompt }]);
+      reply = await provider.complete([{ role: "system", content: (explainPendingCommand ? "Explain the previously pasted command, its arguments, likely effects and risks in Chinese. Do not execute it or create a script." : longDocIntent ? LONGDOC_CHAT_GUARD_PROMPT : "You are a concise engineering assistant. Keep short answers directly in chat with clear Markdown, fenced code blocks, and inline code where helpful.") + (continuityBlock ? "\n\n" + continuityBlock : "") }, ...historyMsgs, { role: "user", content: userPrompt }]);
       modelUsed = provider.lastUsed || modelUsed;
     }
     const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply, kind: "chat", attachments: parsedAtt.items, modelUsed, canPersistChat, turnMeta: { ...turnMeta, pendingAction: null } });
