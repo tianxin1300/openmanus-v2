@@ -286,6 +286,7 @@ export async function executeCodeTask(env, task, provider) {
       const artifacts = (ci?.artifacts || []).map((a) => "- [" + a.name + "](" + a.url + ")").join("\n");
       authorizeTask(task, "github:read");
       authorizeTask(task, "github:pr:create");
+      await assertInstallationAccess(env, task);
       pr = await createPullRequest(
         env,
         task.repo,
