@@ -212,6 +212,18 @@ async function listInstallationRepositories(env, token) {
     htmlUrl: String(repo.html_url || ""),
   })).filter((repo) => /^\d+$/.test(repo.id) && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo.fullName));
 }
+async function listInstallationRepositoriesWithRefresh(env, installationId, token) {
+  try {
+    return { repositories: await listInstallationRepositories(env, token), token };
+  } catch (error) {
+    if (error?.status !== 401) throw error;
+    const config = appConfig(env);
+    tokenCache.delete(config.appId + ":" + installationId);
+    const refreshedToken = await installationToken(env, installationId);
+    return { repositories: await listInstallationRepositories(env, refreshedToken), token: refreshedToken };
+  }
+}
+
 async function refreshLiveConnection(env, userId, record) {
   const jwt = await appJwt(env);
   const [installation, token] = await Promise.all([
@@ -226,7 +238,8 @@ async function refreshLiveConnection(env, userId, record) {
     error.status = 403;
     throw error;
   }
-  const repositories = await listInstallationRepositories(env, token);
+  const refreshed = await listInstallationRepositoriesWithRefresh(env, record.installationId, token);
+  const repositories = refreshed.repositories;
   const liveIds = repositories.map((repo) => repo.id);
   const liveSet = new Set(liveIds);
   const selectionInitialized = record.selectionInitialized === true;
@@ -254,7 +267,7 @@ async function refreshLiveConnection(env, userId, record) {
     });
     await writeConnection(env, userId, next);
   }
-  return { record: next, token, repositories };
+  return { record: next, token: refreshed.token, repositories };
 }
 export async function verifyGitHubAppCredentials(env, user) {
   if (!permitted(user, "task:read", "github-app-self-check")) return json({ error: "policy_denied" }, 403);
@@ -484,16 +497,26 @@ export async function githubAppAccessForTask(env, task, repositoryFullName) {
 }
 
 export async function githubAppAccess(env, user, repositoryFullName) {
-  if (user?.actorType && user.actorType !== "user") return { ok: false, status: 403, reason: "human_user_required" };
+  if (user?.actorType && user.actorType !== "user") return { ok: false, status: 403, reason: "只有已登录用户可以使用 GitHub App 仓库授权。" };
   try {
     const record = await readConnection(env, user.userId);
-    if (!record) return { ok: false, status: 403, reason: "github_app_not_connected" };
+    if (!record) return { ok: false, status: 403, reason: "尚未连接 GitHub App，请先完成 GitHub 授权。" };
     const live = await refreshLiveConnection(env, user.userId, record);
     const repo = live.repositories.find((item) => item.fullName.toLowerCase() === String(repositoryFullName || "").toLowerCase());
-    if (!repo) return { ok: false, status: 403, reason: "repository_not_in_live_installation_scope" };
-    if (!live.record.selectedRepositoryIds.includes(repo.id)) return { ok: false, status: 403, reason: "repository_not_selected" };
+    if (!repo) return { ok: false, status: 403, reason: "当前 GitHub App 安装未授予该仓库访问权限，请检查安装范围。" };
+    if (!live.record.selectedRepositoryIds.includes(repo.id)) return { ok: false, status: 403, reason: "该仓库尚未在插件面板中选中，请先启用仓库访问。" };
     return { ok: true, token: live.token, installationId: live.record.installationId, repository: repo };
   } catch (error) {
-    return { ok: false, status: error.status || 503, reason: "github_installation_validation_failed" };
+    const status = error.status || 503;
+    const detail = safeError(error, env);
+    await writeAudit(env, user, "github.app.installation.validation_failed", { status, reason: detail }).catch(() => {});
+    const reason = status === 401
+      ? "GitHub App 安装令牌已失效，系统已尝试刷新但仍未通过验证。请重新连接 GitHub App 后重试。"
+      : status === 403
+        ? "GitHub App 安装当前无权访问该仓库。请检查安装账号、仓库授权范围和权限设置。"
+        : status === 404
+          ? "找不到 GitHub App 安装或目标仓库。请确认安装仍存在且仓库名称正确。"
+          : "暂时无法验证 GitHub App 安装状态（HTTP " + status + "）。请稍后重试；持续失败时重新连接 GitHub App。";
+    return { ok: false, status, reason, errorCode: "github_installation_validation_failed" };
   }
 }
