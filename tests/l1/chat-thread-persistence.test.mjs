@@ -218,6 +218,7 @@ test("unconnected GitHub App still allows persisted thread list and single-threa
   assert.equal(plugins.status, 403);
   const repoFiles = await worker.fetch(new Request(`https://v2.example/api/repo/files?repo=${encodeURIComponent(repo)}`, { headers }), env);
   assert.equal(repoFiles.status, 403);
+  restore();
 });
 
 test("summarizeTask and restoreTaskThread keep chat threads clean with zero diff fetch", () => {
