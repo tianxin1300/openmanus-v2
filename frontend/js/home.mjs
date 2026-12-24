@@ -20,12 +20,9 @@ export function statusColorKey(task) {
 export function createHomeView({
   api,
   getAllowedRepos,
-  getRepositories = () => [],
-  isGitHubConnected = () => false,
-  onConnectGitHub,
+  t = (key) => key,
   onSelectRepository,
   onGitHubAppUpdated,
-  t = (key) => key,
   getShowArchived,
   onNewChat,
   onEnterRepo,
@@ -70,11 +67,11 @@ export function createHomeView({
   function setComposerRepo(nextRepo) {
     selectedComposerRepo = String(nextRepo || "").trim();
     if (repoPickLabel) {
-      repoPickLabel.textContent = selectedComposerRepo ? (shortRepoName(selectedComposerRepo) || selectedComposerRepo) : (isGitHubConnected() ? "选择仓库" : t("connectToChoose"));
+      repoPickLabel.textContent = selectedComposerRepo ? (shortRepoName(selectedComposerRepo) || selectedComposerRepo) : t("chooseRepo");
     }
     if (repoPickBtn) {
       repoPickBtn.dataset.selected = selectedComposerRepo ? "true" : "false";
-      repoPickBtn.title = selectedComposerRepo || "选择仓库";
+      repoPickBtn.title = selectedComposerRepo || t("chooseRepo");
     }
     renderGroups();
   }
@@ -89,22 +86,42 @@ export function createHomeView({
   }
   function renderRepoSheet() {
     if (!repoSheetList) return;
-    const repos = isGitHubConnected() ? getRepositories() : [];
+    const repos = uniqueRepos(getAllowedRepos());
     repoSheetList.replaceChildren();
     if (!repos.length) {
-      const note = document.createElement("p"); note.className = "sheet-empty"; note.textContent = t("connectHint");
-      const connect = document.createElement("button"); connect.type = "button"; connect.className = "secondary-button"; connect.textContent = t("connect"); connect.addEventListener("click", () => onConnectGitHub?.());
-      repoSheetList.append(note, connect); return;
+      const empty = document.createElement("p");
+      empty.className = "sheet-empty";
+      empty.textContent = t("noAuthorizedRepos");
+      repoSheetList.append(empty);
+      return;
     }
-    for (const item of repos) {
-      const r = item.fullName; const selected = selectedComposerRepo === r; const row = document.createElement("button");
-      row.type = "button"; row.className = "repo-sheet-row" + (selected ? " is-selected" : ""); row.dataset.repo = r; row.setAttribute("role", "menuitemradio"); row.setAttribute("aria-checked", String(selected)); row.title = r;
-      const icon = document.createElement("span"); icon.className = "sheet-row-icon"; icon.append(createIcon("folder", 16));
-      const owner = document.createElement("small"); owner.className = "repo-owner-name"; owner.textContent = r.split("/")[0] + "/";
-      const name = document.createElement("span"); name.className = "home-project-name"; name.textContent = r.split("/")[1] || r;
-      const check = document.createElement("span"); check.className = "repo-sheet-check"; if (selected) check.append(createIcon("check", 16));
-      row.append(icon, owner, name, check);
-      row.addEventListener("click", async () => { if (onSelectRepository && !(await onSelectRepository(r))) return; const cb = pendingPickCallback; pendingPickCallback = null; setComposerRepo(r); closeComposerRepoSheet(); cb?.(r); });
+    for (const r of repos) {
+      const selected = selectedComposerRepo === r;
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "repo-sheet-row" + (selected ? " is-selected" : "");
+      row.dataset.repo = r;
+      row.setAttribute("role", "menuitemradio");
+      row.setAttribute("aria-checked", String(selected));
+      row.title = r;
+      const icon = document.createElement("span");
+      icon.className = "sheet-row-icon";
+      icon.append(createIcon("folder", 16));
+      const name = document.createElement("span");
+      name.className = "home-project-name";
+      name.textContent = shortRepoName(r) || r;
+      const check = document.createElement("span");
+      check.className = "repo-sheet-check";
+      if (selected) check.append(createIcon("check", 16));
+      row.append(icon, name, check);
+      row.addEventListener("click", async () => {
+        if (onSelectRepository && !(await onSelectRepository(r))) return;
+        const cb = pendingPickCallback;
+        pendingPickCallback = null;
+        setComposerRepo(r);
+        closeComposerRepoSheet();
+        cb?.(r);
+      });
       repoSheetList.append(row);
     }
   }
@@ -118,10 +135,37 @@ export function createHomeView({
     repoPickBtn?.setAttribute("aria-expanded", "true");
   }
   function renderRepoMenu() {
-    const repos = isGitHubConnected() ? getRepositories() : []; repoMenu.replaceChildren();
-    if (!isGitHubConnected()) { repoLabel.textContent = t("connect"); const b = document.createElement("button"); b.type = "button"; b.className = "popover-item"; b.textContent = t("connect"); b.addEventListener("click", () => onConnectGitHub?.()); repoMenu.append(b); return; }
-    if (repos.length > 1) { if (!selectedRepoFilter) repoLabel.textContent = "全部仓库"; const all = document.createElement("button"); all.type = "button"; all.className = "popover-item" + (!selectedRepoFilter ? " active" : ""); all.textContent = "全部仓库"; all.addEventListener("click", () => { selectedRepoFilter = ""; repoLabel.textContent = "全部仓库"; repoMenu.hidden = true; repoBtn.setAttribute("aria-expanded", "false"); renderGroups(); }); repoMenu.append(all); }
-    for (const item of repos) { const r = item.fullName; const btn = document.createElement("button"); btn.type = "button"; btn.className = "popover-item" + (selectedRepoFilter === r ? " active" : ""); btn.textContent = r; btn.title = r; btn.dataset.repo = r; btn.addEventListener("click", async () => { if (onSelectRepository && !(await onSelectRepository(r))) return; selectedRepoFilter = r; repoLabel.textContent = r; repoMenu.hidden = true; repoBtn.setAttribute("aria-expanded", "false"); setComposerRepo(r); renderGroups(); }); repoMenu.append(btn); }
+    const repos = uniqueRepos([...getAllowedRepos(), ...cachedTasks.map((t) => t.repo).filter(Boolean)]);
+    repoMenu.replaceChildren();
+    const allBtn = document.createElement("button");
+    allBtn.type = "button";
+    allBtn.className = "popover-item" + (!selectedRepoFilter ? " active" : "");
+    allBtn.textContent = t("allRepos");
+    allBtn.addEventListener("click", () => {
+      selectedRepoFilter = "";
+      repoLabel.textContent = t("allRepos");
+      repoMenu.hidden = true;
+      repoBtn.setAttribute("aria-expanded", "false");
+      renderGroups();
+    });
+    repoMenu.append(allBtn);
+    for (const r of repos) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "popover-item" + (selectedRepoFilter === r ? " active" : "");
+      btn.textContent = shortRepoName(r) || r;
+      btn.title = r;
+      btn.dataset.repo = r;
+      btn.addEventListener("click", async () => {
+        if (onSelectRepository && !(await onSelectRepository(r))) return;
+        selectedRepoFilter = r;
+        repoLabel.textContent = shortRepoName(r) || r;
+        repoMenu.hidden = true;
+        repoBtn.setAttribute("aria-expanded", "false");
+        setComposerRepo(r);
+      });
+      repoMenu.append(btn);
+    }
   }
   function makeGroupHeader(title, isExpanded, onToggle, onAdd = null) {
     const head = document.createElement("div");
@@ -148,9 +192,15 @@ export function createHomeView({
     return head;
   }
   async function enterRepoWorkspace(repoName) {
-    const next = String(repoName || "").trim(); if (!next || (onSelectRepository && !(await onSelectRepository(next)))) return;
-    selectedRepoFilter = next; repoLabel.textContent = shortRepoName(next) || next; repoMenu.hidden = true; repoBtn.setAttribute("aria-expanded", "false");
-    setComposerRepo(next); onEnterRepo?.(next); refresh();
+    const next = String(repoName || "").trim();
+    if (!next || (onSelectRepository && !(await onSelectRepository(next)))) return;
+    selectedRepoFilter = next;
+    repoLabel.textContent = shortRepoName(next) || next;
+    repoMenu.hidden = true;
+    repoBtn.setAttribute("aria-expanded", "false");
+    setComposerRepo(next);
+    onEnterRepo?.(next);
+    refresh();
   }
   function buildProjectRow(repoName) {
     const active = selectedRepoFilter === repoName;
@@ -175,9 +225,15 @@ export function createHomeView({
     const query = searchInput.value.trim().toLowerCase();
     const showArchived = getShowArchived();
     groupsRoot.replaceChildren();
+    if (!allRepos.length) {
+      const empty = document.createElement("p");
+      empty.className = "sheet-empty";
+      empty.textContent = t("noAuthorizedRepos");
+      groupsRoot.append(empty);
+      return;
+    }
     const projectSection = document.createElement("section");
     projectSection.className = "home-group repo-group";
-    if (!allRepos.length) { const note = document.createElement("p"); note.className = "sheet-empty"; note.textContent = t("connectHint"); const connect = document.createElement("button"); connect.type = "button"; connect.className = "secondary-button"; connect.textContent = t("connect"); connect.addEventListener("click", () => onConnectGitHub?.()); projectSection.append(note, connect); }
     projectSection.append(
       makeGroupHeader(
         "项目",
@@ -340,9 +396,11 @@ export function createHomeView({
     try {
       const [tasksRes, pluginsRes, runtimeRes, githubRes] = await Promise.all([
         api.tasks().then((data) => ({ ok: true, data })).catch((err) => ({ ok: false, error: err })),
-        api.plugins().catch(() => null), api.runtimeStatus().catch(() => null), api.githubApp().catch(() => null),
+        api.plugins().catch(() => null),
+        api.runtimeStatus().catch(() => null),
+        api.githubApp().catch(() => null),
       ]);
-      if (githubRes?.status) { onGitHubAppUpdated?.(githubRes); if (repoSheet && !repoSheet.hidden) renderRepoSheet(); }
+      if (githubRes?.status) onGitHubAppUpdated?.(githubRes);
       if (tasksRes.ok) {
         cachedTasks = Array.isArray(tasksRes.data?.tasks) ? tasksRes.data.tasks : [];
         tasksLoadError = "";
@@ -400,7 +458,7 @@ export function createHomeView({
     renderGroups,
     openRepoMenu,
     setSeedData,
-    setRepositories() { renderRepoMenu(); setComposerRepo(selectedComposerRepo); renderGroups(); if (repoSheet && !repoSheet.hidden) renderRepoSheet(); },
+    setRepositories() { renderRepoMenu(); setComposerRepo(selectedComposerRepo); if (repoSheet && !repoSheet.hidden) renderRepoSheet(); },
     patchTaskCache(taskId, patch) {
       cachedTasks = cachedTasks.map((t) => (t.taskId === taskId ? { ...t, ...patch } : t));
       renderGroups();
@@ -412,7 +470,7 @@ export function createHomeView({
     openComposerRepoSheet,
     closeComposerRepoSheet,
     setDefaultRepoLabel() {
-      if (!selectedRepoFilter) repoLabel.textContent = "全部仓库";
+      if (!selectedRepoFilter) repoLabel.textContent = t("allRepos");
     },
   };
 }

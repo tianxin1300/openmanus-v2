@@ -263,7 +263,7 @@ export function createSettingsSheet({
       onRefreshHome?.();
     }));
     body.append(uiWrap);
-    const languageRow = el("div", "cfg-row"); languageRow.append(el("span", "cfg-row-label", t("language")), el("span", "row-status-muted", t("languageAuto"))); uiWrap.append(languageRow, el("p", "sheet-meta-note", t("languageAutoNote")));
+
   }
 
   async function open() {

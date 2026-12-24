@@ -282,7 +282,7 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
     head.append(el("span", "cfg-row-label", t("github")), el("span", "row-status-muted", github.status === "connected" ? t("connected") : t("notConnected"))); card.append(head);
     if (github.status === "connected") {
       const account = el("div", "cfg-row"); account.append(el("span", "cfg-row-label", t("account")), el("span", "row-status-muted", github.account?.login || "—")); card.append(account);
-      const count = el("div", "cfg-row"); count.append(el("span", "cfg-row-label", t("repositoryCount", { count: (github.repositories || []).length }))); card.append(count);
+      const count = el("div", "cfg-row"); count.append(el("span", "cfg-row-label", t("repositoryCount", { count: (github.repositories || []).filter((repo) => repo.selected).length }))); card.append(count);
     } else {
       card.append(el("p", "sheet-meta-note", github.appConfigured === false ? t("connectUnavailable") : t("connectHint")));
       const connect = el("button", "secondary-button", t("connect")); connect.type = "button"; connect.addEventListener("click", () => { connect.disabled = true; onConnectGitHub?.(); }); card.append(connect);
@@ -295,8 +295,9 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
   async function openPlugins() {
     setView("plugins"); subView.replaceChildren(el("p", "sheet-empty", t("loading")));
     const [plugins, github] = await Promise.all([api.plugins().catch(() => null), api.githubApp().catch(() => null)]);
-    pluginsCache = plugins; if (github) onGitHubAppUpdated?.(github);
-    if (!github) { subView.replaceChildren(el("p", "sheet-empty", t("loadFailed"))); return; }
+    pluginsCache = plugins;
+    if (github) onGitHubAppUpdated?.(github);
+    if (!github && !getGitHubApp()) { subView.replaceChildren(el("p", "sheet-empty", t("loadFailed"))); return; }
     renderPluginsList();
   }
 

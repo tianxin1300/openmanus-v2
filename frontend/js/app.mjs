@@ -313,11 +313,8 @@ const itemSheet = createItemSheet({
 const homeView = createHomeView({
   api,
   t,
-  getRepositories: () => githubApp.repositories || [],
-  isGitHubConnected: () => githubApp.status === "connected",
-  onConnectGitHub: startGitHubApp,
   onSelectRepository: selectRepository,
-  onGitHubAppUpdated: (data) => { githubApp = data; allowedRepos = uniqueRepos((data.repositories || []).filter((r) => r.selected).map((r) => r.fullName)); menus.renderTopbarRepos(); },
+  onGitHubAppUpdated: (data) => { githubApp = data; allowedRepos = uniqueRepos((data.repositories || []).filter((r) => r.selected).map((r) => r.fullName)); menus.renderTopbarRepos(); homeView?.setRepositories?.(); },
   getAllowedRepos: () => allowedRepos,
   getShowArchived: () => Boolean(userSettings.showArchived),
   onNewChat: () => { homeInput?.focus(); },
@@ -456,6 +453,7 @@ if (fixture) {
     homeView,
     setAllowedRepos: (repos) => { allowedRepos = uniqueRepos(repos); githubApp = { status: "connected", repositories: allowedRepos.map((fullName, i) => ({ id: String(i + 1), fullName, selected: true })) }; },
   });
+  if (fixture === "tools-sheet") toolsSheet.open("plugins");
 } else {
   try {
     const session = await api.session();
