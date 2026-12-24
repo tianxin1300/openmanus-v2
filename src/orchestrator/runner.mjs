@@ -117,6 +117,7 @@ export async function executeCodeTask(env, task, provider) {
         await save(env, task, "AUTHORIZED", { steps: task.steps });
       }
       authorizeTask(task, "github:read");
+      await assertInstallationAccess(env, task);
       const [main, existingBranch] = await Promise.all([
         getBranch(env, task.repo, "main"),
         findBranch(env, task.repo, branch),
