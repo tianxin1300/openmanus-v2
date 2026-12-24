@@ -201,13 +201,14 @@ async function installationToken(env, installationId) {
 
 async function listInstallationRepositories(token) {
   const repositories = [];
-  for (let page = 1; page <= 5; page += 1) {
+  for (let page = 1; page <= 100; page += 1) {
     const data = await githubRequest("/installation/repositories?per_page=100&page=" + page, token);
     const rows = Array.isArray(data.repositories) ? data.repositories : [];
     repositories.push(...rows);
     if (rows.length < 100 || repositories.length >= Number(data.total_count || 0)) break;
+    if (page === 100) throw new Error("github_installation_repository_pagination_incomplete");
   }
-  return repositories.slice(0, 500).map((repo) => ({
+  return repositories.map((repo) => ({
     id: String(repo.id || ""),
     fullName: String(repo.full_name || ""),
     name: String(repo.name || ""),
