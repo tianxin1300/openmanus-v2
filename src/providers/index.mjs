@@ -32,6 +32,20 @@ const FAILOVER_ORDER = Object.freeze([
   "anthropic",
 ]);
 
+export const LONGDOC_FAILOVER_ORDER = Object.freeze([
+  "openrouter",
+  "groq",
+  "gemini",
+  "nvidia",
+  "zhipu",
+  "volcano",
+  "deepseek",
+  "qwen",
+  "openai",
+  "huggingface",
+  "anthropic",
+]);
+
 const MODEL_CANDIDATES = Object.freeze({
   groq: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
   openrouter: [
@@ -49,6 +63,19 @@ const MODEL_CANDIDATES = Object.freeze({
   openai: ["gpt-4.1-mini"],
   huggingface: ["openai/gpt-oss-120b"],
   anthropic: ["claude-3-5-haiku-latest"],
+});
+
+const LONGDOC_MODEL_CANDIDATES = Object.freeze({
+  openrouter: [
+    "z-ai/glm-5.3:free",
+    "meta/muse-ember-1.1:free",
+    "google/gemma-4-31b:free",
+    "openai/gpt-4o-mini",
+  ],
+  groq: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+  gemini: ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"],
+  nvidia: ["nvidia/nemotron-3-ultra-550b-a55b", "meta/llama-3.3-70b-instruct", "moonshotai/kimi-k3.1-pro"],
+  zhipu: ["glm-5.4", "glm-4.7-flash", "glm-4.5"],
 });
 
 export const PROVIDERS = Object.freeze({
@@ -91,8 +118,11 @@ function keysForProvider(env, provider, primaryProvider) {
   return unique(pool);
 }
 
-function modelsForProvider(env, provider, primaryProvider) {
+function modelsForProvider(env, provider, primaryProvider, longDoc = false) {
   const pool = [];
+  if (longDoc && LONGDOC_MODEL_CANDIDATES[provider]) {
+    pool.push(...LONGDOC_MODEL_CANDIDATES[provider]);
+  }
   if (provider === primaryProvider && typeof env.AI_MODEL === "string" && env.AI_MODEL.trim()) {
     pool.push(env.AI_MODEL.trim());
   }
@@ -120,15 +150,19 @@ export function buildProviderGroups(env = {}, options = {}) {
       ? options.preferredModel.trim()
       : "";
 
+  const longDoc = options.longDoc === true;
   const customOrder = Array.isArray(options.providerOrder)
     ? options.providerOrder.map((p) => String(p || "").trim().toLowerCase()).filter((p) => Object.hasOwn(PROVIDERS, p))
     : [];
-  const order = unique([preferredProvider, ...customOrder, primary, ...FAILOVER_ORDER].filter(Boolean));
+  const baseOrder = longDoc ? LONGDOC_FAILOVER_ORDER : FAILOVER_ORDER;
+  const order = longDoc
+    ? unique([...customOrder, ...baseOrder, preferredProvider, primary].filter(Boolean))
+    : unique([preferredProvider, ...customOrder, primary, ...baseOrder].filter(Boolean));
   const groups = [];
   for (const name of order) {
     const keys = keysForProvider(env, name, primary);
     if (!keys.length) continue;
-    let models = modelsForProvider(env, name, primary);
+    let models = modelsForProvider(env, name, primary, longDoc);
     if (preferredModel && (name === preferredProvider || (!preferredProvider && models.includes(preferredModel)))) {
       models = unique([preferredModel, ...models]);
     }
@@ -170,7 +204,7 @@ export function getProvider(env = {}, options = {}) {
   );
   const singlePrimaryKey =
     groups.length === 1 && groups[0].provider === primary && groups[0].keys.length === 1;
-  if (singlePrimaryKey && !hasPoolEnv && !options.forceRouter && !options.preferredProvider && options.rotateKeysOn429 !== false && !Array.isArray(options.providerOrder)) {
+  if (singlePrimaryKey && !hasPoolEnv && !options.forceRouter && !options.preferredProvider && options.rotateKeysOn429 !== false && !Array.isArray(options.providerOrder) && options.longDoc !== true) {
     const model =
       typeof options.preferredModel === "string" && options.preferredModel.trim()
         ? options.preferredModel.trim()

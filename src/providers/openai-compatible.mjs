@@ -1,4 +1,11 @@
-import { ProviderHttpError, parseRetryAfterMs } from "./keys.mjs";
+import {
+  DEFAULT_PROVIDER_TIMEOUT_MS,
+  ProviderHttpError,
+  fetchWithTimeout,
+  normalizeFinishReason,
+  normalizeUsage,
+  parseRetryAfterMs,
+} from "./keys.mjs";
 
 const ENDPOINTS = {
   openai: "https://api.openai.com/v1",
@@ -31,43 +38,63 @@ export class OpenAICompatibleProvider {
     this.model = model || DEFAULT_MODELS[provider];
     this.endpoint = ENDPOINTS[provider];
     this.jsonMode = options.jsonMode !== false;
+    this.defaultMaxTokens = Number.isFinite(Number(options.maxTokens)) && Number(options.maxTokens) > 0 ? Math.trunc(Number(options.maxTokens)) : undefined;
+    this.defaultTimeoutMs = Number.isFinite(Number(options.timeoutMs)) && Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : DEFAULT_PROVIDER_TIMEOUT_MS;
     this.lastUsed = { provider: this.provider, model: this.model };
+    this.lastResult = null;
   }
 
-  async #send(messages, withResponseFormat) {
-    const body = { model: this.model, messages, temperature: 0.15 };
+  async #send(messages, withResponseFormat, options = {}) {
+    const temperature = Number.isFinite(Number(options.temperature)) ? Number(options.temperature) : 0.15;
+    const maxTokens = Number.isFinite(Number(options.maxTokens)) && Number(options.maxTokens) > 0
+      ? Math.trunc(Number(options.maxTokens))
+      : this.defaultMaxTokens;
+    const timeoutMs = Number.isFinite(Number(options.timeoutMs)) && Number(options.timeoutMs) > 0
+      ? Number(options.timeoutMs)
+      : this.defaultTimeoutMs;
+    const body = { model: this.model, messages, temperature };
+    if (maxTokens) body.max_tokens = maxTokens;
     if (withResponseFormat) body.response_format = { type: "json_object" };
     if (this.provider === "groq" && /gpt-oss/i.test(this.model)) {
       body.reasoning_effort = "low";
     }
-    let response;
-    try {
-      response = await fetch(this.endpoint + "/chat/completions", {
-        method: "POST",
-        headers: {
-          authorization: "Bearer " + this.key,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(body),
-      });
-    } catch {
-      throw new Error("provider_network_error");
-    }
-    return response;
+    return fetchWithTimeout(this.endpoint + "/chat/completions", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + this.key,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+    }, timeoutMs, options.signal || null);
   }
 
-  async complete(messages) {
-    let response = await this.#send(messages, this.jsonMode);
-    if (response.status === 400 && this.jsonMode) {
-      response = await this.#send(messages, false);
+  async completeDetailed(messages, options = {}) {
+    const useJsonMode = options.jsonMode !== undefined ? Boolean(options.jsonMode) : this.jsonMode;
+    let response = await this.#send(messages, useJsonMode, options);
+    if (response.status === 400 && useJsonMode) {
+      response = await this.#send(messages, false, options);
     }
     if (!response.ok) {
       const retryAfterMs = parseRetryAfterMs(response, 0);
       throw new ProviderHttpError(response.status, retryAfterMs);
     }
     const result = await response.json();
+    const choice = result?.choices?.[0] || {};
+    const detail = {
+      text: choice?.message?.content || "",
+      finish_reason: normalizeFinishReason(choice?.finish_reason),
+      usage: normalizeUsage(result?.usage),
+      provider: this.provider,
+      model: this.model,
+    };
     this.lastUsed = { provider: this.provider, model: this.model };
-    return result.choices?.[0]?.message?.content || "";
+    this.lastResult = detail;
+    return detail;
+  }
+
+  async complete(messages, options = {}) {
+    const detail = await this.completeDetailed(messages, options);
+    return options?.detailed ? detail : detail.text;
   }
 }
 
