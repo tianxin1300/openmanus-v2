@@ -87,7 +87,7 @@ test("tools/list declares 70 tools with strict schemas and includes the expanded
 
   const names = new Set(tools.map((t) => t.name));
   for (const required of [
-    "dispatch_workflow", "get_task_status", "get_file", "get_file_range", "update_file", "patch_file",
+    "dispatch_workflow", "get_task_status", "get_file", "get_file_range", "search_code_context", "list_file_commits", "get_pr_diff", "get_check_status", "batch_patch", "move_file", "create_tag", "create_release", "list_secret_names", "set_secret", "list_variable_names", "set_variable", "download_artifact", "rerun_failed_jobs", "update_file", "patch_file",
     "create_file", "delete_file", "create_branch", "delete_branch", "list_branches",
     "get_branch", "list_commits", "get_commit", "get_tree", "create_tree",
     "create_blob", "create_commit", "update_ref", "compare_commits", "list_prs",
