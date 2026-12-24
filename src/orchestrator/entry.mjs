@@ -1,7 +1,7 @@
 import { PROVIDERS, getProvider } from "../providers/index.mjs";
 import { parseModelJson } from "../providers/keys.mjs";
 import { evaluatePolicy } from "../policy/index.mjs";
-import { bindExecutionContext } from "../contracts/v1/execution-context.mjs";
+import { bindExecutionContext, deriveCorrelationId, isValidRef } from "../contracts/v1/execution-context.mjs";
 import { createTaskRecord, scheduleTask, getTaskRecord, updateTaskRecord, removeTaskIndexEntry } from "../workflow/task-store.mjs";
 import { auditFor } from "../audit/index.mjs";
 import { json, readJson } from "../shared/http.mjs";
@@ -195,6 +195,8 @@ export async function handleChat(request, env, user) {
     approvalMode,
     attachments: parsedAtt.items,
     priorThread: existingThread,
+    parentTaskId: typeof body.parentTaskId === "string" ? body.parentTaskId.trim() : (typeof body.parent_task_id === "string" ? body.parent_task_id.trim() : null),
+    ref: typeof body.ref === "string" && body.ref.trim() ? body.ref.trim() : "main",
   });
 }
 
@@ -240,6 +242,8 @@ async function persistChatTurn({ env, user, repo, chatTask, existingThread, inst
     threadType: "chat",
     userId: user.userId,
     repo,
+    ref: "main",
+    parentTaskId: null,
     correlationId: chatTask.correlationId,
     status: "CHAT",
     version: 1,
@@ -258,11 +262,23 @@ async function persistChatTurn({ env, user, repo, chatTask, existingThread, inst
   return createTaskRecord(env, thread);
 }
 
-async function startTask(instruction, repo, env, user, provider, options = {}) {
+export async function startTask(instruction, repo, env, user, provider, options = {}) {
   const access = await githubAppAccess(env, user, repo);
   if (!access.ok) return json({ error: access.reason }, access.status || 403);
+  const ref = typeof options.ref === "string" && options.ref ? options.ref : "main";
+  if (!isValidRef(ref)) return json({ error: "invalid_ref" }, 400);
   const id = crypto.randomUUID().replace(/-/g, "");
   const priorThread = options.priorThread || null;
+  let parentTask = null;
+  const requestedParentId = options.parentTaskId || null;
+  if (requestedParentId) {
+    parentTask = await getTaskRecord(env, user.userId, repo, requestedParentId);
+    if (!parentTask || parentTask.userId !== user.userId || parentTask.repo !== repo) {
+      return json({ error: "parent_task_not_found" }, 404);
+    }
+  }
+  const parentTaskId = parentTask ? parentTask.taskId : null;
+  const correlationId = priorThread?.correlationId || deriveCorrelationId({ taskId: id, parentTask });
   const priorMessages = Array.isArray(priorThread?.messages) ? priorThread.messages : [];
   const priorAttachments = Array.isArray(priorThread?.attachments) ? priorThread.attachments : [];
   const newAttachments = Array.isArray(options.attachments) ? options.attachments : [];
@@ -273,7 +289,10 @@ async function startTask(instruction, repo, env, user, provider, options = {}) {
     threadType: "work",
     userId: user.userId,
     repo,
-    correlationId: priorThread?.correlationId || crypto.randomUUID(),
+    ref,
+    parentTaskId,
+    correlationId,
+    auditState: "complete",
     status: "RECEIVED",
     version: 1,
     instruction,
@@ -301,7 +320,7 @@ async function startTask(instruction, repo, env, user, provider, options = {}) {
   if (!decision.allowed) return json({ error: "policy_denied", reason: decision.reason }, 403);
   task.executionContext = bindExecutionContext({
     principal: actor(user),
-    task: { projectId: repo, taskId: id, correlationId: task.correlationId },
+    task: { projectId: repo, ref, taskId: id, parentTaskId, correlationId: task.correlationId, operation: "task.create" },
     authorization: { policyDecisionId: crypto.randomUUID(), capabilitySet: actor(user).capabilitySet, resourceScope: resource },
     control: { deadline: new Date(Date.now() + 900000).toISOString(), budget: { maxModelCalls: 16 }, idempotencyKey: crypto.randomUUID() },
     evidence: { traceId: crypto.randomUUID(), eventId: crypto.randomUUID(), evidenceRefs: [] },
@@ -352,5 +371,5 @@ async function startTask(instruction, repo, env, user, provider, options = {}) {
   const scheduleDecision = authorize(user, "workflow:schedule", resource);
   if (!scheduleDecision.allowed) return json({ error: "policy_denied", reason: scheduleDecision.reason }, 403);
   await scheduleTask(env, bound);
-  return json({ kind: "work", taskId: id, status: "CONTEXT_BOUND", steps: task.steps, modelUsed, ...(priorThread?.taskId ? { upgradedFromThreadId: priorThread.taskId } : {}) }, 202);
+  return json({ kind: "work", taskId: id, parentTaskId, correlationId, ref, status: "CONTEXT_BOUND", steps: task.steps, modelUsed, ...(priorThread?.taskId ? { upgradedFromThreadId: priorThread.taskId } : {}) }, 202);
 }

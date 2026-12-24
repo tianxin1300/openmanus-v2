@@ -8,6 +8,7 @@ import {
   upsertTaskRecord,
 } from "../workflow/task-store.mjs";
 import { evaluatePolicy } from "../policy/index.mjs";
+import { bindExecutionContext, deriveCorrelationId } from "../contracts/v1/execution-context.mjs";
 import { auditFor } from "../audit/index.mjs";
 import { json, readJson } from "../shared/http.mjs";
 import {
@@ -239,10 +240,23 @@ export async function duplicateTask(id, url, env, user) {
   const newId = crypto.randomUUID().replace(/-/g, "");
   const now = new Date().toISOString();
   const baseTitle = r.task.customTitle || r.task.instruction || r.task.taskId;
+  const copyCorr = deriveCorrelationId({ taskId: newId });
+  const copyCtx = r.task.executionContext
+    ? bindExecutionContext({
+        principal: r.task.executionContext.identity,
+        task: { projectId: r.repo, ref: r.task.ref || "main", taskId: newId, parentTaskId: null, correlationId: copyCorr, operation: "task.duplicate" },
+        authorization: { ...r.task.executionContext.authorization, policyDecisionId: crypto.randomUUID(), resourceScope: { tenantId: user.userId, projectId: r.repo, resourceId: newId } },
+        control: r.task.executionContext.control,
+        evidence: { traceId: crypto.randomUUID(), eventId: crypto.randomUUID(), evidenceRefs: [] },
+      })
+    : undefined;
   const copy = {
     ...structuredClone(r.task),
     taskId: newId,
-    correlationId: crypto.randomUUID(),
+    parentTaskId: null,
+    correlationId: copyCorr,
+    ref: r.task.ref || "main",
+    ...(copyCtx ? { executionContext: copyCtx } : {}),
     status: "DELIVERED",
     version: 1,
     customTitle: (baseTitle + " (副本)").slice(0, 120),
@@ -269,9 +283,21 @@ export async function moveTask(id, request, url, env, user) {
   if (!authorize(user, "task:create", targetRes).allowed) return json({ error: "policy_denied" }, 403);
   const at = new Date().toISOString();
   const existingTarget = await getTaskRecord(env, user.userId, targetRepo, id).catch(() => null);
+  const prevCtx = r.task.executionContext;
+  const rebuiltCtx = prevCtx
+    ? bindExecutionContext({
+        principal: prevCtx.identity,
+        task: { projectId: targetRepo, ref: r.task.ref || prevCtx.ref || "main", taskId: id, parentTaskId: r.task.parentTaskId ?? null, correlationId: r.task.correlationId || deriveCorrelationId({ taskId: id }), operation: "task.move" },
+        authorization: { ...prevCtx.authorization, policyDecisionId: crypto.randomUUID(), resourceScope: targetRes },
+        control: prevCtx.control,
+        evidence: prevCtx.evidence || { traceId: crypto.randomUUID(), eventId: crypto.randomUUID(), evidenceRefs: [] },
+      })
+    : undefined;
   const movedTask = {
     ...structuredClone(r.task),
     repo: targetRepo,
+    ref: r.task.ref || rebuiltCtx?.ref || "main",
+    ...(rebuiltCtx ? { executionContext: rebuiltCtx } : {}),
     version: Math.max(1, Number(existingTarget?.version || 0) + 1),
     movedFromRepo: r.repo,
     movedToRepo: null,

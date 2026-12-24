@@ -14,6 +14,7 @@ import { updateTaskRecord, getTaskRecord } from "../workflow/task-store.mjs";
 import { auditFor } from "../audit/index.mjs";
 import { mergeModelPlan, normalizeTaskSteps } from "./plan.mjs";
 import { evaluatePolicy } from "../policy/index.mjs";
+import { updateExecutionOperation } from "../contracts/v1/execution-context.mjs";
 import { parseModelJson } from "../providers/keys.mjs";
 import { githubAppAccessForTask } from "./github-app.mjs";
 
@@ -51,6 +52,11 @@ function authorizeTask(task, capability) {
 async function readTask(env, task) {
   authorizeTask(task, "task:read");
   return getTaskRecord(env, task.userId, task.repo, task.taskId);
+}
+
+function nextOpPatch(task, op) {
+  if (!task?.executionContext) return {};
+  return { executionContext: updateExecutionOperation(task.executionContext, op) };
 }
 
 async function save(env, task, status = null, patch = {}) {
@@ -326,6 +332,7 @@ export async function executeCodeTask(env, task, provider) {
           mergeSha: merged.sha,
           needsDeploy: false,
           autoMerged: true,
+          ...nextOpPatch(task, "task.delivered"),
         });
         return;
       } catch (mergeErr) {
