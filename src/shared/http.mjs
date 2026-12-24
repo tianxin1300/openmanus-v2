@@ -8,3 +8,4 @@ export async function readJson(request) {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("json_object_required");
   return body;
 }
+const _ciNegTestHardcodedRepo = "tianxin1300/demo-repo";
