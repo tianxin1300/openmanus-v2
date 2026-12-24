@@ -2,6 +2,9 @@ import { createFileBadge, createIcon } from "./icons.mjs";
 import { computeDiffRows, buildDiffChunks, countRowStats, splitFilePath, splitLines } from "./diff-core.mjs";
 import { appendHighlightedLine } from "./syntax.mjs";
 import { renderFileViewerMenu } from "./file-viewer-menu.mjs";
+import { renderMarkdown } from "./markdown.mjs";
+import { t } from "./i18n.mjs";
+const isMdPath = (p) => /\.md$/i.test(String(p || ""));
 const VIRTUAL_THRESHOLD = 260;
 const ROW_HEIGHT = 22;
 function el(tag, className, text) {
@@ -27,7 +30,10 @@ export function createFileViewer({ api, getRepo, getTask }) {
   const searchClose = document.querySelector("#fv-search-close");
   const bodyEl = document.querySelector("#fv-body");
   let diffFiles = [];
-  let diffMeta = { branch: "main", headSha: "" };
+  let diffMeta = { branch: "main", headSha: "", pinned: false };
+  let mdView = "render"; // "render" | "source"
+  const activeRef = () => diffMeta.pinned ? (diffMeta.headSha || diffMeta.branch || "main") : (getTask?.()?.headSha || getTask?.()?.branch || diffMeta.headSha || diffMeta.branch || "main");
+  const cacheKey = (p) => activeRef() + ":" + p;
   let tabs = []; // [{ id, kind: "review"|"file", path, label }]
   let activeTabId = "review";
   let viewMode = "diff"; // "diff" | "full"
@@ -103,14 +109,12 @@ export function createFileViewer({ api, getRepo, getTask }) {
     const hasDiff = Boolean(fileEntryFor(tab.path));
     modeBar.hidden = false;
     modeBar.replaceChildren();
-    for (const [m, label] of [["diff", "Diff"], ["full", "全文"]]) {
-      const btn = el("button", "fv-mode-btn" + (viewMode === m ? " active" : ""), label);
-      btn.type = "button";
-      btn.disabled = m === "diff" && !hasDiff;
-      btn.addEventListener("click", () => {
-        viewMode = m;
-        renderAll();
-      });
+    const modes = isMdPath(tab.path) ? [["diff", "Diff"], ["render", t("previewRendered")], ["full", t("previewSource")]] : [["diff", "Diff"], ["full", "全文"]];
+    for (const [m, label] of modes) {
+      const active = m === "render" ? (viewMode === "full" && mdView === "render") : (m === "full" ? (viewMode === "full" && (!isMdPath(tab.path) || mdView === "source")) : viewMode === m);
+      const btn = el("button", "fv-mode-btn" + (active ? " active" : ""), label);
+      btn.type = "button"; btn.disabled = m === "diff" && !hasDiff;
+      btn.addEventListener("click", () => { if (m === "render") { viewMode = "full"; mdView = "render"; } else if (m === "full") { viewMode = "full"; mdView = "source"; } else viewMode = m; renderAll(); });
       modeBar.append(btn);
     }
   }
@@ -192,7 +196,7 @@ export function createFileViewer({ api, getRepo, getTask }) {
     return sec;
   }
   function renderFullText(path) {
-    const entry = fullCache.get(path);
+    const entry = fullCache.get(cacheKey(path));
     if (!entry) {
       bodyEl.replaceChildren(el("p", "fv-empty", "加载中…"));
       loadFullFile(path, { reset: true });
@@ -220,6 +224,13 @@ export function createFileViewer({ api, getRepo, getTask }) {
       moreBtn.addEventListener("click", () => loadFullFile(path, { reset: false }));
       notice.append(moreBtn);
       wrap.append(notice);
+    }
+    if (isMdPath(path) && mdView === "render") {
+      const mdBox = el("div", "fv-md-view");
+      renderMarkdown(mdBox, entry.content, { repo: getRepo() || getTask()?.repo || "" });
+      wrap.append(mdBox);
+      bodyEl.replaceChildren(wrap);
+      return;
     }
     if (lines.length > VIRTUAL_THRESHOLD && !q) {
       const scroller = el("div", "fv-virtual-scroller");
@@ -254,45 +265,17 @@ export function createFileViewer({ api, getRepo, getTask }) {
     bodyEl.replaceChildren(wrap);
   }
   async function loadFullFile(path, { reset = false } = {}) {
-    const repo = getRepo() || getTask()?.repo || "";
-    const ref = diffMeta.headSha || diffMeta.branch || "main";
-    const existing = fullCache.get(path);
-    const offset = reset ? 0 : (existing?.nextOffset || 0);
-    if (!repo) {
-      const fallback = fileEntryFor(path);
-      const content = typeof fallback?.after === "string" ? fallback.after : (fallback?.before || "");
-      fullCache.set(path, { content, totalChars: content.length, totalBytes: content.length, truncated: false, nextOffset: null, loading: false });
-      renderBody();
-      return;
-    }
-    fullCache.set(path, { ...(existing || {}), content: reset ? "" : (existing?.content || ""), loading: true, error: null });
+    const repo = getRepo() || getTask()?.repo || "", ref = activeRef(), key = ref + ":" + path;
+    const existing = fullCache.get(key), offset = reset ? 0 : (existing?.nextOffset || 0);
+    const fb = fileEntryFor(path), fbText = typeof fb?.after === "string" ? fb.after : (fb?.before || "");
+    if (!repo) { fullCache.set(key, { content: fbText, totalChars: fbText.length, totalBytes: fbText.length, truncated: false, nextOffset: null, branch: ref, loading: false }); renderBody(); return; }
+    fullCache.set(key, { ...(existing || {}), content: reset ? "" : (existing?.content || ""), loading: true, error: null });
     try {
       const data = await api.repoFile(repo, path, { ref, offset, limit: 64000 });
-      const prev = reset ? "" : (fullCache.get(path)?.content || "");
-      const content = prev + (data.content || "");
-      fullCache.set(path, {
-        content,
-        totalBytes: data.totalBytes || content.length,
-        totalChars: data.totalChars || content.length,
-        truncated: Boolean(data.truncated),
-        nextOffset: data.nextOffset ?? null,
-        branch: data.branch || ref,
-        loading: false,
-      });
+      const content = (reset ? "" : (fullCache.get(key)?.content || "")) + (data.content || "");
+      fullCache.set(key, { content, totalBytes: data.totalBytes || content.length, totalChars: data.totalChars || content.length, truncated: Boolean(data.truncated), nextOffset: data.nextOffset ?? null, branch: data.branch || ref, loading: false });
     } catch (error) {
-      const fallback = fileEntryFor(path);
-      if (fallback && typeof fallback.after === "string") {
-        fullCache.set(path, {
-          content: fallback.after,
-          totalBytes: fallback.after.length,
-          totalChars: fallback.after.length,
-          truncated: false,
-          nextOffset: null,
-          loading: false,
-        });
-      } else {
-        fullCache.set(path, { content: "", error: error.message, loading: false });
-      }
+      fullCache.set(key, fb && typeof fb.after === "string" ? { content: fb.after, totalBytes: fb.after.length, totalChars: fb.after.length, truncated: false, nextOffset: null, branch: ref, loading: false } : { content: "", error: error.message, loading: false });
     }
     if (activeTab()?.path === path && viewMode === "full") renderBody();
   }
@@ -387,13 +370,14 @@ export function createFileViewer({ api, getRepo, getTask }) {
       tabs.push({ id, kind: "file", path, label: splitFilePath(path).name || path });
     }
     activeTabId = id;
+    if (isMdPath(path)) mdView = "render";
     viewMode = preferredMode || (fileEntryFor(path) ? "diff" : "full");
     renderAll();
     if (!dialog.open && dialog.showModal) dialog.showModal();
   }
   function openReview(data, { focusPath = "", mode = "diff", openMenu = false } = {}) {
     diffFiles = Array.isArray(data?.diff) ? data.diff : [];
-    diffMeta = { branch: data?.branch || "main", headSha: data?.headSha || "" };
+    diffMeta = { branch: data?.branch || "main", headSha: data?.headSha || "", pinned: Boolean(data?.headSha || (data?.branch && data.branch !== "main")) };
     if (!tabs.some((t) => t.id === "review")) {
       tabs = [{ id: "review", kind: "review", path: "", label: "评论/审查" }];
     }
@@ -430,7 +414,7 @@ export function createFileViewer({ api, getRepo, getTask }) {
       try {
         const fresh = await api.diff(task.taskId, task.repo || getRepo());
         diffFiles = Array.isArray(fresh?.diff) ? fresh.diff : diffFiles;
-        diffMeta = { branch: fresh?.branch || diffMeta.branch, headSha: fresh?.headSha || diffMeta.headSha };
+        diffMeta = { branch: fresh?.branch || diffMeta.branch, headSha: fresh?.headSha || diffMeta.headSha, pinned: Boolean(fresh?.headSha || (fresh?.branch && fresh.branch !== "main") || diffMeta.pinned) };
       } catch {}
     }
     renderBody();

@@ -46,16 +46,9 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
   let pluginsCache = null;
   let logTimer = null;
 
-  const TITLES = {
-    main: "工具",
-    review: "审查",
-    files: "打开文件",
-    fileView: "文件",
-    terminal: "终端",
-    preview: "预览",
-    plugins: "插件",
-    remote: "遥控",
-  };
+  const TITLES = { main: "工具", review: "审查", files: "打开文件", fileView: "文件", terminal: t("execLogs"), preview: t("preview"), plugins: "插件", remote: "遥控" };
+  const termRow = document.querySelector("#tool-row-terminal");
+  if (termRow) { termRow.dataset.kw = t("execLogsKeywords"); const lbl = termRow.querySelector("strong"); if (lbl) lbl.textContent = t("execLogs"); termRow.setAttribute("aria-label", t("execLogs")); }
 
   function stopLogTimer() {
     if (logTimer) {
@@ -207,7 +200,7 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
     subView.replaceChildren();
     const box = el("div", "terminal-log");
     if (!list.length) {
-      box.append(el("p", "sheet-empty", "暂无执行与验证日志。"));
+      box.append(el("p", "sheet-empty", t("execLogsEmpty")));
     } else {
       for (const item of list) {
         const line = el("div", "term-line");
@@ -228,7 +221,7 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
     setView("terminal");
     const task = getTask();
     if (!task) {
-      subView.replaceChildren(el("p", "sheet-empty", "当前未选中任务，请先启动或打开一个任务查看实时日志。"));
+      subView.replaceChildren(el("p", "sheet-empty", t("execLogsEmptyNoTask")));
       return;
     }
     const fetchLogs = async () => {
@@ -237,41 +230,62 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
         logsCache = Array.isArray(data.logs) ? data.logs : [];
         if (view === "terminal") renderLogs();
       } catch (error) {
-        if (view === "terminal") subView.replaceChildren(el("p", "sheet-empty", "日志读取失败：" + error.message));
+        if (view === "terminal") subView.replaceChildren(el("p", "sheet-empty", t("execLogsFailed", { error: error.message })));
       }
     };
-    subView.replaceChildren(el("p", "sheet-empty", "正在读取执行与验证日志…"));
+    subView.replaceChildren(el("p", "sheet-empty", t("execLogsLoading")));
     await fetchLogs();
     logTimer = setInterval(fetchLogs, 2500);
   }
 
   async function openPreview() {
     setView("preview");
-    subView.replaceChildren(el("p", "sheet-empty", "正在加载预览信息…"));
+    subView.replaceChildren(el("p", "sheet-empty", t("previewLoading")));
     const task = getTask();
-    const runtime = await api.runtimeStatus().catch(() => null);
+    const [diffRes, runtime] = await Promise.all([
+      task && api?.diff ? api.diff(task.taskId, task.repo || getRepo()).catch((err) => ({ __err: err })) : Promise.resolve(null),
+      api?.runtimeStatus ? api.runtimeStatus().catch(() => null) : Promise.resolve(null),
+    ]);
+    if (view !== "preview") return;
     subView.replaceChildren();
-    if (task?.pr?.url || task?.prUrl) {
-      const card = el("div", "preview-card");
-      card.append(el("strong", "", task.pr?.number ? "Pull Request #" + task.pr.number : "Pull Request"));
-      card.append(el("small", "", "状态：" + (task.status || "") + (task.headSha ? " · SHA " + task.headSha.slice(0, 8) : "")));
-      const a = el("a", "primary-button preview-link", "在 GitHub 打开 PR 预览");
-      a.href = task.pr?.url || task.prUrl;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      card.append(a);
-      subView.append(card);
+    const diffData = diffRes && !diffRes.__err ? diffRes : (Array.isArray(task?.diff) ? { branch: task.branch || "main", headSha: task.headSha || "", diff: task.diff } : null);
+    const files = Array.isArray(diffData?.diff) ? diffData.diff : [];
+    const refLabel = diffData?.headSha ? diffData.headSha.slice(0, 8) : (diffData?.branch || task?.branch || "");
+    if (!task) {
+      subView.append(el("p", "sheet-empty", t("previewEmptyNoTask")));
+    } else if (diffRes?.__err && !files.length) {
+      subView.append(el("p", "sheet-empty", t("previewLoadFailed", { error: diffRes.__err.message })));
+    } else if (!files.length) {
+      subView.append(el("p", "sheet-empty", t("previewEmptyNoDiff")));
+    } else {
+      const head = el("div", "preview-section-head");
+      head.append(el("strong", "", t("previewChangedFiles") + " (" + files.length + ")"));
+      if (refLabel) head.append(el("small", "", t("previewBranchRef", { ref: refLabel })));
+      subView.append(head);
+      const list = el("div", "preview-file-list");
+      for (const file of files) {
+        const row = el("button", "preview-file-row");
+        row.type = "button";
+        const isMd = /\.md$/i.test(file.path || "");
+        row.append(createFileBadge(file.path), el("span", "preview-file-path", file.path), el("span", "preview-file-tag", isMd ? t("previewRendered") : (file.status || "diff")));
+        row.addEventListener("click", () => { close(); onOpenFileViewer?.(file.path, isMd ? "full" : "diff", diffData); });
+        list.append(row);
+      }
+      subView.append(list);
     }
-    if (runtime) {
-      const site = el("div", "preview-card");
-      site.append(el("strong", "", "线上 Worker：" + (runtime.workerName || "openmanus-v2")));
-      site.append(el("small", "", "当前 Version ID：" + (runtime.versionId || "未获取")));
-      const link = el("a", "secondary-button preview-link", "打开线上站点");
-      link.href = location.origin + "/";
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      site.append(link);
-      subView.append(site);
+    const rawPr = String(task?.pr?.url || task?.prUrl || ""); const prUrl = /^https?:\/\//i.test(rawPr) ? rawPr : "";
+    if (prUrl || runtime) {
+      const sec = el("div", "preview-secondary");
+      sec.append(el("small", "preview-secondary-title", t("previewSecondaryLinks")));
+      if (prUrl) {
+        const a = el("a", "preview-secondary-link", (task.pr?.number ? "PR #" + task.pr.number + " · " : "") + t("previewOpenPr"));
+        a.href = prUrl; a.target = "_blank"; a.rel = "noopener noreferrer"; sec.append(a);
+      }
+      if (runtime) {
+        const site = el("a", "preview-secondary-link", t("previewLiveSite") + (runtime.versionId ? " (" + runtime.versionId.slice(0, 8) + ")" : ""));
+        site.href = location.origin + "/"; site.target = "_blank"; site.rel = "noopener noreferrer"; sec.append(site);
+      }
+      subView.append(sec);
     }
   }
 
@@ -384,11 +398,13 @@ export function createToolsSheet({ api, getRepo, getTask, onMentionFile, onOpenF
       });
     }
     subView.append(card);
+    const mcpTools = Array.isArray(mcp.tools) ? mcp.tools : [];
+    const realCount = typeof mcp.toolCount === "number" ? mcp.toolCount : mcpTools.length;
     const statusRow = el("div", "cfg-row");
-    statusRow.append(el("span", "cfg-row-label", mcp.service));
-    statusRow.append(el("span", "row-status-muted", mcp.connected ? String(mcp.tools.length) : "离线"));
+    statusRow.append(el("span", "cfg-row-label", mcp.service || "my-github-mcp"));
+    statusRow.append(el("span", "row-status-muted", mcp.connected ? String(realCount) : t("offline")));
     subView.append(statusRow);
-    const list = (mcp.tools || []).filter((tool) => !q || (tool.name + " " + tool.description).toLowerCase().includes(q));
+    const list = mcpTools.filter((tool) => !q || (tool.name + " " + (tool.description || "")).toLowerCase().includes(q));
     for (const tool of list) {
       const row = el("div", "plugin-item");
       row.append(el("strong", "", tool.name));

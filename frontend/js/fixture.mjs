@@ -55,7 +55,29 @@ const SAMPLE_DIFF = [
     status: "added",
     path: "docs/verify-notes.md",
     before: "",
-    after: "# Verify\n\nChecks updated cleanly.",
+    after: [
+      "# 任务交付与长文预览报告",
+      "",
+      "> 本文档由任务分支生成，用于验证预览面板直接读取分支版本并安全渲染 Markdown。",
+      "",
+      "## 一、背景与范围",
+      "",
+      "当模型输出预计较长（如小说、论文、长报告）或用户明确要求成文时，正文统一写入任务分支下的 Markdown 文件，聊天窗口仅保留摘要与文件入口。",
+      "",
+      "## 二、关键验证项",
+      "",
+      "- 分支读取：优先使用任务 `headSha` 或 `branch`，避免回退至 `main`。",
+      "- 写入保障：超过单次分片上限时按 UTF-8 字节安全分段追加，失败立即报错，禁止截断。",
+      "- 安全渲染：仅允许 `http:` / `https:` 外链，零 `innerHTML` 注入风险。",
+      "",
+      "### 参考命令",
+      "",
+      "```bash",
+      "npm test && npm run check:lines && npm run scan:secrets",
+      "```",
+      "",
+      "在线说明：[仓库主页](https://github.com/tianxin1300/openmanus-v2)。",
+    ].join("\n"),
   },
 ];
 
@@ -122,7 +144,7 @@ export function renderFixtureView({
   if (fixture === "home" || fixture === "home-menu" || fixture === "home-repo-sheet" || fixture === "home-item-menu") {
     showHomeView({ skipRefresh: true });
     homeView?.setSeedData({
-      pluginsCount: 54,
+      pluginsCount: 1,
       remoteOnline: true,
       tasks: [
         {
@@ -233,7 +255,7 @@ export function renderFixtureView({
         { provider: "infra", envName: "CLOUDFLARE_API_TOKEN", configured: true, keyCount: 1, lengths: [53] },
       ],
       runtime: { versionId: "419f5b27-2270-45f4-8e7e-fe641d1eb45c", workerName: "openmanus-v2" },
-      plugins: { mcp: { service: "my-github-mcp", connected: true, toolCount: 54 } },
+      plugins: { mcp: { service: "my-github-mcp", connected: true, toolCount: 2 } },
     });
     settingsSheet?.open();
     return;
@@ -256,6 +278,10 @@ export function renderFixtureView({
   paint(task);
   if (fixture === "diff" || fixture === "file-diff") {
     fileViewer?.openReview(diffData, { focusPath: "src/orchestrator/runner.mjs", mode: "diff" });
+  } else if (fixture === "preview-files") {
+    toolsSheet?.open("preview");
+  } else if (fixture === "md-preview") {
+    fileViewer?.openReview(diffData, { focusPath: "docs/verify-notes.md", mode: "full" });
   } else if (fixture === "file-menu") {
     fileViewer?.openReview(diffData, { focusPath: "src/orchestrator/runner.mjs", mode: "diff", openMenu: true });
   } else if (fixture === "task-plugins") {
@@ -278,7 +304,7 @@ export function renderFixtureView({
           { deploymentId: "91fbe1dd-496c-437d-a082-4abe2d91c6c1", versionId: "95671820-c213-4c14-afa2-8b96f9c6acb0", createdOn: new Date(Date.now() - 300000).toISOString(), source: "wrangler" },
         ],
       },
-      mcp: { service: "my-github-mcp", connected: true, toolCount: 54 },
+      mcp: { service: "my-github-mcp", connected: true, toolCount: 2 },
     });
     itemSheet?.open(task, { view: "plugins" });
   }
