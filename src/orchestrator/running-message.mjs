@@ -5,6 +5,9 @@ import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
 import { evaluatePolicy } from "../policy/index.mjs";
 import { getProvider } from "../providers/index.mjs";
 import { routeIntent } from "./intent-router.mjs";
+import { buildPendingAction } from "./pending-action.mjs";
+import { buildCommandConfirmationQuestion, buildCommandExecutionUnavailableReply, isCommandExplainIntent, isCommandExecuteIntent } from "./command-confirmation.mjs";
+import { redactAllSecrets } from "../providers/keys.mjs";
 import { json } from "../shared/http.mjs";
 
 const STOP_STATES = new Set(["AWAITING_APPROVAL", "DELIVERED", "FAILED", "CANCELLED", "TIMED_OUT", "PARTIALLY_DELIVERED", "BLOCKED"]);
@@ -108,7 +111,7 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     await auditFor(env, task).write(buildEventEnvelope(task, "task.cancel.requested", {
       completedSteps: progress.completedSteps, files: filesOnBranch(task),
     }));
-    const next = await updateTaskRecord(env, task, "CANCELLED", { cancelRequestedAt: new Date().toISOString() });
+    const next = await updateTaskRecord(env, task, "CANCELLED", { cancelRequestedAt: new Date().toISOString(), pendingAction: null });
     return json({ kind: "running_cancelled", taskId, status: next.status, reply: buildCancelReply(task, progress), task: next, progress });
   }
 
