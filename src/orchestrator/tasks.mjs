@@ -233,7 +233,8 @@ export async function moveTask(id, request, url, env, user) {
   const body = await readJson(request);
   const targetRepo = typeof body.targetRepo === "string" ? body.targetRepo.trim() : "";
   if (!targetRepo || targetRepo === r.repo) return json({ error: "invalid_target_repo" }, 400);
-  if (!repoAllowed(targetRepo, env)) return json({ error: "repository_not_allowlisted" }, 403);
+  const targetAccess = await repositoryAccess(env, user, targetRepo);
+  if (!targetAccess.ok) return json({ error: targetAccess.reason }, targetAccess.status || 403);
   const targetRes = { tenantId: user.userId, projectId: targetRepo, resourceId: id };
   if (!authorize(user, "task:create", targetRes).allowed) return json({ error: "policy_denied" }, 403);
   const at = new Date().toISOString();
