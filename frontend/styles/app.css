@@ -1199,7 +1199,7 @@ html, body { font-size: var(--base-font-size); background: var(--bg); }
   min-height: 46px;
   padding: 11px 6px;
   display: grid;
-  grid-template-columns: 24px auto minmax(0, 1fr) 20px;
+  grid-template-columns: 24px minmax(0, 1fr) 20px;
   align-items: center;
   gap: 10px;
   text-align: left;
@@ -1866,8 +1866,8 @@ html, body { font-size: var(--base-font-size); background: var(--bg); }
   text-align: center;
   overflow-wrap: anywhere;
 }
-.repo-owner-name { color: var(--muted); font-size: 12px; white-space: nowrap; }
+
+/* GitHub App status inside the existing V29 plugins panel */
 .github-app-card { padding: 8px 12px; border: 1px solid var(--hairline); border-radius: 12px; }
 .github-app-card .cfg-row { min-height: 34px; }
 .github-app-card .secondary-button { justify-self: start; }
-.repo-sheet-row .home-project-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
