@@ -45,6 +45,8 @@ async function owned(id, url, env, user, capability) {
   const resource = { tenantId: user.userId, projectId: repo, resourceId: id };
   const policy = authorize(user, capability, resource);
   if (!policy.allowed) return { error: json({ error: "policy_denied" }, 403) };
+  const access = await repositoryAccess(env, user, repo);
+  if (!access.ok) return { error: json({ error: access.reason }, access.status || 403) };
   const task = await getTaskRecord(env, user.userId, repo, id);
   if (!task || task.userId !== user.userId || task.repo !== repo || task.taskId !== id) {
     return { error: json({ error: "task_not_found" }, 404) };
