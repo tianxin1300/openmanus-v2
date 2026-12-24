@@ -1,6 +1,7 @@
 import { getBranch, listAllRepositoryBlobs, readRepositoryFileContent } from "../tools/github.mjs";
 import { updateTaskRecord } from "../workflow/task-store.mjs";
 import { auditFor } from "../audit/index.mjs";
+import { githubAppAccess, githubAppAccessForTask } from "./github-app.mjs";
 import { evaluatePolicy } from "../policy/index.mjs";
 import { json, readJson } from "../shared/http.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
