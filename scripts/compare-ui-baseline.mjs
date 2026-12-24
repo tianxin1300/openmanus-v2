@@ -54,6 +54,30 @@ async function capture(browser, url, vp, outPath) {
   }
 }
 
+async function captureIntentFlow(browser, url, vp, outPath) {
+  const page = await browser.newPage({ viewport: { width: vp.width, height: vp.height }, locale: "zh-CN" });
+  try {
+    await page.goto(url, { waitUntil: "networkidle" });
+    await page.waitForSelector("#chat-view:not([hidden])");
+    await page.waitForSelector(".step-title");
+    const body = await page.locator("body").innerText();
+    const forbidden = ["已将补充纠偏指令加入当前任务", "已发送取消请求", "已恢复任务变更文件", "任务已取消。"];
+    for (const phrase of forbidden) assert.equal(body.includes(phrase), false, "Forbidden fixed receipt: " + phrase);
+    assert.match(body, /什么意思/);
+    assert.match(body, /已完成 2\/12 章/);
+    assert.match(body, /docs\/聚合体V2任务调度架构\.md/);
+    assert.match(body, /文件改动保留/);
+    assert.doesNotMatch(body, /github_installation_validation_failed|provider_all_unavailable|task_not_found|audit_do_timeout|longdoc_acceptance_failed/);
+    const stepTitles = await page.locator(".step-title").allTextContents();
+    assert.ok(stepTitles.length >= 4, "Expected chapter and server steps in the progress panel");
+    for (const title of stepTitles) assert.match(title, /[\u3400-\u9fff]/u, "English-only step title: " + title);
+    await page.screenshot({ path: outPath, fullPage: true });
+    return { screenshot: outPath, stepTitles, forbiddenPhrases: forbidden.length, passed: true };
+  } finally {
+    await page.close();
+  }
+}
+
 async function diffPng(browser, baseBuf, currBuf, diffPath) {
   const page = await browser.newPage();
   try {
@@ -110,14 +134,19 @@ async function main() {
     currSrv = await startStatic(join(repoRoot, "frontend"));
     browser = await chromium.launch();
     const report = [];
+    const intentFlowReport = [];
     for (const vp of VIEWPORTS) {
       const baseShot = await capture(browser, `http://127.0.0.1:${baseSrv.port}/?fixture=home`, vp, join(artifactsDir, `baseline-${vp.name}.png`));
       const currShot = await capture(browser, `http://127.0.0.1:${currSrv.port}/?fixture=home`, vp, join(artifactsDir, `current-${vp.name}.png`));
       const diff = await diffPng(browser, baseShot.png, currShot.png, join(artifactsDir, `diff-${vp.name}.png`));
       report.push({ viewport: vp.name, baseThreads: baseShot.count, currThreads: currShot.count, ...diff, maxAllowedRatio: MAX_DIFF_RATIO, pass: diff.ratio <= MAX_DIFF_RATIO });
+      intentFlowReport.push(await captureIntentFlow(
+        browser, "http://127.0.0.1:" + currSrv.port + "/?fixture=intent-flow", vp,
+        join(artifactsDir, "intent-flow-" + vp.name + ".png")
+      ));
     }
-    writeFileSync(join(artifactsDir, "ui-baseline-diff-report.json"), JSON.stringify({ baselineCommit: BASELINE_SHA, report }, null, 2) + "\n");
-    console.log(JSON.stringify({ check: "ui_baseline_screenshot_diff", baselineCommit: BASELINE_SHA, report }));
+    writeFileSync(join(artifactsDir, "ui-baseline-diff-report.json"), JSON.stringify({ baselineCommit: BASELINE_SHA, report, intentFlow: intentFlowReport }, null, 2) + "\n");
+    console.log(JSON.stringify({ check: "ui_baseline_screenshot_diff", baselineCommit: BASELINE_SHA, report, intentFlow: intentFlowReport }));
     const failed = report.filter((r) => !r.pass);
     if (failed.length) {
       for (const f of failed) process.stderr.write(`FAIL UI_DIFF ${f.viewport}: ratio=${(f.ratio * 100).toFixed(2)}% > ${(MAX_DIFF_RATIO * 100).toFixed(2)}%\n`);
