@@ -49,7 +49,9 @@ export default {
         const appData = await appStatus.json();
         const allowedRepos = appData.status === "connected"
           ? appData.repositories.filter((repo) => repo.selected).map((repo) => repo.fullName)
-          : String(env.AUTH_ALLOWED_REPOS || "").split(",").map((repo) => repo.trim()).filter((repo) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo));
+          : principal.actorType === "user"
+            ? String(env.AUTH_ALLOWED_REPOS || "").split(",").map((repo) => repo.trim()).filter((repo) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo))
+            : [];
         const settings = await readUserSettings(env, principal.userId);
         return json({
           authenticated: true,
