@@ -122,7 +122,7 @@ test("batch_patch commits multiple files with one branch-ref update", async () =
     if (url.pathname === "/repos/" + REPO) return json({ default_branch: "main" });
     if (url.pathname.endsWith("/protection")) return json({ message: "Not Found" }, 404);
     if (url.pathname === "/repos/" + REPO + "/git/commits/" + SHA) return json({ tree: { sha: TREE } });
-    if (url.pathname === "/repos/" + REPO + "/git/trees/" + TREE + "?recursive=1") return json({ tree: [
+    if (url.pathname === "/repos/" + REPO + "/git/trees/" + TREE && url.searchParams.get("recursive") === "1") return json({ tree: [
       { path: "a.txt", type: "blob", mode: "100644", sha: BLOB },
       { path: "b.txt", type: "blob", mode: "100644", sha: "e".repeat(40) }
     ] });
