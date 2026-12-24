@@ -69,7 +69,6 @@ export async function listTasks(url, env, user) {
   }
   const all = [];
   for (const r of repos) {
-  const all = [];
   for (const r of repos) {
     const resource = { tenantId: user.userId, projectId: r, resourceId: "__index__" };
     if (!authorize(user, "task:read", resource).allowed) return json({ error: "policy_denied" }, 403);
