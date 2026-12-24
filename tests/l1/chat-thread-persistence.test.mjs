@@ -55,6 +55,7 @@ function makeEnv(access) {
   const audit = new FakeNamespace(AuditRecord);
   return {
     env: {
+      ...githubAppTestBindings(["tianxin1300/openmanus-v2"]),
       PROVIDER: "groq",
       GROQ_API_KEY: "test-groq-key",
       AUTH_ALLOWED_REPOS: "tianxin1300/openmanus-v2",
