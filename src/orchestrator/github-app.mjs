@@ -3,7 +3,6 @@ import { authenticate } from "../identity/access.mjs";
 import { auditFor } from "../audit/index.mjs";
 import { json, readJson } from "../shared/http.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
-
 const API = "https://api.github.com";
 const API_VERSION = "2022-11-28";
 const STATE_TTL_MS = 10 * 60 * 1000;
@@ -100,22 +99,18 @@ async function githubRequest(path, token, options = {}, env = {}) {
   }
   return data;
 }
-
 function safeError(error, env) {
   const message = error instanceof Error ? error.message : String(error);
   return redactAllSecrets(message, env).slice(0, 240);
 }
-
 function connectionStub(env, userId) {
   return env.CONNECTIONS.get(env.CONNECTIONS.idFromName("user:" + userId));
 }
-
 async function stateObjectId(state) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(state));
   const hash = [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, "0")).join("");
   return "oauth:" + hash;
 }
-
 async function putPendingState(env, state, pending) {
   const stub = env.CONNECTIONS.get(env.CONNECTIONS.idFromName(await stateObjectId(state)));
   const response = await stub.fetch("https://connection.internal/state/put", {
@@ -123,32 +118,27 @@ async function putPendingState(env, state, pending) {
   });
   if (!response.ok) throw new Error("oauth_state_storage_failed");
 }
-
 async function consumePendingState(env, state) {
   const stub = env.CONNECTIONS.get(env.CONNECTIONS.idFromName(await stateObjectId(state)));
   const response = await stub.fetch("https://connection.internal/state/consume", { method: "POST" });
   if (!response.ok) throw new Error("oauth_state_storage_failed");
   return response.json();
 }
-
 async function readConnection(env, userId) {
   const response = await connectionStub(env, userId).fetch("https://connection.internal/connection/read");
   if (!response.ok) throw new Error("github_app_connection_storage_failed");
   return response.json();
 }
-
 async function writeConnection(env, userId, record) {
   const response = await connectionStub(env, userId).fetch("https://connection.internal/connection/write", {
     method: "POST", body: JSON.stringify(record),
   });
   if (!response.ok) throw new Error("github_app_connection_storage_failed");
 }
-
 async function deleteConnection(env, userId) {
   const response = await connectionStub(env, userId).fetch("https://connection.internal/connection/delete", { method: "DELETE" });
   if (!response.ok) throw new Error("github_app_connection_storage_failed");
 }
-
 function permitted(user, capability, resourceId) {
   if (user?.actorType !== "user" || user?.authnMethod !== "cloudflare-access") return false;
   return evaluatePolicy({
@@ -161,7 +151,6 @@ function permitted(user, capability, resourceId) {
     resource: { tenantId: user.userId, projectId: "__connections__", resourceId },
   }).allowed;
 }
-
 async function writeAudit(env, user, type, payload = {}) {
   const task = { userId: user.userId, repo: "__connections__", taskId: "github-app-installation" };
   await auditFor(env, task).write({
@@ -309,7 +298,6 @@ export async function getGitHubAppStatus(env, user) {
     return json({ status: "error", appConfigured: true, error: safeError(error, env), repositories: [] }, error.status || 503);
   }
 }
-
 export async function startGitHubAppConnection(request, env, user) {
   if (!permitted(user, "task:advance", "github-app-connect")) return json({ error: "policy_denied" }, 403);
   const config = appConfig(env);
@@ -330,7 +318,6 @@ export async function startGitHubAppConnection(request, env, user) {
     return json({ error: "github_app_connect_start_failed", message: safeError(error, env) }, 503);
   }
 }
-
 function callbackRedirect(url, status, code = 302) {
   const safe = ["connected", "updated", "denied", "error"].includes(status) ? status : "error";
   return Response.redirect(new URL("/?github_app=" + safe, url.origin).toString(), code);
@@ -445,7 +432,6 @@ export async function handleGitHubAppCallback(request, env) {
     return callbackRedirect(url, "error");
   }
 }
-
 export async function updateGitHubAppRepositories(request, env, user) {
   if (!permitted(user, "task:advance", "github-app-repositories")) return json({ error: "policy_denied" }, 403);
   let body;
@@ -469,7 +455,6 @@ export async function updateGitHubAppRepositories(request, env, user) {
     return json({ error: "github_app_repository_selection_failed", message: safeError(error, env) }, error.status || 503);
   }
 }
-
 export async function disconnectGitHubApp(env, user) {
   if (!permitted(user, "task:advance", "github-app-disconnect")) return json({ error: "policy_denied" }, 403);
   try {
@@ -485,14 +470,12 @@ export async function disconnectGitHubApp(env, user) {
     return json({ error: "github_app_disconnect_failed", message: safeError(error, env) }, 503);
   }
 }
-
 export async function githubAppAccessForTask(env, task, repositoryFullName) {
   if (!task || typeof task.userId !== "string" || !task.userId.trim()) {
     return { ok: false, status: 403, reason: "task_owner_missing" };
   }
   return githubAppAccess(env, { userId: task.userId }, repositoryFullName);
 }
-
 export async function githubAppAccess(env, user, repositoryFullName) {
   if (user?.actorType && user.actorType !== "user") return { ok: false, status: 403, reason: "只有已登录用户可以使用 GitHub App 仓库授权。" };
   try {
