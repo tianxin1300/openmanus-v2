@@ -192,6 +192,12 @@ function authorize(user, capability, resource) {
   });
 }
 
+async function selectedRepositories(env, user) {
+  const response = await getGitHubAppStatus(env, user);
+  const connection = await response.json();
+  return connection.status === "connected" ? connection.repositories.filter((repo) => repo.selected).map((repo) => repo.fullName) : [];
+}
+
 export async function getSettings(env, user) {
   const resource = { tenantId: user.userId, projectId: "__settings__", resourceId: user.userId };
   if (!authorize(user, "task:read", resource).allowed) return json({ error: "policy_denied" }, 403);
