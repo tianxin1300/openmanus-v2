@@ -159,8 +159,10 @@ export async function executeCodeTask(env, task, provider) {
           await save(env, task, "EXECUTING", { steps: task.steps });
         }
         authorizeTask(task, "github:read");
+        await assertInstallationAccess(env, task);
         const branchHead = await getBranch(env, task.repo, branch);
         authorizeTask(task, "github:read");
+        await assertInstallationAccess(env, task);
         const files = await listRepositoryFiles(env, task.repo, branchHead.commit.sha);
         authorizeTask(task, "provider:invoke");
         const discovery = parseModelJson(await provider.complete([
