@@ -482,6 +482,7 @@ export async function githubAppAccessForTask(env, task, repositoryFullName) {
 }
 
 export async function githubAppAccess(env, user, repositoryFullName) {
+  if (user?.actorType && user.actorType !== "user") return { ok: false, status: 403, reason: "human_user_required" };
   try {
     const record = await readConnection(env, user.userId);
     if (!record) return { ok: false, status: 403, reason: "github_app_not_connected" };
