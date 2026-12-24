@@ -576,6 +576,18 @@ const selected = selectionInitialized
 - PR #71 [feat(mcp): add bounded get_file_range tool](https://github.com/tianxin1300/openmanus-v2/pull/71) 的代码 Head `14a1ea88188556722a6c3d265154d113e06cefd5` 已通过 CI Run [51598833911](https://github.com/tianxin1300/openmanus-v2/actions/runs/51598833911)：L1 178/178、0 fail；`l1-guardrails` 与 `ui-screenshots` success；`credential-preflight`、`smoke-only-production` skipped（按 PR 流程预期，不计 PASS 也不阻塞）。
 - 首次 PR 事件门禁曾因 PR 描述缺少 `APPROVED_FILES_START/END` 固定区块而失败（Run #51598880531、#51599230552）；随后已在 PR 描述补齐 4 个实际变更路径。代码 Head `04f845272c8666c5e0b638e95b4b6b41f79335d6` 的 PR 事件 Run [51599383277](https://github.com/tianxin1300/openmanus-v2/actions/runs/51599383277) 已 success：`l1-guardrails`、`ui-screenshots` success；`credential-preflight`、`smoke-only-production` skipped。
 - 部署后外部 GPT Connector 的真实调用仍待完成；未部署前不能声称外部 GPT 已看到新工具。PR 未合并、未部署，等待用户批准。
+- PR #71 扩展范围（在原 55 项基线之上新增 `get_file_range` 与其余 14 项；`update_issue` 为既有工具，补齐/确认 labels、assignees 字段）：
+  - read：`search_code_context{repo,query,context_lines?}`、`list_file_commits{repo,path,branch?}`、`get_pr_diff{repo,pr_number}`、`get_check_status{repo,ref}`；`get_file_range` 的完整契约见上。
+  - write：`batch_patch{repo,branch,patches[]}`、`create_tag`、`create_release`、`update_issue`（labels/assignees）、`set_variable`、`rerun_failed_jobs`。
+  - delete + write：`move_file{repo,branch,from_path,to_path}`（同一 Git tree commit 中删除旧路径并创建新路径）。
+  - secret：`list_secret_names{repo}`（只读名称/时间戳，不返回值）、`set_secret{repo,secret_name,secret_value}`（GitHub 公钥 + sealed-box 加密）。
+  - read：`list_variable_names{repo}`、`download_artifact{repo,artifact_id}`（元信息和需 GitHub 授权的 archive URL）。
+  - 工具源代码注册总数目标为 70（55 + `get_file_range` + 14）；风险等级和完整参数契约写入 `integrations/my-github-mcp/README.md`。
+- `set_secret` 仅 mock/只读验证；没有调用真实 GitHub Secret PUT，不代表已验证生产写入。加密失败必须 fail-closed，禁止明文回退或在响应/日志中输出 Secret 值。
+- 子目录依赖隔离：`integrations/my-github-mcp/package.json` 锁定 `libsodium-wrappers-sumo@0.8.4`；`package-lock.json` 同时精确锁定 `libsodium-sumo@0.8.4`，不修改根 `package.json`/`package-lock.json`。CI 在运行 L1 前仅对该子目录执行 `npm ci --prefix integrations/my-github-mcp`。
+- 加密兼容测试：使用 RFC 7748 X25519 固定公钥向量校验 keypair 派生，再以 libsodium sealed-box encrypt/decrypt 验证 `crypto_box_seal` 输出格式与 48-byte overhead；另对 `set_secret` API 做 mock PUT，解密 mock 捕获的 ciphertext 验证 plaintext 与输入一致。此为标准原语向量 + mock 兼容性验证，不是生产 Secret 写入测试。
+- 打包增量：由 `integrations/my-github-mcp/measure-bundle.mjs` 使用 Wrangler dry-run 比较带真实依赖与 sealed-box stub 基线的输出字节和 gzip 字节；需以 CI 日志中的实际值报告，不能用 npm 包下载大小代替 Worker bundle 增量。
+- 本 PR 不合并、不部署 MCP；真实 Secret 写入测试仍需用户另行授权。
 
 ### 5.6 基线 tag 与线程备份
 
