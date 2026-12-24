@@ -119,7 +119,7 @@ jobs:
           NODE
           /tmp/pw/node_modules/.bin/playwright screenshot --browser chromium --viewport-size "390,844" "http://127.0.0.1:4173/?fixture=awaiting-approval" artifacts/mobile.png
           /tmp/pw/node_modules/.bin/playwright screenshot --browser chromium --viewport-size "1440,1000" "http://127.0.0.1:4173/?fixture=diff" artifacts/desktop.png
-          for name in changed-card file-diff file-menu settings plain-chat tokens empty-chat plus-sheet tools-sheet; do
+          for name in changed-card file-diff file-menu settings plain-chat tokens empty-chat plus-sheet tools-sheet preview-files md-preview; do
             /tmp/pw/node_modules/.bin/playwright screenshot --browser chromium --viewport-size "390,844" "http://127.0.0.1:4173/?fixture=${name}" "artifacts/${name}.png"
           done
           /tmp/pw/node_modules/.bin/playwright screenshot --browser chromium --viewport-size "428,926" "http://127.0.0.1:4173/?fixture=tools-sheet" artifacts/tools-sheet-428.png
@@ -198,6 +198,19 @@ jobs:
             await allPage.screenshot({ path: "artifacts/all-repository-threads-428.png" });
             console.log(JSON.stringify({ check: "all_repositories_topbar_428", status: "PASS", thread_count: renderedRepos.length, titles: renderedRepos, repository_meta: repositoryMeta }));
             await allPage.close();
+            const pvPage = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "zh-CN" });
+            await pvPage.goto("http://127.0.0.1:4173/?fixture=preview-files", { waitUntil: "networkidle" });
+            await pvPage.waitForSelector(".preview-file-row");
+            const pvRows = await pvPage.locator(".preview-file-row").count();
+            assert.ok(pvRows >= 2, "preview panel must show real changed files, not empty state");
+            await pvPage.locator(".preview-file-row").filter({ hasText: "docs/verify-notes.md" }).click();
+            await pvPage.waitForSelector(".fv-md-view h2");
+            await pvPage.screenshot({ path: "artifacts/md-preview-from-files.png" });
+            await pvPage.locator(".fv-mode-btn").filter({ hasText: "源码" }).click();
+            await pvPage.waitForSelector(".fv-code-wrap");
+            await pvPage.screenshot({ path: "artifacts/md-source-toggle.png" });
+            console.log(JSON.stringify({ check: "preview_files_and_md_toggle", status: "PASS", changed_file_rows: pvRows }));
+            await pvPage.close();
           } finally {
             await browser.close();
           }
