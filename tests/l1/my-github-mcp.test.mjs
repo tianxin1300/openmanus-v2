@@ -100,6 +100,10 @@ test("tools/list declares 56 tools with strict schemas and includes get_file_ran
     assert.ok(names.has(required), "missing tool " + required);
   }
 
+  const rangeTool = tools.find((tool) => tool.name === "get_file_range");
+  assert.deepEqual(Object.keys(rangeTool.inputSchema.properties).sort(), ["branch", "end_line", "path", "repo", "start_line"]);
+  assert.deepEqual(rangeTool.inputSchema.required, ["repo", "path", "start_line", "end_line"]);
+
   for (const tool of tools) {
     assert.equal(tool.inputSchema?.type, "object");
     assert.equal(tool.inputSchema?.additionalProperties, false);
