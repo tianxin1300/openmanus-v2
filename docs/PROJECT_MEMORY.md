@@ -574,7 +574,7 @@ const selected = selectionInitialized
 - 相关实际调用证据：测试分支创建时 main SHA `584b28206deedc3cc4146230b41803bdc27b942d`；测试结束时 main SHA `6e08bd6aa8a57824794dc2ef03411105264e18ba`。本轮所有写操作均指定测试分支，没有对 main 调用写入工具。
 - 本次新增第 56 项：`get_file_range`，参数 `{repo,path,branch?,start_line,end_line}`；服务端取完整原文件后按 1 起始、闭区间切片，返回 `start_line`、`end_line`、`total_lines`、`total_bytes`、`truncated`、`next_start_line`、`content`。默认每次最多 200 行，环境变量 `MCP_FILE_RANGE_MAX_LINES` 可配置 1–2000 行。超出文件真实行数返回可读错误；超过单次响应上限时截断并提供下一段起始行。该上限限制返回内容，不限制完整文件的上游下载。
 - PR #71 [feat(mcp): add bounded get_file_range tool](https://github.com/tianxin1300/openmanus-v2/pull/71) 的代码 Head `14a1ea88188556722a6c3d265154d113e06cefd5` 已通过 CI Run [51598833911](https://github.com/tianxin1300/openmanus-v2/actions/runs/51598833911)：L1 178/178、0 fail；`l1-guardrails` 与 `ui-screenshots` success；`credential-preflight`、`smoke-only-production` skipped（按 PR 流程预期，不计 PASS 也不阻塞）。
-- 首次 PR 事件门禁曾因 PR 描述缺少 `APPROVED_FILES_START/END` 固定区块而失败（Run #51598880531、#51599230552）；随后已在 PR 描述补齐 4 个实际变更路径。为让 PR 同步事件使用修正后的描述，追加本次文档审计记录并重新触发 CI；最终 Head 的 PR 事件结果仍须回读。
+- 首次 PR 事件门禁曾因 PR 描述缺少 `APPROVED_FILES_START/END` 固定区块而失败（Run #51598880531、#51599230552）；随后已在 PR 描述补齐 4 个实际变更路径。代码 Head `04f845272c8666c5e0b638e95b4b6b41f79335d6` 的 PR 事件 Run [51599383277](https://github.com/tianxin1300/openmanus-v2/actions/runs/51599383277) 已 success：`l1-guardrails`、`ui-screenshots` success；`credential-preflight`、`smoke-only-production` skipped。
 - 部署后外部 GPT Connector 的真实调用仍待完成；未部署前不能声称外部 GPT 已看到新工具。PR 未合并、未部署，等待用户批准。
 
 ### 5.6 基线 tag 与线程备份
