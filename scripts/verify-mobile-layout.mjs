@@ -254,7 +254,7 @@ async function checkAuthorizationSheet(page) {
   assert.equal(report.cardCount, 2, "authorization page must contain exactly two service cards");
   assert.match(report.text, /GitHub 服务端凭据/);
   assert.match(report.text, /Cloudflare 服务端凭据/);
-  assert.match(report.text, /需要设置/);
+  assert.match(report.text, /未配置服务端凭据/);
   await page.screenshot({ path: path.join(OUT_DIR, "authorization-428.png"), fullPage: false });
   await page.setViewportSize({ width: 926, height: 428 });
   const landscape = await page.evaluate(() => {
