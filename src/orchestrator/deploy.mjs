@@ -122,18 +122,17 @@ export async function scheduleDeployFollowUpAlarm(state, task) {
 export async function syncPendingDeployment(env, task) {
   if (!task || task.deployStatus !== "pending") return task;
   const requestedMs = Date.parse(task.deployRequestedAt || "");
-  const expectedSha = task.deployExpectedMergeSha || "";
+  const taskId = task.taskId;
   const scope = { authorizedRepos: [task.repo] };
   try {
     const listing = toolPayload(await callGithubMcpTool(env, "list_runs", {
       repo: task.repo, branch: "main", event: "workflow_dispatch",
-      ...(expectedSha ? { head_sha: expectedSha } : {}),
       ...(Number.isFinite(requestedMs) ? { created: ">=" + new Date(requestedMs - 60000).toISOString() } : {}),
       per_page: 20, page: 1,
     }, scope));
     const runs = Array.isArray(listing) ? listing : listing?.workflow_runs || listing?.runs || [];
     const run = runs.find((item) => item.event === "workflow_dispatch"
-      && (!expectedSha || item.head_sha === expectedSha)
+      && String(item.display_title || item.name || "").includes(taskId)
       && (!Number.isFinite(requestedMs) || Date.parse(item.created_at || "") >= requestedMs - 60000));
     if (!run) {
       if (Number.isFinite(requestedMs) && Date.now() - requestedMs > 15 * 60 * 1000) {
