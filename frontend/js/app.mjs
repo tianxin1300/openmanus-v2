@@ -285,7 +285,7 @@ const toolsSheet = createToolsSheet({
   onConnectGitHub: startGitHubApp,
   onGitHubAppUpdated: (data, options = {}) => {
     githubApp = data;
-    allowedRepos = uniqueRepos((data.repositories || []).filter((item) => item.selected).map((item) => item.fullName));
+    allowedRepos = uniqueRepos((data.repositories || []).filter((item) => item.selected).map((item) => item.fullName)); if (repo() && !allowedRepos.includes(repo())) setRepo(allowedRepos[0] || "");
     renderTopbarRepositories();
     if (options.refreshHome) homeView?.refresh?.();
     else homeView?.renderGroups?.();
