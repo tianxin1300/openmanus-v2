@@ -1,0 +1,336 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  extractPrNumberHint,
+  resolveAncestorContext,
+  buildContinuityPromptBlock,
+} from "../../src/orchestrator/continuity.mjs";
+import { handleChat, startTask } from "../../src/orchestrator/entry.mjs";
+import { locateFileAcrossCandidates } from "../../src/tools/github.mjs";
+import { TaskRecord } from "../../src/workflow/task-record.mjs";
+import { createTaskRecord, getTaskRecord } from "../../src/workflow/task-store.mjs";
+import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
+
+const USER = { userId: "user-1", actorId: "user-1", actorType: "user", authnMethod: "cloudflare-access", email: "owner@example.com" };
+const REPO = "org-a/repo-a";
+
+function makeMemoryStorage() {
+  const store = new Map();
+  return {
+    store,
+    get: async (k) => (store.has(k) ? structuredClone(store.get(k)) : undefined),
+    put: async (k, v) => { store.set(k, structuredClone(v)); },
+    delete: async (k) => store.delete(k),
+    setAlarm: async () => {},
+  };
+}
+
+function makeTasksBinding(envRef) {
+  const instances = new Map();
+  const stateOf = (name) => {
+    if (!instances.has(name)) {
+      const storage = makeMemoryStorage();
+      instances.set(name, { storage, instance: new TaskRecord({ storage }, envRef) });
+    }
+    return instances.get(name);
+  };
+  return {
+    idFromName: (name) => name,
+    get: (name) => ({ fetch: (input, init) => stateOf(name).instance.fetch(input instanceof Request ? input : new Request(input, init)) }),
+  };
+}
+
+function makeAuditBinding() {
+  const logs = new Map();
+  return {
+    idFromName: (name) => name,
+    get: (name) => ({
+      fetch: async (input, init) => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        const p = new URL(req.url).pathname;
+        if (!logs.has(name)) logs.set(name, []);
+        if (p.endsWith("/append")) { const ev = await req.json(); logs.get(name).push(ev); return Response.json({ ok: true, seq: logs.get(name).length }); }
+        if (p.endsWith("/events")) return Response.json({ events: logs.get(name) });
+        return Response.json({ ok: true });
+      },
+    }),
+  };
+}
+
+function makeEnv(extra = {}) {
+  const env = { ...githubAppTestBindings([REPO]), ...extra };
+  env.TASKS = makeTasksBinding(env);
+  env.AUDIT = makeAuditBinding();
+  return env;
+}
+
+function rpcOk(id, obj) {
+  return new Response(JSON.stringify({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: typeof obj === "string" ? obj : JSON.stringify(obj) }] } }), { status: 200, headers: { "content-type": "application/json" } });
+}
+
+test("extractPrNumberHint disambiguates '在65' as PR #65 when conversation has associated PR", () => {
+  assert.equal(extractPrNumberHint("在65把 thesis.md 删掉", [65]), 65);
+  assert.equal(extractPrNumberHint("帮我看下 PR #65", [42]), 65);
+  assert.equal(extractPrNumberHint("修改第 65 行", [65]), 65);
+  assert.equal(extractPrNumberHint("删掉第65行", []), null);
+  assert.equal(extractPrNumberHint("在65删掉", []), 65);
+});
+
+test("regression: create thesis.md -> clarify turn -> delete keeps same rootThreadId and inherits parent branch", async () => {
+  const env = makeEnv({ GROQ_API_KEY: "fixture-" + "cont" });
+  const now = new Date().toISOString();
+  // Round 1: work task created thesis.md on code/task-29a2b7674897 (open PR #65)
+  await createTaskRecord(env, {
+    taskId: "task-29a2b7674897",
+    rootThreadId: "thread-thesis-1",
+    threadType: "work",
+    userId: USER.userId,
+    repo: REPO,
+    ref: "main",
+    branch: "code/task-29a2b7674897",
+    headSha: "1".repeat(40),
+    diff: [{ path: "docs/thesis.md", status: "added", before: "", after: "# Thesis\n" }],
+    pr: { number: 65, url: "https://example.com/pr/65", merged: false },
+    status: "AWAITING_APPROVAL",
+    version: 1,
+    instruction: "新建 thesis.md",
+    messages: [{ role: "user", content: "新建 thesis.md" }],
+    attachments: [],
+    steps: [],
+    correlationId: "corr-thesis",
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const origFetch = globalThis.fetch;
+  const seenPrompts = [];
+  let replyPayload = JSON.stringify({ kind: "clarify", question: "请问你要删除 PR #65 上的 docs/thesis.md 吗？" });
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    seenPrompts.push(JSON.stringify(body.messages));
+    return Response.json({ choices: [{ message: { content: replyPayload } }], model: "openai/gpt-oss-120b" });
+  };
+
+  try {
+    // Round 2: user asks follow-up -> model asks clarifying question (chat/clarify turn)
+    const r2 = await handleChat(new Request("https://v2.example.com/api/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        message: "在65删掉这个",
+        repo: REPO,
+        threadId: "task-29a2b7674897",
+        parentTaskId: "task-29a2b7674897",
+      }),
+    }), env, USER);
+    assert.equal(r2.status, 200);
+    const d2 = await r2.json();
+    assert.equal(d2.kind, "clarify");
+    assert.equal(d2.rootThreadId, "thread-thesis-1");
+    assert.equal(d2.boundBranch, "code/task-29a2b7674897");
+    assert.equal(d2.boundPr?.number, 65);
+    assert.equal(d2.branchState, "unmerged_branch");
+    // Prompt MUST contain disambiguation hit for PR #65 and thesis.md
+    assert.ok(seenPrompts[0].includes("DISAMBIGUATION HIT") && seenPrompts[0].includes("#65"));
+    assert.ok(seenPrompts[0].includes("docs/thesis.md"));
+
+    // Round 3: user answers confirmation WITHOUT passing parentTaskId (only threadId!) — simulates page reload!
+    replyPayload = JSON.stringify({ kind: "work" });
+    let callIdx = 0;
+    globalThis.fetch = async (_url, init) => {
+      callIdx++;
+      const body = JSON.parse(init.body);
+      seenPrompts.push(JSON.stringify(body.messages));
+      const content = callIdx === 1
+        ? JSON.stringify({ kind: "work" })
+        : JSON.stringify({ steps: [{ id: "delete-thesis", title: "删除 docs/thesis.md" }] });
+      return Response.json({ choices: [{ message: { content } }], model: "openai/gpt-oss-120b" });
+    };
+    const r3 = await handleChat(new Request("https://v2.example.com/api/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        message: "是的，删掉",
+        repo: REPO,
+        threadId: d2.threadId,
+      }),
+    }), env, USER);
+    assert.equal(r3.status, 202);
+    const d3 = await r3.json();
+    assert.equal(d3.rootThreadId, "thread-thesis-1");
+    assert.equal(d3.ref, "code/task-29a2b7674897");
+    assert.equal(d3.branchState, "unmerged_branch");
+    assert.equal(d3.boundPr?.number, 65);
+    const task3 = await getTaskRecord(env, USER.userId, REPO, d3.taskId);
+    assert.equal(task3.inheritBranch, "code/task-29a2b7674897");
+    assert.equal(task3.lastWorkTaskId, "task-29a2b7674897");
+    assert.ok(task3.inheritDiff.some((f) => f.path === "docs/thesis.md"));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("3-state branch resolution: merged PR resolves to latest main even after ancestor branch deleted", async () => {
+  const env = makeEnv();
+  const now = new Date().toISOString();
+  await createTaskRecord(env, {
+    taskId: "task-merged-1",
+    rootThreadId: "thread-m1",
+    threadType: "work",
+    userId: USER.userId,
+    repo: REPO,
+    ref: "main",
+    branch: "code/task-merged-1",
+    mergeSha: "9".repeat(40),
+    diff: [{ path: "docs/thesis.md", status: "added" }],
+    pr: { number: 65, url: "https://example.com/pr/65", merged: true },
+    status: "DELIVERED",
+    version: 1,
+    instruction: "建 thesis.md",
+    messages: [{ role: "user", content: "建 thesis.md" }],
+    attachments: [],
+    steps: [],
+    correlationId: "corr-m1",
+    createdAt: now,
+    updatedAt: now,
+  });
+  // Insert a chat turn between merged task and next follow-up
+  await createTaskRecord(env, {
+    taskId: "chat-mid-1",
+    threadType: "chat",
+    parentTaskId: "task-merged-1",
+    userId: USER.userId,
+    repo: REPO,
+    ref: "main",
+    status: "CHAT",
+    version: 1,
+    instruction: "确认合并",
+    messages: [{ role: "user", content: "合并了吗？" }, { role: "assistant", content: "已合并 PR #65" }],
+    attachments: [],
+    steps: [],
+    diff: [],
+    branch: null,
+    pr: null,
+    correlationId: "corr-m1",
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const provider = { provider: "fake", model: "fake-1", complete: async () => JSON.stringify({ steps: [{ id: "del-thesis", title: "删除 docs/thesis.md" }] }) };
+  const res = await startTask("删掉 thesis.md", REPO, env, USER, provider, { parentTaskId: "chat-mid-1" });
+  assert.equal(res.status, 202);
+  const body = await res.json();
+  assert.equal(body.rootThreadId, "thread-m1");
+  assert.equal(body.branchState, "merged_main");
+  assert.equal(body.ref, "main");
+  assert.equal(body.boundPr?.number, 65);
+  const child = await getTaskRecord(env, USER.userId, REPO, body.taskId);
+  assert.equal(child.inheritBranch ?? null, null);
+  assert.equal(child.mergedFromSha, "9".repeat(40));
+  assert.equal(child.lastWorkTaskId, "task-merged-1");
+});
+
+test("5 consecutive follow-up rounds preserve one rootThreadId and continuous parentTaskId chain", async () => {
+  const env = makeEnv({ GROQ_API_KEY: "fixture-" + "5r" });
+  const origFetch = globalThis.fetch;
+  const responses = [
+    { kind: "chat", reply: "r1" },
+    { kind: "clarify", question: "r2?" },
+    { kind: "work" }, { steps: [{ id: "edit-1", title: "编辑文件 1" }] },
+    { kind: "chat", reply: "r4" },
+    { kind: "work" }, { steps: [{ id: "edit-2", title: "编辑文件 2" }] },
+  ];
+  let idx = 0;
+  globalThis.fetch = async () => {
+    const next = responses[idx] || { steps: [{ id: "edit", title: "编辑文件" }] };
+    idx++;
+    return Response.json({ choices: [{ message: { content: JSON.stringify(next) } }], model: "openai/gpt-oss-120b" });
+  };
+  try {
+    let threadId = null;
+    let rootThreadId = null;
+    let parentTaskId = null;
+    const seenRoots = new Set();
+    for (let round = 0; round < 5; round++) {
+      const r = await handleChat(new Request("https://v2.example.com/api/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          message: "round " + (round + 1),
+          repo: REPO,
+          ...(threadId ? { threadId } : {}),
+          ...(rootThreadId ? { rootThreadId } : {}),
+          ...(parentTaskId ? { parentTaskId } : {}),
+        }),
+      }), env, USER);
+      const d = await r.json();
+      if (!rootThreadId) rootThreadId = d.rootThreadId;
+      seenRoots.add(d.rootThreadId);
+      assert.equal(d.rootThreadId, rootThreadId);
+      if (d.kind === "work") {
+        // planner consumes extra fetch call
+        parentTaskId = d.taskId;
+        threadId = d.taskId;
+      } else {
+        threadId = d.threadId;
+        parentTaskId = d.threadId;
+      }
+    }
+    assert.equal(seenRoots.size, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("locateFileAcrossCandidates searches current -> parent -> open_pr (preferred first) -> main", async () => {
+  const searched = [];
+  const env = makeEnv({
+    MCP_DISPATCH_TOKEN: "test-token",
+    MY_GITHUB_MCP: {
+      async fetch(req) {
+        const rpc = await req.json();
+        const { name, arguments: args } = rpc.params;
+        if (name === "list_prs") {
+          return rpcOk(rpc.id, [
+            { number: 12, head: { ref: "code/other" }, html_url: "https://example.com/pr/12" },
+            { number: 65, head: { ref: "code/task-29a2b7674897" }, html_url: "https://example.com/pr/65" },
+          ]);
+        }
+        if (name === "list_pr_files") return rpcOk(rpc.id, []);
+        if (name === "get_branch") {
+          searched.push(args.branch);
+          return rpcOk(rpc.id, { name: args.branch, commit: { sha: "a".repeat(40) } });
+        }
+        if (name === "get_file") {
+          if (args.branch === "a".repeat(40) && searched[searched.length - 1] === "code/task-29a2b7674897") {
+            return rpcOk(rpc.id, "# Thesis content");
+          }
+          return new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { isError: true, content: [{ type: "text", text: "github_read_failed_http_404" }] } }));
+        }
+        return rpcOk(rpc.id, { ok: true });
+      },
+    },
+  });
+  const hit = await locateFileAcrossCandidates(env, REPO, "docs/thesis.md", { user: USER }, {
+    currentBranch: "code/new-empty",
+    parentBranch: "code/missing-parent",
+    preferredPrNumber: 65,
+  });
+  assert.equal(hit.found, true);
+  assert.equal(hit.source, "open_pr");
+  assert.equal(hit.branch, "code/task-29a2b7674897");
+  assert.equal(hit.pr?.number, 65);
+  assert.equal(hit.switched, true);
+  assert.deepEqual(searched, ["code/new-empty", "code/missing-parent", "code/task-29a2b7674897"]);
+});
+
+test("frontend renders #thread-binding-bar and forwards rootThreadId", () => {
+  const html = readFileSync(join(process.cwd(), "frontend/index.html"), "utf8");
+  const api = readFileSync(join(process.cwd(), "frontend/js/api.mjs"), "utf8");
+  const app = readFileSync(join(process.cwd(), "frontend/js/app.mjs"), "utf8");
+  assert.ok(html.includes('id="thread-binding-bar"'));
+  assert.ok(api.includes("rootThreadId"));
+  assert.ok(app.includes("syncThreadBindingBar") && app.includes("rootThreadId"));
+});

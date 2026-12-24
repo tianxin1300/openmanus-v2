@@ -10,6 +10,7 @@ import { sanitizePlan, serverSteps } from "./plan.mjs";
 import { normalizeApprovalMode, readUserSettings } from "./settings.mjs";
 import { githubAppAccess } from "./github-app.mjs";
 import { LONGDOC_CHAT_GUARD_PROMPT, LONGDOC_SYSTEM_RULES, extractLongDocSpec, isLongDocRequest } from "./longdoc.mjs";
+import { resolveAncestorContext, buildContinuityPromptBlock, extractPrNumberHint, isChatOrClarify } from "./continuity.mjs";
 
 function actor(user) {
   return {
@@ -109,27 +110,33 @@ export async function handleChat(request, env, user) {
   const rotateKeysOn429 = typeof userSettings.rotateKeysOn429 === "boolean" ? userSettings.rotateKeysOn429 : true;
 
   const requestedThreadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
+  const bodyParentId = typeof body.parentTaskId === "string" ? body.parentTaskId.trim() : (typeof body.parent_task_id === "string" ? body.parent_task_id.trim() : "");
+  const bodyRootThreadId = typeof body.rootThreadId === "string" ? body.rootThreadId.trim() : "";
   const repoAccess = repo ? await githubAppAccess(env, user, repo) : null;
   const canPersistChat = Boolean(env?.TASKS && repo && repoAccess?.ok);
-  let existingThread = null;
+  let existingThread = null, requestedWorkTask = null;
   if (requestedThreadId) {
     if (!canPersistChat) return json({ error: "repository_not_allowlisted" }, 403);
     const tRes = { tenantId: user.userId, projectId: repo, resourceId: requestedThreadId };
-    if (!authorize(user, "chat:send", tRes).allowed || !authorize(user, "task:read", tRes).allowed) {
-      return json({ error: "policy_denied" }, 403);
-    }
+    if (!authorize(user, "chat:send", tRes).allowed || !authorize(user, "task:read", tRes).allowed) return json({ error: "policy_denied" }, 403);
     const loaded = await getTaskRecord(env, user.userId, repo, requestedThreadId);
     if (!loaded || loaded.userId !== user.userId || loaded.repo !== repo) return json({ error: "thread_not_found" }, 404);
-    if (loaded.threadType !== "chat" && loaded.status !== "CHAT") return json({ error: "thread_not_chat" }, 409);
-    existingThread = loaded;
+    if (isChatOrClarify(loaded)) existingThread = loaded;
+    else requestedWorkTask = loaded;
   }
-  const chatId = existingThread?.correlationId || crypto.randomUUID();
-  const chatTask = {
-    taskId: existingThread?.taskId || ("chat-" + chatId),
-    userId: user.userId,
-    repo: repo || "chat",
-    correlationId: chatId,
-  };
+  let explicitParentTask = null;
+  const resolvedParentHintId = bodyParentId || requestedWorkTask?.taskId || "";
+  if (resolvedParentHintId && env?.TASKS && repo && canPersistChat) {
+    const pLoaded = requestedWorkTask && requestedWorkTask.taskId === resolvedParentHintId
+      ? requestedWorkTask
+      : await getTaskRecord(env, user.userId, repo, resolvedParentHintId).catch(() => null);
+    if (pLoaded && pLoaded.userId === user.userId && pLoaded.repo === repo) explicitParentTask = pLoaded;
+  }
+  const continuitySeed = existingThread || explicitParentTask || requestedWorkTask || null;
+  const continuity = continuitySeed ? await resolveAncestorContext(env, user.userId, repo, continuitySeed) : null;
+  const rootThreadId = bodyRootThreadId || continuity?.rootThreadId || existingThread?.taskId || requestedWorkTask?.taskId || null;
+  const chatId = existingThread?.correlationId || continuity?.correlationId || crypto.randomUUID();
+  const chatTask = { taskId: existingThread?.taskId || ("chat-" + crypto.randomUUID()), userId: user.userId, repo: repo || "chat", correlationId: chatId };
   const resource = { tenantId: user.userId, projectId: repo || "chat", resourceId: chatTask.taskId };
   const decision = authorize(user, "chat:send", resource);
   if (!decision.allowed) return json({ error: "policy_denied", reason: decision.reason }, 403);
@@ -147,51 +154,48 @@ export async function handleChat(request, env, user) {
   });
   const longDocIntent = isLongDocRequest(message);
   const userPrompt = message + formatAttachmentSummary(parsedAtt.items);
-  const historyMsgs = formatHistoryMessages(existingThread?.messages);
-  const classifierSystem = "Classify the user's intent strictly by semantics. Return JSON only: {kind:'chat'|'work'|'clarify',reply?:string,question?:string}. Choose 'chat' for questions, explanations, summaries, code review discussion, or casual conversation that should NOT modify the repository. Choose 'work' ONLY when the user explicitly requests creating, modifying, fixing, deleting, or deploying repository code/docs/tests/config with clear scope, OR when the user requests a long-form document/article/novel/paper/report whose output is expected to be long (write it as .md file(s) on the task branch and reply in chat only with a concise summary plus the file entry; keep short answers in 'chat'). Choose 'clarify' when intent or target scope is ambiguous or incomplete; provide a concise clarifying question in question (never assume or start modifying files). For 'chat', include a clear Markdown answer in reply." + (longDocIntent ? "\n\n" + LONGDOC_SYSTEM_RULES : "");
-  const output = await provider.complete([
-    { role: "system", content: classifierSystem },
-    ...historyMsgs,
-    { role: "user", content: userPrompt },
-  ]);
+  const historyMsgs = continuity?.historyMessages?.length ? continuity.historyMessages : formatHistoryMessages(existingThread?.messages);
+  const continuityBlock = buildContinuityPromptBlock(continuity, message);
+  const classifierSystem = "Classify the user's intent strictly by semantics. Return JSON only: {kind:'chat'|'work'|'clarify',reply?:string,question?:string}. Choose 'chat' for questions, explanations, summaries, code review discussion, or casual conversation that should NOT modify the repository. Choose 'work' ONLY when the user explicitly requests creating, modifying, fixing, deleting, or deploying repository code/docs/tests/config with clear scope, OR when the user requests a long-form document/article/novel/paper/report whose output is expected to be long (write it as .md file(s) on the task branch and reply in chat only with a concise summary plus the file entry; keep short answers in 'chat'). Choose 'clarify' when intent or target scope is ambiguous or incomplete; provide a concise clarifying question in question (never assume or start modifying files). For 'chat', include a clear Markdown answer in reply." + (continuityBlock ? "\n\n" + continuityBlock : "") + (longDocIntent ? "\n\n" + LONGDOC_SYSTEM_RULES : "");
+  const output = await provider.complete([{ role: "system", content: classifierSystem }, ...historyMsgs, { role: "user", content: userPrompt }]);
   let result;
   try { result = parseModelJson(output); } catch { throw new Error("provider_invalid_classification_json"); }
   if (longDocIntent && (!result || result.kind === "chat")) result = { ...(result || {}), kind: "work" };
   let modelUsed = provider.lastUsed || { provider: provider.provider, model: provider.model };
+  const turnMeta = {
+    rootThreadId: rootThreadId || chatTask.taskId,
+    parentTaskId: existingThread?.parentTaskId || explicitParentTask?.taskId || continuity?.ancestorTaskId || null,
+    lastWorkTaskId: continuity?.ancestorTaskId || null,
+    boundBranch: continuity?.boundBranch || null,
+    boundPr: continuity?.boundPr || null,
+    branchState: continuity?.branchState || "none",
+    inheritBranch: continuity?.inheritBranch || null,
+    inheritHeadSha: continuity?.inheritHeadSha || null,
+    inheritDiff: continuity?.inheritDiff || [],
+    inheritPr: continuity?.inheritPr || null,
+    associatedPrNumbers: continuity?.associatedPrNumbers || [],
+  };
+  const boundPayload = { rootThreadId: turnMeta.rootThreadId, parentTaskId: turnMeta.parentTaskId, lastWorkTaskId: turnMeta.lastWorkTaskId, boundBranch: turnMeta.boundBranch, boundPr: turnMeta.boundPr, branchState: turnMeta.branchState, associatedPrNumbers: turnMeta.associatedPrNumbers };
   if (result.kind === "clarify") {
-    const question = typeof result.question === "string" && result.question.trim()
-      ? result.question.trim()
-      : (typeof result.reply === "string" && result.reply.trim() ? result.reply.trim() : "请明确说明你要修改的目标文件、具体改动内容，或你希望先只做分析还是直接执行改动？");
-    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply: question, kind: "clarify", attachments: parsedAtt.items, modelUsed, canPersistChat });
-    return json({ kind: "clarify", reply: question, question, modelUsed, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo } : {}) });
+    const question = typeof result.question === "string" && result.question.trim() ? result.question.trim() : (typeof result.reply === "string" && result.reply.trim() ? result.reply.trim() : "请明确说明你要修改的目标文件、具体改动内容，或你希望先只做分析还是直接执行改动？");
+    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply: question, kind: "clarify", attachments: parsedAtt.items, modelUsed, canPersistChat, turnMeta });
+    return json({ kind: "clarify", reply: question, question, modelUsed, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
   }
   if (result.kind !== "work") {
     let reply = typeof result.reply === "string" ? result.reply.trim() : "";
     if (!reply) {
-      reply = await provider.complete([
-        { role: "system", content: longDocIntent ? LONGDOC_CHAT_GUARD_PROMPT : "You are a concise engineering assistant. Keep short answers directly in chat with clear Markdown, fenced code blocks, and inline code where helpful; long-form articles/novels/papers should be written as .md files on a task branch with only a summary and file entry in chat." },
-        ...historyMsgs,
-        { role: "user", content: userPrompt },
-      ]);
+      reply = await provider.complete([{ role: "system", content: (longDocIntent ? LONGDOC_CHAT_GUARD_PROMPT : "You are a concise engineering assistant. Keep short answers directly in chat with clear Markdown, fenced code blocks, and inline code where helpful.") + (continuityBlock ? "\n\n" + continuityBlock : "") }, ...historyMsgs, { role: "user", content: userPrompt }]);
       modelUsed = provider.lastUsed || modelUsed;
     }
-    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply, kind: "chat", attachments: parsedAtt.items, modelUsed, canPersistChat });
-    return json({ kind: "chat", reply, modelUsed, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
+    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply, kind: "chat", attachments: parsedAtt.items, modelUsed, canPersistChat, turnMeta });
+    return json({ kind: "chat", reply, modelUsed, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
   }
-  if (!repo) {
-    const question = "请先选择要操作的目标仓库，再继续执行这项改动。";
-    return json({ kind: "clarify", reply: question, question, modelUsed });
-  }
-
+  if (!repo) return json({ kind: "clarify", reply: "请先选择要操作的目标仓库，再继续执行这项改动。", question: "请先选择要操作的目标仓库，再继续执行这项改动。", modelUsed });
   return startTask(message, repo, env, user, provider, {
-    preferredProvider,
-    preferredModel,
-    providerOrder,
-    rotateKeysOn429,
-    approvalMode,
-    attachments: parsedAtt.items,
-    priorThread: existingThread,
-    parentTaskId: typeof body.parentTaskId === "string" ? body.parentTaskId.trim() : (typeof body.parent_task_id === "string" ? body.parent_task_id.trim() : null),
+    preferredProvider, preferredModel, providerOrder, rotateKeysOn429, approvalMode,
+    attachments: parsedAtt.items, priorThread: existingThread,
+    parentTaskId: resolvedParentHintId || existingThread?.taskId || null,
+    rootThreadId: turnMeta.rootThreadId,
     ref: typeof body.ref === "string" && body.ref.trim() ? body.ref.trim() : "",
   });
 }
@@ -217,45 +221,31 @@ function formatConversationContext(messages) {
   return "\n\nPrior conversation context:\n" + hist.map((m) => (m.role === "assistant" ? "Assistant: " : "User: ") + m.content).join("\n");
 }
 
-async function persistChatTurn({ env, user, repo, chatTask, existingThread, instruction, userPrompt, reply, kind, attachments, modelUsed, canPersistChat }) {
+async function persistChatTurn({ env, user, repo, chatTask, existingThread, instruction, userPrompt, reply, kind, attachments, modelUsed, canPersistChat, turnMeta = {} }) {
   if (!canPersistChat) return null;
   const now = new Date().toISOString();
-  const nextTurns = [
-    { role: "user", content: userPrompt, at: now },
-    { role: "assistant", content: reply, kind, modelUsed, at: now },
-  ];
+  const nextTurns = [{ role: "user", content: userPrompt, at: now }, { role: "assistant", content: reply, kind, modelUsed, at: now }];
+  const metaPatch = {
+    rootThreadId: turnMeta.rootThreadId || existingThread?.rootThreadId || chatTask.taskId,
+    ...(turnMeta.lastWorkTaskId ? { lastWorkTaskId: turnMeta.lastWorkTaskId } : {}),
+    ...(turnMeta.boundBranch ? { boundBranch: turnMeta.boundBranch } : {}),
+    ...(turnMeta.boundPr ? { boundPr: turnMeta.boundPr } : {}),
+    branchState: turnMeta.branchState || "none",
+    ...(turnMeta.inheritBranch ? { inheritBranch: turnMeta.inheritBranch } : {}),
+    ...(turnMeta.inheritHeadSha ? { inheritHeadSha: turnMeta.inheritHeadSha } : {}),
+    ...(Array.isArray(turnMeta.inheritDiff) && turnMeta.inheritDiff.length ? { inheritDiff: turnMeta.inheritDiff } : {}),
+    ...(turnMeta.inheritPr ? { inheritPr: turnMeta.inheritPr } : {}),
+    ...(Array.isArray(turnMeta.associatedPrNumbers) && turnMeta.associatedPrNumbers.length ? { associatedPrNumbers: turnMeta.associatedPrNumbers } : {}),
+  };
   if (existingThread) {
     const mergedAtt = [...(existingThread.attachments || []), ...attachments].slice(-8);
-    return updateTaskRecord(env, existingThread, null, {
-      messages: [...(existingThread.messages || []), ...nextTurns],
-      attachments: mergedAtt,
-      modelUsed,
-      updatedAt: now,
-    });
+    return updateTaskRecord(env, existingThread, null, { messages: [...(existingThread.messages || []), ...nextTurns], attachments: mergedAtt, modelUsed, ...metaPatch, updatedAt: now });
   }
-  const thread = {
-    taskId: chatTask.taskId,
-    threadType: "chat",
-    userId: user.userId,
-    repo,
-    ref: "main",
-    parentTaskId: null,
-    correlationId: chatTask.correlationId,
-    status: "CHAT",
-    version: 1,
-    instruction: instruction.slice(0, 140),
-    messages: nextTurns,
-    attachments,
-    steps: [],
-    diff: [],
-    branch: null,
-    pr: null,
-    error: null,
-    modelUsed,
-    createdAt: now,
-    updatedAt: now,
-  };
-  return createTaskRecord(env, thread);
+  return createTaskRecord(env, {
+    taskId: chatTask.taskId, parentTaskId: turnMeta.parentTaskId ?? null, threadType: "chat", userId: user.userId, repo, ref: turnMeta.boundBranch || "main",
+    correlationId: chatTask.correlationId, status: "CHAT", version: 1, instruction: instruction.slice(0, 140),
+    messages: nextTurns, attachments, steps: [], diff: [], branch: null, pr: null, error: null, modelUsed, ...metaPatch, createdAt: now, updatedAt: now,
+  });
 }
 
 export async function startTask(instruction, repo, env, user, provider, options = {}) {
@@ -271,17 +261,17 @@ export async function startTask(instruction, repo, env, user, provider, options 
       return json({ error: "parent_task_not_found" }, 404);
     }
   }
-  const inheritSource = parentTask || (priorThread?.branch ? priorThread : null);
-  const inheritBranch = inheritSource?.branch && inheritSource.branch !== "main" && !inheritSource?.mergeSha && !inheritSource?.pr?.merged
-    ? inheritSource.branch
-    : null;
-  const ref = typeof options.ref === "string" && options.ref.trim()
-    ? options.ref.trim()
-    : (inheritBranch || "main");
+  const seedForChain = parentTask || priorThread || null;
+  const continuity = seedForChain ? await resolveAncestorContext(env, user.userId, repo, seedForChain) : null;
+  const inheritBranch = continuity?.inheritBranch || null;
+  const branchState = continuity?.branchState || "none";
+  const preferredPrNumber = extractPrNumberHint(instruction, continuity?.associatedPrNumbers || []);
+  const ref = branchState === "merged_main" ? "main" : (typeof options.ref === "string" && options.ref.trim() && options.ref.trim() !== "main" ? options.ref.trim() : (continuity?.resolvedRef || "main"));
   if (!isValidRef(ref)) return json({ error: "invalid_ref" }, 400);
-  const parentTaskId = parentTask ? parentTask.taskId : null;
-  const correlationId = priorThread?.correlationId || deriveCorrelationId({ taskId: id, parentTask });
-  const priorMessages = Array.isArray(priorThread?.messages) ? priorThread.messages : (Array.isArray(parentTask?.messages) ? parentTask.messages : []);
+  const parentTaskId = parentTask ? parentTask.taskId : (priorThread?.taskId || null);
+  const rootThreadId = options.rootThreadId || continuity?.rootThreadId || priorThread?.rootThreadId || priorThread?.taskId || id;
+  const correlationId = priorThread?.correlationId || continuity?.correlationId || deriveCorrelationId({ taskId: id, parentTask });
+  const priorMessages = continuity?.historyMessages?.length ? continuity.historyMessages : (Array.isArray(priorThread?.messages) ? priorThread.messages : (Array.isArray(parentTask?.messages) ? parentTask.messages : []));
   const priorAttachments = Array.isArray(priorThread?.attachments) ? priorThread.attachments : (Array.isArray(parentTask?.attachments) ? parentTask.attachments : []);
   const newAttachments = Array.isArray(options.attachments) ? options.attachments : [];
   const attachments = [...priorAttachments, ...newAttachments].slice(-8);
@@ -310,7 +300,18 @@ export async function startTask(instruction, repo, env, user, provider, options 
     providerOrder: Array.isArray(options.providerOrder) ? options.providerOrder : null,
     rotateKeysOn429: typeof options.rotateKeysOn429 === "boolean" ? options.rotateKeysOn429 : true,
     ...(longDocSpec.enabled ? { longDoc: longDocSpec } : {}),
-    ...(inheritBranch ? { inheritBranch, inheritHeadSha: inheritSource.headSha || null, inheritDiff: Array.isArray(inheritSource.diff) ? inheritSource.diff : [], inheritPr: inheritSource.pr || null } : {}),
+    rootThreadId, branchState,
+    ...(continuity?.ancestorTaskId ? { lastWorkTaskId: continuity.ancestorTaskId } : {}),
+    ...(continuity?.boundBranch ? { boundBranch: continuity.boundBranch } : {}),
+    ...(continuity?.boundPr ? { boundPr: continuity.boundPr } : {}),
+    ...(preferredPrNumber ? { preferredPrNumber } : {}),
+    ...(continuity?.associatedPrNumbers?.length ? { associatedPrNumbers: continuity.associatedPrNumbers } : {}),
+    ...(inheritBranch ? { inheritBranch } : {}),
+    ...(continuity?.inheritHeadSha ? { inheritHeadSha: continuity.inheritHeadSha } : {}),
+    ...(continuity?.inheritDiff?.length ? { inheritDiff: continuity.inheritDiff } : {}),
+    ...(continuity?.inheritPr ? { inheritPr: continuity.inheritPr } : {}),
+    ...(continuity?.mergedFromPr ? { mergedFromPr: continuity.mergedFromPr } : {}),
+    ...(continuity?.mergedFromSha ? { mergedFromSha: continuity.mergedFromSha } : {}),
     approvalMode: normalizeApprovalMode(options.approvalMode || "confirm_each"),
     steps: [],
     diff: [],
@@ -346,7 +347,7 @@ export async function startTask(instruction, repo, env, user, provider, options 
   const providerDecision = authorize(user, "provider:invoke", resource);
   if (!providerDecision.allowed) return json({ error: "policy_denied", reason: providerDecision.reason }, 403);
   const planMessages = [
-    { role: "system", content: "Return JSON {steps:[{id,title}]} using lowercase hyphenated slug ids (e.g. add-smoke-note). Make a concrete ordered implementation plan for FILE MODIFICATIONS ONLY. Every step must create, modify, or delete repository files. Never include branch creation, test-running, verification, CI, PR, approval, merge, or deployment steps — the server executes those deterministically." + (longDocSpec.enabled ? "\n\n" + LONGDOC_SYSTEM_RULES : "") },
+    { role: "system", content: "Return JSON {steps:[{id,title}]} using lowercase hyphenated slug ids (e.g. add-smoke-note). Make a concrete ordered implementation plan for FILE MODIFICATIONS ONLY. Every step must create, modify, or delete repository files. Never include branch creation, test-running, verification, CI, PR, approval, merge, or deployment steps — the server executes those deterministically." + (continuity ? "\n\n" + buildContinuityPromptBlock(continuity, instruction) : "") + (longDocSpec.enabled ? "\n\n" + LONGDOC_SYSTEM_RULES : "") },
     { role: "user", content: instruction + formatConversationContext(priorMessages) + formatAttachmentSummary(attachments) },
   ];
   const plan = parseModelJson(await provider.complete(planMessages));
@@ -395,5 +396,5 @@ export async function startTask(instruction, repo, env, user, provider, options 
   const scheduleDecision = authorize(user, "workflow:schedule", resource);
   if (!scheduleDecision.allowed) return json({ error: "policy_denied", reason: scheduleDecision.reason }, 403);
   await scheduleTask(env, bound);
-  return json({ kind: "work", taskId: id, parentTaskId, correlationId, ref, status: "CONTEXT_BOUND", steps: task.steps, modelUsed, ...(priorThread?.taskId ? { upgradedFromThreadId: priorThread.taskId } : {}) }, 202);
+  return json({ kind: "work", taskId: id, threadId: rootThreadId, rootThreadId, parentTaskId, lastWorkTaskId: continuity?.ancestorTaskId || null, correlationId, ref, branchState, boundBranch: continuity?.boundBranch || null, boundPr: continuity?.boundPr || null, preferredPrNumber, status: "CONTEXT_BOUND", steps: task.steps, modelUsed, ...(priorThread?.taskId ? { upgradedFromThreadId: priorThread.taskId } : {}) }, 202);
 }

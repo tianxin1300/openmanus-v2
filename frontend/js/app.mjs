@@ -34,7 +34,7 @@ const topbarTitleEl = $("#topbar-title");
 const topbarDotEl = $("#topbar-dot");
 let currentTask = null;
 let activeChatThreadId = null;
-let activeChatThread = null;
+let activeChatThread = null, rootThreadId = null, lastWorkTaskId = null, boundBranch = "", boundPr = null, boundBranchState = "none";
 const getActiveThread = () => currentTask || activeChatThread;
 let lastDiffData = null;
 let pollController = null;
@@ -114,29 +114,33 @@ function addAttachment(item) {
   renderAttachments();
   input.focus();
 }
+function syncThreadBindingBar() {
+  const bar = $("#thread-binding-bar"); if (!bar) return;
+  const br = boundBranch || currentTask?.branch || currentTask?.inheritBranch || "";
+  const pr = boundPr || currentTask?.pr || currentTask?.inheritPr || null;
+  if (!br && !pr?.number) { bar.hidden = true; bar.replaceChildren(); return; }
+  bar.hidden = false; bar.replaceChildren();
+  const stateLabel = (boundBranchState === "merged_main" || pr?.merged || currentTask?.mergeSha) ? "已合并" : (pr?.number ? "待审批" : "进行中");
+  if (br) { const b = document.createElement("span"); b.className = "thread-binding-chip"; b.textContent = br; bar.append(b); }
+  if (pr?.number) {
+    const a = document.createElement(pr.url ? "a" : "span");
+    a.className = "thread-binding-chip thread-binding-pr" + ((pr.merged || currentTask?.mergeSha) ? " merged" : "");
+    a.textContent = "PR #" + pr.number + " · " + stateLabel;
+    if (pr.url) { a.href = pr.url; a.target = "_blank"; a.rel = "noopener noreferrer"; }
+    bar.append(a);
+  }
+}
 function syncComposerMode() {
-  const active = currentTask && !isTerminalStatus(currentTask.status) && currentTask.status !== "AWAITING_APPROVAL";
-  input.placeholder = active ? "补充或纠偏" : "任何事都可以提问";
+  const active = currentTask && !isTerminalStatus(currentTask.status) && currentTask.status !== "AWAITING_APPROVAL"; input.placeholder = active ? "补充或纠偏" : "任何事都可以提问";
 }
 function resetApproveArm() { confirmApproveArmed = false; approveBtn.textContent = userSettings.approvalMode === "pr_only" ? "批准并合并" : "批准此 PR"; approveBtn.classList.remove("armed"); approveCancelBtn.hidden = true; }
 const fileViewer = createFileViewer({ api, getRepo: repo, getTask: () => currentTask });
-const menus = createMenuControllers({
-  getAllowedRepos: () => allowedRepos,
-  getRepo: repo,
-  onSelectRepo: (next) => setRepo(next),
-  onSelectModel: (m) => { selectedModel = m; },
-  onOpenHistory: () => contextSheet.open("history"),
-  onClearChat: clearConversation,
-});
+const menus = createMenuControllers({ getAllowedRepos: () => allowedRepos, getRepo: repo, onSelectRepo: (next) => setRepo(next), onSelectModel: (m) => { selectedModel = m; }, onOpenHistory: () => contextSheet.open("history"), onClearChat: clearConversation });
 function addMessage(role, text, meta = {}) {
   const conv = $("#conversation");
   $("#welcome")?.remove();
   if (role === "user") lastUserPrompt = String(text ?? "");
-  const el = createMessageElement({
-    role,
-    text,
-    meta,
-    fallbackPrompt: lastUserPrompt,
+  const el = createMessageElement({ role, text, meta, fallbackPrompt: lastUserPrompt,
     onRetry: (promptText) => {
       if (sending) return;
       if (currentTask && (isTerminalStatus(currentTask.status) || currentTask.status === "AWAITING_APPROVAL")) {
@@ -183,26 +187,22 @@ function paint(task, { notify = false } = {}) {
   if ((task.status === "FAILED" && prevStatus !== "FAILED") || (task.status === "PARTIALLY_DELIVERED" && prevStatus !== "PARTIALLY_DELIVERED")) expanded = true;
   if (task.status !== "AWAITING_APPROVAL" && confirmApproveArmed) resetApproveArm();
   renderProgress(panel, task, expanded, { api, onRecoverAudit: (btn) => runAuditRecover({ api, task: currentTask, addMessage, paint, btn }) });
-  syncComposerMode();
-  syncTopbar();
+  if (task.rootThreadId) rootThreadId = task.rootThreadId; if (task.taskId) lastWorkTaskId = task.taskId; if (task.branch || task.boundBranch || task.inheritBranch) boundBranch = task.branch || task.boundBranch || task.inheritBranch; if (task.pr?.number || task.boundPr?.number || task.inheritPr?.number) boundPr = task.pr?.number ? task.pr : (task.boundPr?.number ? task.boundPr : task.inheritPr); if (task.branchState) boundBranchState = task.branchState;
+  syncComposerMode(); syncTopbar(); syncThreadBindingBar();
   if (!selectedModel.provider && task.modelUsed?.model) menus.renderModelLabel(task.modelUsed);
   if (notify) notifyTransition(task);
 }
 function clearConversation() {
   pollController?.abort();
   currentTask = null;
-  activeChatThreadId = null;
-  activeChatThread = null;
-  lastDiffData = null;
+  activeChatThreadId = null; activeChatThread = null; rootThreadId = null; lastWorkTaskId = null; boundBranch = ""; boundPr = null; boundBranchState = "none"; lastDiffData = null;
   expanded = false;
   confirmApproveArmed = false;
   attachments = [];
   renderAttachments();
   $("#conversation").replaceChildren(createWelcomeElement());
   renderIdleProgress(panel);
-  syncComposerMode();
-  syncTopbar();
-  syncThreadUrl(repo(), "");
+  syncComposerMode(); syncTopbar(); syncThreadBindingBar(); syncThreadUrl(repo(), "");
 }
 async function poll(taskId, targetRepo) {
   pollController?.abort();
@@ -244,12 +244,8 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
   lastDiffData = null;
   $("#conversation").replaceChildren();
   if (isChatThread(task)) {
-    activeChatThreadId = task.taskId;
-    activeChatThread = task;
-    expanded = false;
-    renderIdleProgress(panel);
-    syncComposerMode();
-    syncTopbar();
+    activeChatThreadId = task.taskId; activeChatThread = task; rootThreadId = task.rootThreadId || task.taskId; lastWorkTaskId = task.lastWorkTaskId || task.parentTaskId || null; boundBranch = task.boundBranch || task.inheritBranch || ""; boundPr = task.boundPr || task.inheritPr || null; boundBranchState = task.branchState || "none"; expanded = false;
+    renderIdleProgress(panel); syncComposerMode(); syncTopbar(); syncThreadBindingBar();
     if (!selectedModel.provider && task.modelUsed?.model) menus.renderModelLabel(task.modelUsed);
     restoreTaskThread({ task, notifiedStates, addMessage, api });
     syncThreadUrl(targetRepo, task.taskId);
@@ -353,40 +349,34 @@ async function submitPrompt(text, explicitRepo) {
   if (targetRepo && targetRepo !== repo()) setRepo(targetRepo);
   const activeTaskId = currentTask && !isTerminalStatus(currentTask.status) && currentTask.status !== "AWAITING_APPROVAL"
     ? currentTask.taskId : null;
-  const sentAttachments = [...attachments];
-  attachments = [];
-  renderAttachments();
+  const sentAttachments = [...attachments]; attachments = []; renderAttachments();
   const mentions = sentAttachments.filter((a) => a.kind === "mention" && !text.includes(a.path || a.name))
     .map((a) => "@" + (a.path || a.name)).join(" ");
   addMessage("user", mentions ? text + "\n" + mentions : text);
-  sending = true;
-  sendBtn.disabled = true;
-  if (homeSendBtn) homeSendBtn.disabled = true;
+  sending = true; sendBtn.disabled = true; if (homeSendBtn) homeSendBtn.disabled = true;
   try {
     const result = await api.chat(text, targetRepo, activeTaskId, {
-      threadId: !activeTaskId && activeChatThreadId ? activeChatThreadId : undefined,
-      parentTaskId: !activeTaskId && currentTask?.taskId ? currentTask.taskId : undefined,
-      ref: !activeTaskId && currentTask?.branch ? currentTask.branch : undefined,
+      threadId: !activeTaskId ? (activeChatThreadId || currentTask?.taskId || undefined) : undefined,
+      rootThreadId: !activeTaskId ? (rootThreadId || activeChatThreadId || currentTask?.taskId || undefined) : undefined,
+      parentTaskId: !activeTaskId ? (currentTask?.taskId || lastWorkTaskId || activeChatThreadId || undefined) : undefined,
+      ref: !activeTaskId ? (boundBranch || currentTask?.branch || undefined) : undefined,
       preferredProvider: selectedModel.provider || undefined, preferredModel: selectedModel.model || undefined,
       approvalMode: userSettings.approvalMode, attachments: sentAttachments,
     });
     if (result.kind === "chat" || result.kind === "clarify") {
-      if (result.threadId) {
-        activeChatThreadId = result.threadId;
-        activeChatThread = result.task || { taskId: result.threadId, repo: targetRepo, status: "CHAT", threadType: "chat", instruction: text, messages: [{ role: "user", content: text }, { role: "assistant", content: result.reply || "" }], updatedAt: new Date().toISOString() };
-        syncThreadUrl(targetRepo, result.threadId);
-      }
+      if (result.rootThreadId) rootThreadId = result.rootThreadId;
+      if (result.lastWorkTaskId) lastWorkTaskId = result.lastWorkTaskId;
+      if (result.boundBranch) boundBranch = result.boundBranch;
+      if (result.boundPr) boundPr = result.boundPr;
+      if (result.branchState) boundBranchState = result.branchState;
+      if (result.threadId) { activeChatThreadId = result.threadId; activeChatThread = result.task || { taskId: result.threadId, repo: targetRepo, status: "CHAT", threadType: "chat", instruction: text, messages: [{ role: "user", content: text }, { role: "assistant", content: result.reply || "" }], updatedAt: new Date().toISOString() }; syncThreadUrl(targetRepo, result.threadId); }
+      syncThreadBindingBar();
       renderIdleProgress(panel);
       if (!selectedModel.provider && result.modelUsed?.model) menus.renderModelLabel(result.modelUsed);
       addMessage("assistant", result.reply || result.question || "", { modelUsed: result.modelUsed, retryText: text });
     } else if (!activeTaskId) {
-      activeChatThreadId = null;
-      expanded = false;
-      paint({
-        taskId: result.taskId, repo: targetRepo, status: result.status, instruction: text,
-        steps: result.steps, modelUsed: result.modelUsed,
-        createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
-      });
+      activeChatThreadId = null; if (result.rootThreadId) rootThreadId = result.rootThreadId; lastWorkTaskId = result.taskId; if (result.boundBranch) boundBranch = result.boundBranch; if (result.boundPr) boundPr = result.boundPr; if (result.branchState) boundBranchState = result.branchState; expanded = false;
+      paint({ taskId: result.taskId, rootThreadId, repo: targetRepo, status: result.status, instruction: text, steps: result.steps, modelUsed: result.modelUsed, branch: result.ref && result.ref !== "main" ? result.ref : null, boundBranch: result.boundBranch || null, boundPr: result.boundPr || null, branchState: result.branchState || "none", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
       syncThreadUrl(targetRepo, result.taskId);
       poll(result.taskId, targetRepo);
     } else {
@@ -397,12 +387,7 @@ async function submitPrompt(text, explicitRepo) {
     }
   } catch (error) {
     addMessage("assistant", "请求失败：" + error.message, { retryText: text });
-  } finally {
-    sending = false;
-    sendBtn.disabled = false;
-    if (homeSendBtn) homeSendBtn.disabled = false;
-    syncComposerMode();
-  }
+  } finally { sending = false; sendBtn.disabled = false; if (homeSendBtn) homeSendBtn.disabled = false; syncComposerMode(); }
 }
 bindComposerInputs({ form: $("#composer"), textarea: input, openContextBtn: $("#open-context"), onOpenContext: (t) => contextSheet.open(t), onSubmitText: (t) => submitPrompt(t) });
 function enterRepoThread(text, target) { clearConversation(); setRepo(target); showChatView(); submitPrompt(text, target); }

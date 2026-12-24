@@ -407,11 +407,55 @@ export async function describeMissingFile(env, repo, ref, path, scope) {
     const prLabel = hit.number ? "开放 PR #" + hit.number : "关联任务";
     return {
       foundInPullRequest: hit,
-      message: "当前分支「" + ref + "」上找不到文件「" + path + "」，该文件位于" + prLabel + "（分支「" + hit.branch + "」）。请切换到该分支继续查看/修改，或先合并该 PR 后再操作。",
+      message: "当前分支「" + ref + "」上找不到文件「" + path + "」，该文件位于" + prLabel + "（分支「" + hit.branch + "」）。系统将按 当前分支 → 父任务分支 → 开放 PR → main 顺序自动定位该文件。",
     };
   }
   return {
     foundInPullRequest: null,
     message: "当前分支「" + ref + "」及开放 PR 分支中均未找到文件「" + path + "」。请确认文件路径是否正确，或在对应分支上先创建该文件。",
   };
+}
+
+export async function locateFileAcrossCandidates(env, repo, path, scope, opts = {}) {
+  await validRepo(env, repo, scope);
+  validPath(path);
+  const searched = [];
+  const tryBranch = async (branchName, source, pr = null) => {
+    if (!branchName || searched.some((x) => x.branch === branchName)) return null;
+    searched.push({ branch: branchName, source, prNumber: pr?.number || null });
+    try {
+      const b = await getBranch(env, repo, branchName, scope);
+      const sha = b?.commit?.sha;
+      if (!sha) return null;
+      const content = await readFile(env, repo, sha, path);
+      return { found: true, branch: branchName, headSha: sha, source, pr, content, switched: branchName !== opts.currentBranch };
+    } catch (err) {
+      if (isFileNotFoundError(err)) return null;
+      return null;
+    }
+  };
+  const h1 = await tryBranch(opts.currentBranch, "current", null);
+  if (h1) return h1;
+  const h2 = await tryBranch(opts.parentBranch, "parent", opts.parentPr || null);
+  if (h2) return h2;
+  try {
+    const raw = resultObject(await callMcp(env, "list_prs", { repo, state: "open", per_page: 20, page: 1 }));
+    const list = Array.isArray(raw) ? raw : raw?.pull_requests || raw?.items || [];
+    const preferred = Number(opts.preferredPrNumber) || 0;
+    const ordered = [...list].sort((a, b) => (a?.number === preferred ? -1 : b?.number === preferred ? 1 : 0));
+    for (const pr of ordered) {
+      if (!Number.isInteger(pr?.number) || !pr?.head?.ref) continue;
+      if (preferred && pr.number !== preferred) {
+        try {
+          const files = await listPullRequestFiles(env, repo, pr.number, scope);
+          if (!files.includes(path)) continue;
+        } catch { continue; }
+      }
+      const hit = await tryBranch(pr.head.ref, "open_pr", { number: pr.number, url: pr.html_url || null, merged: false });
+      if (hit) return hit;
+    }
+  } catch {}
+  const h4 = await tryBranch("main", "main", null);
+  if (h4) return h4;
+  return { found: false, searched };
 }
