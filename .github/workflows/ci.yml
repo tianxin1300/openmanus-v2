@@ -51,27 +51,44 @@ jobs:
           name: openmanus-v2-ui-screenshots
           path: artifacts/*.png
           if-no-files-found: error
+
   credential-preflight:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: production
-    needs: [l1-guardrails, ui-screenshots]
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID || '09ed899db903b3657d82a62425f6afec' }}
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
     steps:
-      - name: Verify CLOUDFLARE_API_TOKEN is configured and active
+      - name: Require deployment and Access credentials before any production change
         run: |
+          set -euo pipefail
           if [ -z "${CLOUDFLARE_API_TOKEN}" ]; then
-            echo "::error::Missing GitHub secret CLOUDFLARE_API_TOKEN (configure in Settings -> Environments -> production -> Environment secrets)."
+            echo "::error::Missing production Environment secret CLOUDFLARE_API_TOKEN."
             exit 1
           fi
-          status=$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/user/tokens/verify" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.result?.status || '');")
+          if [ -z "${CF_ACCESS_CLIENT_ID}" ] || [ -z "${CF_ACCESS_CLIENT_SECRET}" ]; then
+            echo "::error::Missing production Environment secrets CF_ACCESS_CLIENT_ID and/or CF_ACCESS_CLIENT_SECRET. Configure a Cloudflare Access Service Token and allow it with a Service Auth policy before deployment."
+            exit 1
+          fi
+          status=$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/user/tokens/verify" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); process.stdout.write(d.result?.status || '');")
           if [ "${status}" != "active" ]; then
-            echo "::error::Cloudflare API token status is ${status:-unknown}."
+            echo "::error::Cloudflare API token is not active."
             exit 1
           fi
-          echo "Cloudflare token verified active for account ${CF_ACCOUNT_ID}."
+          # Prove that this token can read the live deployment before any upload.
+          curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/scripts/openmanus-v2/deployments?per_page=1" | node -e '
+            const d=JSON.parse(require("fs").readFileSync(0,"utf8"));
+            const active=d.result?.deployments?.[0];
+            if (!d.success || !active?.id || !Array.isArray(active.versions) || active.versions.length !== 1 || active.versions[0].percentage !== 100) {
+              console.error("Unable to prove a single active 100% production Worker Version; refusing deployment.");
+              process.exit(1);
+            }
+          '
+          echo "Credential preflight PASS; Access credentials are present. Service Auth policy is verified by the post-deploy authenticated smoke check."
+
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
@@ -84,22 +101,149 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID || '09ed899db903b3657d82a62425f6afec' }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID || '09ed899db903b3657d82a62425f6afec' }}
-      CF_ACCESS_APP_ID: "6fdabd5d-369c-49e1-83b1-b7d54f9a806f"
       CF_ACCESS_APP_DOMAIN: "openmanus-v2.tianxinyuan881.workers.dev"
       CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
       CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      EXPECTED_REPO: "tianxin1300/openmanus-v2"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Deploy Worker (preserve existing secrets and vars)
-        run: npx --yes wrangler@4 deploy --name openmanus-v2 --keep-vars
-      - name: Verify anonymous Access block
+
+      - name: Capture exact active production version before deployment
+        id: previous
         run: |
-          code=$(curl -sS -o /dev/null -w "%{http_code}" "https://${CF_ACCESS_APP_DOMAIN}/api/session")
-          echo "Anonymous /api/session HTTP ${code}"
-          test "${code}" = "302" -o "${code}" = "403"
-      - name: Run authenticated smoke check (when Access service token secrets exist)
-        if: env.CF_ACCESS_CLIENT_ID != '' && env.CF_ACCESS_CLIENT_SECRET != ''
-        run: node scripts/cloudflare-postdeploy-smoke.mjs
+          set -euo pipefail
+          response=$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/scripts/openmanus-v2/deployments?per_page=1")
+          previous=$(printf '%s' "$response" | node -e '
+            const d=JSON.parse(require("fs").readFileSync(0,"utf8"));
+            const active=d.result?.deployments?.[0];
+            if (!d.success || !active?.id || !Array.isArray(active.versions) || active.versions.length !== 1 || active.versions[0].percentage !== 100 || !active.versions[0].version_id) {
+              console.error("No unambiguous active production deployment at 100%; refusing deployment.");
+              process.exit(1);
+            }
+            process.stdout.write(JSON.stringify({deployment_id:active.id,version_id:active.versions[0].version_id}));
+          ')
+          echo "previous_deployment_id=$(printf '%s' "$previous" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).deployment_id')" >> "$GITHUB_OUTPUT"
+          echo "previous_version_id=$(printf '%s' "$previous" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).version_id')" >> "$GITHUB_OUTPUT"
+          echo "Captured previous production deployment and version."
+
+      - name: Deploy candidate to production
+        run: npx --yes wrangler@4 deploy --name openmanus-v2 --keep-vars
+
+      - name: Verify candidate and run mandatory production smoke; rollback automatically on any failure
+        env:
+          PREVIOUS_VERSION_ID: ${{ steps.previous.outputs.previous_version_id }}
+          PREVIOUS_DEPLOYMENT_ID: ${{ steps.previous.outputs.previous_deployment_id }}
+        run: |
+          set -euo pipefail
+          origin="https://${CF_ACCESS_APP_DOMAIN}"
+          smoke_failed=false
+
+          candidate_response=$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/scripts/openmanus-v2/deployments?per_page=1")
+          if candidate_version=$(printf '%s' "$candidate_response" | node -e '
+            const d=JSON.parse(require("fs").readFileSync(0,"utf8"));
+            const active=d.result?.deployments?.[0];
+            if (!d.success || !active?.id || active.id === process.env.PREVIOUS_DEPLOYMENT_ID || !Array.isArray(active.versions) || active.versions.length !== 1 || active.versions[0].percentage !== 100 || !active.versions[0].version_id || active.versions[0].version_id === process.env.PREVIOUS_VERSION_ID) {
+              console.error("Candidate is not the new active 100% production version.");
+              process.exit(1);
+            }
+            process.stdout.write(active.versions[0].version_id);
+          '); then
+            echo "candidate_version_id=${candidate_version}"
+            echo "candidate_deployment_id=$(printf '%s' "$candidate_response" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).result.deployments[0].id')"
+          else
+            echo "::error::Candidate deployment could not be proven active at 100%."
+            smoke_failed=true
+          fi
+
+          run_smoke() {
+            local auth_request_id index_request_id timestamp
+            timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            auth_request_id=$(node -e 'process.stdout.write(require("crypto").randomUUID())')
+            if node scripts/cloudflare-postdeploy-smoke.mjs; then
+              echo "{"check":"anonymous_access_and_authenticated_session","status":"PASS","timestamp":"${timestamp}","hostname":"${CF_ACCESS_APP_DOMAIN}","request_id":"${auth_request_id}"}"
+            else
+              echo "{"check":"anonymous_access_and_authenticated_session","status":"FAIL","timestamp":"${timestamp}","hostname":"${CF_ACCESS_APP_DOMAIN}","request_id":"${auth_request_id}","detail":"smoke script failed; see sanitized error above"}"
+              index_request_id=$(node -e 'process.stdout.write(require("crypto").randomUUID())')
+              echo "{"check":"repository_scoped_thread_index_read","status":"NOT_RUN","timestamp":"$(date -u +%Y-%m-%dT%H:%M:%SZ)","hostname":"${CF_ACCESS_APP_DOMAIN}","request_id":"${index_request_id}","detail":"authenticated session prerequisite failed"}"
+              return 1
+            fi
+
+            index_request_id=$(node -e 'process.stdout.write(require("crypto").randomUUID())')
+            if CF_ACCESS_APP_DOMAIN="${CF_ACCESS_APP_DOMAIN}" CF_ACCESS_CLIENT_ID="${CF_ACCESS_CLIENT_ID}" CF_ACCESS_CLIENT_SECRET="${CF_ACCESS_CLIENT_SECRET}" EXPECTED_REPO="${EXPECTED_REPO}" REQUEST_ID="${index_request_id}" node --input-type=module <<'NODE'
+          const origin = "https://" + process.env.CF_ACCESS_APP_DOMAIN;
+          const repo = process.env.EXPECTED_REPO;
+          const requestId = process.env.REQUEST_ID;
+          const url = new URL("/api/tasks", origin);
+          url.searchParams.set("repo", repo);
+          try {
+            const response = await fetch(url, {
+              headers: {
+                "CF-Access-Client-Id": process.env.CF_ACCESS_CLIENT_ID,
+                "CF-Access-Client-Secret": process.env.CF_ACCESS_CLIENT_SECRET,
+                "x-request-id": requestId
+              },
+              signal: AbortSignal.timeout(10000),
+              redirect: "manual"
+            });
+            if (!response.ok) throw Object.assign(new Error("http"), { status: response.status });
+            const body = await response.json();
+            if (body.repo !== repo || !Array.isArray(body.tasks)) throw new Error("schema");
+            console.log(JSON.stringify({
+              check: "repository_scoped_thread_index_read",
+              status: "PASS",
+              timestamp: new Date().toISOString(),
+              hostname: new URL(origin).hostname,
+              request_id: requestId,
+              task_count: body.tasks.length
+            }));
+          } catch (error) {
+            console.log(JSON.stringify({
+              check: "repository_scoped_thread_index_read",
+              status: "FAIL",
+              timestamp: new Date().toISOString(),
+              hostname: new URL(origin).hostname,
+              request_id: requestId,
+              detail: error.status ? "HTTP " + error.status : (error.name === "TimeoutError" ? "timeout" : "invalid response")
+            }));
+            process.exitCode = 1;
+          }
+          NODE
+            then
+              return 0
+            else
+              return 1
+            fi
+          }
+
+          if [ "${smoke_failed}" = "false" ] && run_smoke; then
+            echo "Production smoke PASS; candidate remains active."
+            exit 0
+          fi
+
+          echo "::error::Candidate verification or production smoke failed. Rolling back to the exact captured previous Worker Version ${PREVIOUS_VERSION_ID}."
+          npx --yes wrangler@4 rollback "${PREVIOUS_VERSION_ID}" --name openmanus-v2 --message "Automatic rollback: production smoke or candidate verification failed"
+
+          rollback_response=$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/scripts/openmanus-v2/deployments?per_page=1")
+          rollback_deployment_id=$(printf '%s' "$rollback_response" | node -e '
+            const d=JSON.parse(require("fs").readFileSync(0,"utf8"));
+            const active=d.result?.deployments?.[0];
+            if (!d.success || !active?.id || !Array.isArray(active.versions) || active.versions.length !== 1 || active.versions[0].percentage !== 100 || active.versions[0].version_id !== process.env.PREVIOUS_VERSION_ID) {
+              console.error("Rollback verification failed: previous version is not active at 100%.");
+              process.exit(1);
+            }
+            process.stdout.write(active.id);
+          ')
+          echo "rollback_deployment_id=${rollback_deployment_id}"
+          echo "rollback_version_id=${PREVIOUS_VERSION_ID}"
+
+          if run_smoke; then
+            echo "Rollback smoke PASS; previous production version is restored and healthy."
+          else
+            echo "::error::Rollback is active but its production smoke suite failed. Service must be treated as unhealthy."
+            exit 1
+          fi
+          echo "::error::Candidate release failed. Automatic rollback succeeded; release remains failed and requires investigation."
+          exit 1
