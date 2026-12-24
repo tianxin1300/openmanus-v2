@@ -505,20 +505,89 @@ const selected = selectionInitialized
 - 验收：开发/预览/生产环境 callback 来源明确；配置缺失 fail-closed；OAuth redirect_uri 与 GitHub App 注册值一致；测试覆盖不同环境且不泄露凭据。
 - 状态：排队，未实施。
 
-### 5.5 my-github-mcp 工具能力核实
+### 5.5 my-github-mcp 工具能力核实（55 项基线实测已完成；第 56 项在本 PR 新增）
 
-- 当前源码迁入：PR #56 已将独立 Worker 重新迁入 V2 main，merge SHA `92a28cf696a7b8649b1344119df54a9a7dbad501`；完整来源、文件清单与整树回退核查见审计记录 2.2。
-- 源仓库来源：`tianxin1300/openmanus-gateway` PR #2487，分支 `code/codespaces-list-probe`，Head `7849e7279fc3011bcd52b88f38510155785a2c3a`；该 PR 当前 OPEN、未合并。迁入工具目录为 55 项。
-- 迁入文件：`integrations/my-github-mcp/worker.js`、`wrangler.toml`、`README.md`、`tests/l1/my-github-mcp.test.mjs`；另修改 `scripts/check-line-budget.mjs` 以排除独立子 Worker 目录。
-- 当前迁入验证：PR #56 Head `73de7a839713c8782187e324c4f5d6b02784dbfc` 的 CI Run [51543898930](https://github.com/tianxin1300/openmanus-v2/actions/runs/51543898930) success；L1 116/116、0 fail；line budget、secret scan、部署脚本语法检查成功；UI screenshots success。credential-preflight、smoke-only-production、deploy skipped，不计为 PASS；PR #56 未部署。
-- 历史迁入记录：PR #38 merge `40b7975d755f2ca44485b15bfd894c9a1aff1200`；历史 L1 Run #51403379643 为 97/97、0 fail；旧记录 Version `e8854cf5` 仅为上次迁入时期历史 Version。PR #44 恢复 V29 时明确删除 Worker 三文件和测试；PR #56 已重新迁入。97/97 与 `e8854cf5` 不代表当前生产状态。
-- 剩余边界：只读核实以下能力，不得在核实前宣称完成：
-  1. 精确编辑能力（精确匹配、多段补丁、唯一命中和失败关闭）；
-  2. 删除文件能力及其权限/分支约束；
-  3. 写入 Worker Secret 的能力及授权/脱敏约束；
-  4. GPT 与谷歌模型是否共用同一工具入口、同一工具注册与策略链。
-- 验收：逐项给出源码文件、注册点、调用者、权限策略、测试文件、实际调用证据和 SHA；缺少实测证据的能力保持未验证。
-- 状态：源码与 L1 契约测试已重新迁入并合并；上述四项工具能力仍待核实。
+- 本次审计基线：V2 main `6e08bd6aa8a57824794dc2ef03411105264e18ba`；Worker 源文件 `integrations/my-github-mcp/worker.js`。
+- 55 项工具完整清单（本次新增前）：
+  1. `dispatch_workflow`
+  2. `get_task_status`
+  3. `get_file`
+  4. `update_file`
+  5. `create_file`
+  6. `delete_file`
+  7. `patch_file`
+  8. `get_repo`
+  9. `list_repos`
+  10. `search_code`
+  11. `search_repos`
+  12. `list_directory`
+  13. `list_branches`
+  14. `get_branch`
+  15. `create_branch`
+  16. `delete_branch`
+  17. `get_branch_protection`
+  18. `get_ref`
+  19. `update_ref`
+  20. `get_tree`
+  21. `create_blob`
+  22. `create_tree`
+  23. `create_commit`
+  24. `get_commit`
+  25. `list_commits`
+  26. `compare_commits`
+  27. `list_prs`
+  28. `get_pr`
+  29. `create_pr`
+  30. `update_pr`
+  31. `close_pr`
+  32. `merge_pr`
+  33. `list_pr_files`
+  34. `list_pr_reviews`
+  35. `create_pr_review`
+  36. `add_pr_comment`
+  37. `list_issues`
+  38. `get_issue`
+  39. `create_issue`
+  40. `update_issue`
+  41. `close_issue`
+  42. `add_issue_comment`
+  43. `list_workflows`
+  44. `list_runs`
+  45. `get_run`
+  46. `list_run_jobs`
+  47. `get_job_logs`
+  48. `cancel_run`
+  49. `rerun_run`
+  50. `list_releases`
+  51. `get_release`
+  52. `list_tags`
+  53. `get_rate_limit`
+  54. `get_token_permissions`
+  55. `codespaces_list`
+- 实测结论：
+  - 工具目录：通过当前会话实际枚举 `mcp__my_github_mcp__` 工具，得到 55 项；上列名称为完整清单。
+  - 大文件行范围读取：旧 `get_file` 参数 schema 仅有 `repo`、`path`、可选 `branch`。曾对 `integrations/my-github-mcp/worker.js` 请求 `start_line=1,end_line=20`，服务端拒绝额外参数，原错误为 `Additional properties are not allowed ('end_line', 'start_line' were unexpected)`；返回 0 行。故旧工具不支持行范围读取。
+  - 精确编辑：在测试分支 `audit-mcp-proof-20261224` 创建 `tmp/mcp-tool-proof.txt`，调用 `patch_file` 将唯一匹配行 `MCP_TOOL_PROOF=before` 改为 `MCP_TOOL_PROOF=after`；`searches_applied=1`，其他行保持不变。提交 SHA：`db99c136cfcabc6bf63ba9da66ae1b7d21afb8c7`；新 Blob SHA：`935b4515acfb13a3d05906eaa13ff31258be182a`。
+  - 文件删除：调用 `delete_file` 删除测试文件，删除提交 SHA：`6d2d8c764ad6d1b04c558931a3509b1facef418e`；随后 `get_file` 返回 GitHub HTTP 404。
+  - 测试分支清理：`delete_branch` 返回 `deleted=true`、`verified_absent=true`，并回读确认分支不存在。测试提交未合并 main。
+  - 工具边界：`get_file` 没有 offset/limit/start_line/end_line；`codespaces_list` 只列举 Codespaces，不提供 create/start/exec/terminal；55 项清单不能等同于 Cursor 式云端工作区。
+- 相关实际调用证据：测试分支创建时 main SHA `584b28206deedc3cc4146230b41803bdc27b942d`；测试结束时 main SHA `6e08bd6aa8a57824794dc2ef03411105264e18ba`。本轮所有写操作均指定测试分支，没有对 main 调用写入工具。
+- 本次新增第 56 项：`get_file_range`，参数 `{repo,path,branch?,start_line,end_line}`；服务端取完整原文件后按 1 起始、闭区间切片，返回 `start_line`、`end_line`、`total_lines`、`total_bytes`、`truncated`、`next_start_line`、`content`。默认每次最多 200 行，环境变量 `MCP_FILE_RANGE_MAX_LINES` 可配置 1–2000 行。超出文件真实行数返回可读错误；超过单次响应上限时截断并提供下一段起始行。该上限限制返回内容，不限制完整文件的上游下载。
+- PR #71 [feat(mcp): add bounded get_file_range tool](https://github.com/tianxin1300/openmanus-v2/pull/71) 的代码 Head `14a1ea88188556722a6c3d265154d113e06cefd5` 已通过 CI Run [51598833911](https://github.com/tianxin1300/openmanus-v2/actions/runs/51598833911)：L1 178/178、0 fail；`l1-guardrails` 与 `ui-screenshots` success；`credential-preflight`、`smoke-only-production` skipped（按 PR 流程预期，不计 PASS 也不阻塞）。
+- 首次 PR 事件门禁曾因 PR 描述缺少 `APPROVED_FILES_START/END` 固定区块而失败（Run #51598880531、#51599230552）；随后已在 PR 描述补齐 4 个实际变更路径。代码 Head `04f845272c8666c5e0b638e95b4b6b41f79335d6` 的 PR 事件 Run [51599383277](https://github.com/tianxin1300/openmanus-v2/actions/runs/51599383277) 已 success：`l1-guardrails`、`ui-screenshots` success；`credential-preflight`、`smoke-only-production` skipped。
+- 部署后外部 GPT Connector 的真实调用仍待完成；未部署前不能声称外部 GPT 已看到新工具。PR 未合并、未部署，等待用户批准。
+- PR #71 扩展范围（在原 55 项基线之上新增 `get_file_range` 与其余 14 项；`update_issue` 为既有工具，补齐/确认 labels、assignees 字段）：
+  - read：`search_code_context{repo,query,context_lines?}`、`list_file_commits{repo,path,branch?}`、`get_pr_diff{repo,pr_number}`、`get_check_status{repo,ref}`；`get_file_range` 的完整契约见上。
+  - write：`batch_patch{repo,branch,patches[]}`、`create_tag`、`create_release`、`update_issue`（labels/assignees）、`set_variable`、`rerun_failed_jobs`。
+  - delete + write：`move_file{repo,branch,from_path,to_path}`（同一 Git tree commit 中删除旧路径并创建新路径）。
+  - secret：`list_secret_names{repo}`（只读名称/时间戳，不返回值）、`set_secret{repo,secret_name,secret_value}`（GitHub 公钥 + sealed-box 加密）。
+  - read：`list_variable_names{repo}`、`download_artifact{repo,artifact_id}`（元信息和需 GitHub 授权的 archive URL）。
+  - 工具源代码注册总数目标为 70（55 + `get_file_range` + 14）；风险等级和完整参数契约写入 `integrations/my-github-mcp/README.md`。
+- `set_secret` 仅 mock/只读验证；没有调用真实 GitHub Secret PUT，不代表已验证生产写入。加密失败必须 fail-closed，禁止明文回退或在响应/日志中输出 Secret 值。
+- 子目录依赖隔离：`integrations/my-github-mcp/package.json` 锁定 `libsodium-wrappers-sumo@0.8.4`；`package-lock.json` 同时精确锁定 `libsodium-sumo@0.8.4`，不修改根 `package.json`/`package-lock.json`。CI 在运行 L1 前仅对该子目录执行 `npm ci --prefix integrations/my-github-mcp`。
+- 加密兼容测试：使用 RFC 7748 X25519 固定公钥向量校验 keypair 派生，再以 libsodium sealed-box encrypt/decrypt 验证 `crypto_box_seal` 输出格式与 48-byte overhead；另对 `set_secret` API 做 mock PUT，解密 mock 捕获的 ciphertext 验证 plaintext 与输入一致。此为标准原语向量 + mock 兼容性验证，不是生产 Secret 写入测试。
+- 打包增量（Wrangler dry-run 实测，Run #51603342015）：stub 基线 136,740 bytes / 26,825 gzip bytes；带 pinned libsodium 的 Worker 719,614 bytes / 217,855 gzip bytes；增量 **+582,874 bytes（约 569.2 KiB）/ +191,030 gzip bytes（约 186.6 KiB）**。两侧均为 2 个输出文件；该增量是实际 Worker dry-run bundle 输出差，不是 npm 包下载大小。
+- 本 PR 不合并、不部署 MCP；真实 Secret 写入测试仍需用户另行授权。
 
 ### 5.6 基线 tag 与线程备份
 
@@ -531,7 +600,7 @@ const selected = selectionInitialized
 ### 6.1 GitHub 代码状态
 
 - 当前分支：`main`。
-- 当前 main SHA：`92a28cf696a7b8649b1344119df54a9a7dbad501`。
+- 当前 main SHA（本次任务创建分支时回读）：`6e08bd6aa8a57824794dc2ef03411105264e18ba`。此前 PR #56 merge SHA `92a28cf696a7b8649b1344119df54a9a7dbad501` 为历史记录，不代表当前 main。
 - 最近合并：PR #56，Head `73de7a839713c8782187e324c4f5d6b02784dbfc`，merge SHA `92a28cf696a7b8649b1344119df54a9a7dbad501`。
 - 本次文档 PR：PR #55，分支 `docs/project-memory-github-callback-audit`；只更新 `docs/PROJECT_MEMORY.md` 并保持旧文件 `docs/PROJECT-MEMORY.md` 删除；未合并，等待 CI 和用户批准。
 
@@ -572,11 +641,12 @@ npx --yes wrangler@4 rollback 5d5853b0-e2ea-4aa5-90b4-18242a56baa6 --name openma
 
 ### 6.7 my-github-mcp 源码迁入状态
 
-- 当前 main 已包含 PR #56 重新迁入的 Worker 三文件及 L1 测试；源仓库 `tianxin1300/openmanus-gateway` PR #2487，分支 `code/codespaces-list-probe`，Head `7849e7279fc3011bcd52b88f38510155785a2c3a`，55 项工具。源 PR #2487 当前 OPEN，未合并。
-- V2 迁入 PR #56 已合并，merge SHA `92a28cf696a7b8649b1344119df54a9a7dbad501`；文件：`integrations/my-github-mcp/worker.js`、`wrangler.toml`、`README.md`、`tests/l1/my-github-mcp.test.mjs`，并修改 `scripts/check-line-budget.mjs`。
+- 本次任务创建分支时 main SHA：`6e08bd6aa8a57824794dc2ef03411105264e18ba`。MCP 原始工具数为 55，完整实测清单与结论见第 5.5 节。
+- PR #71 [expanded MCP tools + sealed-box](https://github.com/tianxin1300/openmanus-v2/pull/71)，分支 `code/get-file-range-20261224`，Base main `6e08bd6aa8a57824794dc2ef03411105264e18ba`。工具源代码声明 70 项；新增 14 项加上此前 `get_file_range`，`update_issue` 是既有工具扩展。变更 10 文件，包含仅在 `integrations/my-github-mcp/` 子目录锁定的 libsodium 依赖，以及 CI 子目录安装和 bundle delta 测量。实现/加密测试 Head `5b4ebca81a4456f1eb23fe46a43a9b30ef21303d` 的 PR Run [51603342015](https://github.com/tianxin1300/openmanus-v2/actions/runs/51603342015) success：L1 178/178、MCP 专项测试 15/15；`l1-guardrails`、`ui-screenshots` success。之后只更新 `docs/PROJECT_MEMORY.md` 的实测 bundle 数值与验收证据；文档同步前的完整 PR Head `2a454314833839015c787111aa1a917cb95cf06f` 对应 PR Run [51603830852](https://github.com/tianxin1300/openmanus-v2/actions/runs/51603830852) success：`l1-guardrails`、`ui-screenshots` success；`credential-preflight`、`smoke-only-production`、`deploy` skipped。PR #71 仍 OPEN，未合并、未部署。
+- V2 迁入 PR #56 历史 merge SHA `92a28cf696a7b8649b1344119df54a9a7dbad501`；文件：`integrations/my-github-mcp/worker.js`、`wrangler.toml`、`README.md`、`tests/l1/my-github-mcp.test.mjs`，并修改 `scripts/check-line-budget.mjs`。
 - PR #56 CI Run #51543898930：L1 116/116、0 fail；line budget、secret scan、部署脚本语法检查成功；UI screenshots success。credential-preflight、smoke-only-production、deploy skipped；未部署。
 - 旧 PR #38 迁入记录：merge SHA `40b7975d755f2ca44485b15bfd894c9a1aff1200`；Run #51403379643 为 97/97、0 fail；Version `e8854cf5` 是上次迁入时期历史记录。PR #44 恢复 V29 时曾有意从树中删除 Worker 三文件和测试；PR #56 已重新迁入。97/97 和 `e8854cf5` 均不得当作当前生产状态。
-- 精确编辑、删除文件、写入 Worker Secret，以及 GPT/谷歌模型共用同一工具入口仍属待核实能力，不得据此推断为已完成。
+- 精确编辑、删除文件已按第 5.5 节完成受控测试分支实测；Worker Secret 写入能力未在本轮测试，不作推断；本轮 MCP 外部 Connector 工具目录实测为 55 项。第 56 项 `get_file_range` 的 PR/CI/部署后外部 GPT 调用状态须以本 PR 后续证据更新。
 - PR #38 merge tree 与当前 main tree 的逐文件差异、PR #44 删除清单及分类见审计记录 2.2。
 
 ## 7. 本次文档 PR 验收边界

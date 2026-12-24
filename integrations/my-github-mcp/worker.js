@@ -1,3 +1,5 @@
+import { sealSecret } from "./sealed-box.js";
+
 const REPO_FULL_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const RELAY = "controlled-workflow-dispatch-relay.yml";
 const API = "https://api.github.com";
@@ -712,7 +714,7 @@ async function fetchBranchProtection(token, repo, branch) {
 }
 
 
-const GENERIC_TOOL_NAMES=new Set("get_repo list_repos search_code search_repos list_branches get_branch get_branch_protection create_branch delete_branch list_commits get_commit get_ref get_tree create_blob create_tree create_commit update_ref update_file compare_commits patch_file create_file delete_file list_directory list_prs get_pr create_pr update_pr close_pr merge_pr list_pr_files list_pr_reviews create_pr_review add_pr_comment list_issues get_issue create_issue update_issue close_issue add_issue_comment list_workflows list_runs get_run list_run_jobs get_job_logs cancel_run rerun_run list_releases get_release list_tags get_rate_limit get_token_permissions codespaces_list".split(" "));
+const GENERIC_TOOL_NAMES=new Set("get_repo list_repos search_code search_code_context search_repos list_branches get_branch get_branch_protection create_branch delete_branch list_commits list_file_commits get_commit get_ref get_tree create_blob create_tree create_commit update_ref update_file compare_commits get_pr_diff get_check_status batch_patch move_file patch_file create_file delete_file list_directory list_prs get_pr create_pr update_pr close_pr merge_pr list_pr_files list_pr_reviews create_pr_review add_pr_comment list_issues get_issue create_issue update_issue close_issue add_issue_comment list_workflows list_runs get_run list_run_jobs get_job_logs cancel_run rerun_run rerun_failed_jobs list_releases get_release create_release list_tags create_tag list_secret_names set_secret list_variable_names set_variable download_artifact get_rate_limit get_token_permissions codespaces_list get_file_range".split(" "));
 const validOwnedRepo=v=>typeof v==="string"&&REPO_FULL_NAME_RE.test(v),ep=v=>encodeURIComponent(String(v));
 const qp=(path,values)=>{const q=new URLSearchParams();for(const[k,v]of Object.entries(values||{}))if(v!==undefined&&v!==null&&v!=="")q.set(k,String(v));return q.size?path+"?"+q.toString():path;};
 const positiveId=(v,k)=>{const n=Number(v);if(!Number.isSafeInteger(n)||n<1)throw new Error("invalid_"+k);return n;};
@@ -730,8 +732,205 @@ async function genericGitHubTool(name,args,context,env){
  if(context.direct_bearer!==true&&context.repo&&repo!==context.repo)throw new Error("repository_outside_signed_context");
  const rp="/repos/"+repo,bp=b=>rp+"/branches/"+ep(b);
  const api=async(method,path,body)=>{const r=await gh(path,token,body===undefined?{method}:{method,headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});if(!r.response.ok)throw new Error("github_api_http_"+r.response.status+":"+String(r.data?.message||r.raw||"GitHub API request failed").replace(/\s+/g," ").slice(0,180));return r.data;};
- const page=Math.min(100,Math.max(1,Number(args.per_page||30))),p=Math.max(1,Number(args.page||1)),id=k=>positiveId(args[k],k);
- const gitSha=(value,key)=>{const sha=String(value||"");if(!/^[0-9a-f]{40}$/i.test(sha))throw new Error("invalid_"+key);return sha.toLowerCase();};
+ if(name==="get_file_range"){
+ if(!validPath(args.path))throw new Error("invalid_file_path");
+ const start=Number(args.start_line),end=Number(args.end_line);
+ if(!Number.isSafeInteger(start)||start<1)throw new Error("invalid_start_line: start_line must be a positive integer");
+ if(!Number.isSafeInteger(end)||end<1||end<start)throw new Error("invalid_end_line: end_line must be an integer greater than or equal to start_line");
+ const configured=env?.MCP_FILE_RANGE_MAX_LINES;
+ const maxLines=configured===undefined||configured===null||configured===""?200:Number(configured);
+ if(!Number.isSafeInteger(maxLines)||maxLines<1||maxLines>2000)throw new Error("file_range_limit_configuration_invalid: MCP_FILE_RANGE_MAX_LINES must be 1..2000");
+ const branch=String(args.branch||"main");
+ if(!validRef(branch))throw new Error("invalid_branch");
+ const filePath=rp+"/contents/"+args.path.split("/").map(ep).join("/")+"?ref="+ep(branch);
+ const result=await gh(filePath,token,{headers:{Accept:"application/vnd.github.raw"}});
+ if(!result.response.ok)throw new Error("file_read_failed_http_"+result.response.status+": "+String(result.data?.message||result.raw||"GitHub could not read this file").replace(/\s+/g," ").slice(0,160));
+ const source=String(result.raw||"");
+ const totalBytes=enc.encode(source).byteLength;
+ const lines=source.split(/\r\n|\n|\r/);
+ if(lines.length&&lines[lines.length-1]===""&&/(?:\r\n|\n|\r)$/.test(source))lines.pop();
+ const totalLines=source.length===0?0:lines.length;
+ if(start>totalLines)throw new Error("start_line_out_of_range: file has "+totalLines+" lines; start_line must be between 1 and "+totalLines);
+ if(end>totalLines)throw new Error("end_line_out_of_range: file has "+totalLines+" lines; requested end_line is "+end);
+ const actualEnd=Math.min(end,start+maxLines-1),nextStart=actualEnd<end?actualEnd+1:null;
+ return{repository:repo,path:args.path,branch,start_line:start,end_line:actualEnd,total_lines:totalLines,total_bytes:totalBytes,truncated:nextStart!==null,next_start_line:nextStart,content:lines.slice(start-1,actualEnd).join("\n")};
+}
+const page=Math.min(100,Math.max(1,Number(args.per_page||30))),p=Math.max(1,Number(args.page||1)),id=k=>positiveId(args[k],k);
+  const boundedPage=Number.isSafeInteger(Number(args.per_page))?Math.min(100,Math.max(1,Number(args.per_page))):30;
+  const validArray=(value,max)=>Array.isArray(value)&&value.length>0&&value.length<=max;
+  const rawFile=async(path,ref)=>{if(!validPath(path))throw new Error("invalid_file_path");const result=await gh(rp+"/contents/"+path.split("/").map(ep).join("/")+"?ref="+ep(ref),token,{headers:{Accept:"application/vnd.github.raw"}});if(!result.response.ok)throw new Error("file_read_failed_http_"+result.response.status);return String(result.raw||"");};
+
+  if(name==="search_code_context"){
+   const query=String(args.query||"").trim(),contextLines=args.context_lines===undefined?2:Number(args.context_lines);
+   if(!query||query.length>256||/[\r\n]/.test(query))throw new Error("invalid_search_query");
+   if(!Number.isSafeInteger(contextLines)||contextLines<0||contextLines>10)throw new Error("context_lines_must_be_0_to_10");
+   const response=await gh(qp("/search/code",{q:query+" repo:"+repo,per_page:Math.min(30,boundedPage),page:p}),token,{headers:{Accept:"application/vnd.github.text-match+json"}});
+   if(!response.response.ok)throw new Error("github_code_search_http_"+response.response.status);
+   const defaultBranch=(await api("GET",rp)).default_branch;
+   const items=[];
+   for(const item of (response.data?.items||[]).slice(0,30)){
+    const source=await rawFile(String(item.path||""),defaultBranch),lines=source.split(/\r\n|\n|\r/),hits=[];
+    for(let index=0;index<lines.length;index++)if(lines[index].toLowerCase().includes(query.toLowerCase()))hits.push({line:index+1,context:lines.slice(Math.max(0,index-contextLines),Math.min(lines.length,index+contextLines+1)).map((text,offset)=>({line:Math.max(0,index-contextLines)+offset+1,text}))});
+    if(hits.length)items.push({path:item.path,html_url:item.html_url,sha:item.sha,hits:hits.slice(0,50)});
+   }
+   return{repository:repo,query,context_lines:contextLines,count:items.length,items};
+  }
+
+  if(name==="list_file_commits"){
+   if(!validPath(args.path))throw new Error("invalid_file_path");
+   return await api("GET",qp(rp+"/commits",{path:args.path,sha:args.branch,per_page:boundedPage,page:p}));
+  }
+
+  if(name==="get_pr_diff"){
+   const prNumber=id("pr_number"),result=await gh(rp+"/pulls/"+prNumber,token,{headers:{Accept:"application/vnd.github.diff"}});
+   if(!result.response.ok)throw new Error("github_pr_diff_http_"+result.response.status);
+   const diff=String(result.raw||""),limit=200000;
+   return{repository:repo,pr_number:prNumber,diff:diff.slice(0,limit),total_chars:diff.length,truncated:diff.length>limit};
+  }
+
+  if(name==="get_check_status"){
+   const ref=String(args.ref||"");
+   if(!validRef(ref))throw new Error("invalid_check_ref");
+   const [checks,status]=await Promise.all([
+    api("GET",rp+"/commits/"+ep(ref)+"/check-runs?per_page=100"),
+    api("GET",rp+"/commits/"+ep(ref)+"/status")
+   ]);
+   const checkRuns=(checks.check_runs||[]).map(run=>({name:run.name,status:run.status,conclusion:run.conclusion,details_url:run.details_url,started_at:run.started_at,completed_at:run.completed_at}));
+   const states=(status.statuses||[]).map(item=>({context:item.context,state:item.state,target_url:item.target_url,description:item.description}));
+   const conclusions=[...checkRuns.map(x=>x.conclusion||x.status),...states.map(x=>x.state)];
+   const failed=conclusions.some(x=>["failure","failed","error","timed_out","action_required"].includes(String(x)));
+   const pending=conclusions.some(x=>["queued","in_progress","pending","requested","waiting"].includes(String(x)));
+   return{repository:repo,ref,overall:failed?"failure":pending?"pending":conclusions.length?"success":"no_checks",check_runs:checkRuns,statuses:states,total_count:checkRuns.length+states.length};
+  }
+
+  if(name==="batch_patch"){
+   const branchName=String(args.branch||"");
+   if(!validArray(args.patches,20))throw new Error("batch_patch_requires_1_to_20_patches");
+   const paths=args.patches.map(patch=>patch?.path);
+   if(paths.some(path=>!validPath(path))||new Set(paths).size!==paths.length)throw new Error("batch_patch_paths_invalid_or_duplicated");
+   const branch=await writable(branchName),branchHead=gitSha(branch.commit?.sha,"branch_head_sha");
+   const parent=await api("GET",rp+"/git/commits/"+branchHead),baseTree=gitSha(parent.tree?.sha,"parent_tree_sha");
+   const snapshot=await api("GET",rp+"/git/trees/"+baseTree+"?recursive=1");
+   if(snapshot.truncated===true)throw new Error("branch_tree_truncated");
+   const updates=[];
+   for(const patch of args.patches){
+    const searches=Array.isArray(patch.search)?patch.search:[patch.search],replacements=Array.isArray(patch.replace)?patch.replace:[patch.replace];
+    if(!validArray(searches,50)||searches.length!==replacements.length||searches.some(v=>typeof v!=="string"||!v)||replacements.some(v=>typeof v!=="string"))throw new Error("batch_patch_segments_invalid:"+patch.path);
+    if(searches.some(v=>enc.encode(v).byteLength>1024*1024)||replacements.some(v=>enc.encode(v).byteLength>1024*1024))throw new Error("batch_patch_segment_too_large:"+patch.path);
+    const entry=(snapshot.tree||[]).find(value=>value.path===patch.path);
+    if(!entry||entry.type!=="blob")throw new Error("batch_patch_file_not_found:"+patch.path);
+    const blob=await api("GET",rp+"/git/blobs/"+gitSha(entry.sha,"file_blob_sha"));
+    if(blob.encoding!=="base64"||typeof blob.content!=="string")throw new Error("batch_patch_blob_unavailable:"+patch.path);
+    let updated;
+    try{updated=new TextDecoder("utf-8",{fatal:true}).decode(decodeWorkflowContent(blob.content));}catch{throw new Error("batch_patch_file_not_utf8:"+patch.path);}
+    if(enc.encode(updated).byteLength>20*1024*1024)throw new Error("batch_patch_file_too_large:"+patch.path);
+    for(let i=0;i<searches.length;i++){
+     let count=0,pos=0;while((pos=updated.indexOf(searches[i],pos))!==-1){count++;pos+=searches[i].length;if(count>1)break;}
+     if(count===0)throw new Error("batch_patch_search_not_found:"+patch.path+":"+i);
+     if(count!==1)throw new Error("batch_patch_search_not_unique:"+patch.path+":"+i);
+     const at=updated.indexOf(searches[i]);updated=updated.slice(0,at)+replacements[i]+updated.slice(at+searches[i].length);
+    }
+    if(enc.encode(updated).byteLength>20*1024*1024)throw new Error("batch_patch_result_too_large:"+patch.path);
+    updates.push({path:patch.path,mode:entry.mode==="100755"?"100755":"100644",type:"blob",content:updated});
+   }
+   const treeEntries=[];
+   for(const update of updates){const blob=await api("POST",rp+"/git/blobs",{content:update.content,encoding:"utf-8"});treeEntries.push({path:update.path,mode:update.mode,type:"blob",sha:gitSha(blob.sha,"created_blob_sha")});}
+   const tree=await api("POST",rp+"/git/trees",{base_tree:baseTree,tree:treeEntries});
+   const commit=await api("POST",rp+"/git/commits",{message:String(args.message||"batch_patch: "+paths.join(", ")).slice(0,500),tree:gitSha(tree.sha,"created_tree_sha"),parents:[branchHead]});
+   const commitSha=gitSha(commit.sha,"created_commit_sha"),latest=await api("GET",bp(branchName));
+   if(String(latest.commit?.sha||"")!==branchHead)throw new Error("branch_head_changed_before_batch_patch_ref_update");
+   await api("PATCH",rp+"/git/refs/heads/"+branchName.split("/").map(ep).join("/"),{sha:commitSha,force:false});
+   return{repository:repo,branch:branchName,changed_paths:paths,commit_sha:commitSha,parent_sha:branchHead,atomic:true,ref_updated_once:true,url:"https://github.com/"+repo+"/commit/"+commitSha};
+  }
+
+  if(name==="move_file"){
+   const branchName=String(args.branch||""),from=String(args.from_path||""),to=String(args.to_path||"");
+   if(!validPath(from)||!validPath(to)||from===to)throw new Error("invalid_move_file_paths");
+   const branch=await writable(branchName),branchHead=gitSha(branch.commit?.sha,"branch_head_sha");
+   const parent=await api("GET",rp+"/git/commits/"+branchHead),baseTree=gitSha(parent.tree?.sha,"parent_tree_sha");
+   const snapshot=await api("GET",rp+"/git/trees/"+baseTree+"?recursive=1");
+   if(snapshot.truncated===true)throw new Error("branch_tree_truncated");
+   const source=(snapshot.tree||[]).find(item=>item.path===from);
+   if(!source||source.type!=="blob")throw new Error("move_source_not_found");
+   if((snapshot.tree||[]).some(item=>item.path===to))throw new Error("move_destination_already_exists");
+   const tree=await api("POST",rp+"/git/trees",{base_tree:baseTree,tree:[
+    {path:from,mode:source.mode||"100644",type:"blob",sha:null},
+    {path:to,mode:source.mode==="100755"?"100755":"100644",type:"blob",sha:gitSha(source.sha,"source_blob_sha")}
+   ]});
+   const commit=await api("POST",rp+"/git/commits",{message:String(args.message||("move_file: "+from+" -> "+to)).slice(0,500),tree:gitSha(tree.sha,"created_tree_sha"),parents:[branchHead]});
+   const commitSha=gitSha(commit.sha,"created_commit_sha"),latest=await api("GET",bp(branchName));
+   if(String(latest.commit?.sha||"")!==branchHead)throw new Error("branch_head_changed_before_move_ref_update");
+   await api("PATCH",rp+"/git/refs/heads/"+branchName.split("/").map(ep).join("/"),{sha:commitSha,force:false});
+   return{repository:repo,branch:branchName,from_path:from,to_path:to,commit_sha:commitSha,parent_sha:branchHead,atomic:true,url:"https://github.com/"+repo+"/commit/"+commitSha};
+  }
+
+  if(name==="create_tag"){
+   const tag=String(args.tag||"").replace(/^refs\/tags\//,""),target=gitSha(args.target_sha,"target_sha");
+   if(!validRef(tag)||tag.includes(".."))throw new Error("invalid_tag_name");
+   await api("GET",rp+"/commits/"+target);
+   const existing=await gh(rp+"/git/ref/tags/"+tag.split("/").map(ep).join("/"),token);
+   if(existing.response.ok)throw new Error("tag_already_exists");
+   if(existing.response.status!==404)throw new Error("tag_lookup_failed_http_"+existing.response.status);
+   const object=await api("POST",rp+"/git/tags",{tag,message:String(args.message||tag).slice(0,500),object:target,type:"commit"});
+   const tagSha=gitSha(object.sha,"tag_sha");
+   const ref=await api("POST",rp+"/git/refs",{ref:"refs/tags/"+tag,sha:tagSha});
+   return{repository:repo,tag,tag_sha:tagSha,target_sha:target,ref:ref.ref,url:"https://github.com/"+repo+"/releases/tag/"+tag};
+  }
+
+  if(name==="create_release"){
+   const tag=String(args.tag_name||"");
+   if(!validRef(tag)||tag.includes(".."))throw new Error("invalid_release_tag");
+   await api("GET",rp+"/git/ref/tags/"+tag.split("/").map(ep).join("/"));
+   const release=await api("POST",rp+"/releases",{tag_name:tag,name:String(args.name||tag).slice(0,255),body:String(args.body||""),draft:args.draft===true,prerelease:args.prerelease===true,generate_release_notes:args.generate_release_notes===true,...(args.target_commitish?{target_commitish:String(args.target_commitish)}:{})});
+   return{repository:repo,release_id:release.id,tag_name:release.tag_name,html_url:release.html_url,draft:release.draft===true,prerelease:release.prerelease===true};
+  }
+
+  if(name==="list_secret_names"){
+   const result=await api("GET",qp(rp+"/actions/secrets",{per_page:boundedPage,page:p}));
+   return{repository:repo,total_count:result.total_count||0,secrets:(result.secrets||[]).map(item=>({name:item.name,created_at:item.created_at,updated_at:item.updated_at})),values_returned:false};
+  }
+
+  if(name==="set_secret"){
+   const secretName=String(args.secret_name||"");
+   if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(secretName)||secretName.length>256)throw new Error("invalid_github_secret_name");
+   if(typeof args.secret_value!=="string"||!args.secret_value.length||enc.encode(args.secret_value).byteLength>48*1024)throw new Error("invalid_github_secret_value");
+   const publicKey=await api("GET",rp+"/actions/secrets/public-key");
+   if(typeof publicKey?.key!=="string"||typeof publicKey?.key_id!=="string"||!publicKey.key_id)throw new Error("github_secret_public_key_unavailable");
+   const encryptedValue=await sealSecret(args.secret_value,publicKey.key);
+   if(typeof encryptedValue!=="string"||!encryptedValue||encryptedValue===args.secret_value)throw new Error("github_secret_encryption_failed");
+   const result=await gh(rp+"/actions/secrets/"+ep(secretName),token,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({encrypted_value:encryptedValue,key_id:publicKey.key_id})});
+   if(result.response.status!==201&&result.response.status!==204)throw new Error("github_secret_write_failed_http_"+result.response.status);
+   return{repository:repo,secret_name:secretName,created:result.response.status===201,updated:result.response.status===204,encrypted:true,plaintext_returned:false};
+  }
+
+  if(name==="list_variable_names"){
+   const result=await api("GET",qp(rp+"/actions/variables",{per_page:boundedPage,page:p}));
+   return{repository:repo,total_count:result.total_count||0,variables:(result.variables||[]).map(item=>({name:item.name,created_at:item.created_at,updated_at:item.updated_at})),values_returned:false};
+  }
+
+  if(name==="set_variable"){
+   const variableName=String(args.variable_name||"");
+   if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(variableName)||variableName.length>256)throw new Error("invalid_github_variable_name");
+   if(typeof args.value!=="string"||enc.encode(args.value).byteLength>48*1024)throw new Error("invalid_github_variable_value");
+   const itemPath=rp+"/actions/variables/"+ep(variableName),existing=await gh(itemPath,token);
+   let result;
+   if(existing.response.status===404)result=await api("POST",rp+"/actions/variables",{name:variableName,value:args.value});
+   else if(existing.response.ok)result=await api("PATCH",itemPath,{name:variableName,value:args.value});
+   else throw new Error("github_variable_lookup_failed_http_"+existing.response.status);
+   return{repository:repo,variable_name:variableName,updated:existing.response.status!==404,value_returned:false};
+  }
+
+  if(name==="download_artifact"){
+   const artifactId=id("artifact_id"),result=await api("GET",rp+"/actions/artifacts/"+artifactId);
+   return{repository:repo,artifact:{id:result.id,name:result.name,size_in_bytes:result.size_in_bytes,expired:result.expired,created_at:result.created_at,expires_at:result.expires_at,workflow_run:result.workflow_run?{id:result.workflow_run.id,head_sha:result.workflow_run.head_sha}:null},download_url:result.archive_download_url||null,download_url_requires_github_authorization:true};
+  }
+
+  if(name==="rerun_failed_jobs"){
+   const runId=id("run_id"),result=await gh(rp+"/actions/runs/"+runId+"/rerun-failed-jobs",token,{method:"POST"});
+   if(result.response.status!==201&&result.response.status!==200)throw new Error("github_rerun_failed_jobs_http_"+result.response.status);
+   return{repository:repo,run_id:runId,requested:true,status:result.response.status};
+  }
+ function gitSha(value,key){const sha=String(value||"");if(!/^[0-9a-f]{40}$/i.test(sha))throw new Error("invalid_"+key);return sha.toLowerCase();}
  const gitRef=value=>{let ref=String(value||"").trim();if(ref.startsWith("refs/"))ref=ref.slice(5);if(!ref.includes("/"))ref="heads/"+ref;if(!validRef(ref)||ref.split("/").some(part=>!part||part==="."||part===".."))throw new Error("invalid_git_ref");return ref;};
  const gitBranch=value=>{let ref=String(value||"").trim();if(ref.startsWith("refs/heads/"))ref=ref.slice("refs/heads/".length);else if(ref.startsWith("heads/"))ref=ref.slice("heads/".length);else if(ref.startsWith("refs/")||ref.startsWith("tags/"))throw new Error("branch_ref_required");if(!validRef(ref)||ref.split("/").some(part=>!part||part==="."||part===".."))throw new Error("invalid_branch");if(["main","master"].includes(ref.toLowerCase()))throw new Error("protected_default_branch_update_forbidden");return ref;};
  if(name==="get_ref"){const ref=gitRef(args.ref);return await api("GET",rp+"/git/ref/"+ref.split("/").map(ep).join("/"));}
@@ -758,7 +957,7 @@ async function genericGitHubTool(name,args,context,env){
   return await api("POST",rp+"/git/commits",{message,tree:gitSha(args.tree_sha,"tree_sha"),parents});
  }
 
- const writable=async b=>{if(!validRef(b)||["main","master"].includes(String(b).toLowerCase()))throw new Error("non_main_branch_required");const [x,repository]=await Promise.all([api("GET",bp(b)),api("GET",rp)]);if(b===repository.default_branch)throw new Error("default_branch_write_forbidden");if(x.protected===true)throw new Error("protected_branch_write_forbidden");const z=await gh(rp+"/branches/"+ep(b)+"/protection",token);if(z.response.status===200)throw new Error("protected_branch_write_forbidden");if(z.response.status!==404)throw new Error("branch_protection_check_failed_http_"+z.response.status);return x;};
+ async function writable(b){if(!validRef(b)||["main","master"].includes(String(b).toLowerCase()))throw new Error("non_main_branch_required");const [x,repository]=await Promise.all([api("GET",bp(b)),api("GET",rp)]);if(b===repository.default_branch)throw new Error("default_branch_write_forbidden");if(x.protected===true)throw new Error("protected_branch_write_forbidden");const z=await gh(rp+"/branches/"+ep(b)+"/protection",token);if(z.response.status===200)throw new Error("protected_branch_write_forbidden");if(z.response.status!==404)throw new Error("branch_protection_check_failed_http_"+z.response.status);return x;}
  if(name==="update_file"){
   const branchName=String(args.branch||"");
   if(!validPath(args.path)||typeof args.content!=="string"||args.content.length>1000000)throw new Error("invalid_file_path_or_content");
@@ -990,6 +1189,21 @@ const TOOLS = [
 {name:"dispatch_workflow",description:"Dispatch via the controlled Relay.",inputSchema:{type:"object",properties:{target_workflow:{type:"string"},target_ref:{type:"string"},target_inputs:{type:"object"}},required:["target_workflow","target_ref","target_inputs"],additionalProperties:false}},
 {name:"get_task_status",description:"Read persisted Runner status.",inputSchema:{type:"object",properties:{task_id:{type:"string",pattern:"^task-[A-Za-z0-9][A-Za-z0-9._:-]{7,100}$"}},required:["task_id"],additionalProperties:false}},
 {name:"get_file",description:"Read a file from a configured allowlisted repository.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},path:{type:"string"},branch:{type:"string"}},required:["repo","path"],additionalProperties:false}},
+{name:"get_file_range",description:"Risk: read. Read an inclusive line range from an allowlisted repository file. The server fetches the full file and returns at most MCP_FILE_RANGE_MAX_LINES (default 200, maximum 2000) lines per call; truncated results include next_start_line.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},path:{type:"string"},branch:{type:"string"},start_line:{type:"integer",minimum:1},end_line:{type:"integer",minimum:1}},required:["repo","path","start_line","end_line"],additionalProperties:false}},
+ {name:"search_code_context",description:"Risk: read. Search code and return matching line numbers with bounded surrounding context.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},query:{type:"string",minLength:1,maxLength:256},context_lines:{type:"integer",minimum:0,maximum:10},per_page:{type:"integer",minimum:1,maximum:30},page:{type:"integer",minimum:1}},required:["repo","query"],additionalProperties:false}},
+ {name:"list_file_commits",description:"Risk: read. List commits that changed a specific file, optionally scoped to a branch.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},path:{type:"string"},branch:{type:"string"},per_page:{type:"integer",minimum:1,maximum:100},page:{type:"integer",minimum:1}},required:["repo","path"],additionalProperties:false}},
+ {name:"get_pr_diff",description:"Risk: read. Read a pull request unified diff, bounded to 200000 characters.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},pr_number:{type:"integer",minimum:1}},required:["repo","pr_number"],additionalProperties:false}},
+ {name:"get_check_status",description:"Risk: read. Aggregate commit check-runs and legacy statuses into success, pending, failure or no_checks.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},ref:{type:"string"}},required:["repo","ref"],additionalProperties:false}},
+ {name:"batch_patch",description:"Risk: write. Apply exact unique-match patches to multiple files and advance the branch once with a single commit; validation failures leave the branch ref unchanged.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},branch:{type:"string"},patches:{type:"array",minItems:1,maxItems:20,items:{type:"object",properties:{path:{type:"string"},search:{oneOf:[{type:"string",minLength:1},{type:"array",items:{type:"string",minLength:1},minItems:1,maxItems:50}]},replace:{oneOf:[{type:"string"},{type:"array",items:{type:"string"},minItems:1,maxItems:50}]}},required:["path","search","replace"],additionalProperties:false}},message:{type:"string",maxLength:500}},required:["repo","branch","patches"],additionalProperties:false}},
+ {name:"move_file",description:"Risk: write. Move a file path within one non-default, unprotected branch in a single Git tree commit.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},branch:{type:"string"},from_path:{type:"string"},to_path:{type:"string"},message:{type:"string",maxLength:500}},required:["repo","branch","from_path","to_path"],additionalProperties:false}},
+ {name:"create_tag",description:"Risk: write. Create an annotated Git tag pointing to an existing commit SHA.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},tag:{type:"string"},target_sha:{type:"string",pattern:"^[0-9a-fA-F]{40}$"},message:{type:"string",maxLength:500}},required:["repo","tag","target_sha"],additionalProperties:false}},
+ {name:"create_release",description:"Risk: write. Create a GitHub Release for an existing tag.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},tag_name:{type:"string"},name:{type:"string"},body:{type:"string"},draft:{type:"boolean"},prerelease:{type:"boolean"},generate_release_notes:{type:"boolean"},target_commitish:{type:"string"}},required:["repo","tag_name"],additionalProperties:false}},
+ {name:"list_secret_names",description:"Risk: secret (metadata read only). List repository Actions secret names and timestamps; never returns secret values.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},per_page:{type:"integer",minimum:1,maximum:100},page:{type:"integer",minimum:1}},required:["repo"],additionalProperties:false}},
+ {name:"set_secret",description:"Risk: secret (write). Encrypt a repository Actions secret with GitHub's public key using Libsodium sealed boxes; plaintext is never returned or logged.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},secret_name:{type:"string",pattern:"^[A-Za-z_][A-Za-z0-9_]*$",maxLength:256},secret_value:{type:"string",minLength:1,maxLength:49152}},required:["repo","secret_name","secret_value"],additionalProperties:false}},
+ {name:"list_variable_names",description:"Risk: read. List repository Actions variable names and timestamps; never returns variable values.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},per_page:{type:"integer",minimum:1,maximum:100},page:{type:"integer",minimum:1}},required:["repo"],additionalProperties:false}},
+ {name:"set_variable",description:"Risk: write. Create or update a repository Actions variable without echoing its value.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},variable_name:{type:"string",pattern:"^[A-Za-z_][A-Za-z0-9_]*$",maxLength:256},value:{type:"string",maxLength:49152}},required:["repo","variable_name","value"],additionalProperties:false}},
+ {name:"download_artifact",description:"Risk: read. Read artifact metadata and its authenticated GitHub archive download URL; does not expose workflow secrets.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},artifact_id:{type:"integer",minimum:1}},required:["repo","artifact_id"],additionalProperties:false}},
+ {name:"rerun_failed_jobs",description:"Risk: write. Request rerun of only failed jobs in a workflow run.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},run_id:{type:"integer",minimum:1}},required:["repo","run_id"],additionalProperties:false}},
 {name:"update_file",description:"Update a file in a configured allowlisted repository; non-default and unprotected branches only.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},path:{type:"string"},branch:{type:"string"},content:{type:"string"},message:{type:"string"}},required:["repo","path","branch","content"],additionalProperties:false}},
 {name:"get_branch_protection",description:"Read branch protection in a configured allowlisted repository.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},branch:{type:"string"}},required:["repo","branch"],additionalProperties:false}},
 {name:"get_repo",description:"GitHub get_repo operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"}},required:["repo"],additionalProperties:false}},
@@ -1028,7 +1242,7 @@ const TOOLS = [
 {name:"list_issues",description:"GitHub list_issues operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"state":{"type":"string","enum":["open","closed","all"]},"labels":{"type":"string"},"assignee":{"type":"string"},"creator":{"type":"string"},"mentioned":{"type":"string"},"sort":{"type":"string"},"direction":{"type":"string","enum":["asc","desc"]},"since":{"type":"string"},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo"],additionalProperties:false}},
 {name:"get_issue",description:"GitHub get_issue operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"issue_number":{"type":"integer","minimum":1}},required:["repo","issue_number"],additionalProperties:false}},
 {name:"create_issue",description:"GitHub create_issue operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"title":{"type":"string"},"body":{"type":"string"},"assignees":{"type":"array","items":{"type":"string"}},"labels":{"type":"array","items":{"type":"string"}},"milestone":{"type":"integer","minimum":1}},required:["repo","title"],additionalProperties:false}},
-{name:"update_issue",description:"GitHub update_issue operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"issue_number":{"type":"integer","minimum":1},"title":{"type":"string"},"body":{"type":"string"},"state":{"type":"string","enum":["open","closed"]},"assignees":{"type":"array","items":{"type":"string"}},"labels":{"type":"array","items":{"type":"string"}},"milestone":{"type":"integer","minimum":1}},required:["repo","issue_number"],additionalProperties:false}},
+{name:"update_issue",description:"Risk: write. Update an issue including optional labels and assignees in a configured allowlisted repository.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"issue_number":{"type":"integer","minimum":1},"title":{"type":"string"},"body":{"type":"string"},"state":{"type":"string","enum":["open","closed"]},"assignees":{"type":"array","items":{"type":"string"}},"labels":{"type":"array","items":{"type":"string"}},"milestone":{"type":"integer","minimum":1}},required:["repo","issue_number"],additionalProperties:false}},
 {name:"close_issue",description:"GitHub close_issue operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"issue_number":{"type":"integer","minimum":1}},required:["repo","issue_number"],additionalProperties:false}},
 {name:"add_issue_comment",description:"GitHub add_issue_comment operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"issue_number":{"type":"integer","minimum":1},"comment":{"type":"string"}},required:["repo","issue_number","comment"],additionalProperties:false}},
 {name:"list_workflows",description:"GitHub list_workflows operation scoped to caller authorized repository allowlist; GitHub permissions and HTTP errors are returned faithfully.",inputSchema:{type:"object",properties:{"repo":{"type":"string","pattern":"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},"per_page":{"type":"integer","minimum":1,"maximum":100},"page":{"type":"integer","minimum":1}},required:["repo"],additionalProperties:false}},

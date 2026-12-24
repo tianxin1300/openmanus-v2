@@ -52,20 +52,49 @@ Direct Bearer `update_file` and non-L4 `dispatch_workflow` calls are forwarded o
 
 Other direct Bearer GitHub operations use the Worker-held `GATEWAY_GITHUB_TOKEN`; GitHub enforces its actual permissions and the MCP returns the real API errors. Branch/file writes reject `main`, `master`, the repository default branch, and branches reported protected (including a protection-read failure); path traversal and sensitive Secrets/credential paths are rejected. `delete_branch` is restricted to this repository, reports the pre-delete Head SHA, and verifies the branch is absent after deletion.
 
-The Worker currently declares **54 MCP tools** in its `tools/list` response (the five original tools plus 49 additions):
+The Worker currently declares **70 MCP tools** in its `tools/list` response. `get_file_range` is the bounded line-oriented read tool; `get_file` remains the full-file read tool:
 
 | Area | Tools |
 | --- | --- |
-| Repository | `get_repo`, `list_repos`, `search_code`, `search_repos` |
+| Repository | `get_repo`, `list_repos`, `search_code`, `search_code_context`, `search_repos` |
 | Branch | `list_branches`, `get_branch`, `create_branch`, `delete_branch` |
-| Commit | `list_commits`, `get_commit`, `compare_commits` |
-| File | `get_file`, `create_file`, `update_file`, `patch_file`, `delete_file`, `list_directory` |
-| Pull request | `list_prs`, `get_pr`, `create_pr`, `update_pr`, `close_pr`, `merge_pr`, `list_pr_files`, `list_pr_reviews`, `create_pr_review`, `add_pr_comment` |
-| Issue | `list_issues`, `get_issue`, `create_issue`, `update_issue`, `close_issue`, `add_issue_comment` |
-| Actions and task status | `dispatch_workflow`, `get_task_status`, `list_workflows`, `list_runs`, `get_run`, `list_run_jobs`, `get_job_logs`, `cancel_run`, `rerun_run` |
-| Release and tags | `list_releases`, `get_release`, `list_tags` |
-| Other | `get_branch_protection`, `get_rate_limit`, `get_token_permissions` |
+| Commit | `list_commits`, `list_file_commits`, `get_commit`, `compare_commits` |
+| File | `get_file`, `get_file_range`, `create_file`, `update_file`, `patch_file`, `batch_patch`, `move_file`, `delete_file`, `list_directory` |
+| Pull request | `list_prs`, `get_pr`, `get_pr_diff`, `create_pr`, `update_pr`, `close_pr`, `merge_pr`, `list_pr_files`, `list_pr_reviews`, `create_pr_review`, `add_pr_comment` |
+| Issue | `list_issues`, `get_issue`, `create_issue`, `update_issue` (labels/assignees), `close_issue`, `add_issue_comment` |
+| Actions and task status | `dispatch_workflow`, `get_task_status`, `list_workflows`, `list_runs`, `get_run`, `get_check_status`, `list_run_jobs`, `get_job_logs`, `cancel_run`, `rerun_run`, `rerun_failed_jobs`, `download_artifact` |
+| Release and tags | `list_releases`, `get_release`, `list_tags`, `create_tag`, `create_release` |
+| Secrets and variables | `list_secret_names`, `set_secret`, `list_variable_names`, `set_variable` |
+| Other | `get_branch_protection`, `get_rate_limit`, `get_token_permissions`, `codespaces_list` |
 | Git Data | `get_ref`, `get_tree`, `create_blob`, `create_tree`, `create_commit`, `update_ref` |
+### New and expanded tool risk levels
+
+| Tool | Risk | Contract |
+| --- | --- | --- |
+| `get_file_range` | read | Inclusive line slice, total lines/bytes, truncation and next line |
+| `search_code_context` | read | Search hits with numbered context lines |
+| `list_file_commits` | read | Commits touching one path |
+| `get_pr_diff` | read | Unified diff, response capped at 200000 characters |
+| `get_check_status` | read | Check-runs plus commit statuses, aggregated conclusion |
+| `batch_patch` | write | Up to 20 files, exact unique matches, one commit/ref update |
+| `move_file` | delete + write | Remove source path and add destination path in one tree commit |
+| `create_tag` | write | Annotated tag to an existing commit SHA |
+| `create_release` | write | Release for an existing tag |
+| `update_issue` | write | Existing tool; supports labels and assignees as well as other issue fields |
+| `list_secret_names` | secret (metadata read) | Names/timestamps only; never values |
+| `set_secret` | secret (write) | GitHub public key + Libsodium sealed box; fail-closed |
+| `list_variable_names` | read | Names/timestamps only; never values |
+| `set_variable` | write | Create/update; value omitted from response |
+| `download_artifact` | read | Metadata and authenticated archive URL |
+| `rerun_failed_jobs` | write | Rerun failed jobs only |
+
+`batch_patch` validates every path and unique search match before creating the final
+commit. It advances the branch ref once; on validation or Git API failure before that
+single ref update, the branch remains unchanged (unreferenced Git objects may remain).
+No partial branch update is exposed. All write operations still rely on the existing
+allowlist, token permissions, and non-default/unprotected branch policy where applicable.
+
+`get_file_range` accepts `{repo, path, branch?, start_line, end_line}` with inclusive, 1-based line numbers. It fetches the complete raw file from GitHub, then slices on the Worker. `MCP_FILE_RANGE_MAX_LINES` configures the per-call response cap (default 200, allowed range 1–2000); when the requested interval exceeds that cap, the result sets `truncated: true` and supplies `next_start_line`. It returns `total_lines`, `total_bytes`, the actual returned line interval, and only that interval's content. Requests outside the file's line range fail with a readable error. This bounds response size, not the upstream full-file fetch.
 
 Git Data reads and writes are restricted to repositories owned by `tianxin1300`. `create_blob` accepts complete UTF-8/base64 content or up to 256 ordered chunks, with a 20 MiB aggregate limit. `create_tree` validates every path, mode, type and object SHA; `create_commit` requires a tree and one or more parent SHAs. `update_ref` accepts branch refs only, rejects `main`, `master`, the repository default branch and protected branches, and supports an optional expected-head SHA check before updating.
 
@@ -73,7 +102,7 @@ All generic repository operations are restricted to repositories owned by `tianx
 
 `get_token_permissions` reports the OAuth scope headers when GitHub supplies them. An absent or empty `x-oauth-scopes` header is **unknown/not exposed**, not proof that the token has no access. The repository `permissions` object is the authenticated principal's repository role (for example `admin` or `push`), not a fine-grained token permission list. The probe is read-only and deliberately does not attempt destructive writes to infer permissions; write capability is proven only by the actual GitHub API result or a controlled task-bound write.
 
-The current 47-tool contract has read-only Release/Tag coverage (`list_releases`, `get_release`, `list_tags`) and read-only branch protection (`get_branch_protection`). It does not expose release creation/update, tag creation, or branch-protection mutation. On the 2026-12-23 repository audit, `main` returned `protected: false`; this PR does not silently change repository settings. Enable required `main` rules separately in GitHub repository settings after agreeing the required checks and admin policy.
+The 70-tool contract adds contextual code search, file history, PR diff/check summaries, atomic multi-file patching, file moves, annotated tags/releases, Actions secret/variable management, artifact metadata/download links, and failed-job reruns. `set_secret` uses the repository Actions public key and Libsodium sealed boxes; it never falls back to plaintext. Secret values are not returned. `list_secret_names` and `list_variable_names` return metadata only. On the 2026-12-23 repository audit, `main` returned `protected: false`; this PR does not silently change repository settings. Enable required `main` rules separately in GitHub repository settings after agreeing the required checks and admin policy.
 
 The source declaration is the inventory contract, not proof that a particular
 production deployment is serving it. Verify the deployed Worker version and call
