@@ -1,4 +1,5 @@
 import test from "node:test";
+import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 import assert from "node:assert/strict";
 import worker from "../../src/index.mjs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
