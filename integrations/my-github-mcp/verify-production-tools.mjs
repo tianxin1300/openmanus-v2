@@ -1,0 +1,79 @@
+import { appendFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { dirname, join, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
+
+export function declaredToolNames(source) {
+  const start = source.indexOf("const TOOLS = [");
+  const end = source.indexOf("\n];", start);
+  if (start < 0 || end < 0) throw new Error("source_tool_declaration_not_found");
+  const block = source.slice(start, end);
+  const names = [...block.matchAll(/\{\s*name:"([^"]+)"/g)].map((match) => match[1]);
+  if (!names.length || new Set(names).size !== names.length) {
+    throw new Error("source_tool_declaration_invalid_or_duplicate");
+  }
+  return names;
+}
+
+export function compareToolInventory(source, productionTools) {
+  const declared = declaredToolNames(source);
+  if (!Array.isArray(productionTools)) throw new Error("production_tools_list_missing");
+  const actual = productionTools.map((tool) => tool?.name);
+  if (actual.some((name) => typeof name !== "string") || new Set(actual).size !== actual.length) {
+    throw new Error("production_tools_list_invalid_or_duplicate");
+  }
+  const missing = declared.filter((name) => !actual.includes(name));
+  const unexpected = actual.filter((name) => !declared.includes(name));
+  if (actual.length !== declared.length || missing.length || unexpected.length) {
+    throw new Error(JSON.stringify({
+      error: "production_tool_inventory_mismatch",
+      declared_count: declared.length,
+      production_count: actual.length,
+      missing,
+      unexpected
+    }));
+  }
+  return { declared_count: declared.length, production_count: actual.length, names: actual };
+}
+
+export async function verifyProductionTools({ source, endpoint, token, fetchImpl = fetch }) {
+  if (!endpoint || !token) throw new Error("production_mcp_endpoint_or_token_missing");
+  const response = await fetchImpl(endpoint, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      Accept: "application/json"
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: "production-tools-list", method: "tools/list", params: {} }),
+    signal: AbortSignal.timeout(20000)
+  });
+  if (!response.ok) throw new Error(`production_tools_list_http_${response.status}`);
+  const payload = await response.json();
+  if (payload?.error) throw new Error("production_tools_list_rpc_error");
+  const report = compareToolInventory(source, payload?.result?.tools);
+  return report;
+}
+
+async function main() {
+  const directory = dirname(fileURLToPath(import.meta.url));
+  const source = await readFile(join(directory, "worker.js"), "utf8");
+  const report = await verifyProductionTools({
+    source,
+    endpoint: process.env.MCP_WORKER_URL,
+    token: process.env.MCP_DISPATCH_TOKEN
+  });
+  const output = { check: "production_tools_list", status: "PASS", ...report };
+  console.log(JSON.stringify(output));
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    await appendFile(process.env.GITHUB_STEP_SUMMARY,
+      `## Production MCP tools/list\n\n- Status: PASS\n- Source-declared tools: ${report.declared_count}\n- Production tools/list: ${report.production_count}\n\n${report.names.map((name) => `- \`${name}\``).join("\n")}\n`);
+  }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  main().catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}

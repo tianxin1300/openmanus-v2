@@ -1,0 +1,135 @@
+name: Deploy my-github-mcp
+
+on:
+  pull_request:
+    paths:
+      - "integrations/my-github-mcp/**"
+      - ".github/workflows/deploy-mcp-worker.yml"
+  push:
+    branches: [main]
+    paths:
+      - "integrations/my-github-mcp/**"
+      - ".github/workflows/deploy-mcp-worker.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: integrations/my-github-mcp/package-lock.json
+      - run: npm ci
+        working-directory: integrations/my-github-mcp
+      - run: node --check worker.js
+        working-directory: integrations/my-github-mcp
+      - run: node --test tests/*.test.mjs
+        working-directory: integrations/my-github-mcp
+      - run: npm run measure:bundle
+        working-directory: integrations/my-github-mcp
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [validate]
+    runs-on: ubuntu-24.04
+    environment: production
+    concurrency:
+      group: deploy-my-github-mcp-production
+      cancel-in-progress: false
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID || '09ed899db903b3657d82a62425f6afec' }}
+      MCP_DISPATCH_TOKEN: ${{ secrets.MCP_DISPATCH_TOKEN }}
+      MCP_WORKER_URL: "https://my-github-mcp.tianxinyuan881.workers.dev/mcp"
+    defaults:
+      run:
+        working-directory: integrations/my-github-mcp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check required production Environment Secrets exist
+        run: |
+          set -euo pipefail
+          missing=0
+          if [[ -z "${CLOUDFLARE_API_TOKEN:-}" ]]; then
+            echo "::error::Missing production Environment secret CLOUDFLARE_API_TOKEN"
+            missing=1
+          fi
+          if [[ -z "${MCP_DISPATCH_TOKEN:-}" ]]; then
+            echo "::error::Missing production Environment secret MCP_DISPATCH_TOKEN"
+            missing=1
+          fi
+          if [[ "${missing}" -ne 0 ]]; then
+            echo "::error::Deployment stopped before any Cloudflare mutation; secret values were not read or printed."
+            exit 1
+          fi
+          status=$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/user/tokens/verify" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(d.result?.status||"")')
+          test "${status}" = "active" || { echo "::error::Cloudflare API token is not active"; exit 1; }
+
+      - name: Verify legacy Workers Builds config is absent and triggers are empty
+        run: node verify-legacy-builds.mjs
+
+      - name: Install isolated MCP Worker dependencies
+        run: npm ci
+
+      - name: Capture exact previous production Version
+        id: previous
+        run: |
+          set -euo pipefail
+          response=$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/my-github-mcp/deployments?per_page=1")
+          node -e '
+            const d=JSON.parse(require("fs").readFileSync(0,"utf8"));
+            const active=d.result?.deployments?.[0];
+            if(!d.success||!active?.id||!Array.isArray(active.versions)||active.versions.length!==1||active.versions[0].percentage!==100||!active.versions[0].version_id)process.exit(1);
+            process.stdout.write(JSON.stringify({deployment_id:active.id,version_id:active.versions[0].version_id}));
+          ' <<< "$response" > /tmp/mcp-previous.json
+          echo "deployment_id=$(node -p 'JSON.parse(require("fs").readFileSync("/tmp/mcp-previous.json","utf8")).deployment_id')" >> "$GITHUB_OUTPUT"
+          echo "version_id=$(node -p 'JSON.parse(require("fs").readFileSync("/tmp/mcp-previous.json","utf8")).version_id')" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy the MCP Worker from this repository and directory only
+        run: npx --yes wrangler@4 deploy --config wrangler.toml --name my-github-mcp --keep-vars
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID || '09ed899db903b3657d82a62425f6afec' }}
+
+      - name: Verify 100 percent traffic and production tools/list; rollback on mismatch
+        env:
+          PREVIOUS_DEPLOYMENT_ID: ${{ steps.previous.outputs.deployment_id }}
+          PREVIOUS_VERSION_ID: ${{ steps.previous.outputs.version_id }}
+        run: |
+          set -euo pipefail
+          response=$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/my-github-mcp/deployments?per_page=1") || response=""
+          candidate=$(printf '%s' "$response" | node -e '
+            const d=JSON.parse(require("fs").readFileSync(0,"utf8"));
+            const active=d.result?.deployments?.[0];
+            if(!d.success||!active?.id||active.id===process.env.PREVIOUS_DEPLOYMENT_ID||!Array.isArray(active.versions)||active.versions.length!==1||active.versions[0].percentage!==100||!active.versions[0].version_id||active.versions[0].version_id===process.env.PREVIOUS_VERSION_ID)process.exit(1);
+            process.stdout.write(JSON.stringify({deployment_id:active.id,version_id:active.versions[0].version_id}));
+          ' 2>/dev/null) || candidate=""
+
+          rollback_and_fail() {
+            echo "::error::$1"
+            echo "Rollback target: ${PREVIOUS_VERSION_ID}"
+            npx --yes wrangler@4 rollback "${PREVIOUS_VERSION_ID}" --name my-github-mcp --message "Automatic rollback: MCP production tools/list verification failed"
+            rollback=$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/my-github-mcp/deployments?per_page=1")
+            printf '%s' "$rollback" | node -e '
+              const d=JSON.parse(require("fs").readFileSync(0,"utf8"));
+              const active=d.result?.deployments?.[0];
+              if(!d.success||!active?.id||!Array.isArray(active.versions)||active.versions.length!==1||active.versions[0].percentage!==100||active.versions[0].version_id!==process.env.PREVIOUS_VERSION_ID)process.exit(1);
+              process.stdout.write(JSON.stringify({rollback_deployment_id:active.id,rollback_version_id:active.versions[0].version_id})+"\n");
+            '
+            exit 1
+          }
+
+          test -n "$candidate" || rollback_and_fail "Candidate is not proven as the new sole 100% production version."
+          echo "candidate=$candidate"
+          if ! node verify-production-tools.mjs; then
+            rollback_and_fail "Production tools/list does not exactly match the source-declared tool inventory."
+          fi
+          echo "Production MCP deployment and exact tools/list verification PASS."

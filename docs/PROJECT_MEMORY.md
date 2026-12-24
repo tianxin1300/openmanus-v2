@@ -607,19 +607,19 @@ const selected = selectionInitialized
 ### 6.2 生产状态
 
 - Worker：`openmanus-v2`。
-- 当前生产 Version ID：`e9a6c695-1c88-46f8-aa4b-991f24ab46ad`（本次按用户提供的当前状态登记）。
+- 当前生产 Version ID：`d66168b3-e02d-4bd0-a0cf-15cd7194bce8`（Version 64；Cloudflare API 回读 Deployment ID `3a83e164-48af-4ae8-bc2f-dec4cf795567`，单版本 100% 流量）。
 - 上一条已留存完整部署记录的 Version ID：`4a63d77f-48e2-49e3-914b-3a7983888fe9`；Deployment ID：`fb1d9e79-3025-451d-b252-e96ac5b40b33`。
-- 当前 Version 对应的 Deployment ID、部署 Run 链接及部署来源 SHA，本次未取得独立回读证据；不推断、不补造。
+- Version 64 来源 SHA：`80047dd20997b3d7d46ad6773dd61113bb9b65f5`；部署 Run [51608311553](https://github.com/tianxin1300/openmanus-v2/actions/runs/51608311553) success；部署前 Version 63 为 `2f853f5a-d5c9-4bd6-aec1-d2b331b730c2`，Deployment `06c8fc2c-7224-487d-9ee8-01ce955cb6ca`。
 - 上一条完整部署记录 Run：[51537242239](https://github.com/tianxin1300/openmanus-v2/actions/runs/51537242239)，completed/success；独立 `smoke-only-production` skipped，但 deploy job 内 mandatory smoke 有实际执行结果。
 - PR #56 是源码迁入，不包含生产部署；其 deploy job skipped。
 
 ### 6.3 最近生产冒烟结果
 
-- 当前生产 Version：`e9a6c695-1c88-46f8-aa4b-991f24ab46ad`。
-- 当前 Service Token 线程索引 query 冒烟返回：`repos=["tianxin1300/openmanus-v2"]`（本次按用户提供的结果登记）。该结果只说明该 Service Token/query 请求返回的索引范围；**不代表**当前用户 GitHub App 的已选仓库集合，也不能用于证明 `openmanus-gateway` 未被选中或未获 Installation 授权。
-- 当前 Version 的线程索引 HTTP 状态码、请求 ID、完整 JSON 与其他冒烟项，本次未取得独立 Run/日志证据；不将旧 Version 的结果冒充为当前 Version 验收。
+- 当前生产 Version：`d66168b3-e02d-4bd0-a0cf-15cd7194bce8`（Version 64；Deployment `3a83e164-48af-4ae8-bc2f-dec4cf795567`；100% 流量）。
+- Version 64 当前 Service Token 线程索引冒烟 Run [51608311553](https://github.com/tianxin1300/openmanus-v2/actions/runs/51608311553)：HTTP 200、JSON 解析成功，`repos=["tianxin1300/openmanus-v2"]`、`tasks_length=0`、request ID `cc15c31e-44e8-4ee6-99d1-c71eea41c57e`。该结果只说明该 Service Token/query 请求返回的索引范围；**不代表**当前用户 GitHub App 的已选仓库集合，也不能用于证明 `openmanus-gateway` 未被选中或未获 Installation 授权。
+- 同一 Run 的匿名访问 HTTP 302 PASS；Access Service Token 会话 HTTP 200 PASS；线程索引 HTTP 200 / JSON 解析成功 PASS。Run 日志显示 Version 64 `d66168b3-e02d-4bd0-a0cf-15cd7194bce8`。
 - 上一条已完整留存的生产冒烟（Version `4a63d77f-48e2-49e3-914b-3a7983888fe9`，Run #51537242239）：未认证 HTTP 302 PASS；Service Token 会话 HTTP 200 PASS；线程索引 HTTP 200、JSON 解析成功 PASS；`repos=["tianxin1300/openmanus-v2"]`；`task_count=0`；请求 ID `c0b5144c-b26c-4e88-adc4-911c961d0165`。
-- 上述旧 Version 冒烟仅为历史记录，不能替代对当前 Version 的完整冒烟。
+- Version 62 `b7fb8096-2f99-42c5-80dd-c4c0a39185c9` 本身未取得独立冒烟结果，之后已被 Version 63、64 替代；当前生产 Version 64 的完整冒烟已通过。
 - 当前已报告仓库结果仍只有 v2；本次没有当前 Version 的失败项或回滚执行证据。
 
 ### 6.4 当前已选仓库异常
@@ -642,12 +642,21 @@ npx --yes wrangler@4 rollback 5d5853b0-e2ea-4aa5-90b4-18242a56baa6 --name openma
 ### 6.7 my-github-mcp 源码迁入状态
 
 - 本次任务创建分支时 main SHA：`6e08bd6aa8a57824794dc2ef03411105264e18ba`。MCP 原始工具数为 55，完整实测清单与结论见第 5.5 节。
-- PR #71 [expanded MCP tools + sealed-box](https://github.com/tianxin1300/openmanus-v2/pull/71)，分支 `code/get-file-range-20261224`，Base main `6e08bd6aa8a57824794dc2ef03411105264e18ba`。工具源代码声明 70 项；新增 14 项加上此前 `get_file_range`，`update_issue` 是既有工具扩展。变更 10 文件，包含仅在 `integrations/my-github-mcp/` 子目录锁定的 libsodium 依赖，以及 CI 子目录安装和 bundle delta 测量。实现/加密测试 Head `5b4ebca81a4456f1eb23fe46a43a9b30ef21303d` 的 PR Run [51603342015](https://github.com/tianxin1300/openmanus-v2/actions/runs/51603342015) success：L1 178/178、MCP 专项测试 15/15；`l1-guardrails`、`ui-screenshots` success。之后只更新 `docs/PROJECT_MEMORY.md` 的实测 bundle 数值与验收证据；文档同步前的完整 PR Head `2a454314833839015c787111aa1a917cb95cf06f` 对应 PR Run [51603830852](https://github.com/tianxin1300/openmanus-v2/actions/runs/51603830852) success：`l1-guardrails`、`ui-screenshots` success；`credential-preflight`、`smoke-only-production`、`deploy` skipped。PR #71 仍 OPEN，未合并、未部署。
+- PR #71 [expanded MCP tools + sealed-box](https://github.com/tianxin1300/openmanus-v2/pull/71) 已合并；锁定 Head `013595f4419904c1800824d9e1292204d5d4c3aa`，merge SHA `14a2b398a4df07cbeef3eae6ba7aa6e9a1b7fb84`。源码声明 70 项；新增 14 项加上此前 `get_file_range`，`update_issue` 是既有工具扩展。合并前 CI Run [51604287714](https://github.com/tianxin1300/openmanus-v2/actions/runs/51604287714) success；该合并没有部署 MCP Worker，当前生产 MCP 仍为旧工具目录。
 - V2 迁入 PR #56 历史 merge SHA `92a28cf696a7b8649b1344119df54a9a7dbad501`；文件：`integrations/my-github-mcp/worker.js`、`wrangler.toml`、`README.md`、`tests/l1/my-github-mcp.test.mjs`，并修改 `scripts/check-line-budget.mjs`。
 - PR #56 CI Run #51543898930：L1 116/116、0 fail；line budget、secret scan、部署脚本语法检查成功；UI screenshots success。credential-preflight、smoke-only-production、deploy skipped；未部署。
 - 旧 PR #38 迁入记录：merge SHA `40b7975d755f2ca44485b15bfd894c9a1aff1200`；Run #51403379643 为 97/97、0 fail；Version `e8854cf5` 是上次迁入时期历史记录。PR #44 恢复 V29 时曾有意从树中删除 Worker 三文件和测试；PR #56 已重新迁入。97/97 和 `e8854cf5` 均不得当作当前生产状态。
 - 精确编辑、删除文件已按第 5.5 节完成受控测试分支实测；Worker Secret 写入能力未在本轮测试，不作推断；本轮 MCP 外部 Connector 工具目录实测为 55 项。第 56 项 `get_file_range` 的 PR/CI/部署后外部 GPT 调用状态须以本 PR 后续证据更新。
 - PR #38 merge tree 与当前 main tree 的逐文件差异、PR #44 删除清单及分类见审计记录 2.2。
+
+### 6.8 2026-12-24 MCP 部署链迁移与 V2 冒烟复核
+
+- Cloudflare API 已解绑旧 `my-github-mcp` Workers Builds 配置：旧配置 GET 返回 HTTP 404、triggers GET 返回空数组；Worker、现有绑定与活动部署均保留。解绑动作及回读证据见本轮 PR #73 对话记录。
+- PR #73 的 V2 Actions 部署流水线使用 GitHub `production` Environment Secrets `CLOUDFLARE_API_TOKEN`、`MCP_DISPATCH_TOKEN`。部署前只检查两个 Secret 是否存在（缺失按名称报错，不读取或回显值），并通过 Cloudflare API 自检 Builds 配置 HTTP 404 与 triggers 为空；不再依赖人工设置的 `MCP_LEGACY_WORKERS_BUILDS_DISABLED`。部署后校验唯一 100% 流量 Version，并对生产 `tools/list` 的实际工具名和数量与 `worker.js` 源码声明逐项比对。工具清单不一致自动回滚到部署前 Version 并将 Run 标红。
+- V2 Worker `openmanus-v2`：当前 Version 64 `d66168b3-e02d-4bd0-a0cf-15cd7194bce8`、Deployment `3a83e164-48af-4ae8-bc2f-dec4cf795567`，Cloudflare API 显示单一 Version 100%。来源 main SHA `80047dd20997b3d7d46ad6773dd61113bb9b65f5`，部署 Run [51608311553](https://github.com/tianxin1300/openmanus-v2/actions/runs/51608311553) success。Version 62 `b7fb8096-2f99-42c5-80dd-c4c0a39185c9` 已被替代，不再活动。
+- Version 64 配置回读共 29 个 bindings：6 个 Wrangler 声明的资源绑定（`ASSETS`、`CF_VERSION_METADATA`、`TASKS`、`CONNECTIONS`、`AUDIT`、`MY_GITHUB_MCP`）全部存在；另有 11 个 plain-text、12 个 secret-text。只读取绑定名称/类型，未读取任何 Secret 值。
+- Version 64 三项生产冒烟均 PASS，详见 6.3。Version 62 没有单独补测；其后 PR #72 对 main 的部署完成了当前 Version 64 的正式部署与冒烟。未发生回滚。
+- 本 PR 对 `.github/workflows/ci.yml` 的 push 事件增加 MCP-only 路径忽略，避免 MCP 迁移合并意外触发 V2 Worker 生产部署；PR 事件仍运行原有完整 CI。
 
 ## 7. 本次文档 PR 验收边界
 

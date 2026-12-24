@@ -29,6 +29,39 @@ The dedicated Wrangler file is required: do not run this deployment from the
 repository root, whose `wrangler.toml` targets `openmanus-gateway`. The
 `keep_vars = true` setting preserves existing production variables and bindings.
 
+## GitHub Actions deployment and one-chain cutover
+
+The target deployment source is now this repository's
+`integrations/my-github-mcp/` directory. The workflow
+`.github/workflows/deploy-mcp-worker.yml` validates pull requests and deploys
+only after a push to `main` that changes this directory (or the workflow itself).
+It uses GitHub Actions Environment `production` secrets
+`CLOUDFLARE_API_TOKEN` and `MCP_DISPATCH_TOKEN`; no credential value belongs in
+chat, source, Vars, artifacts, or logs. It preserves existing Worker bindings and
+Vars with the dedicated Wrangler configuration and `--keep-vars`.
+
+**Automated fail-closed cutover check before deployment:**
+
+The deploy job checks the production Environment Secrets `CLOUDFLARE_API_TOKEN`
+and `MCP_DISPATCH_TOKEN` for presence only. It never prints or reads their
+values into logs or artifacts. Missing secrets are reported by exact name and
+stop the job before any Cloudflare mutation.
+
+Using `CLOUDFLARE_API_TOKEN`, the job then queries the Cloudflare API directly:
+the `my-github-mcp` Workers Builds configuration endpoint must return HTTP 404,
+and its `triggers` endpoint must return HTTP 200 with an empty result array.
+Any other status, API error, or remaining trigger fails closed before deploy.
+No manually maintained `MCP_LEGACY_WORKERS_BUILDS_DISABLED` variable is needed.
+The check does not delete the Worker, script, Secrets, Vars, service bindings,
+or runtime bindings.
+
+After deployment, the workflow proves a single 100% production Version and calls
+the production MCP `tools/list` endpoint using the Actions Secret. It parses
+the `TOOLS` declaration in `worker.js` and fails unless the live count and every
+tool name match exactly. A mismatch triggers rollback to the exact pre-deploy
+Version, verifies that Version is back at 100%, and leaves the Actions run failed.
+
+
 ## Runtime credentials and bindings
 
 Production requires the existing `MCP_DISPATCH_TOKEN` and the server-side `GATEWAY_GITHUB_TOKEN` secret-text bindings. Both values are provisioned in Cloudflare and must never be placed in this repository,
