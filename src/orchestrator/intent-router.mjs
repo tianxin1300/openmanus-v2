@@ -8,7 +8,7 @@ export const INTENT_TYPES = Object.freeze([
 export const INTENT_EXAMPLES = Object.freeze({
   chat: ["你好", "谢谢", "解释一下 Durable Object 是什么", "你怎么看这个方案", "随便聊聊", "今天有什么建议"],
   work: ["修复这个文件里的错误", "更新 README 并补测试", "删除 docs/old.md", "在代码里新增接口", "帮我写一篇论文"],
-  clarify_slot: ["看看这个", "在65", "这个怎么处理", "贴回滚命令", "PR 链接", "#65"],
+  clarify_slot: ["看看这个", "在65", "这个怎么处理", "PR 链接", "#65"],
   running_question: ["什么意思", "？", "为什么", "现在做到哪一步了", "你在等什么", "已经写了多少字", "能解释一下吗"],
   correction: ["把标题改成中文", "补充失败重试测试", "不要修改首页", "下一步先检查权限", "按这个要求继续", "章节增加风险分析"],
   command_execution: ["git status", "wrangler deploy", "npm test", "贴回滚命令", "rm -rf build", "解释这条 shell 命令"],
