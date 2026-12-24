@@ -137,3 +137,7 @@ jobs:
             rollback_and_fail "Production tools/list does not exactly match the source-declared tool inventory."
           fi
           echo "Production MCP deployment and exact tools/list verification PASS."
+
+      - name: Remove ephemeral verification token and confirm absence
+        if: always()
+        run: node manage-verify-secret.mjs delete
