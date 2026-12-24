@@ -183,6 +183,7 @@ test("chat and clarify threads persist in TaskRecord without branch, PR, taskId,
 test("unconnected GitHub App still allows persisted thread list and single-thread reads", async () => {
   const access = await makeAccessFixture();
   const { env } = makeEnv(access);
+  const restore = mockFetch(access, () => { throw new Error("unexpected_fetch"); });
   const repo = "tianxin1300/openmanus-v2";
   env.CONNECTIONS = {
     idFromName: (name) => name,
