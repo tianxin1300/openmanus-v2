@@ -222,7 +222,7 @@ async function listInstallationRepositories(env, token) {
 
 async function refreshLiveConnection(env, userId, record) {
   const jwt = await appJwt(env);
-  const installation = await githubRequest("/app/installations/" + encodeURIComponent(record.installationId), jwt);
+  const installation = await githubRequest("/app/installations/" + encodeURIComponent(record.installationId), jwt, {}, env);
   const account = installation.account || {};
   const config = appConfig(env);
   if (String(installation.app_id || config.appId) !== config.appId || installation.suspended_at ||
