@@ -55,7 +55,7 @@ try {
     delta_gzip_bytes: current.gzip_bytes - baseline.gzip_bytes,
     measurement: "Wrangler deploy --dry-run output; same Worker source with sealed-box dependency stubbed vs real pinned dependency"
   };
-  process.stdout.write(JSON.stringify(report, null, 2) + "\\n");
+  process.stdout.write(JSON.stringify(report, null, 2) + "\n");
 } finally {
   await rm(temporary, { recursive: true, force: true });
 }
