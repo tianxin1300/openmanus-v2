@@ -308,6 +308,7 @@ test("TaskRecord.alarm() directly resumes from VERIFYING checkpoint and reuses e
 
   const calls = [];
   const env = {
+    ...githubAppTestBindings(["tianxin1300/openmanus-v2"]),
     PROVIDER: "groq",
     AI_API_KEY: "unused-fixture",
     MCP_DISPATCH_TOKEN: "test-mcp-token",
