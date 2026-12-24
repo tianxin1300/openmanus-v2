@@ -314,7 +314,7 @@ async function persistChatTurn({ env, user, repo, chatTask, existingThread, inst
 
 export async function startTask(instruction, repo, env, user, provider, options = {}) {
   const access = await githubAppAccess(env, user, repo);
-  if (!access.ok) return json({ error: access.reason }, access.status || 403);
+  if (!access.ok) return json({ error: access.reason, message: access.message || "GitHub App 仓库授权校验未通过。" }, access.status || 403);
   const id = crypto.randomUUID().replace(/-/g, "");
   const priorThread = options.priorThread || null;
   let parentTask = null;
