@@ -1962,17 +1962,22 @@ html, body { font-size: var(--base-font-size); background: var(--bg); }
   padding: 4px 8px;
 }
 
+.shell:has(#thread-binding-bar:not([hidden])) {
+  grid-template-rows: 50px auto minmax(0, 1fr) auto;
+}
 .thread-binding-bar {
-  display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; overflow-x: auto;
-  padding: 5px 14px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;
+  min-width: 0; max-width: 100%; overflow: hidden;
+  padding: 4px 10px; border: 1px solid var(--border); border-radius: 8px;
   background: rgba(255, 255, 255, 0.025); color: var(--muted);
   font-size: 11px; line-height: 16px; white-space: nowrap;
 }
 .thread-binding-bar[hidden] { display: none; }
 .thread-binding-chip {
   display: inline-flex; align-items: center; gap: 4px;
+  min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border);
   background: rgba(255, 255, 255, 0.04); color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
 }
-.thread-binding-pr { color: #f5b942; text-decoration: none; }
+.thread-binding-pr { flex-shrink: 0; color: #f5b942; text-decoration: none; }
 .thread-binding-pr.merged { color: #4ade80; }

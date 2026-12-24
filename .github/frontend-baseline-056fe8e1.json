@@ -24,7 +24,7 @@
     "frontend/js/syntax.mjs": "59adf093cc119a2ebfc4cc8d168d6c8321bb2f3cfacae077c24cb8f2d7dfe18e",
     "frontend/js/task-actions.mjs": "cba9194a3677b16889c02b4a7dc6d9263f562b3f36886cfd6e81e8e729da3305",
     "frontend/js/tools-sheet.mjs": "6d563550da3e2012df663c3ab07172e87849fa751c047e5b73db64458a77e056",
-    "frontend/styles/app.css": "a0a53fe4718dfceb9f2f4e20ce7e4159c6eebc282b6244a97e4679b6de056b31"
+    "frontend/styles/app.css": "e26ea5e7e53c0e068c565eb4d807f385ac5df8e631b118da4697271f2562ed40"
   },
   "allowlist": {
     "frontend/js/api.mjs": {
