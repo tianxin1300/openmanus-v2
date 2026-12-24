@@ -283,7 +283,7 @@ const contextSheet = createContextSheet({
   api,
   getRepo: repo,
   getAllowedRepos: () => allowedRepos,
-  onChangeRepo: (next) => { setRepo(next); menus.renderTopbarRepos(); },
+  onChangeRepo: (next) => { setRepo(next); renderTopbarRepositories(); },
   onAddAttachment: addAttachment,
   onSelectTask: (item) => loadTaskById(item.taskId, item.repo || repo(), { markRead: true }),
   onShowDiff: handleShowDiff,
