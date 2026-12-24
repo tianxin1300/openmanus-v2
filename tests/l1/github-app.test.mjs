@@ -355,7 +355,7 @@ test("task and runner GitHub operations require the task owner's live selected I
   assert.match(tasks, /githubAppAccess/);
   assert.match(entry, /githubAppAccess/);
   assert.match(runner, /githubAppAccessForTask/);
-  assert.match(githubTool, /getTokenPermissions/);
+  assert.match(githubTool, /rpcMcp/);
 });
 
 test("all 18 repositories in the live Installation are returned without truncation", async () => {
