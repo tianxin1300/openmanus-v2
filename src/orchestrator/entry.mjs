@@ -7,15 +7,7 @@ import { auditFor } from "../audit/index.mjs";
 import { json, readJson } from "../shared/http.mjs";
 import { sanitizePlan, serverSteps } from "./plan.mjs";
 import { normalizeApprovalMode, readUserSettings } from "./settings.mjs";
-
-function repoAllowed(repo, env) {
-  const parts = (repo || "").split("/");
-  return (
-    parts.length === 2 &&
-    parts.every((part) => /^[A-Za-z0-9_.-]+$/.test(part)) &&
-    String(env.AUTH_ALLOWED_REPOS || "").split(",").map((x) => x.trim()).includes(repo)
-  );
-}
+import { githubAppAccess } from "./github-app.mjs";
 
 function actor(user) {
   return {
