@@ -1,4 +1,5 @@
 import { showDiff } from "./diff.mjs";
+import { t } from "./i18n.mjs";
 
 function prStatusMapForTask(task) {
   const num = task?.pr?.number;
@@ -20,7 +21,7 @@ function buildStatusSummaryText(task) {
     return pr ? "任务已完成，关联 " + prNum + "：\n" + pr : (task.summary || "任务已完成。");
   }
   if (task.status === "PARTIALLY_DELIVERED") {
-    return "任务部分完成：" + (task.summary || task.error || "请检查变更与状态。") + (pr ? "\n" + pr : "");
+    return t("partialDelivered") + "：" + (task.summary || task.error || t("auditPartial")) + (pr ? "\n" + pr : "");
   }
   if (task.status === "FAILED") return "任务失败：" + (task.error || "未知错误");
   if (task.status === "BLOCKED") return "任务已阻塞：" + (task.error || "等待解除阻塞");
@@ -240,9 +241,16 @@ export async function runTaskApprove({ api, task, approveBtn, approveCancelBtn, 
     paint(await api.task(task.taskId, task.repo));
   } catch (error) {
     resetApproveArm();
+    const isPartial = error?.status === 503 && (error?.code === "audit_partial" || error?.data?.status === "PARTIALLY_DELIVERED");
     const latest = await api.task(task.taskId, task.repo).catch(() => task);
-    paint({ ...latest, error: "PR 合并失败：" + error.message });
-    addMessage("assistant", "PR 合并失败，任务仍停留在等待审批：" + error.message);
+    if (isPartial) {
+      const merged = error.data?.mergeSha || latest.mergeSha;
+      paint({ ...latest, status: "PARTIALLY_DELIVERED", auditState: "partial", auditRecovery: error.data?.auditRecovery || latest.auditRecovery, ...(merged ? { mergeSha: merged } : {}), error: "" });
+      addMessage("assistant", t("partialMergeNotice", { message: error.data?.message || error.message }), { modelUsed: task.modelUsed });
+    } else {
+      paint({ ...latest, error: "PR 合并失败：" + error.message });
+      addMessage("assistant", "PR 合并失败，任务仍停留在等待审批：" + error.message);
+    }
   } finally {
     approveBtn.disabled = false;
   }
@@ -258,9 +266,33 @@ export async function runTaskDeploy({ api, task, deployBtn, addMessage, paint })
     addMessage("assistant", result.message || (result.versionId ? "已部署：" + result.versionId : "已触发部署。"));
     paint(await api.task(task.taskId, task.repo));
   } catch (error) {
-    addMessage("assistant", "部署失败：" + error.message);
+    const isPartial = error?.status === 503 && (error?.code === "audit_partial" || error?.data?.status === "PARTIALLY_DELIVERED");
+    if (isPartial) {
+      const latest = await api.task(task.taskId, task.repo).catch(() => task);
+      paint({ ...latest, status: "PARTIALLY_DELIVERED", auditState: "partial", auditRecovery: error.data?.auditRecovery || latest.auditRecovery, error: "" });
+      addMessage("assistant", t("partialDeployNotice", { message: error.data?.message || error.message }));
+    } else {
+      addMessage("assistant", "部署失败：" + error.message);
+    }
   } finally {
     deployBtn.disabled = false;
     deployBtn.textContent = prev;
+  }
+}
+
+export async function runAuditRecover({ api, task, addMessage, paint, btn }) {
+  if (!task?.taskId || !task?.repo) return;
+  if (btn) { btn.disabled = true; btn.textContent = t("auditRecovering"); }
+  try {
+    const res = await api.recoverAudit(task.taskId, task.repo);
+    addMessage?.("assistant", t("auditRecovered"));
+    const latest = await api.task(task.taskId, task.repo).catch(() => ({ ...task, status: res.status || "DELIVERED", auditState: res.auditState || "complete" }));
+    paint?.(latest);
+  } catch (error) {
+    addMessage?.("assistant", t("auditRecoverFailed", { error: error.message }));
+    const latest = await api.task(task.taskId, task.repo).catch(() => task);
+    paint?.(latest);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = t("auditRecoverBtn"); }
   }
 }

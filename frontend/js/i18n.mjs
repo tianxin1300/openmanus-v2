@@ -25,6 +25,16 @@ const COPY = {
     previewLiveSite: "打开当前线上站点", previewStatusLabel: "状态：{status}",
     previewVersionLabel: "当前 Version ID：{version}", previewUnfetched: "未获取",
     previewRendered: "渲染", previewSource: "源码", previewBranchRef: "分支：{ref}",
+    partialDelivered: "部分交付",
+    partialMergeNotice: "PR 已合并但终态审计未完成（部分交付）：{message}",
+    partialDeployNotice: "部署已完成但终态审计未完成（部分交付）：{message}",
+    auditPartial: "审计缺口（可恢复）", auditComplete: "审计完整",
+    auditRecoverBtn: "恢复审计", auditRecovering: "正在恢复审计…",
+    auditCheckBtn: "核查审计缺口", auditChecking: "核查中…",
+    auditRecovered: "审计已补齐，任务已恢复为已完成。",
+    auditRecoverFailed: "审计恢复失败：{error}",
+    auditCheckFailed: "审计核查失败：{error}",
+    auditMissingLabel: "待补事件：{items}", auditAttemptsLabel: "恢复尝试：{count}",
   },
   en: {
     close: "Close", github: "GitHub connection", connected: "Connected", notConnected: "Not connected",
@@ -52,6 +62,16 @@ const COPY = {
     previewLiveSite: "Open live site", previewStatusLabel: "Status: {status}",
     previewVersionLabel: "Current Version ID: {version}", previewUnfetched: "Unavailable",
     previewRendered: "Preview", previewSource: "Source", previewBranchRef: "Branch: {ref}",
+    partialDelivered: "Partially delivered",
+    partialMergeNotice: "PR merged, audit incomplete (partially delivered): {message}",
+    partialDeployNotice: "Deploy finished, audit incomplete (partially delivered): {message}",
+    auditPartial: "Audit gap (recoverable)", auditComplete: "Audit complete",
+    auditRecoverBtn: "Recover audit", auditRecovering: "Recovering audit…",
+    auditCheckBtn: "Inspect audit gap", auditChecking: "Checking…",
+    auditRecovered: "Audit recovered; task is now delivered.",
+    auditRecoverFailed: "Audit recovery failed: {error}",
+    auditCheckFailed: "Audit check failed: {error}",
+    auditMissingLabel: "Pending events: {items}", auditAttemptsLabel: "Attempts: {count}",
   }
 };
 const locale = /^zh(?:-|$)/i.test(globalThis.navigator?.language || "") ? "zh" : "en";

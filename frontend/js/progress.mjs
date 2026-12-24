@@ -1,3 +1,4 @@
+import { t } from "./i18n.mjs";
 const TERMINAL_STATUSES = [
   "AWAITING_APPROVAL",
   "DELIVERED",
@@ -22,7 +23,7 @@ const STATUS_LABELS = {
   BLOCKED: "已阻塞",
   CANCELLED: "已取消",
   TIMED_OUT: "已超时",
-  PARTIALLY_DELIVERED: "部分完成",
+  PARTIALLY_DELIVERED: t("partialDelivered"),
 };
 
 export function isTerminalStatus(status) {
@@ -102,7 +103,7 @@ export function renderIdleProgress(panel) {
   setVisible(panel.querySelector("#deploy-task"), false);
 }
 
-export function renderProgress(panel, task, expanded) {
+export function renderProgress(panel, task, expanded, handlers = {}) {
   const steps = Array.isArray(task.steps) ? task.steps : [];
   const current =
     steps.find((s) => s.status === "in_progress") ||
@@ -113,23 +114,26 @@ export function renderProgress(panel, task, expanded) {
   const awaiting = status === "AWAITING_APPROVAL";
   const failed = ["FAILED", "BLOCKED", "TIMED_OUT"].includes(status);
   const cancelled = status === "CANCELLED";
-  const merged = status === "DELIVERED" && Boolean(task.mergeSha || task.pr?.merged);
-  const approved = Boolean(task.approvedAt) && !merged;
+  const partial = status === "PARTIALLY_DELIVERED" || task.auditState === "partial";
+  const merged = status === "DELIVERED" && !partial && Boolean(task.mergeSha || task.pr?.merged);
+  const approved = Boolean(task.approvedAt) && !merged && !partial;
   const terminal = isTerminalStatus(status);
 
-  const stateName = merged
-    ? "done"
-    : approved
-      ? "approved"
-      : awaiting
-        ? "awaiting"
-        : failed
-          ? "failed"
-          : cancelled
-            ? "cancelled"
-            : terminal
-              ? "done"
-              : "active";
+  const stateName = partial
+    ? "warning"
+    : merged
+      ? "done"
+      : approved
+        ? "approved"
+        : awaiting
+          ? "awaiting"
+          : failed
+            ? "failed"
+            : cancelled
+              ? "cancelled"
+              : terminal
+                ? "done"
+                : "active";
 
   panel.hidden = false;
   panel.dataset.state = stateName;
@@ -140,9 +144,11 @@ export function renderProgress(panel, task, expanded) {
   const elapsed = formatElapsedSeconds(task);
   const stepEl = panel.querySelector("#progress-step");
   if (stepEl) {
-    stepEl.textContent = awaiting
-      ? "等待审批"
-      : merged
+    stepEl.textContent = partial
+      ? t("partialDelivered")
+      : awaiting
+        ? "等待审批"
+        : merged
         ? "已合并"
         : failed
           ? (current?.title || STATUS_LABELS[status] || "失败")
@@ -152,8 +158,10 @@ export function renderProgress(panel, task, expanded) {
   const badgeEl = panel.querySelector("#progress-badge");
   if (badgeEl) {
     badgeEl.hidden = false;
-    badgeEl.textContent = merged
-      ? "已合并"
+    badgeEl.textContent = partial
+      ? t("partialDelivered")
+      : merged
+        ? "已合并"
       : approved
         ? "已批准"
         : awaiting
@@ -273,6 +281,23 @@ export function renderProgress(panel, task, expanded) {
     }
     list.hidden = !expanded;
   }
+  const existingGap = details?.querySelector?.(".audit-gap-box");
+  if (existingGap) existingGap.remove();
+  if (partial && details && typeof document !== "undefined") {
+    const rec = task.auditRecovery || {}, gap = document.createElement("div"), head = document.createElement("strong"), meta = document.createElement("div"), btns = document.createElement("div");
+    gap.className = "audit-gap-box"; meta.className = "audit-gap-meta"; btns.className = "audit-gap-actions"; head.textContent = t("auditPartial");
+    const evNames = (Array.isArray(rec.pendingEvents) ? rec.pendingEvents : []).map((e) => e?.type).filter(Boolean);
+    meta.textContent = [evNames.length ? t("auditMissingLabel", { items: evNames.join(", ") }) : "", rec.attempts ? t("auditAttemptsLabel", { count: rec.attempts }) : "", rec.lastError || rec.error || ""].filter(Boolean).join(" · ");
+    const checkBtn = document.createElement("button"); checkBtn.type = "button"; checkBtn.className = "secondary-button audit-gap-btn"; checkBtn.textContent = t("auditCheckBtn");
+    checkBtn.addEventListener("click", async () => {
+      if (!handlers.api?.evidence) return;
+      checkBtn.disabled = true; checkBtn.textContent = t("auditChecking");
+      try { const ev = await handlers.api.evidence(task.taskId, task.repo); const miss = ev?.completeness?.missing || ev?.auditRecovery?.pendingEvents?.map((x) => x.type) || []; meta.textContent = miss.length ? t("auditMissingLabel", { items: miss.join(", ") }) : t("auditComplete"); } catch (e) { meta.textContent = t("auditCheckFailed", { error: e.message }); } finally { checkBtn.disabled = false; checkBtn.textContent = t("auditCheckBtn"); }
+    });
+    const recBtn = document.createElement("button"); recBtn.type = "button"; recBtn.id = "audit-recover-btn"; recBtn.className = "primary-button audit-gap-btn"; recBtn.textContent = t("auditRecoverBtn");
+    recBtn.addEventListener("click", () => handlers.onRecoverAudit?.(recBtn));
+    btns.append(checkBtn, recBtn); gap.append(head, meta, btns); details.append(gap);
+  }
 
   const expand = panel.querySelector("#expand-progress");
   if (expand) {
@@ -284,7 +309,7 @@ export function renderProgress(panel, task, expanded) {
   setVisible(panel.querySelector("#cancel-task"), !terminal);
   const hasDiff = Array.isArray(task.diff) ? task.diff.length > 0 : Boolean(awaiting);
   const showDeploy = merged && Boolean(task.needsDeploy) && !task.deployRequestedAt;
-  const showDiffBtn = awaiting || (failed && hasDiff) || (merged && hasDiff);
+  const showDiffBtn = awaiting || (failed && hasDiff) || (merged && hasDiff) || (partial && hasDiff);
   const showActions = showDiffBtn || showDeploy || (awaiting && !approved);
   setVisible(panel.querySelector("#task-actions"), showActions);
   setVisible(panel.querySelector("#show-diff"), showDiffBtn);

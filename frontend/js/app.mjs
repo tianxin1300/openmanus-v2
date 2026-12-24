@@ -12,7 +12,7 @@ import { createWelcomeElement, createMessageElement } from "./messages.mjs";
 import { createMenuControllers, createApprovalMenus, normalizeMode } from "./menus.mjs";
 import { createFileViewer } from "./file-viewer.mjs";
 import { renderFixtureView } from "./fixture.mjs";
-import { isChatThread, syncThreadUrl, restoreTaskThread, notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove, runTaskDeploy, showToast } from "./task-actions.mjs";
+import { isChatThread, syncThreadUrl, restoreTaskThread, notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove, runTaskDeploy, runAuditRecover, showToast } from "./task-actions.mjs";
 const $ = (s) => document.querySelector(s);
 const homeViewEl = $("#home-view");
 const chatViewEl = $("#chat-view");
@@ -180,9 +180,9 @@ function paint(task, { notify = false } = {}) {
     lastDiffData = { branch: task.branch || "main", headSha: task.headSha || "", diff: task.diff };
   }
   if (task.status === "AWAITING_APPROVAL" && prevStatus !== "AWAITING_APPROVAL") expanded = true;
-  if (task.status === "FAILED" && prevStatus !== "FAILED") expanded = true;
+  if ((task.status === "FAILED" && prevStatus !== "FAILED") || (task.status === "PARTIALLY_DELIVERED" && prevStatus !== "PARTIALLY_DELIVERED")) expanded = true;
   if (task.status !== "AWAITING_APPROVAL" && confirmApproveArmed) resetApproveArm();
-  renderProgress(panel, task, expanded);
+  renderProgress(panel, task, expanded, { api, onRecoverAudit: (btn) => runAuditRecover({ api, task: currentTask, addMessage, paint, btn }) });
   syncComposerMode();
   syncTopbar();
   if (!selectedModel.provider && task.modelUsed?.model) menus.renderModelLabel(task.modelUsed);

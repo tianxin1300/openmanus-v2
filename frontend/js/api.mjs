@@ -4,7 +4,7 @@ async function request(path, options = {}) {
     headers: { "content-type": "application/json", ...(options.headers || {}) },
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.message || data.error || "http_" + response.status);
+  if (!response.ok) { const err = new Error(data.message || data.error || "http_" + response.status); err.status = response.status; err.code = data.error || ""; err.data = data; throw err; }
   return data;
 }
 
@@ -81,6 +81,19 @@ export const api = {
     }),
   cancel: (id, repo) =>
     request("/api/tasks/" + encodeURIComponent(id) + "/cancel?repo=" + encodeURIComponent(repo), {
+      method: "POST",
+      body: "{}",
+    }),
+  evidence: (id, repo) =>
+    request("/api/tasks/" + encodeURIComponent(id) + "/evidence?repo=" + encodeURIComponent(repo)),
+  queryEvidence: (repo, { taskId = "", correlationId = "" } = {}) => {
+    const q = new URLSearchParams({ repo });
+    if (taskId) q.set("taskId", taskId);
+    if (correlationId) q.set("correlationId", correlationId);
+    return request("/api/evidence?" + q.toString());
+  },
+  recoverAudit: (id, repo) =>
+    request("/api/tasks/" + encodeURIComponent(id) + "/audit/recover?repo=" + encodeURIComponent(repo), {
       method: "POST",
       body: "{}",
     }),
