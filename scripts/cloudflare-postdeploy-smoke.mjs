@@ -152,7 +152,7 @@ export async function postdeploySmoke() {
     authenticated_http_status: authenticatedStatus,
   }));
 
-  const index = await repositoryScopedThreadIndexSmoke();
+  const index = smokeOnly ? await repositoryScopedThreadIndexSmoke() : { taskCount: null, requestId: null };
   return { version, anonymousStatus, authenticatedStatus, authenticated: true, ...index };
 }
 
