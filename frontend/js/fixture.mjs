@@ -264,6 +264,47 @@ export function renderFixtureView({
     return;
   }
 
+  if (fixture === "intent-flow") {
+    showChatView();
+    const now = Date.now();
+    const task = {
+      taskId: "ui-intent-flow-0001", repo: "tianxin1300/openmanus-v2",
+      instruction: "撰写聚合体 V2 任务调度架构论文",
+      status: "CANCELLED", branch: "code/longdoc-intent-flow",
+      createdAt: new Date(now - 203000).toISOString(), updatedAt: new Date(now).toISOString(),
+      diff: [{ path: "docs/聚合体V2任务调度架构.md", status: "modified" }],
+      longDocState: {
+        path: "docs/聚合体V2任务调度架构.md", writtenToBranch: true, totalChapters: 12,
+        currentChapterIndex: 2, completedChapters: [{ index: 0 }, { index: 1 }],
+        chaptersEvidence: [{ actualChars: 2400 }, { actualChars: 2600 }],
+      },
+      steps: [
+        { id: "server-branch", title: "创建工作分支", status: "completed", source: "server" },
+        { id: "longdoc-chapter-1", title: "第 1 章：背景与问题", status: "completed", source: "longdoc" },
+        { id: "longdoc-chapter-2", title: "第 2 章：总体方案", status: "completed", source: "longdoc" },
+        { id: "longdoc-chapter-3", title: "第 3 章：失败重试设计", status: "in_progress", source: "longdoc" },
+        { id: "server-verification", title: "运行自动化验证", status: "pending", source: "server" },
+        { id: "server-pr", title: "创建交付 PR", status: "pending", source: "server" },
+        { id: "server-approval", title: "等待用户审批", status: "pending", source: "server" },
+      ],
+    };
+    addMessage("user", "撰写聚合体 V2 任务调度架构论文");
+    addMessage("assistant", "论文已按章节写入分支文件。现在开始逐章验证，完成一章才计入进度。");
+    addMessage("user", "？");
+    addMessage("assistant", "你是在问任务为什么还在写作阶段。当前正在写第 3 章，前两章已经落盘；写完本章后会继续下一章。");
+    addMessage("user", "什么意思？");
+    addMessage("assistant", "这里的“写作阶段”指第 3 章正文尚未完成，不是任务卡没有推进。前两章共约 5000 字，已保存在论文文件中。");
+    addMessage("user", "现在做到哪一步了？");
+    addMessage("assistant", "已完成 2/12 章，累计约 5000 字；当前正在写第 3 章“失败重试设计”，完成后进入验证并创建 PR。");
+    addMessage("user", "补充：下一章加入失败重试测试，并说明超时后如何切换模型。");
+    addMessage("assistant", "已把“下一章加入失败重试测试，并说明超时后如何切换模型”加入后续章节要求；当前第 3 章继续写作，不会重做前两章。");
+    addMessage("user", "取消");
+    addMessage("assistant", "任务已停止。已完成 3 项；停止时正在“第 3 章：失败重试设计”。已完成 2 章，累计约 5000 字。文件改动保留在分支“code/longdoc-intent-flow”：docs/聚合体V2任务调度架构.md；没有自动删除。本次共耗时约 203 秒。");
+    setExpanded(true);
+    paint(task);
+    return;
+  }
+
   // awaiting-approval | changed-card | diff | file-diff | file-menu
   showChatView();
   const { task, diffData } = createFixtureTask(fixture);
