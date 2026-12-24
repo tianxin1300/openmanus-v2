@@ -55,6 +55,7 @@ jobs:
           node-version: 22
 
       - name: Check required production Environment Secrets exist
+        id: credentials
         run: |
           set -euo pipefail
           missing=0
