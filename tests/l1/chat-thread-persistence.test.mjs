@@ -208,6 +208,13 @@ test("unconnected GitHub App still allows persisted thread list and single-threa
   assert.equal(listed.tasks.length, 1);
   assert.equal(listed.tasks[0].taskId, "chat-existing");
 
+  const allThreads = await worker.fetch(new Request("https://v2.example/api/tasks", { headers }), env);
+  assert.equal(allThreads.status, 200);
+  assert.equal((await allThreads.json()).tasks[0].taskId, "chat-existing");
+  const session = await worker.fetch(new Request("https://v2.example/api/session", { headers }), env);
+  assert.equal(session.status, 200);
+  assert.deepEqual((await session.json()).allowedRepos, [repo]);
+
   const single = await worker.fetch(new Request(`https://v2.example/api/tasks/chat-existing?repo=${encodeURIComponent(repo)}`, { headers }), env);
   assert.equal(single.status, 200);
   const thread = await single.json();
