@@ -21,7 +21,7 @@ async function makeAccessFixture() {
     iss: issuer,
     aud: [aud],
     sub: "user-1",
-    email: "user-1",
+    email: "owner@example.com",
     exp: now + 300,
   });
   const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", keyPair.privateKey, new TextEncoder().encode(data));
@@ -363,7 +363,7 @@ test("task meta mutations (rename, pin, unread, archive, plugins), duplicate, an
   }
 });
 
-test("/api/connections, /api/repo/file, /api/runtime/status, and live /api/tasks/:id/deploy return real authorization & Version ID payloads", async () => {
+test("/api/plugins, /api/repo/file, /api/runtime/status, and live /api/tasks/:id/deploy return real MCP & Version ID payloads", async () => {
   const origFetch = globalThis.fetch;
   const auth = await makeAccessFixture();
   const envRef = { env: null };
@@ -379,7 +379,7 @@ test("/api/connections, /api/repo/file, /api/runtime/status, and live /api/tasks
       if (target.endsWith("/workers/scripts/openmanus-v2") && init?.method === "PUT") {
         return Response.json({ success: true, result: { id: "openmanus-v2" } });
       }
-      if (target.includes("/deployments")) {
+      if (target.endsWith("/deployments")) {
         return Response.json({
           success: true,
           result: { deployments: [{ created_on: "2026-12-23T12:00:00Z", versions: [{ version_id: "ver-uuid-9999" }] }] },
@@ -400,8 +400,10 @@ test("/api/connections, /api/repo/file, /api/runtime/status, and live /api/tasks
       MY_GITHUB_MCP: {
         fetch: async (req) => {
           const body = await req.json();
+          if (body.method === "tools/list") {
+            return Response.json({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "get_file", description: "Read file" }] } });
+          }
           const { name, arguments: a } = body.params;
-          if (name === "get_token_permissions") return jsonRpc(body.id, { identity: { login: "tianxin1300" }, repository: { full_name: a.repo, permissions: { admin: true, push: true, pull: true } } });
           if (name === "get_branch") return jsonRpc(body.id, { commit: { sha: "main-sha-1" } });
           if (name === "get_commit") return jsonRpc(body.id, { commit: { tree: { sha: "tree-sha-1" } } });
           if (name === "get_tree") {
@@ -422,14 +424,11 @@ test("/api/connections, /api/repo/file, /api/runtime/status, and live /api/tasks
     };
     envRef.env = env;
 
-    const connectionsRes = await worker.fetch(new Request("https://app.example/api/connections", { headers: { "cf-access-jwt-assertion": auth.jwt } }), env);
-    assert.equal(connectionsRes.status, 200);
-    const connectionsBody = await connectionsRes.json();
-    assert.equal(connectionsBody.github.status, "connected");
-    assert.equal(connectionsBody.github.account, "tianxin1300");
-    assert.equal(connectionsBody.cloudflare.status, "connected");
-    assert.equal(JSON.stringify(connectionsBody).includes("mcp-unused"), false);
-    assert.equal(JSON.stringify(connectionsBody).includes("cf-token-unused"), false);
+    const pluginsRes = await worker.fetch(new Request("https://app.example/api/plugins", { headers: { "cf-access-jwt-assertion": auth.jwt } }), env);
+    assert.equal(pluginsRes.status, 200);
+    const pluginsBody = await pluginsRes.json();
+    assert.equal(pluginsBody.mcp.connected, true);
+    assert.equal(pluginsBody.mcp.tools[0].name, "get_file");
 
     const fileRes = await worker.fetch(new Request("https://app.example/api/repo/file?repo=tianxin1300/openmanus-v2&path=src/index.mjs", { headers: { "cf-access-jwt-assertion": auth.jwt } }), env);
     assert.equal(fileRes.status, 200);

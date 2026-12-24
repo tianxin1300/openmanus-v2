@@ -13,14 +13,7 @@ export const api = {
   settings: () => request("/api/settings"),
   updateSettings: (patch) =>
     request("/api/settings", { method: "PATCH", body: JSON.stringify(patch) }),
-  connections: () => request("/api/connections"),
-  githubAppStatus: () => request("/api/connections/github/app"),
-  startGitHubAppConnection: () => request("/api/connections/github/app/start", { method: "POST", body: "{}" }),
-  updateGitHubAppRepositories: (selectedRepositoryIds) => request("/api/connections/github/app/repositories", { method: "PUT", body: JSON.stringify({ selectedRepositoryIds }) }),
-  disconnectGitHubApp: () => request("/api/connections/github/app", { method: "DELETE" }),
-  testConnections: () => request("/api/connections/test", { method: "POST", body: "{}" }),
-  addRepository: (repo) => request("/api/connections/repos", { method: "POST", body: JSON.stringify({ repo }) }),
-  removeRepository: (repo) => request("/api/connections/repos?repo=" + encodeURIComponent(repo), { method: "DELETE" }),
+  plugins: () => request("/api/plugins"),
   runtimeStatus: () => request("/api/runtime/status"),
   manualDeploy: (repo) =>
     request("/api/runtime/deploy", { method: "POST", body: JSON.stringify({ repo }) }),

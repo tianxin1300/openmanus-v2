@@ -13,7 +13,7 @@ import { json, readJson } from "../shared/http.mjs";
 import {
   findOpenPullRequest,
   getBranch,
-  getTokenPermissions,
+  listMcpTools,
   listPullRequestFiles,
   listRepositoryFiles,
   mergePullRequest,
@@ -114,6 +114,20 @@ export async function readRepoFile(url, env, user) {
   } : undefined;
   const data = await readRepositoryFileContent(env, repo, resolvedSha, path, options);
   return json({ ...data, branch: rawRef });
+}
+
+export async function listPlugins(env, user) {
+  const repos = allowedReposList(env);
+  const scopeRepo = repos[0] || "openmanus-v2";
+  const resource = { tenantId: user.userId, projectId: scopeRepo, resourceId: "plugins" };
+  if (!authorize(user, "github:read", resource).allowed) return json({ error: "policy_denied" }, 403);
+  try {
+    const tools = await listMcpTools(env);
+    return json({ mcp: { service: "my-github-mcp", connected: true, toolCount: tools.length, tools } });
+  } catch (error) {
+    const safeError = redactAllSecrets(error instanceof Error ? error.message : String(error), env);
+    return json({ mcp: { service: "my-github-mcp", connected: false, error: safeError, toolCount: 0, tools: [] } });
+  }
 }
 
 export async function readTask(id, url, env, user) {
@@ -282,8 +296,8 @@ export async function readTaskPlugins(id, url, env, user) {
   const [dep, mcpRes] = await Promise.all([
     listWorkerDeployments(env),
     env?.MY_GITHUB_MCP && env?.MCP_DISPATCH_TOKEN
-      ? getTokenPermissions(env, r.repo).then(() => ({ service: "my-github-mcp", connected: true, error: null })).catch((error) => ({ service: "my-github-mcp", connected: false, error: redactAllSecrets(error instanceof Error ? error.message : String(error), env) }))
-      : Promise.resolve({ service: "my-github-mcp", connected: false, error: "mcp_not_configured" }),
+      ? listMcpTools(env).then((tools) => ({ service: "my-github-mcp", connected: true, toolCount: tools.length, error: null })).catch((err) => ({ service: "my-github-mcp", connected: false, toolCount: 0, error: redactAllSecrets(err instanceof Error ? err.message : String(err), env) }))
+      : Promise.resolve({ service: "my-github-mcp", connected: false, toolCount: 0, error: "mcp_not_configured" }),
   ]);
   return json({
     taskId: id,
@@ -303,7 +317,6 @@ export async function readTaskPlugins(id, url, env, user) {
         mergeSha: t.mergeSha || null,
       },
     },
-    mcp: mcpRes,
     deployment: {
       target: dep.workerName,
       latestVersionId: dep.versionId,
@@ -315,6 +328,7 @@ export async function readTaskPlugins(id, url, env, user) {
       needsDeploy: Boolean(t.needsDeploy),
       deployments: dep.deployments,
     },
+    mcp: mcpRes,
     allowedRepos: allowedReposList(env),
   });
 }
