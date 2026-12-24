@@ -165,6 +165,7 @@ jobs:
             console.log(JSON.stringify({ check: "github_repository_settings_428", status: "PASS", saved_selection: savedSelection, task_refreshes: taskFetches }));
 
             const allPage = await browser.newPage({ viewport: { width: 428, height: 926 }, locale: "zh-CN" });
+            await allPage.route("**/js/fixture.mjs", async (route) => { const response = await route.fetch(); await route.fulfill({ response, body: (await response.text()).replaceAll("tianxin1300/openmanus-gateway", "tianxin1300/agent-workbench") }); });
             await allPage.route("**/api/tasks", async (route) => route.fulfill({ json: { tasks } }));
             await allPage.route("**/api/plugins", async (route) => route.fulfill({ json: { mcp: { service: "my-github-mcp", connected: true, tools: [] } } }));
             await allPage.route("**/api/runtime/status", async (route) => route.fulfill({ json: { workerName: "openmanus-v2", status: "active" } }));
