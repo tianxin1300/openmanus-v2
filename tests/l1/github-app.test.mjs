@@ -406,6 +406,19 @@ test("missing App Secrets never reports a user connection", async () => {
   assert.ok(data.missingBindings.includes("GITHUB_APP_CLIENT_SECRET"));
 });
 
+test("GitHub App API requests use manual redirects and reject 3xx responses", async () => {
+  const env = makeEnv(initialRepositories);
+  env.GITHUB_APP_PRIVATE_KEY = await makePrivateKey();
+  env.GITHUB_APP_FETCH = env.fetchMock;
+  env.githubRedirectStatus = 302;
+  const response = await verifyGitHubAppCredentials(env, user);
+  const data = await response.json();
+  assert.equal(response.status, 502);
+  assert.match(data.error, /github_api_redirect_rejected_http_302/);
+  assert.equal(env.githubCalls.length, 1);
+  assert.equal(env.githubCalls[0].redirect, "manual");
+});
+
 test("connection audit failure blocks GitHub App state creation", async () => {
   const env = makeEnv(initialRepositories);
   env.GITHUB_APP_PRIVATE_KEY = await makePrivateKey();
