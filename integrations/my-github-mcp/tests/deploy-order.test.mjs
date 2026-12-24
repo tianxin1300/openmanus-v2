@@ -26,6 +26,21 @@ test("stale-secret preflight exposes presence only", async () => {
   assert.deepEqual(result, { status: "present", secret_name: "MCP_VERIFY_TOKEN" });
 });
 
+test("stale-secret preflight reports absence without attempting a mutation", async () => {
+  const result = await inspectVerificationSecret({
+    accountId: "09ed899db903b3657d82a62425f6afec",
+    apiToken: "fixture-api-token",
+    fetchImpl: async (url, init) => {
+      assert.equal(init.method, "GET");
+      return new Response(JSON.stringify({ success: true, result: [{ name: "MCP_DISPATCH_TOKEN", type: "secret_text" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      });
+    }
+  });
+  assert.deepEqual(result, { status: "absent", secret_name: "MCP_VERIFY_TOKEN" });
+});
+
 test("production deployment orders code, stale-secret cleanup, fresh secret, verification, cleanup, then rollback", () => {
   const steps = [
     "Inspect for a leftover verification token before deployment",
