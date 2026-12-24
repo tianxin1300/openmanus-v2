@@ -103,7 +103,8 @@ export async function readRepoFile(url, env, user) {
   if (!repo) return json({ error: "repo_required" }, 400);
   if (!path) return json({ error: "path_required" }, 400);
   if (!rawRef || rawRef.includes("..") || /[\s\\]/.test(rawRef)) return json({ error: "invalid_ref" }, 400);
-  if (!repoAllowed(repo, env)) return json({ error: "repository_not_allowlisted" }, 403);
+  const access = await repositoryAccess(env, user, repo);
+  if (!access.ok) return json({ error: access.reason }, access.status || 403);
   const resource = { tenantId: user.userId, projectId: repo, resourceId: "file:" + path };
   if (!authorize(user, "github:read", resource).allowed) return json({ error: "policy_denied" }, 403);
   let resolvedSha = rawRef;
