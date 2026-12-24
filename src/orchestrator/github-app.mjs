@@ -213,17 +213,14 @@ async function listInstallationRepositories(env, token) {
   })).filter((repo) => /^\d+$/.test(repo.id) && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo.fullName));
 }
 async function listInstallationRepositoriesWithRefresh(env, installationId, token) {
-  try {
-    return { repositories: await listInstallationRepositories(env, token), token };
-  } catch (error) {
+  try { return { repositories: await listInstallationRepositories(env, token), token }; }
+  catch (error) {
     if (error?.status !== 401) throw error;
-    const config = appConfig(env);
-    tokenCache.delete(config.appId + ":" + installationId);
+    tokenCache.delete(appConfig(env).appId + ":" + installationId);
     const refreshedToken = await installationToken(env, installationId);
     return { repositories: await listInstallationRepositories(env, refreshedToken), token: refreshedToken };
   }
 }
-
 async function refreshLiveConnection(env, userId, record) {
   const jwt = await appJwt(env);
   const [installation, token] = await Promise.all([
@@ -507,16 +504,12 @@ export async function githubAppAccess(env, user, repositoryFullName) {
     if (!live.record.selectedRepositoryIds.includes(repo.id)) return { ok: false, status: 403, reason: "该仓库尚未在插件面板中选中，请先启用仓库访问。" };
     return { ok: true, token: live.token, installationId: live.record.installationId, repository: repo };
   } catch (error) {
-    const status = error.status || 503;
-    const detail = safeError(error, env);
+    const status = error.status || 503, detail = safeError(error, env);
     await writeAudit(env, user, "github.app.installation.validation_failed", { status, reason: detail }).catch(() => {});
-    const reason = status === 401
-      ? "GitHub App 安装令牌已失效，系统已尝试刷新但仍未通过验证。请重新连接 GitHub App 后重试。"
-      : status === 403
-        ? "GitHub App 安装当前无权访问该仓库。请检查安装账号、仓库授权范围和权限设置。"
-        : status === 404
-          ? "找不到 GitHub App 安装或目标仓库。请确认安装仍存在且仓库名称正确。"
-          : "暂时无法验证 GitHub App 安装状态（HTTP " + status + "）。请稍后重试；持续失败时重新连接 GitHub App。";
+    const reason = status === 401 ? "GitHub App 安装令牌已失效，请重新连接 GitHub App 后重试。"
+      : status === 403 ? "GitHub App 安装无权访问该仓库，请检查安装账号和仓库授权范围。"
+      : status === 404 ? "找不到 GitHub App 安装或目标仓库，请确认安装仍存在且仓库名称正确。"
+      : "暂时无法验证 GitHub App 安装状态（HTTP " + status + "），请稍后重试。";
     return { ok: false, status, reason, errorCode: "github_installation_validation_failed" };
   }
 }
