@@ -13,7 +13,7 @@ import {
 import { updateTaskRecord, getTaskRecord } from "../workflow/task-store.mjs";
 import { auditFor } from "../audit/index.mjs";
 import { mergeModelPlan, normalizeTaskSteps } from "./plan.mjs";
-import { evaluatePolicy } from "../policy/index.mjs";
+import { evaluatePolicy, assertPolicyBinding } from "../policy/index.mjs";
 import { updateExecutionOperation } from "../contracts/v1/execution-context.mjs";
 import { parseModelJson } from "../providers/keys.mjs";
 import { githubAppAccessForTask } from "./github-app.mjs";
@@ -45,8 +45,25 @@ function authorizeTask(task, capability) {
     capabilitySet: context.authorization.capabilitySet,
     resourceScope: context.authorization.resourceScope,
   };
-  const decision = evaluatePolicy({ principal, capability, resource: context.authorization.resourceScope });
+  const resource = context.authorization.resourceScope;
+  const decision = evaluatePolicy({ principal, capability, resource });
   if (!decision.allowed) throw new Error("policy_denied:" + decision.reason);
+  const envCheck = assertPolicyBinding({
+    context: {
+      user: context.user || context.identity.userId,
+      repo: context.repo || resource.projectId,
+      ref: context.ref || task.ref || "main",
+      task_id: context.task_id || task.taskId,
+    },
+    policyDecision: decision,
+    scope: {
+      principal: resource.tenantId,
+      repo: resource.projectId,
+      ref: context.ref || task.ref || "main",
+      task: resource.resourceId,
+    },
+  });
+  if (!envCheck.ok) throw new Error("policy_denied:" + envCheck.reason);
 }
 
 async function readTask(env, task) {

@@ -1,6 +1,6 @@
 import { PROVIDERS, getProvider } from "../providers/index.mjs";
 import { parseModelJson } from "../providers/keys.mjs";
-import { evaluatePolicy } from "../policy/index.mjs";
+import { evaluatePolicy, assertPolicyBinding } from "../policy/index.mjs";
 import { bindExecutionContext, deriveCorrelationId, isValidRef } from "../contracts/v1/execution-context.mjs";
 import { createTaskRecord, scheduleTask, getTaskRecord, updateTaskRecord, removeTaskIndexEntry } from "../workflow/task-store.mjs";
 import { auditFor } from "../audit/index.mjs";
@@ -325,6 +325,12 @@ export async function startTask(instruction, repo, env, user, provider, options 
     control: { deadline: new Date(Date.now() + 900000).toISOString(), budget: { maxModelCalls: 16 }, idempotencyKey: crypto.randomUUID() },
     evidence: { traceId: crypto.randomUUID(), eventId: crypto.randomUUID(), evidenceRefs: [] },
   });
+  const bindCheck = assertPolicyBinding({
+    context: task.executionContext,
+    policyDecision: decision,
+    scope: { principal: user.userId, repo, ref, task: id },
+  });
+  if (!bindCheck.ok) return json({ error: "policy_denied", reason: bindCheck.reason }, 403);
   const auditDecision = authorize(user, "audit:append", resource);
   if (!auditDecision.allowed) return json({ error: "policy_denied", reason: auditDecision.reason }, 403);
   await audit(env, task, "task.received", { repo, contextVersion: "v1", attachmentCount: attachments.length });

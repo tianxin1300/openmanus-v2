@@ -7,8 +7,8 @@ import {
   updateTaskRecord,
   upsertTaskRecord,
 } from "../workflow/task-store.mjs";
-import { evaluatePolicy } from "../policy/index.mjs";
-import { bindExecutionContext, deriveCorrelationId } from "../contracts/v1/execution-context.mjs";
+import { evaluatePolicy, assertPolicyBinding } from "../policy/index.mjs";
+import { bindExecutionContext, createExecutionEnvelope, deriveCorrelationId } from "../contracts/v1/execution-context.mjs";
 import { auditFor } from "../audit/index.mjs";
 import { json, readJson } from "../shared/http.mjs";
 import {
@@ -241,31 +241,19 @@ export async function duplicateTask(id, url, env, user) {
   const now = new Date().toISOString();
   const baseTitle = r.task.customTitle || r.task.instruction || r.task.taskId;
   const copyCorr = deriveCorrelationId({ taskId: newId });
-  const copyCtx = r.task.executionContext
-    ? bindExecutionContext({
-        principal: r.task.executionContext.identity,
-        task: { projectId: r.repo, ref: r.task.ref || "main", taskId: newId, parentTaskId: null, correlationId: copyCorr, operation: "task.duplicate" },
-        authorization: { ...r.task.executionContext.authorization, policyDecisionId: crypto.randomUUID(), resourceScope: { tenantId: user.userId, projectId: r.repo, resourceId: newId } },
-        control: r.task.executionContext.control,
-        evidence: { traceId: crypto.randomUUID(), eventId: crypto.randomUUID(), evidenceRefs: [] },
-      })
-    : undefined;
+  const prevCtx = r.task.executionContext;
+  const copyCtx = prevCtx ? bindExecutionContext({
+    principal: prevCtx.identity,
+    task: { projectId: r.repo, ref: r.task.ref || "main", taskId: newId, parentTaskId: null, correlationId: copyCorr, operation: "task.duplicate" },
+    authorization: { ...prevCtx.authorization, policyDecisionId: crypto.randomUUID(), resourceScope: { tenantId: user.userId, projectId: r.repo, resourceId: newId } },
+    control: prevCtx.control,
+    evidence: { traceId: crypto.randomUUID(), eventId: crypto.randomUUID(), evidenceRefs: [] },
+  }) : undefined;
   const copy = {
-    ...structuredClone(r.task),
-    taskId: newId,
-    parentTaskId: null,
-    correlationId: copyCorr,
-    ref: r.task.ref || "main",
+    ...structuredClone(r.task), taskId: newId, parentTaskId: null, correlationId: copyCorr, ref: r.task.ref || "main",
     ...(copyCtx ? { executionContext: copyCtx } : {}),
-    status: "DELIVERED",
-    version: 1,
-    customTitle: (baseTitle + " (副本)").slice(0, 120),
-    pinned: false,
-    unread: false,
-    archived: false,
-    duplicatedFrom: id,
-    createdAt: now,
-    updatedAt: now,
+    status: "DELIVERED", version: 1, customTitle: (baseTitle + " (副本)").slice(0, 120),
+    pinned: false, unread: false, archived: false, duplicatedFrom: id, createdAt: now, updatedAt: now,
   };
   await createTaskRecord(env, copy);
   return json({ task: copy, summary: summarizeTask(copy) }, 201);
@@ -284,24 +272,17 @@ export async function moveTask(id, request, url, env, user) {
   const at = new Date().toISOString();
   const existingTarget = await getTaskRecord(env, user.userId, targetRepo, id).catch(() => null);
   const prevCtx = r.task.executionContext;
-  const rebuiltCtx = prevCtx
-    ? bindExecutionContext({
-        principal: prevCtx.identity,
-        task: { projectId: targetRepo, ref: r.task.ref || prevCtx.ref || "main", taskId: id, parentTaskId: r.task.parentTaskId ?? null, correlationId: r.task.correlationId || deriveCorrelationId({ taskId: id }), operation: "task.move" },
-        authorization: { ...prevCtx.authorization, policyDecisionId: crypto.randomUUID(), resourceScope: targetRes },
-        control: prevCtx.control,
-        evidence: prevCtx.evidence || { traceId: crypto.randomUUID(), eventId: crypto.randomUUID(), evidenceRefs: [] },
-      })
-    : undefined;
+  const rebuiltCtx = prevCtx ? bindExecutionContext({
+    principal: prevCtx.identity,
+    task: { projectId: targetRepo, ref: r.task.ref || prevCtx.ref || "main", taskId: id, parentTaskId: r.task.parentTaskId ?? null, correlationId: r.task.correlationId || deriveCorrelationId({ taskId: id }), operation: "task.move" },
+    authorization: { ...prevCtx.authorization, policyDecisionId: crypto.randomUUID(), resourceScope: targetRes },
+    control: prevCtx.control,
+    evidence: prevCtx.evidence || { traceId: crypto.randomUUID(), eventId: crypto.randomUUID(), evidenceRefs: [] },
+  }) : undefined;
   const movedTask = {
-    ...structuredClone(r.task),
-    repo: targetRepo,
-    ref: r.task.ref || rebuiltCtx?.ref || "main",
+    ...structuredClone(r.task), repo: targetRepo, ref: r.task.ref || rebuiltCtx?.ref || "main",
     ...(rebuiltCtx ? { executionContext: rebuiltCtx } : {}),
-    version: Math.max(1, Number(existingTarget?.version || 0) + 1),
-    movedFromRepo: r.repo,
-    movedToRepo: null,
-    updatedAt: at,
+    version: Math.max(1, Number(existingTarget?.version || 0) + 1), movedFromRepo: r.repo, movedToRepo: null, updatedAt: at,
   };
   await upsertTaskRecord(env, movedTask);
   if (env?.AUDIT) {
@@ -365,36 +346,20 @@ export async function readTaskPlugins(id, url, env, user) {
   const connection = await connectionResponse.json();
   const allowedRepos = connection.status === "connected" ? connection.repositories.filter((repo) => repo.selected).map((repo) => repo.fullName) : [];
   return json({
-    taskId: id,
-    repo: r.repo,
+    taskId: id, repo: r.repo,
     repository: {
-      name: r.repo,
-      branch: branchName,
-      isDefaultBranch: !t.branch,
-      branchHeadSha,
-      branchLiveError,
+      name: r.repo, branch: branchName, isDefaultBranch: !t.branch, branchHeadSha, branchLiveError,
       pr: {
-        number: t.pr?.number || null,
-        url: prUrl,
-        state: prState,
+        number: t.pr?.number || null, url: prUrl, state: prState,
         statusLabel: t.pr?.number ? ("PR #" + t.pr.number + " · " + prStatusLabel) : prStatusLabel,
-        merged: Boolean(t.mergeSha || t.pr?.merged),
-        mergeSha: t.mergeSha || null,
+        merged: Boolean(t.mergeSha || t.pr?.merged), mergeSha: t.mergeSha || null,
       },
     },
     deployment: {
-      target: dep.workerName,
-      latestVersionId: dep.versionId,
-      latestDeployedAt: dep.deployedAt,
-      source: dep.source,
-      apiError: dep.apiError,
-      taskDeployedVersionId: t.deployedVersionId || null,
-      taskDeployedAt: t.deployedAt || null,
-      needsDeploy: Boolean(t.needsDeploy),
-      deployments: dep.deployments,
+      target: dep.workerName, latestVersionId: dep.versionId, latestDeployedAt: dep.deployedAt, source: dep.source, apiError: dep.apiError,
+      taskDeployedVersionId: t.deployedVersionId || null, taskDeployedAt: t.deployedAt || null, needsDeploy: Boolean(t.needsDeploy), deployments: dep.deployments,
     },
-    mcp: mcpRes,
-    allowedRepos,
+    mcp: mcpRes, allowedRepos,
   });
 }
 
@@ -407,9 +372,21 @@ export async function approveTask(id, url, env, user) {
   if (!Number.isInteger(prNumber) || prNumber < 1) {
     return json({ error: "pr_missing", message: "未找到关联 PR 编号", status: r.task.status }, 409);
   }
-  if (!authorize(user, "audit:append", r.resource).allowed || !authorize(user, "task:advance", r.resource).allowed || !authorize(user, "github:pr:merge", r.resource).allowed) {
+  const auditPolicy = authorize(user, "audit:append", r.resource);
+  const advancePolicy = authorize(user, "task:advance", r.resource);
+  const mergePolicy = authorize(user, "github:pr:merge", r.resource);
+  if (!auditPolicy.allowed || !advancePolicy.allowed || !mergePolicy.allowed) {
     return json({ error: "policy_denied" }, 403);
   }
+  const mergeCtx = r.task.executionContext || createExecutionEnvelope({
+    user: user.userId, repo: r.repo, ref: r.task.ref || "main", taskId: id,
+    parentTaskId: r.task.parentTaskId ?? null, operation: "git.pr.merge", policy: mergePolicy,
+  });
+  const bindCheck = assertPolicyBinding({
+    context: mergeCtx, policyDecision: mergePolicy,
+    scope: { principal: user.userId, repo: r.repo, ref: mergeCtx.ref, task: id },
+  });
+  if (!bindCheck.ok) return json({ error: "policy_denied", reason: bindCheck.reason }, 403);
   let merged;
   try {
     merged = await mergePullRequest(env, r.repo, prNumber, {

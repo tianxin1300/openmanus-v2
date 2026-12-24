@@ -2,7 +2,8 @@ import { getBranch, listAllRepositoryBlobs, readRepositoryFileContent } from "..
 import { updateTaskRecord } from "../workflow/task-store.mjs";
 import { auditFor } from "../audit/index.mjs";
 import { githubAppAccess, githubAppAccessForTask } from "./github-app.mjs";
-import { evaluatePolicy } from "../policy/index.mjs";
+import { evaluatePolicy, assertPolicyBinding } from "../policy/index.mjs";
+import { createExecutionEnvelope } from "../contracts/v1/execution-context.mjs";
 import { json, readJson } from "../shared/http.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
 
@@ -184,6 +185,16 @@ export async function executeTaskDeploy(task, resource, env, user) {
   const accountId = String(env.CF_ACCOUNT_ID || "09ed899db903b3657d82a62425f6afec");
   const workerName = String(env.CF_WORKER_NAME || "openmanus-v2");
   const at = new Date().toISOString();
+  const deployPolicy = authorize(user, "task:approve", resource);
+  const deployCtx = task.executionContext || createExecutionEnvelope({
+    user: user.userId, repo: task.repo, ref: task.ref || "main", taskId: task.taskId,
+    parentTaskId: task.parentTaskId ?? null, operation: "deploy.cloudflare", policy: deployPolicy,
+  });
+  const bindCheck = assertPolicyBinding({
+    context: deployCtx, policyDecision: deployPolicy,
+    scope: { principal: user.userId, repo: task.repo, ref: deployCtx.ref, task: task.taskId },
+  });
+  if (!bindCheck.ok) return json({ error: "policy_denied", reason: bindCheck.reason }, 403);
 
   try {
     const main = await getBranch(env, task.repo, "main", { task });
