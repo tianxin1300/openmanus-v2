@@ -7,7 +7,6 @@ const { privateKey } = generateKeyPairSync("rsa", {
 });
 const DEFAULT_REPOSITORIES = [
   "tianxin1300/openmanus-v2",
-  "tianxin1300/openmanus-gateway",
   "tianxin1300/other-repo",
   "tianxin1300/second-repo",
 ];
