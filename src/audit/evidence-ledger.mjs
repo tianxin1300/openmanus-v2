@@ -61,7 +61,24 @@ export function applyEventToLedger(current, event) {
     base.merge_sha = p.mergeSha;
     if (base.pr) base.pr.merged = true;
   }
-  if (typeof p.needsDeploy === "boolean") base.needs_deploy = p.needsDeploy;
+  if (typeof p.snapshot_id === "string" && p.snapshot_id) {
+    base.last_snapshot_id = p.snapshot_id;
+  }
+  if (typeof p.after_sha === "string" && p.after_sha && String(event.type || "").startsWith("workspace.")) {
+    base.workspace_head_sha = p.after_sha;
+    if (!base.commits.includes(p.after_sha)) base.commits.push(p.after_sha);
+  }
+  if (Array.isArray(p.changed_paths) && p.changed_paths.length) {
+    const prev = Array.isArray(base.workspace_changed_paths) ? base.workspace_changed_paths : [];
+    base.workspace_changed_paths = [...new Set([...prev, ...p.changed_paths])];
+  }
+  if (typeof p.actor_id === "string" && p.actor_id && String(event.type || "").startsWith("workspace.")) {
+    base.last_workspace_actor_id = p.actor_id;
+  }
+  if (typeof p.agent_provider === "string" && p.agent_provider && String(event.type || "").startsWith("workspace.")) {
+    base.last_workspace_provider = p.agent_provider;
+  }
+    if (typeof p.needsDeploy === "boolean") base.needs_deploy = p.needsDeploy;
   if (typeof p.versionId === "string" && p.versionId) {
     base.deploy_version = {
       version_id: p.versionId,
