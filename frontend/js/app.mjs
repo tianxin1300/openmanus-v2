@@ -326,7 +326,7 @@ const itemSheet = createItemSheet({
       if (currentTask?.taskId === taskId) currentTask = { ...currentTask, ...(task || {}), repo: nextRepo };
       if (activeChatThread?.taskId === taskId) activeChatThread = { ...activeChatThread, ...(task || {}), repo: nextRepo };
       setRepo(nextRepo);
-      menus.renderTopbarRepos();
+      renderTopbarRepositories();
       syncThreadUrl(nextRepo, taskId);
     }
   },
