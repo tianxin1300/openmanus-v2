@@ -100,6 +100,18 @@ test("explicit correction is injected into the next execution context, not ackno
   assert.match(corrections(saved), /补充失败重试测试，并在下一步验证超时分支/);
 });
 
+test("an underspecified delete asks for a target instead of entering the task", async () => {
+  const env = makeEnv();
+  const task = makeTask("running-delete-0001");
+  await createTaskRecord(env, task);
+  const response = await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "删掉" }, env, user);
+  const result = await response.json();
+  assert.equal(result.kind, "running_clarify");
+  const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
+  assert.equal(saved.messages.length, 1);
+  assert.equal(saved.status, "EXECUTING");
+});
+
 test("pasted commands ask what to do and do not alter the running task", async () => {
   const env = makeEnv();
   const task = makeTask("running-command-0001");
