@@ -15,6 +15,7 @@ import { auditFor } from "../audit/index.mjs";
 import { mergeModelPlan, normalizeTaskSteps } from "./plan.mjs";
 import { evaluatePolicy } from "../policy/index.mjs";
 import { parseModelJson } from "../providers/keys.mjs";
+import { githubAppAccessForTask } from "./github-app.mjs";
 
 const RESUME_STOP_STATES = new Set([
   "AWAITING_APPROVAL",
