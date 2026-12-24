@@ -160,7 +160,7 @@ jobs:
           set -euo pipefail
           token="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))')"
           echo "::add-mask::${token}"
-          printf 'MCP_VERIFY_TOKEN=%s\\n' "${token}" >> "$GITHUB_ENV"
+          printf 'MCP_VERIFY_TOKEN=%s\n' "${token}" >> "$GITHUB_ENV"
           export MCP_VERIFY_TOKEN="${token}"
           node manage-verify-secret.mjs create
 
@@ -227,7 +227,7 @@ jobs:
             const d=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
             const a=d.result?.deployments?.[0];
             if(!d.success||!a?.id||!Array.isArray(a.versions)||a.versions.length!==1||a.versions[0].percentage!==100||a.versions[0].version_id!==process.env.PREVIOUS_VERSION_ID)process.exit(1);
-            process.stdout.write(JSON.stringify({rollback_deployment_id:a.id,rollback_version_id:a.versions[0].version_id})+"\\n");
+            process.stdout.write(JSON.stringify({rollback_deployment_id:a.id,rollback_version_id:a.versions[0].version_id})+"\n");
           '
 
       - name: Keep the cleaned candidate active rather than reintroducing a pre-existing token
