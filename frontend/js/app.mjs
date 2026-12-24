@@ -61,13 +61,7 @@ let userSettings = {
 const notifiedStates = new Set();
 function repo() { return $("#repo").value.trim(); }
 function setRepo(next) { $("#repo").value = next || ""; syncTopbar(); }
-async function refreshGitHubApp() {
-  githubApp = await api.githubApp();
-  allowedRepos = uniqueRepos((githubApp.repositories || []).filter((item) => item.selected).map((item) => item.fullName));
-  menus.renderTopbarRepos();
-  homeView?.renderGroups?.();
-  return githubApp;
-}
+async function refreshGitHubApp() { githubApp = await api.githubApp(); allowedRepos = uniqueRepos((githubApp.repositories || []).filter((item) => item.selected).map((item) => item.fullName)); menus.renderTopbarRepos(); homeView?.renderGroups?.(); return githubApp; }
 async function startGitHubApp() {
   try {
     const result = await api.startGitHubAppConnection();
