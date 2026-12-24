@@ -587,7 +587,7 @@ const selected = selectionInitialized
 ### 6.1 GitHub 代码状态
 
 - 当前分支：`main`。
-- 当前 main SHA：`92a28cf696a7b8649b1344119df54a9a7dbad501`。
+- 当前 main SHA（本次任务创建分支时回读）：`6e08bd6aa8a57824794dc2ef03411105264e18ba`。此前 PR #56 merge SHA `92a28cf696a7b8649b1344119df54a9a7dbad501` 为历史记录，不代表当前 main。
 - 最近合并：PR #56，Head `73de7a839713c8782187e324c4f5d6b02784dbfc`，merge SHA `92a28cf696a7b8649b1344119df54a9a7dbad501`。
 - 本次文档 PR：PR #55，分支 `docs/project-memory-github-callback-audit`；只更新 `docs/PROJECT_MEMORY.md` 并保持旧文件 `docs/PROJECT-MEMORY.md` 删除；未合并，等待 CI 和用户批准。
 
