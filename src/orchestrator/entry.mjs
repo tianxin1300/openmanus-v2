@@ -116,7 +116,8 @@ export async function handleChat(request, env, user) {
   const rotateKeysOn429 = typeof userSettings.rotateKeysOn429 === "boolean" ? userSettings.rotateKeysOn429 : true;
 
   const requestedThreadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
-  const canPersistChat = Boolean(env?.TASKS && repo && repoAllowed(repo, env));
+  const repoAccess = repo ? await githubAppAccess(env, user, repo) : null;
+  const canPersistChat = Boolean(env?.TASKS && repo && repoAccess?.ok);
   let existingThread = null;
   if (requestedThreadId) {
     if (!canPersistChat) return json({ error: "repository_not_allowlisted" }, 403);
