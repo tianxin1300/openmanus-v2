@@ -1,5 +1,5 @@
 import { callGithubMcpTool } from "../tools/github.mjs";
-import { updateTaskRecord } from "../workflow/task-store.mjs";
+import { updateTaskRecord, scheduleDeployFollowUp } from "../workflow/task-store.mjs";
 import { auditFor } from "../audit/index.mjs";
 import { githubAppAccess, githubAppAccessForTask } from "./github-app.mjs";
 import { evaluatePolicy } from "../policy/index.mjs";
@@ -67,6 +67,7 @@ export async function listWorkerDeployments(env) {
         versionId: item?.versions?.[0]?.version_id || null,
         createdOn: item?.created_on || null,
         source: item?.source || null,
+        trafficPercent: (Array.isArray(item?.versions) ? item.versions : []).reduce((sum, version) => sum + (Number(version?.percentage) || 0), 0),
       }));
       if (deployments[0]?.versionId) {
         versionId = deployments[0].versionId;
@@ -105,6 +106,100 @@ export async function getRuntimeStatus(env, user) {
   });
 }
 
+
+function toolPayload(result) {
+  if (result?.structuredContent && typeof result.structuredContent === "object") return result.structuredContent;
+  const text = result?.content?.find((item) => item.type === "text")?.text;
+  if (typeof text !== "string") return result;
+  try { return JSON.parse(text); } catch { return text; }
+}
+
+export async function scheduleDeployFollowUpAlarm(state, task) {
+  if (task?.deployStatus !== "pending") return;
+  await state.storage.setAlarm(Date.now() + 15000);
+}
+
+export async function syncPendingDeployment(env, task) {
+  if (!task || task.deployStatus !== "pending") return task;
+  const requestedMs = Date.parse(task.deployRequestedAt || "");
+  const expectedSha = task.deployExpectedMergeSha || "";
+  const scope = { authorizedRepos: [task.repo] };
+  try {
+    const listing = toolPayload(await callGithubMcpTool(env, "list_runs", {
+      repo: task.repo, branch: "main", event: "workflow_dispatch",
+      ...(expectedSha ? { head_sha: expectedSha } : {}),
+      ...(Number.isFinite(requestedMs) ? { created: ">=" + new Date(requestedMs - 60000).toISOString() } : {}),
+      per_page: 20, page: 1,
+    }, scope));
+    const runs = Array.isArray(listing) ? listing : listing?.workflow_runs || listing?.runs || [];
+    const run = runs.find((item) => item.event === "workflow_dispatch"
+      && (!expectedSha || item.head_sha === expectedSha)
+      && (!Number.isFinite(requestedMs) || Date.parse(item.created_at || "") >= requestedMs - 60000));
+    if (!run) {
+      if (Number.isFinite(requestedMs) && Date.now() - requestedMs > 15 * 60 * 1000) {
+        const failed = await updateTaskRecord(env, task, null, {
+          deployStatus: "failed", deployError: "超过 15 分钟仍未找到对应的生产部署运行记录；生产版本未得到确认，请检查部署流水线。",
+          deployCheckedAt: new Date().toISOString(),
+        });
+        await auditFor(env, failed).write(buildEventEnvelope(failed, "task.deploy.tracking_failed", { reason: "workflow_run_not_found" }));
+        return failed;
+      }
+      return task;
+    }
+    const runPatch = {
+      deployRunId: run.id || null, deployRunUrl: run.html_url || workflowUrl(task.repo),
+      deployLastCheckedAt: new Date().toISOString(),
+    };
+    if (run.status !== "completed") return await updateTaskRecord(env, task, null, runPatch);
+    if (run.conclusion !== "success") {
+      const failed = await updateTaskRecord(env, task, null, {
+        ...runPatch, deployStatus: "failed",
+        deployError: "生产部署流水线未通过，不能确认新版本已上线。请查看运行记录并处理失败步骤。",
+      });
+      await auditFor(env, failed).write(buildEventEnvelope(failed, "task.deploy.failed", { runId: run.id, runUrl: run.html_url || null, conclusion: run.conclusion || "failure" }));
+      return failed;
+    }
+
+    let versionId = "";
+    let deploymentId = "";
+    try {
+      const jobsData = toolPayload(await callGithubMcpTool(env, "list_run_jobs", {
+        repo: task.repo, run_id: run.id, filter: "latest", per_page: 100, page: 1,
+      }, scope));
+      const jobs = Array.isArray(jobsData) ? jobsData : jobsData?.jobs || [];
+      const deployJob = jobs.find((job) => job.name === "deploy" && job.conclusion === "success");
+      if (deployJob?.id) {
+        const logData = toolPayload(await callGithubMcpTool(env, "get_job_logs", { repo: task.repo, job_id: deployJob.id }, scope));
+        const logs = typeof logData === "string" ? logData : String(logData?.logs || "");
+        versionId = logs.match(/candidate_version_id=([0-9a-f-]{36})/i)?.[1] || "";
+        deploymentId = logs.match(/candidate_deployment_id=([0-9a-f-]{36})/i)?.[1] || "";
+      }
+    } catch {}
+    if (!versionId) versionId = (await listWorkerDeployments(env)).versionId || "";
+    if (!versionId) return await updateTaskRecord(env, task, null, runPatch);
+
+    const completed = await updateTaskRecord(env, task, null, {
+      ...runPatch, deployStatus: "completed", deployError: null,
+      deployedVersionId: versionId, deployedAt: run.updated_at || new Date().toISOString(),
+      deployDeploymentId: deploymentId || null, deployTrafficPercent: 100,
+    });
+    await auditFor(env, completed).write(buildEventEnvelope(completed, "task.deploy.completed", {
+      source: completed.deploySource || "task-deploy", versionId, deploymentId: deploymentId || null,
+      trafficPercent: 100, runId: run.id, runUrl: run.html_url || null,
+    }));
+    return completed;
+  } catch (error) {
+    const detail = redactAllSecrets(error instanceof Error ? error.message : String(error), env);
+    const updated = await updateTaskRecord(env, task, null, { deployLastError: detail, deployLastCheckedAt: new Date().toISOString() }).catch(() => task);
+    if (Number.isFinite(requestedMs) && Date.now() - requestedMs > 15 * 60 * 1000) {
+      return updateTaskRecord(env, updated, null, {
+        deployStatus: "failed", deployError: "无法读取部署运行状态，超过等待期限仍未确认生产版本。请查看部署流水线运行记录。",
+      });
+    }
+    return updated;
+  }
+}
+
 export async function executeTaskDeploy(task, resource, env, user) {
   const access = await githubAppAccessForTask(env, task, task.repo);
   if (!access.ok) return json({ error: access.errorCode || "github_installation_validation_failed", message: access.reason }, access.status || 403);
@@ -135,6 +230,7 @@ export async function executeTaskDeploy(task, resource, env, user) {
       deployRequestedAt: requestedAt, deployStatus: "pending", deploySource: dispatched.source,
       deployWorkflowUrl: dispatched.workflowUrl, deployExpectedMergeSha: task.mergeSha || null,
     });
+    await scheduleDeployFollowUp(env, updated).catch(() => {});
     return json({
       taskId: task.taskId, deployed: false, deployRequested: true, status: "pending",
       source: dispatched.source, workflowUrl: dispatched.workflowUrl,
