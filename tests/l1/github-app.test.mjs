@@ -185,6 +185,7 @@ async function completeConnection(env, principal = user) {
   assert.equal(installUrl.origin, "https://github.com");
   assert.equal(installUrl.pathname, "/apps/openmanus-gateway-app/installations/new");
   assert.equal(installUrl.searchParams.get("redirect_url"), origin + "/api/github/app/callback");
+  assert.equal(installUrl.searchParams.get("redirect_uri"), origin + "/api/github/app/callback");
   const installationState = installUrl.searchParams.get("state");
   const installationCallback = await handleGitHubAppCallback(new Request(
     origin + "/api/github/app/callback?installation_id=193439823&setup_action=install&state=" + installationState,
@@ -218,6 +219,7 @@ test("GitHub App JWT self-check signs with a generated test key and calls the Ap
 
 test("GitHub App installation flow selects repositories, verifies the user, and stores metadata only", async () => {
   const env = makeEnv(initialRepositories);
+  env.GITHUB_APP_CALLBACK_URL = "https://openmanus-gateway.example/api/github/app/callback";
   env.GITHUB_APP_PRIVATE_KEY = await makePrivateKey();
   const originalFetch = globalThis.fetch;
   globalThis.fetch = env.fetchMock;

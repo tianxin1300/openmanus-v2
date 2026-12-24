@@ -8,6 +8,7 @@ const API = "https://api.github.com";
 const API_VERSION = "2022-11-28";
 const STATE_TTL_MS = 10 * 60 * 1000;
 const TOKEN_MARGIN_MS = 60 * 1000;
+const GITHUB_APP_CALLBACK_URL = "https://openmanus-v2.tianxinyuan881.workers.dev/api/github/app/callback";
 const tokenCache = new Map();
 
 function appConfig(env) {
@@ -17,7 +18,7 @@ function appConfig(env) {
     clientSecret: String(env.GITHUB_APP_CLIENT_SECRET || ""),
     privateKey: String(env.GITHUB_APP_PRIVATE_KEY || ""),
     slug: String(env.GITHUB_APP_SLUG || "").trim(),
-    callbackUrl: String(env.GITHUB_APP_CALLBACK_URL || "").trim(),
+    callbackUrl: GITHUB_APP_CALLBACK_URL,
   };
   const missing = [];
   if (!/^\d+$/.test(config.appId)) missing.push("GITHUB_APP_ID");
@@ -25,10 +26,6 @@ function appConfig(env) {
   if (!config.clientSecret.trim()) missing.push("GITHUB_APP_CLIENT_SECRET");
   if (!config.privateKey.trim()) missing.push("GITHUB_APP_PRIVATE_KEY");
   if (!/^[a-z0-9-]{1,100}$/.test(config.slug)) missing.push("GITHUB_APP_SLUG");
-  try {
-    const callback = new URL(config.callbackUrl);
-    if (callback.protocol !== "https:" || callback.pathname !== "/api/github/app/callback" || callback.search || callback.hash) missing.push("GITHUB_APP_CALLBACK_URL");
-  } catch { missing.push("GITHUB_APP_CALLBACK_URL"); }
   return { ...config, missing, ok: missing.length === 0 };
 }
 
@@ -319,6 +316,7 @@ export async function startGitHubAppConnection(request, env, user) {
     const authorize = new URL("https://github.com/apps/" + encodeURIComponent(config.slug) + "/installations/new");
     authorize.searchParams.set("state", state);
     authorize.searchParams.set("redirect_url", callbackUrl);
+    authorize.searchParams.set("redirect_uri", callbackUrl);
     return json({ authorizeUrl: authorize.toString(), expiresIn: STATE_TTL_MS / 1000 });
   } catch (error) {
     return json({ error: "github_app_connect_start_failed", message: safeError(error, env) }, 503);
