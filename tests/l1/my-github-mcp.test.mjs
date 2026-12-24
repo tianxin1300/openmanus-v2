@@ -180,6 +180,14 @@ test("get_file_range reads exact lines, reports middle offsets, enforces caps, a
       end_line: lines.length + 6,
     });
     assert.match(outOfRange.error?.message || "", /start_line_out_of_range: file has \d+ lines/);
+
+    const endOutOfRange = await call({
+      repo: "tianxin1300/openmanus-v2",
+      path: "integrations/my-github-mcp/worker.js",
+      start_line: 1,
+      end_line: lines.length + 5,
+    });
+    assert.match(endOutOfRange.error?.message || "", /end_line_out_of_range: file has \d+ lines/);
   } finally {
     globalThis.fetch = origFetch;
   }
