@@ -1,4 +1,5 @@
 import { createIcon, shortModelName } from "./icons.mjs";
+import { t } from "./i18n.mjs";
 
 function el(tag, className, text) {
   const n = document.createElement(tag);
@@ -262,6 +263,7 @@ export function createSettingsSheet({
       onRefreshHome?.();
     }));
     body.append(uiWrap);
+    const languageRow = el("div", "cfg-row"); languageRow.append(el("span", "cfg-row-label", t("language")), el("span", "row-status-muted", t("languageAuto"))); uiWrap.append(languageRow, el("p", "sheet-meta-note", t("languageAutoNote")));
   }
 
   async function open() {

@@ -1,4 +1,5 @@
 import { api } from "./api.mjs";
+import { applyBrowserLanguage, t } from "./i18n.mjs";
 import { showDiff } from "./diff.mjs";
 import { isTerminalStatus, renderIdleProgress, renderProgress } from "./progress.mjs";
 import { createContextSheet } from "./context-sheet.mjs";
@@ -43,6 +44,11 @@ let loadSeq = 0;
 let confirmApproveArmed = false;
 let lastUserPrompt = "";
 let allowedRepos = [];
+let githubApp = { status: "not_connected", repositories: [] };
+applyBrowserLanguage();
+async function refreshGitHubApp() { githubApp = await api.githubApp(); allowedRepos = uniqueRepos((githubApp.repositories || []).filter((r) => r.selected).map((r) => r.fullName)); menus.renderTopbarRepos(); homeView?.setRepositories?.(); return githubApp; }
+async function selectRepository(name) { const item = (githubApp.repositories || []).find((r) => r.fullName === name); if (item && !item.selected) { try { await api.updateGitHubAppRepositories([...new Set([...(githubApp.repositories || []).filter((r) => r.selected).map((r) => r.id), item.id])]); await refreshGitHubApp(); } catch { showToast(t("repoAccessFailed")); return false; } } if (!allowedRepos.includes(name)) return false; setRepo(name); homeView?.setComposerRepo?.(name); menus.renderTopbarRepos(); return true; }
+async function startGitHubApp() { try { const result = await api.startGitHubAppConnection(); if (!result.authorizeUrl) throw new Error("missing_authorize_url"); location.assign(result.authorizeUrl); } catch { showToast(t("connectFailed")); } }
 let selectedModel = { provider: "", model: "" };
 let attachments = [];
 let userSettings = {
@@ -115,7 +121,7 @@ const fileViewer = createFileViewer({ api, getRepo: repo, getTask: () => current
 const menus = createMenuControllers({
   getAllowedRepos: () => allowedRepos,
   getRepo: repo,
-  onSelectRepo: (next) => setRepo(next),
+  onSelectRepo: (next) => selectRepository(next),
   onSelectModel: (m) => { selectedModel = m; },
   onOpenHistory: () => contextSheet.open("history"),
   onClearChat: clearConversation,
@@ -272,6 +278,10 @@ const contextSheet = createContextSheet({
 });
 const toolsSheet = createToolsSheet({
   api,
+  t,
+  getGitHubApp: () => githubApp,
+  onConnectGitHub: startGitHubApp,
+  onGitHubAppUpdated: (data) => { githubApp = data; allowedRepos = uniqueRepos((data.repositories || []).filter((r) => r.selected).map((r) => r.fullName)); menus.renderTopbarRepos(); homeView?.setRepositories?.(); },
   getRepo: repo,
   getTask: () => currentTask,
   onMentionFile: (path) => addAttachment({ kind: "mention", name: path, path }),
@@ -302,6 +312,12 @@ const itemSheet = createItemSheet({
 });
 const homeView = createHomeView({
   api,
+  t,
+  getRepositories: () => githubApp.repositories || [],
+  isGitHubConnected: () => githubApp.status === "connected",
+  onConnectGitHub: startGitHubApp,
+  onSelectRepository: selectRepository,
+  onGitHubAppUpdated: (data) => { githubApp = data; allowedRepos = uniqueRepos((data.repositories || []).filter((r) => r.selected).map((r) => r.fullName)); menus.renderTopbarRepos(); },
   getAllowedRepos: () => allowedRepos,
   getShowArchived: () => Boolean(userSettings.showArchived),
   onNewChat: () => { homeInput?.focus(); },
@@ -438,12 +454,13 @@ if (fixture) {
     fixture, setRepo, addMessage, paint, fileViewer, contextSheet, toolsSheet, settingsSheet, itemSheet,
     showHomeView, showChatView, setExpanded: (v) => { expanded = v; }, menus,
     homeView,
-    setAllowedRepos: (repos) => { allowedRepos = uniqueRepos(repos); },
+    setAllowedRepos: (repos) => { allowedRepos = uniqueRepos(repos); githubApp = { status: "connected", repositories: allowedRepos.map((fullName, i) => ({ id: String(i + 1), fullName, selected: true })) }; },
   });
 } else {
   try {
     const session = await api.session();
-    allowedRepos = uniqueRepos(session.allowedRepos);
+    githubApp = session.githubApp || { status: "connected", repositories: uniqueRepos(session.allowedRepos).map((fullName, i) => ({ id: String(i + 1), fullName, selected: true })) };
+    allowedRepos = githubApp.status === "connected" ? uniqueRepos(session.allowedRepos) : [];
     if (session.settings) applySettings(session.settings, session.configuredProviders);
     else if (session.configuredProviders) menus.setConfiguredProviders(session.configuredProviders);
     const email = session.user?.email || session.user?.id || "";
@@ -455,6 +472,8 @@ if (fixture) {
       sEl.removeAttribute("href");
     }
     const params = new URLSearchParams(location.search);
+    const justConnected = params.get("github_app") === "connected";
+    if (justConnected) { await refreshGitHubApp(); history.replaceState({}, "", location.pathname); }
     const id = params.get("taskId");
     const repository = params.get("repo");
     const viewParam = params.get("view");
@@ -465,6 +484,7 @@ if (fixture) {
     if (id && repo()) await loadTaskById(id, repo());
     else if (viewParam === "chat") showChatView();
     else showHomeView();
+    if (justConnected) toolsSheet.open("plugins");
   } catch {
     $("#session-state").textContent = "登录";
     $("#home-avatar").textContent = "登录";

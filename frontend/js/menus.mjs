@@ -88,7 +88,7 @@ export function createMenuControllers({
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "popover-item" + (getRepo() === r ? " active" : "");
-      btn.textContent = shortRepoName(r) || r;
+      btn.textContent = r;
       btn.title = r;
       btn.addEventListener("click", () => {
         onSelectRepo(r);
