@@ -81,8 +81,9 @@ async function appJwt(env) {
   return input + "." + base64url(signature);
 }
 
-async function githubRequest(path, token, options = {}) {
-  const response = await fetch(API + path, {
+async function githubRequest(path, token, options = {}, env = {}) {
+  const fetcher = typeof env.GITHUB_APP_FETCH === "function" ? env.GITHUB_APP_FETCH : fetch;
+  const response = await fetcher(API + path, {
     method: options.method || "GET",
     redirect: "error",
     headers: {
