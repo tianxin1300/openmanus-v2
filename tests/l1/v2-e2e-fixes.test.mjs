@@ -73,9 +73,11 @@ test("Worker awaits handleChat so exceptions return structured redacted 500 JSON
       headers: { "content-type": "application/json", "cf-access-jwt-assertion": jwt },
       body: JSON.stringify({ message: "Create a test note", repo: "tianxin1300/openmanus-v2" })
     }), env);
-    assert.equal(res.status, 403);
+    assert.equal(res.status, 500);
     const body = await res.json();
-    assert.equal(body.error, "service_read_only_scope");
+    assert.equal(body.error, "internal_error");
+    assert.ok(typeof body.message === "string" && body.message.length > 0);
+    assert.ok(!body.message.includes(secretKey));
   } finally {
     globalThis.fetch = origFetch;
   }
