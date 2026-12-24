@@ -233,9 +233,11 @@ export async function executeCodeTask(env, task, provider) {
         }
         await checkCancel(env, task);
         authorizeTask(task, "github:read");
+        await assertInstallationAccess(env, task);
         const latest = await getBranch(env, task.repo, branch);
         await audit(env, task, "git.patch.requested", { stepId: next.id, paths: patches.map((p) => p.path) });
         authorizeTask(task, "github:file:write");
+        await assertInstallationAccess(env, task);
         const result = await patchFiles(env, task.repo, latest.commit.sha, branch, patches);
         totalChanges += result.changes.length;
         const completed = task.steps.map((s) => (s.id === next.id && s.source === "model" ? { ...s, status: "completed", evidence: { headSha: result.headSha, paths: result.changes.map((x) => x.path) } } : s));
