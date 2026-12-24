@@ -1269,7 +1269,8 @@ export default {
     if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
     const hasPrimary = typeof env.MCP_DISPATCH_TOKEN === "string" && env.MCP_DISPATCH_TOKEN.length > 0;
     const hasSecondary = typeof env.MCP_DISPATCH_TOKEN_SECONDARY === "string" && env.MCP_DISPATCH_TOKEN_SECONDARY.length > 0;
-    if (!hasPrimary && !hasSecondary) return new Response("Service unavailable", { status: 503 });
+    const hasVerification = typeof env.MCP_VERIFY_TOKEN === "string" && env.MCP_VERIFY_TOKEN.length > 0;
+    if (!hasPrimary && !hasSecondary && !hasVerification) return new Response("Service unavailable", { status: 503 });
     const authorization = request.headers.get("Authorization");
     const headerToken = authorization === null ? null : (authorization.startsWith("Bearer ") ? authorization.slice(7) : "");
     const queryToken = url.searchParams.get("access_token") || url.searchParams.get("token") || "";
