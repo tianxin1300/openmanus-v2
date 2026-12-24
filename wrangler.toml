@@ -24,6 +24,10 @@ name = "AUDIT"
 class_name = "AuditRecord"
 
 [[migrations]]
+tag = "v1"
+new_sqlite_classes = ["TaskRecord", "AuditRecord"]
+
+[[migrations]]
 tag = "github-app-connections-v1"
 new_sqlite_classes = ["ConnectionRecord"]
 
