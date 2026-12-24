@@ -296,11 +296,12 @@ const toolsSheet = createToolsSheet({
   t,
   getGitHubApp: () => githubApp,
   onConnectGitHub: startGitHubApp,
-  onGitHubAppUpdated: (data) => {
+  onGitHubAppUpdated: (data, options = {}) => {
     githubApp = data;
     allowedRepos = uniqueRepos((data.repositories || []).filter((item) => item.selected).map((item) => item.fullName));
-    menus.renderTopbarRepos();
-    homeView?.renderGroups?.();
+    renderTopbarRepositories();
+    if (options.refreshHome) homeView?.refresh?.();
+    else homeView?.renderGroups?.();
   },
   getRepo: repo,
   getTask: () => currentTask,
