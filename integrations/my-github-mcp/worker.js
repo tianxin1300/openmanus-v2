@@ -930,7 +930,7 @@ const page=Math.min(100,Math.max(1,Number(args.per_page||30))),p=Math.max(1,Numb
    if(result.response.status!==201&&result.response.status!==200)throw new Error("github_rerun_failed_jobs_http_"+result.response.status);
    return{repository:repo,run_id:runId,requested:true,status:result.response.status};
   }
- const gitSha=(value,key)=>{const sha=String(value||"");if(!/^[0-9a-f]{40}$/i.test(sha))throw new Error("invalid_"+key);return sha.toLowerCase();};
+ function gitSha(value,key){const sha=String(value||"");if(!/^[0-9a-f]{40}$/i.test(sha))throw new Error("invalid_"+key);return sha.toLowerCase();}
  const gitRef=value=>{let ref=String(value||"").trim();if(ref.startsWith("refs/"))ref=ref.slice(5);if(!ref.includes("/"))ref="heads/"+ref;if(!validRef(ref)||ref.split("/").some(part=>!part||part==="."||part===".."))throw new Error("invalid_git_ref");return ref;};
  const gitBranch=value=>{let ref=String(value||"").trim();if(ref.startsWith("refs/heads/"))ref=ref.slice("refs/heads/".length);else if(ref.startsWith("heads/"))ref=ref.slice("heads/".length);else if(ref.startsWith("refs/")||ref.startsWith("tags/"))throw new Error("branch_ref_required");if(!validRef(ref)||ref.split("/").some(part=>!part||part==="."||part===".."))throw new Error("invalid_branch");if(["main","master"].includes(ref.toLowerCase()))throw new Error("protected_default_branch_update_forbidden");return ref;};
  if(name==="get_ref"){const ref=gitRef(args.ref);return await api("GET",rp+"/git/ref/"+ref.split("/").map(ep).join("/"));}
