@@ -200,7 +200,7 @@ async function installationToken(env, installationId) {
   }
 }
 
-async function listInstallationRepositories(token) {
+async function listInstallationRepositories(env, token) {
   const repositories = [];
   for (let page = 1; page <= 100; page += 1) {
     const data = await githubRequest("/installation/repositories?per_page=100&page=" + page, token);
