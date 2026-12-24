@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { buildDeployMetadata, getRuntimeStatus } from "../../src/orchestrator/deploy.mjs";
+import { getRuntimeStatus } from "../../src/orchestrator/deploy.mjs";
 import { statusColorKey } from "../../frontend/js/home.mjs";
 import { renderProgress } from "../../frontend/js/progress.mjs";
 import { runTaskApprove, runTaskDeploy, runAuditRecover } from "../../frontend/js/task-actions.mjs";
@@ -59,43 +59,31 @@ function fakePanel() {
   };
 }
 
-test("P0-1: buildDeployMetadata preserves all DO bindings, AUTH_ALLOWED_REPOS, and both deploy chains share it", async () => {
-  const env = {
-    PROVIDER: "groq",
-    AI_MODEL: "openai/gpt-oss-120b",
-    CF_ACCESS_TEAM_DOMAIN: "https://example.cloudflareaccess.com",
-    CF_ACCESS_AUD: "aud-123",
-    AUTH_ALLOWED_REPOS: REPO,
-    CF_ACCOUNT_ID: "acc-123",
-    CF_WORKER_NAME: "openmanus-v2",
-    GITHUB_APP_CALLBACK_URL: "https://example.workers.dev/api/github/app/callback",
-  };
-  const meta = buildDeployMetadata(env, "jwt-abc");
-  const byName = new Map(meta.bindings.map((b) => [b.name, b]));
-  assert.deepEqual(byName.get("TASKS"), { type: "durable_object_namespace", name: "TASKS", class_name: "TaskRecord" });
-  assert.deepEqual(byName.get("CONNECTIONS"), { type: "durable_object_namespace", name: "CONNECTIONS", class_name: "ConnectionRecord" });
-  assert.deepEqual(byName.get("AUDIT"), { type: "durable_object_namespace", name: "AUDIT", class_name: "AuditRecord" });
-  assert.deepEqual(byName.get("MY_GITHUB_MCP"), { type: "service", name: "MY_GITHUB_MCP", service: "my-github-mcp" });
-  assert.equal(byName.get("ASSETS")?.type, "assets");
-  assert.equal(byName.get("CF_VERSION_METADATA")?.type, "version_metadata");
-  assert.deepEqual(byName.get("AUTH_ALLOWED_REPOS"), { type: "plain_text", name: "AUTH_ALLOWED_REPOS", text: REPO });
-  assert.deepEqual(meta.keep_bindings, ["secret_text"]);
-  assert.equal(meta.assets?.jwt, "jwt-abc");
-
-  const [deploySrc, wrangler] = await Promise.all([
+test("P0-1: app and automatic deployment channels share the same serialized production workflow", async () => {
+  const [deploySrc, workflow, wrangler] = await Promise.all([
     readFile(new URL("../../src/orchestrator/deploy.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8"),
     readFile(new URL("../../wrangler.toml", import.meta.url), "utf8"),
   ]);
-  const calls = deploySrc.match(/buildDeployMetadata\(env,\s*assetsJwt\)/g) || [];
-  assert.equal(calls.length, 2, "both executeTaskDeploy and deployRuntimeManual must call buildDeployMetadata");
+  assert.match(deploySrc, /target_workflow:\s*"ci\.yml"/);
+  assert.match(deploySrc, /mode:\s*"deploy-manual"/);
+  assert.match(deploySrc, /source:\s*"task-deploy"/);
+  assert.match(deploySrc, /source:\s*"app-manual"/);
+  assert.doesNotMatch(deploySrc, /buildDeployMetadata|wrangler@4 deploy/);
+  assert.match(workflow, /- deploy-manual/);
+  assert.match(workflow, /group:\s*deploy-production/);
+  assert.match(workflow, /inputs\.mode == 'deploy-manual'/);
+  assert.match(workflow, /DEPLOY_SOURCE:/);
+  assert.match(workflow, /Worker Version: \\\$\{candidate_version\}/);
   assert.match(wrangler, /new_sqlite_classes\s*=\s*\["TaskRecord",\s*"AuditRecord"\]/);
   assert.match(wrangler, /tag\s*=\s*"github-app-connections-v1"[\s\S]*?new_sqlite_classes\s*=\s*\["ConnectionRecord"\]/);
 
   const principal = { userId: "u1", tenantId: "u1", actorId: "u1", authType: "access_jwt" };
   const resMissing = await getRuntimeStatus({ TASKS: {}, AUDIT: {}, ASSETS: {}, MY_GITHUB_MCP: {} }, principal);
   assert.equal((await resMissing.json()).bindings.connectionsDo, false);
-  const resPresent = await getRuntimeStatus({ TASKS: {}, CONNECTIONS: {}, AUDIT: {}, ASSETS: {}, MY_GITHUB_MCP: {} }, principal);
+  const resPresent = await getRuntimeStatus({ TASKS: {}, CONNECTIONS: {}, AUDIT: {}, ASSETS: {}, MY_GITHUB_MCP: {}, MCP_DISPATCH_TOKEN: "configured" }, principal);
   assert.equal((await resPresent.json()).bindings.connectionsDo, true);
+  assert.equal((await resPresent.json()).bindings.deployDispatch, true);
 });
 
 test("P0-2: 503 audit_partial never masquerades as merge/deploy failure; progress/home show warning state", async () => {
