@@ -44,13 +44,16 @@ const eq = (a, b) => {
   for (let i = 0; i < n; i++) diff |= (a.charCodeAt(i % a.length) || 0) ^ (b.charCodeAt(i % b.length) || 0);
   return diff === 0;
 };
+const isVerificationToken = (supplied, env) =>
+  typeof supplied === "string" && typeof env?.MCP_VERIFY_TOKEN === "string" &&
+  env.MCP_VERIFY_TOKEN.length > 0 && eq(supplied, env.MCP_VERIFY_TOKEN);
 const isAcceptedDispatchToken = (supplied, env) => {
   if (typeof supplied !== "string" || !supplied) return false;
   const primary = typeof env?.MCP_DISPATCH_TOKEN === "string" ? env.MCP_DISPATCH_TOKEN : "";
   const secondary = typeof env?.MCP_DISPATCH_TOKEN_SECONDARY === "string" ? env.MCP_DISPATCH_TOKEN_SECONDARY : "";
   const matchPrimary = primary ? eq(supplied, primary) : false;
   const matchSecondary = secondary ? eq(supplied, secondary) : false;
-  return matchPrimary || matchSecondary;
+  return matchPrimary || matchSecondary || isVerificationToken(supplied, env);
 };
 const decode64url = value => {
   const s = String(value || "").replace(/-/g, "+").replace(/_/g, "/");
