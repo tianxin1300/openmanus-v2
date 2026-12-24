@@ -1,4 +1,13 @@
+import { githubAppAccess, githubAppAccessForTask } from "../orchestrator/github-app.mjs";
+
+const REPO_PART_RE = /^[A-Za-z0-9_.-]+$/;
 function fail(message) { throw new Error(message); }
+
+export function isValidRepoFormat(repo) {
+  if (typeof repo !== "string" || !repo) return false;
+  const parts = repo.split("/");
+  return parts.length === 2 && parts.every((p) => REPO_PART_RE.test(p) && p !== "." && p !== "..");
+}
 
 async function rpcMcp(env, method, params = {}) {
   if (!env?.MY_GITHUB_MCP || typeof env.MY_GITHUB_MCP.fetch !== "function") fail("github_mcp_service_binding_missing");
@@ -52,16 +61,33 @@ function resultText(result) {
   return JSON.stringify(result);
 }
 
-function validRepo(repo) {
-  if (typeof repo !== "string" || !/^tianxin1300\/[A-Za-z0-9_.-]+$/.test(repo)) fail("repository_not_allowlisted");
+async function validRepo(env, repo, scope = null) {
+  if (!isValidRepoFormat(repo)) fail("invalid_repository");
+  if (!scope || typeof scope !== "object") fail("repository_authorization_scope_required");
+  if (scope.task) {
+    const access = await githubAppAccessForTask(env, scope.task, repo);
+    if (!access?.ok) fail(access?.reason || "repository_not_authorized");
+    return;
+  }
+  if (scope.user) {
+    const access = await githubAppAccess(env, scope.user, repo);
+    if (!access?.ok) fail(access?.reason || "repository_not_authorized");
+    return;
+  }
+  if (Array.isArray(scope.authorizedRepos) || scope.authorizedRepos instanceof Set) {
+    const allowed = scope.authorizedRepos instanceof Set ? scope.authorizedRepos : new Set(scope.authorizedRepos);
+    if (!allowed.has(repo)) fail("repository_not_authorized");
+    return;
+  }
+  fail("repository_authorization_scope_required");
 }
 
 function validPath(path) {
   if (typeof path !== "string" || !path || path.startsWith("/") || path.includes("\\") || path.split("/").includes("..")) fail("invalid_repository_path");
 }
 
-export async function getBranch(env, repo, branch) {
-  validRepo(repo);
+export async function getBranch(env, repo, branch, scope) {
+  await validRepo(env, repo, scope);
   return resultObject(await callMcp(env, "get_branch", { repo, branch }));
 }
 
@@ -77,8 +103,8 @@ async function repositoryTree(env, repo, commitSha) {
   }));
 }
 
-export async function listRepositoryFiles(env, repo, commitSha) {
-  validRepo(repo);
+export async function listRepositoryFiles(env, repo, commitSha, scope) {
+  await validRepo(env, repo, scope);
   return (await repositoryTree(env, repo, commitSha)).slice(0, 500).map(({ path, size }) => ({ path, size }));
 }
 
@@ -87,8 +113,8 @@ async function readFile(env, repo, ref, path) {
   return resultText(result);
 }
 
-export async function readRepositoryFiles(env, repo, commitSha, paths) {
-  validRepo(repo);
+export async function readRepositoryFiles(env, repo, commitSha, paths, scope) {
+  await validRepo(env, repo, scope);
   if (!Array.isArray(paths) || paths.length > 8) fail("read_path_limit_exceeded");
   const tree = await repositoryTree(env, repo, commitSha);
   const result = [];
@@ -104,19 +130,19 @@ export async function readRepositoryFiles(env, repo, commitSha, paths) {
   return result;
 }
 
-export async function createBranch(env, repo, branch, sha) {
-  validRepo(repo);
+export async function createBranch(env, repo, branch, sha, scope) {
+  await validRepo(env, repo, scope);
   if (branch === "main" || branch.startsWith("main/")) fail("protected_branch_write_denied");
-  const main = await getBranch(env, repo, "main");
+  const main = await getBranch(env, repo, "main", scope);
   if (main?.commit?.sha !== sha) fail("main_head_changed_before_branch_creation");
   await callMcp(env, "create_branch", { repo, branch, base_ref: "main" });
-  const created = await getBranch(env, repo, branch);
+  const created = await getBranch(env, repo, branch, scope);
   if (created?.commit?.sha !== sha) fail("branch_base_sha_mismatch");
   return { branch, headSha: created.commit.sha };
 }
 
-export async function patchFiles(env, repo, baseSha, branch, patches) {
-  validRepo(repo);
+export async function patchFiles(env, repo, baseSha, branch, patches, scope) {
+  await validRepo(env, repo, scope);
   if (branch === "main" || branch.startsWith("main/")) fail("protected_branch_write_denied");
   if (!Array.isArray(patches) || patches.length < 1 || patches.length > 20) fail("patch_count_out_of_range");
   const seen = new Set(), changes = [];
@@ -125,7 +151,7 @@ export async function patchFiles(env, repo, baseSha, branch, patches) {
     validPath(patch.path);
     if (seen.has(patch.path)) fail("duplicate_patch_path:" + patch.path);
     seen.add(patch.path);
-    const current = await getBranch(env, repo, branch);
+    const current = await getBranch(env, repo, branch, scope);
     if (current?.commit?.sha !== expectedSha) fail("branch_head_conflict:" + branch);
     const before = patch.action === "create" ? "" : await readFile(env, repo, branch, patch.path);
     if (patch.action === "create") {
@@ -143,7 +169,7 @@ export async function patchFiles(env, repo, baseSha, branch, patches) {
         message: "feat: implement task file change",
       });
     } else fail("unsupported_patch_action");
-    const next = await getBranch(env, repo, branch);
+    const next = await getBranch(env, repo, branch, scope);
     if (!next?.commit?.sha || next.commit.sha === expectedSha) fail("github_mcp_write_did_not_advance_branch");
     const after = await readFile(env, repo, branch, patch.path);
     const lines = after ? after.split(/\r?\n/).length - (after.endsWith("\n") ? 1 : 0) : 0;
@@ -155,8 +181,8 @@ export async function patchFiles(env, repo, baseSha, branch, patches) {
   return { headSha: expectedSha, changes };
 }
 
-export async function waitForChecks(env, repo, sha) {
-  validRepo(repo);
+export async function waitForChecks(env, repo, sha, scope) {
+  await validRepo(env, repo, scope);
   for (let attempt = 0; attempt < 60; attempt++) {
     const listing = resultObject(await callMcp(env, "list_runs", { repo, head_sha: sha, per_page: 10, page: 1 }));
     const runs = Array.isArray(listing) ? listing : listing?.workflow_runs || listing?.runs || [];
@@ -175,8 +201,8 @@ export async function waitForChecks(env, repo, sha) {
   fail("ci_run_timeout_or_not_found");
 }
 
-export async function findBranch(env, repo, branch) {
-  validRepo(repo);
+export async function findBranch(env, repo, branch, scope) {
+  await validRepo(env, repo, scope);
   try {
     const existing = resultObject(await callMcp(env, "get_branch", { repo, branch }));
     return existing?.commit?.sha ? existing : null;
@@ -187,8 +213,8 @@ export async function findBranch(env, repo, branch) {
   }
 }
 
-export async function findOpenPullRequest(env, repo, branch, base = "main") {
-  validRepo(repo);
+export async function findOpenPullRequest(env, repo, branch, base = "main", scope) {
+  await validRepo(env, repo, scope);
   const owner = repo.split("/")[0];
   const raw = resultObject(await callMcp(env, "list_prs", {
     repo, state: "open", head: owner + ":" + branch, base, per_page: 20, page: 1,
@@ -204,9 +230,9 @@ export async function findOpenPullRequest(env, repo, branch, base = "main") {
   return match ? { ...match, reused: true } : null;
 }
 
-export async function createPullRequest(env, repo, branch, title, body, base = "main") {
-  validRepo(repo);
-  const existing = await findOpenPullRequest(env, repo, branch, base);
+export async function createPullRequest(env, repo, branch, title, body, base = "main", scope) {
+  await validRepo(env, repo, scope);
+  const existing = await findOpenPullRequest(env, repo, branch, base, scope);
   if (existing) return existing;
   const result = resultObject(await callMcp(env, "create_pr", { repo, title, head: branch, base, body, draft: false }));
   if (!result?.html_url || !Number.isInteger(result.number)) fail("github_mcp_pull_request_response_invalid");
@@ -221,16 +247,16 @@ export function requiresDeployment(paths) {
   return list.some((p) => !DOC_ONLY_PATH.test(p));
 }
 
-export async function listPullRequestFiles(env, repo, prNumber) {
-  validRepo(repo);
+export async function listPullRequestFiles(env, repo, prNumber, scope) {
+  await validRepo(env, repo, scope);
   if (!Number.isInteger(prNumber) || prNumber < 1) fail("invalid_pr_number");
   const raw = resultObject(await callMcp(env, "list_pr_files", { repo, pr_number: prNumber, per_page: 100, page: 1 }));
   const files = Array.isArray(raw) ? raw : raw?.files || raw?.items || [];
   return files.map((f) => String(f?.filename || f?.path || "")).filter(Boolean);
 }
 
-export async function mergePullRequest(env, repo, prNumber, options = {}) {
-  validRepo(repo);
+export async function mergePullRequest(env, repo, prNumber, options = {}, scope) {
+  await validRepo(env, repo, scope);
   if (!Number.isInteger(prNumber) || prNumber < 1) fail("invalid_pr_number");
   const args = { repo, pr_number: prNumber, merge_method: options.mergeMethod || "squash" };
   if (typeof options.sha === "string" && options.sha) args.sha = options.sha;
@@ -242,13 +268,13 @@ export async function mergePullRequest(env, repo, prNumber, options = {}) {
   return { merged: true, sha: result.sha, message: String(result.message || "Pull Request successfully merged") };
 }
 
-export async function listAllRepositoryBlobs(env, repo, commitSha) {
-  validRepo(repo);
+export async function listAllRepositoryBlobs(env, repo, commitSha, scope) {
+  await validRepo(env, repo, scope);
   return repositoryTree(env, repo, commitSha);
 }
 
-export async function readRepositoryFileContent(env, repo, commitSha, path, options = {}) {
-  validRepo(repo);
+export async function readRepositoryFileContent(env, repo, commitSha, path, options = {}, scope) {
+  await validRepo(env, repo, scope);
   validPath(path);
   const content = await readFile(env, repo, commitSha, path);
   const hasPaging = options && (Number.isFinite(options.offset) || Number.isFinite(options.limit));

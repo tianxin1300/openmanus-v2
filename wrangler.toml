@@ -40,3 +40,4 @@ CF_ACCESS_AUD = "1bf28d1a790b54098eee437b7627654076ce51445eb830852cc31eb390ef702
 AUTH_ALLOWED_REPOS = "tianxin1300/openmanus-v2"
 CF_ACCOUNT_ID = "09ed899db903b3657d82a62425f6afec"
 CF_WORKER_NAME = "openmanus-v2"
+GITHUB_APP_CALLBACK_URL = "https://openmanus-v2.tianxinyuan881.workers.dev/api/github/app/callback"

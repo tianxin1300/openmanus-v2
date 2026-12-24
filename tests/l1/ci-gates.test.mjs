@@ -187,13 +187,9 @@ test("repository governance baseline and hardcode allowlist match approved contr
   ]);
 
   const allowlist = JSON.parse(readFileSync(join(REPO_ROOT, ".github/src-hardcode-allowlist.json"), "utf8"));
-  assert.equal(allowlist.entries.length, 11);
+  assert.equal(allowlist.entries.length, 9);
   const debt = allowlist.entries.filter((e) => e.status === "single_user_debt");
-  assert.equal(debt.length, 2);
-  assert.deepEqual(
-    debt.map((e) => `${e.file}:${e.line}`).sort(),
-    ["src/orchestrator/github-app.mjs:11", "src/tools/github.mjs:56"],
-  );
+  assert.equal(debt.length, 0);
   assert.ok(allowlist.entries.every((e) => e.reason && e.remediation));
 
   // Verify real repository passes freeze and src hardcode gates right now.

@@ -186,22 +186,22 @@ export async function executeTaskDeploy(task, resource, env, user) {
   const at = new Date().toISOString();
 
   try {
-    const main = await getBranch(env, task.repo, "main");
+    const main = await getBranch(env, task.repo, "main", { task });
     const mainSha = main?.commit?.sha;
     if (typeof mainSha !== "string" || !mainSha) throw new Error("main_head_missing");
-    const blobs = await listAllRepositoryBlobs(env, task.repo, mainSha);
+    const blobs = await listAllRepositoryBlobs(env, task.repo, mainSha, { task });
     const srcBlobs = blobs.filter((b) => b.path.startsWith("src/") && b.path.endsWith(".mjs"));
     const feBlobs = blobs.filter((b) => b.path.startsWith("frontend/"));
 
     const [srcFiles, feFiles] = await Promise.all([
-      Promise.all(srcBlobs.map((b) => readRepositoryFileContent(env, task.repo, mainSha, b.path))),
-      Promise.all(feBlobs.map((b) => readRepositoryFileContent(env, task.repo, mainSha, b.path))),
+      Promise.all(srcBlobs.map((b) => readRepositoryFileContent(env, task.repo, mainSha, b.path, {}, { task }))),
+      Promise.all(feBlobs.map((b) => readRepositoryFileContent(env, task.repo, mainSha, b.path, {}, { task }))),
     ]);
 
     const assetsJwt = feFiles.length ? await uploadAssets(accountId, workerName, token, feFiles) : null;
     const plainVars = [
       "PROVIDER", "AI_MODEL", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD",
-      "CF_ACCOUNT_ID", "CF_WORKER_NAME",
+      "CF_ACCOUNT_ID", "CF_WORKER_NAME", "GITHUB_APP_CALLBACK_URL",
     ].filter((name) => typeof env[name] === "string" && env[name]).map((name) => ({
       type: "plain_text", name, text: env[name],
     }));
@@ -302,20 +302,20 @@ export async function deployRuntimeManual(request, env, user) {
   const workerName = String(env.CF_WORKER_NAME || "openmanus-v2");
   const at = new Date().toISOString();
   try {
-    const main = await getBranch(env, repo, "main");
+    const main = await getBranch(env, repo, "main", { user });
     const mainSha = main?.commit?.sha;
     if (typeof mainSha !== "string" || !mainSha) throw new Error("main_head_missing");
-    const blobs = await listAllRepositoryBlobs(env, repo, mainSha);
+    const blobs = await listAllRepositoryBlobs(env, repo, mainSha, { user });
     const srcBlobs = blobs.filter((b) => b.path.startsWith("src/") && b.path.endsWith(".mjs"));
     const feBlobs = blobs.filter((b) => b.path.startsWith("frontend/"));
     const [srcFiles, feFiles] = await Promise.all([
-      Promise.all(srcBlobs.map((b) => readRepositoryFileContent(env, repo, mainSha, b.path))),
-      Promise.all(feBlobs.map((b) => readRepositoryFileContent(env, repo, mainSha, b.path))),
+      Promise.all(srcBlobs.map((b) => readRepositoryFileContent(env, repo, mainSha, b.path, {}, { user }))),
+      Promise.all(feBlobs.map((b) => readRepositoryFileContent(env, repo, mainSha, b.path, {}, { user }))),
     ]);
     const assetsJwt = feFiles.length ? await uploadAssets(accountId, workerName, token, feFiles) : null;
     const plainVars = [
       "PROVIDER", "AI_MODEL", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD",
-      "CF_ACCOUNT_ID", "CF_WORKER_NAME",
+      "CF_ACCOUNT_ID", "CF_WORKER_NAME", "GITHUB_APP_CALLBACK_URL",
     ].filter((name) => typeof env[name] === "string" && env[name]).map((name) => ({
       type: "plain_text", name, text: env[name],
     }));

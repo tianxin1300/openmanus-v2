@@ -115,10 +115,10 @@ export async function listRepoFiles(url, env, user) {
   if (!access.ok) return json({ error: access.reason }, access.status || 403);
   const resource = { tenantId: user.userId, projectId: repo, resourceId: "tree" };
   if (!authorize(user, "github:read", resource).allowed) return json({ error: "policy_denied" }, 403);
-  const main = await getBranch(env, repo, "main");
+  const main = await getBranch(env, repo, "main", { user });
   const headSha = main?.commit?.sha;
   if (typeof headSha !== "string" || !headSha) return json({ error: "branch_head_missing" }, 502);
-  const files = await listRepositoryFiles(env, repo, headSha);
+  const files = await listRepositoryFiles(env, repo, headSha, { user });
   return json({ repo, branch: "main", headSha, files });
 }
 
@@ -135,7 +135,7 @@ export async function readRepoFile(url, env, user) {
   if (!authorize(user, "github:read", resource).allowed) return json({ error: "policy_denied" }, 403);
   let resolvedSha = rawRef;
   if (!/^[a-f0-9]{40}$/i.test(rawRef)) {
-    const branch = await getBranch(env, repo, rawRef);
+    const branch = await getBranch(env, repo, rawRef, { user });
     resolvedSha = branch?.commit?.sha;
     if (typeof resolvedSha !== "string" || !resolvedSha) return json({ error: "branch_head_missing" }, 502);
   }
@@ -145,7 +145,7 @@ export async function readRepoFile(url, env, user) {
     offset: hasOffset ? Number(url.searchParams.get("offset")) : 0,
     limit: hasLimit ? Number(url.searchParams.get("limit")) : 64000,
   } : undefined;
-  const data = await readRepositoryFileContent(env, repo, resolvedSha, path, options);
+  const data = await readRepositoryFileContent(env, repo, resolvedSha, path, options, { user });
   return json({ ...data, branch: rawRef });
 }
 
@@ -313,7 +313,7 @@ export async function readTaskPlugins(id, url, env, user) {
   let branchLiveError = null;
   if (env?.MY_GITHUB_MCP && env?.MCP_DISPATCH_TOKEN) {
     try {
-      const b = await getBranch(env, r.repo, branchName);
+      const b = await getBranch(env, r.repo, branchName, { user });
       if (b?.commit?.sha) branchHeadSha = b.commit.sha;
     } catch (error) {
       branchLiveError = redactAllSecrets(error instanceof Error ? error.message : String(error), env);
@@ -323,7 +323,7 @@ export async function readTaskPlugins(id, url, env, user) {
   let prUrl = t.pr?.url || null;
   if (t.pr?.number && prState === "open" && t.branch && env?.MY_GITHUB_MCP && env?.MCP_DISPATCH_TOKEN) {
     try {
-      const openPr = await findOpenPullRequest(env, r.repo, t.branch, "main");
+      const openPr = await findOpenPullRequest(env, r.repo, t.branch, "main", { user });
       if (openPr?.html_url) prUrl = openPr.html_url;
       else if (!openPr && t.status === "DELIVERED") prState = "closed";
     } catch {}
@@ -390,7 +390,7 @@ export async function approveTask(id, url, env, user) {
       sha: typeof r.task.headSha === "string" && r.task.headSha ? r.task.headSha : undefined,
       mergeMethod: "squash",
       commitTitle: "[V2 Task] " + String(r.task.instruction || ("PR #" + prNumber)).slice(0, 72),
-    });
+    }, { user });
   } catch (error) {
     const safeError = redactAllSecrets(error instanceof Error ? error.message : String(error), env);
     await auditFor(env, r.task).write({
@@ -402,7 +402,7 @@ export async function approveTask(id, url, env, user) {
   }
   let paths = Array.isArray(r.task.diff) ? r.task.diff.map((d) => d?.path).filter(Boolean) : [];
   if (!paths.length) {
-    try { paths = await listPullRequestFiles(env, r.repo, prNumber); } catch { paths = []; }
+    try { paths = await listPullRequestFiles(env, r.repo, prNumber, { user }); } catch { paths = []; }
   }
   const needsDeploy = requiresDeployment(paths);
   const at = new Date().toISOString();

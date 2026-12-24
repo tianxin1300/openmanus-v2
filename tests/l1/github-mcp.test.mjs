@@ -92,12 +92,12 @@ test("GitHub operations use the my-github-mcp Service Binding, not a direct GitH
   const source = await readFile(new URL("../../src/tools/github.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(source, /api\.github\.com|GITHUB_TOKEN/);
   const { env, calls } = mockEnv();
-  const main = await getBranch(env, repo, "main");
+  const main = await getBranch(env, repo, "main", { authorizedRepos: [repo] });
   assert.equal(main.commit.sha, baseSha);
-  await createBranch(env, repo, "code/task-1234567890ab", baseSha);
+  await createBranch(env, repo, "code/task-1234567890ab", baseSha, { authorizedRepos: [repo] });
   const result = await patchFiles(env, repo, baseSha, "code/task-1234567890ab", [
     { action: "patch", path: "README.md", search: "before", replace: "after" },
-  ]);
+  ], { authorizedRepos: [repo] });
   assert.equal(result.headSha, nextSha);
   assert.equal(result.changes[0].after, "after\n");
   assert.equal(calls.some((call) => call.name === "create_branch"), true);
@@ -106,29 +106,29 @@ test("GitHub operations use the my-github-mcp Service Binding, not a direct GitH
 
 test("repository discovery, bounded reads, CI evidence, and idempotent PR creation use MCP tools", async () => {
   const { env, calls, prs } = mockEnv();
-  const files = await listRepositoryFiles(env, repo, baseSha);
+  const files = await listRepositoryFiles(env, repo, baseSha, { authorizedRepos: [repo] });
   assert.deepEqual(files, [{ path: "README.md", size: 7 }]);
-  const read = await readRepositoryFiles(env, repo, baseSha, ["README.md"]);
+  const read = await readRepositoryFiles(env, repo, baseSha, ["README.md"], { authorizedRepos: [repo] });
   assert.equal(read[0].content, "before\n");
-  const ci = await waitForChecks(env, repo, nextSha);
+  const ci = await waitForChecks(env, repo, nextSha, { authorizedRepos: [repo] });
   assert.equal(ci.runId, 42);
   assert.equal(ci.runUrl, "https://github.com/example/run/42");
-  const pr = await createPullRequest(env, repo, "code/task-1234567890ab", "Test task", "body");
+  const pr = await createPullRequest(env, repo, "code/task-1234567890ab", "Test task", "body", "main", { authorizedRepos: [repo] });
   assert.equal(pr.number, 55);
-  const reused = await createPullRequest(env, repo, "code/task-1234567890ab", "Test task", "body");
+  const reused = await createPullRequest(env, repo, "code/task-1234567890ab", "Test task", "body", "main", { authorizedRepos: [repo] });
   assert.equal(reused.number, 55);
   assert.equal(reused.reused, true);
   assert.equal(prs.length, 1);
   assert.equal(calls.filter((call) => call.name === "create_pr").length, 1);
   assert.equal(calls.some((call) => call.name === "list_prs"), true);
-  const prFiles = await listPullRequestFiles(env, repo, 55);
+  const prFiles = await listPullRequestFiles(env, repo, 55, { authorizedRepos: [repo] });
   assert.deepEqual(prFiles, ["README.md"]);
-  const merged = await mergePullRequest(env, repo, 55, { sha: nextSha });
+  const merged = await mergePullRequest(env, repo, 55, { sha: nextSha }, { authorizedRepos: [repo] });
   assert.equal(merged.merged, true);
   assert.equal(merged.sha, "f".repeat(40));
 });
 
 test("GitHub MCP operations fail closed when the binding or service token is absent", async () => {
-  await assert.rejects(getBranch({}, repo, "main"), /github_mcp_service_binding_missing/);
-  await assert.rejects(getBranch({ MY_GITHUB_MCP: { fetch: async () => new Response("{}") } }, repo, "main"), /github_mcp_service_token_missing/);
+  await assert.rejects(getBranch({}, repo, "main", { authorizedRepos: [repo] }), /github_mcp_service_binding_missing/);
+  await assert.rejects(getBranch({ MY_GITHUB_MCP: { fetch: async () => new Response("{}") } }, repo, "main", { authorizedRepos: [repo] }), /github_mcp_service_token_missing/);
 });

@@ -119,8 +119,8 @@ export async function executeCodeTask(env, task, provider) {
       authorizeTask(task, "github:read");
       await assertInstallationAccess(env, task);
       const [main, existingBranch] = await Promise.all([
-        getBranch(env, task.repo, "main"),
-        findBranch(env, task.repo, branch),
+        getBranch(env, task.repo, "main", { task }),
+        findBranch(env, task.repo, branch, { task }),
       ]);
       const branchSha = existingBranch?.commit?.sha || main.commit.sha;
       if (existingBranch?.commit?.sha) {
@@ -129,7 +129,7 @@ export async function executeCodeTask(env, task, provider) {
         await audit(env, task, "git.branch.create.requested", { branch, baseSha: main.commit.sha });
         authorizeTask(task, "github:branch:create");
         await assertInstallationAccess(env, task);
-        await createBranch(env, task.repo, branch, main.commit.sha);
+        await createBranch(env, task.repo, branch, main.commit.sha, { task });
       }
       const nextSteps = task.steps.map((s) => (
         s.id === "server-branch" ? { ...s, status: "completed", evidence: { branch, headSha: branchSha } } : s
@@ -160,10 +160,10 @@ export async function executeCodeTask(env, task, provider) {
         }
         authorizeTask(task, "github:read");
         await assertInstallationAccess(env, task);
-        const branchHead = await getBranch(env, task.repo, branch);
+        const branchHead = await getBranch(env, task.repo, branch, { task });
         authorizeTask(task, "github:read");
         await assertInstallationAccess(env, task);
-        const files = await listRepositoryFiles(env, task.repo, branchHead.commit.sha);
+        const files = await listRepositoryFiles(env, task.repo, branchHead.commit.sha, { task });
         authorizeTask(task, "provider:invoke");
         const discovery = parseModelJson(await provider.complete([
           { role: "system", content: "Return JSON {readPaths:[...],steps?:[{id,title}]}. Select up to 8 existing repository files needed for the current implementation step. Use exact paths from the supplied file list. You may revise/add/remove future model-owned file-edit steps. Never create branch, verification, test-running, CI, PR, approval, merge or deployment nodes." },
@@ -172,7 +172,7 @@ export async function executeCodeTask(env, task, provider) {
         const readPaths = Array.isArray(discovery.readPaths) ? discovery.readPaths.slice(0, 8) : [];
         authorizeTask(task, "github:read");
         await assertInstallationAccess(env, task);
-        const context = await readRepositoryFiles(env, task.repo, branchHead.commit.sha, readPaths);
+        const context = await readRepositoryFiles(env, task.repo, branchHead.commit.sha, readPaths, { task });
         const genMessages = () => [
           { role: "system", content: "Implement ONLY the named current step via concrete repository file changes. Return JSON {steps?:[{id,title}],patches:[{action:'create'|'patch',path,content?,search?,replace?}],summary}. Existing files must be patched with exact unique search/replace using supplied source. New files use create. Do not include branch/verification/PR/approval/deploy nodes. No secrets, no weakening CI/security. Every file <=500 lines." },
           { role: "user", content: JSON.stringify({ instruction: task.instruction, corrections: corrections(task), attachments: attachmentContext(task), currentStep: next, plan: task.steps.filter((s) => s.source === "model"), sourceFiles: context }) },
@@ -234,11 +234,11 @@ export async function executeCodeTask(env, task, provider) {
         await checkCancel(env, task);
         authorizeTask(task, "github:read");
         await assertInstallationAccess(env, task);
-        const latest = await getBranch(env, task.repo, branch);
+        const latest = await getBranch(env, task.repo, branch, { task });
         await audit(env, task, "git.patch.requested", { stepId: next.id, paths: patches.map((p) => p.path) });
         authorizeTask(task, "github:file:write");
         await assertInstallationAccess(env, task);
-        const result = await patchFiles(env, task.repo, latest.commit.sha, branch, patches);
+        const result = await patchFiles(env, task.repo, latest.commit.sha, branch, patches, { task });
         totalChanges += result.changes.length;
         const completed = task.steps.map((s) => (s.id === next.id && s.source === "model" ? { ...s, status: "completed", evidence: { headSha: result.headSha, paths: result.changes.map((x) => x.path) } } : s));
         task.steps = completed;
@@ -265,7 +265,7 @@ export async function executeCodeTask(env, task, provider) {
       }
       authorizeTask(task, "github:checks:read");
       await assertInstallationAccess(env, task);
-      ci = await waitForChecks(env, task.repo, task.headSha);
+      ci = await waitForChecks(env, task.repo, task.headSha, { task });
       const verify = { ...task.steps.find((s) => s.id === "server-verification"), status: "completed", evidence: { headSha: task.headSha, runUrl: ci.runUrl, conclusion: "success" } };
       task.steps = task.steps.map((s) => (s.id === verify.id ? verify : s));
       await audit(env, task, "task.verification.passed", { headSha: task.headSha, runId: ci.runId });
@@ -292,7 +292,9 @@ export async function executeCodeTask(env, task, provider) {
         task.repo,
         branch,
         "[V2 Task] " + task.instruction.slice(0, 72),
-        "Task: " + task.taskId + "\n\nSummary: " + (task.summary || "Repository changes prepared.") + "\n\nHead SHA: " + task.headSha + "\n\nCI: " + ci.runUrl + "\n\nScreenshots:\n" + (artifacts || "Screenshot artifact missing.") + "\n\nStatus: awaiting_approval. Not merged. Not deployed."
+        "Task: " + task.taskId + "\n\nSummary: " + (task.summary || "Repository changes prepared.") + "\n\nHead SHA: " + task.headSha + "\n\nCI: " + ci.runUrl + "\n\nScreenshots:\n" + (artifacts || "Screenshot artifact missing.") + "\n\nStatus: awaiting_approval. Not merged. Not deployed.",
+        "main",
+        { task }
       );
       if (pr.reused) {
         await audit(env, task, "git.pr.reused", { prNumber: pr.number, url: pr.html_url, branch, headSha: task.headSha });
@@ -309,7 +311,7 @@ export async function executeCodeTask(env, task, provider) {
           sha: task.headSha,
           mergeMethod: "squash",
           commitTitle: "[V2 Task] " + String(task.instruction || ("PR #" + pr.number)).slice(0, 72),
-        });
+        }, { task });
         const at = new Date().toISOString();
         const approvalDone = { ...task.steps.find((s) => s.id === "server-approval"), status: "completed", evidence: { autoMerged: true, mode: "auto_merge_docs", at, prNumber: pr.number, mergeSha: merged.sha } };
         task.steps = task.steps.map((s) => (s.id === prStep.id ? prStep : s.id === approvalDone.id ? approvalDone : s));
