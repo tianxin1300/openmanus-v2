@@ -1,6 +1,6 @@
 import sodium from "libsodium-wrappers-sumo";
 
-const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}={0,2}|[A-Za-z0-9+/]{3}=?|)?$/;
 
 export async function sealSecret(secretValue, base64PublicKey) {
   if (typeof secretValue !== "string" || secretValue.length === 0) {
