@@ -264,6 +264,7 @@ export async function executeCodeTask(env, task, provider) {
         await save(env, task, "VERIFYING", { steps: task.steps });
       }
       authorizeTask(task, "github:checks:read");
+      await assertInstallationAccess(env, task);
       ci = await waitForChecks(env, task.repo, task.headSha);
       const verify = { ...task.steps.find((s) => s.id === "server-verification"), status: "completed", evidence: { headSha: task.headSha, runUrl: ci.runUrl, conclusion: "success" } };
       task.steps = task.steps.map((s) => (s.id === verify.id ? verify : s));
