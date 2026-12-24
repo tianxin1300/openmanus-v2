@@ -246,8 +246,10 @@ test("service Access identity can only read allowlisted thread index summaries",
     createdAt: "2026-12-24T00:00:00.000Z",
     updatedAt: "2026-12-24T00:01:00.000Z",
   });
-  const headers = { "Cf-Access-Jwt-Assertion": access.jwt };
-  const session = await worker.fetch(new Request("https://v2.example/api/session", { headers }), env);
+  const restore = mockFetch(access, () => { throw new Error("unexpected_provider_call"); });
+  try {
+    const headers = { "Cf-Access-Jwt-Assertion": access.jwt };
+    const session = await worker.fetch(new Request("https://v2.example/api/session", { headers }), env);
   assert.equal(session.status, 200);
 
   const list = await worker.fetch(new Request(`https://v2.example/api/tasks?repo=${encodeURIComponent(repo)}`, { headers }), env);
