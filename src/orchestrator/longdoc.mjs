@@ -322,13 +322,14 @@ export async function executeLongDocWorkStep({
   for (let idx = completed.length; idx < chapters.length; idx++) {
     await checkCancel(env, task);
     const ch = chapters[idx];
+    const chapterName = /[\u3400-\u9fff]/u.test(String(ch.title || "")) ? String(ch.title).trim() : "正文内容";
     const chapterId = "longdoc-chapter-" + (idx + 1);
     const chapterStartedAt = new Date().toISOString();
     const chapterSteps = task.steps.filter((step) => step.source === "longdoc" && step.id !== chapterId);
     const serverLead = task.steps.filter((step) => step.source === "server" && step.id === "server-branch");
     const serverTail = task.steps.filter((step) => step.source === "server" && step.id !== "server-branch");
     task.steps = [...serverLead, ...chapterSteps, {
-      id: chapterId, title: "第 " + (idx + 1) + " 章：" + ch.title,
+      id: chapterId, title: "第 " + (idx + 1) + " 章：" + chapterName,
       source: "longdoc", status: "in_progress", startedAt: chapterStartedAt,
     }, ...serverTail];
     await save(env, task, "EXECUTING", {
