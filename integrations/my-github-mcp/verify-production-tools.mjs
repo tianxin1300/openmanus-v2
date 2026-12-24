@@ -8,7 +8,7 @@ export function declaredToolNames(source) {
   const end = source.indexOf("\n];", start);
   if (start < 0 || end < 0) throw new Error("source_tool_declaration_not_found");
   const block = source.slice(start, end);
-  const names = [...block.matchAll(/\\bname:"([^"]+)"/g)].map((match) => match[1]);
+  const names = [...block.matchAll(/\{\s*name:"([^"]+)"/g)].map((match) => match[1]);
   if (!names.length || new Set(names).size !== names.length) {
     throw new Error("source_tool_declaration_invalid_or_duplicate");
   }
