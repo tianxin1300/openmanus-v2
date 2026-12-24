@@ -1869,3 +1869,15 @@ html, body { font-size: var(--base-font-size); background: var(--bg); }
 .github-app-card { padding: 8px 12px; border: 1px solid var(--hairline); border-radius: 12px; }
 .github-app-card .cfg-row { min-height: 34px; }
 .github-app-card .secondary-button { justify-self: start; }
+.github-app-card.is-clickable { cursor: pointer; transition: border-color 0.15s ease, background 0.15s ease; }
+.github-app-card.is-clickable:hover, .github-app-card.is-clickable:focus-visible { border-color: var(--border-strong); background: var(--surface-elevated); outline: none; }
+.github-repositories-dialog { width: min(92vw, 480px); max-height: 82dvh; }
+.github-repository-content { gap: 12px; }
+.github-repository-list { display: grid; gap: 4px; max-height: 48dvh; overflow-y: auto; }
+.github-repository-row { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; }
+.github-repository-row:hover { background: var(--surface-elevated); }
+.github-repository-check { width: 16px; height: 16px; flex: 0 0 auto; accent-color: var(--active); }
+.github-repository-name { min-width: 0; overflow-wrap: anywhere; font-size: 13px; color: var(--text-row); }
+.github-repository-error { color: var(--danger); }
+.github-repository-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 0 14px 14px; }
+.github-repository-actions .secondary-button { margin-right: auto; }
