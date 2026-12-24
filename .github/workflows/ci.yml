@@ -19,12 +19,20 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: npm test
       - run: npm run check:lines
       - run: npm run scan:secrets
+      - name: Run CI governance gates
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: node scripts/check-ci-gates.mjs
       - name: Validate production deployment shell syntax
         run: |
           ruby -ryaml <<'RUBY'
@@ -47,6 +55,8 @@ jobs:
     needs: l1-guardrails
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -192,10 +202,14 @@ jobs:
             await browser.close();
           }
           NODE
+      - name: Compare home UI screenshots against 056fe8e1 baseline
+        run: PLAYWRIGHT_MODULE=/tmp/pw/node_modules/playwright node scripts/compare-ui-baseline.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: openmanus-v2-ui-screenshots
-          path: artifacts/*.png
+          path: |
+            artifacts/*.png
+            artifacts/ui-baseline-diff-report.json
           if-no-files-found: error
 
   credential-preflight:
