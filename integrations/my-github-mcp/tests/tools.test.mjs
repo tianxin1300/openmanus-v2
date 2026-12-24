@@ -229,7 +229,7 @@ test("set_secret encrypts using the GitHub public key and never returns plaintex
   let putBody;
   await withFetch(async (input, init = {}) => {
     const url = new URL(typeof input === "string" ? input : input.url), method = init.method || "GET";
-    if (url.pathname.endsWith("/actions/secrets/public-key")) return json({ key: sodium.to_base64(keypair.publicKey), key_id: "mock-key-id" });
+    if (url.pathname.endsWith("/actions/secrets/public-key")) return json({ key: sodium.to_base64(keypair.publicKey, sodium.base64_variants.ORIGINAL), key_id: "mock-key-id" });
     if (url.pathname.endsWith("/actions/secrets/TEST_SECRET") && method === "PUT") { putBody = JSON.parse(init.body); return new Response(null, { status: 201 }); }
     return json({ message: "unexpected " + method + " " + url.pathname }, 404);
   }, async () => {
