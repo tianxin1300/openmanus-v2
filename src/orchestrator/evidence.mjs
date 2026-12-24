@@ -1,11 +1,27 @@
-import { auditFor } from "../audit/index.mjs";
+import { auditFor, listCorrelationTaskIds } from "../audit/index.mjs";
+import { buildLedgerFromTask, evaluateLedgerCompleteness } from "../audit/evidence-ledger.mjs";
 import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
 import { createExecutionEnvelope, isValidRepo, updateExecutionOperation } from "../contracts/v1/execution-context.mjs";
 import { assertPolicyBinding, evaluatePolicy } from "../policy/index.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
 import { json } from "../shared/http.mjs";
 import { getTaskRecord, updateTaskRecord } from "../workflow/task-store.mjs";
-import { githubAppAccess } from "./github-app.mjs";
+import { getGitHubAppStatus, githubAppAccess } from "./github-app.mjs";
+
+async function evidenceReadAccess(env, user, repo) {
+  if (!isValidRepo(repo)) return { ok: false, status: 403, reason: "invalid_repository" };
+  if (user.actorType !== "user") return githubAppAccess(env, user, repo);
+  const response = await getGitHubAppStatus(env, { ...user, tenantId: user.tenantId || user.userId });
+  const connection = await response.json();
+  if (connection.status === "connected") return githubAppAccess(env, user, repo);
+  if (connection.status !== "not_connected" && connection.status !== "needs_setup") {
+    return { ok: false, status: 403, reason: "github_app_access_unavailable" };
+  }
+  const historicalRepos = String(env.AUTH_ALLOWED_REPOS || "").split(",").map((item) => item.trim());
+  return historicalRepos.includes(repo)
+    ? { ok: true, historicalReadOnly: true }
+    : { ok: false, status: 403, reason: "repository_not_available_for_history" };
+}
 
 function authorize(user, capability, resource) {
   return evaluatePolicy({
@@ -19,6 +35,13 @@ function authorize(user, capability, resource) {
     capability,
     resource,
   });
+}
+
+async function buildTaskEvidence(env, task) {
+  const auditLedger = await auditFor(env, task).readLedger();
+  const ledger = buildLedgerFromTask(task, auditLedger);
+  const completeness = evaluateLedgerCompleteness(ledger, task);
+  return { ledger, completeness };
 }
 
 export async function persistTerminalAuditOrPartial({
@@ -83,6 +106,87 @@ export async function persistTerminalAuditOrPartial({
   return { ok: true, task: next };
 }
 
+export async function readTaskEvidence(id, url, env, user) {
+  const repo = url.searchParams.get("repo") || "";
+  if (!repo) return json({ error: "repo_required" }, 400);
+  const access = await evidenceReadAccess(env, user, repo);
+  if (!access.ok) return json({ error: access.reason }, access.status || 403);
+  const resource = { tenantId: user.userId, projectId: repo, resourceId: id };
+  const policy = authorize(user, "task:read", resource);
+  if (!policy.allowed) return json({ error: "policy_denied", reason: policy.reason }, 403);
+  const task = await getTaskRecord(env, user.userId, repo, id);
+  if (!task || task.userId !== user.userId || task.repo !== repo || task.taskId !== id) {
+    return json({ error: "task_not_found" }, 404);
+  }
+  const { ledger, completeness } = await buildTaskEvidence(env, task);
+  if (!completeness.ok) {
+    return json({
+      error: "evidence_incomplete",
+      taskId: id,
+      correlationId: ledger.correlation_id,
+      auditState: completeness.state,
+      completeness,
+      recovery: ledger.recovery || null,
+      ledger,
+    }, 503);
+  }
+  return json({
+    ok: true,
+    taskId: id,
+    correlationId: ledger.correlation_id,
+    auditState: completeness.state,
+    completeness,
+    ledger,
+  });
+}
+
+export async function queryEvidence(url, env, user) {
+  const repo = url.searchParams.get("repo") || "";
+  const taskId = (url.searchParams.get("taskId") || url.searchParams.get("task_id") || "").trim();
+  const correlationId = (url.searchParams.get("correlationId") || url.searchParams.get("correlation_id") || "").trim();
+  if (!repo) return json({ error: "repo_required" }, 400);
+  const access = await evidenceReadAccess(env, user, repo);
+  if (!access.ok) return json({ error: access.reason }, access.status || 403);
+  if (taskId) return readTaskEvidence(taskId, url, env, user);
+  if (!correlationId) return json({ error: "task_id_or_correlation_id_required" }, 400);
+
+  const resource = { tenantId: user.userId, projectId: repo, resourceId: "corr:" + correlationId };
+  const policy = authorize(user, "task:read", resource);
+  if (!policy.allowed) return json({ error: "policy_denied", reason: policy.reason }, 403);
+
+  const taskIds = await listCorrelationTaskIds(env, user.userId, repo, correlationId);
+  if (!taskIds.length) return json({ error: "evidence_not_found" }, 404);
+
+  const entries = [];
+  let allComplete = true;
+  let overallState = "complete";
+  for (const tid of taskIds) {
+    const task = await getTaskRecord(env, user.userId, repo, tid);
+    if (!task || task.userId !== user.userId || task.repo !== repo) continue;
+    const { ledger, completeness } = await buildTaskEvidence(env, task);
+    if (!completeness.ok) {
+      allComplete = false;
+      if (completeness.state === "partial" || overallState === "complete") overallState = completeness.state;
+    }
+    entries.push({ taskId: tid, ledger, completeness });
+  }
+  if (!entries.length) return json({ error: "evidence_not_found" }, 404);
+  if (!allComplete) {
+    return json({
+      error: "evidence_incomplete",
+      correlationId,
+      auditState: overallState,
+      entries,
+    }, 503);
+  }
+  return json({
+    ok: true,
+    correlationId,
+    auditState: "complete",
+    entries,
+  });
+}
+
 export async function recoverAudit(id, url, env, user) {
   const repo = url.searchParams.get("repo") || "";
   if (!repo) return json({ error: "repo_required" }, 400);
@@ -113,7 +217,7 @@ export async function recoverAudit(id, url, env, user) {
 
   const recovery = task.auditRecovery;
   if (!recovery || task.auditState === "complete") {
-    return json({ ok: true, recovered: false, taskId: id, status: task.status, auditState: task.auditState || "complete" });
+    return readTaskEvidence(id, url, env, user);
   }
 
   const attempts = (Number(recovery.attempts) || 0) + 1;
@@ -143,7 +247,17 @@ export async function recoverAudit(id, url, env, user) {
         recoveredAt: new Date().toISOString(),
       },
     });
-    return json({ ok: true, recovered: true, taskId: id, status: updated.status, auditState: "complete" });
+    const { ledger, completeness } = await buildTaskEvidence(env, updated);
+    if (!completeness.ok) {
+      return json({
+        error: "evidence_incomplete",
+        taskId: id,
+        auditState: completeness.state,
+        completeness,
+        ledger,
+      }, 503);
+    }
+    return json({ ok: true, recovered: true, taskId: id, status: updated.status, auditState: "complete", ledger });
   } catch (error) {
     const safeError = redactAllSecrets(error instanceof Error ? error.message : String(error), env);
     await updateTaskRecord(env, task, null, {

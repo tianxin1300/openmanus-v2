@@ -17,7 +17,7 @@ import {
   requestDeploy,
 } from "./orchestrator/tasks.mjs";
 import { getRuntimeStatus, deployRuntimeManual } from "./orchestrator/deploy.mjs";
-import { recoverAudit } from "./orchestrator/evidence.mjs";
+import { readTaskEvidence, queryEvidence, recoverAudit } from "./orchestrator/evidence.mjs";
 import { getSettings, updateSettings, readUserSettings } from "./orchestrator/settings.mjs";
 import { getGitHubAppStatus, verifyGitHubAppCredentials, startGitHubAppConnection, handleGitHubAppCallback, updateGitHubAppRepositories, disconnectGitHubApp } from "./orchestrator/github-app.mjs";
 import { json } from "./shared/http.mjs";
@@ -86,6 +86,8 @@ export default {
       if (request.method === "GET" && url.pathname === "/api/repo/file") return await readRepoFile(url, env, principal);
       if (request.method === "POST" && url.pathname === "/api/chat") return await handleChat(request, env, principal);
 
+      if (request.method === "GET" && url.pathname === "/api/evidence") return await queryEvidence(url, env, principal);
+
       const parts = url.pathname.split("/").filter(Boolean);
       if (parts[0] === "api" && parts[1] === "tasks" && parts.length === 2 && request.method === "GET") {
         return await listTasks(url, env, principal);
@@ -100,6 +102,7 @@ export default {
         if (request.method === "GET" && action === "diff") return await readDiff(id, url, env, principal);
         if (request.method === "GET" && action === "logs") return await readTaskLogs(id, url, env, principal);
         if (request.method === "GET" && action === "plugins") return await readTaskPlugins(id, url, env, principal);
+        if (request.method === "GET" && action === "evidence") return await readTaskEvidence(id, url, env, principal);
         if (request.method === "POST" && action === "approve") return await approveTask(id, url, env, principal);
         if (request.method === "POST" && action === "cancel") return await cancelTask(id, url, env, principal);
         if (request.method === "POST" && action === "deploy") return await requestDeploy(id, url, env, principal);

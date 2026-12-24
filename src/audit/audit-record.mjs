@@ -1,4 +1,5 @@
 import { isTerminalEvent } from "../contracts/v1/event-schema.mjs";
+import { applyEventToLedger, createEmptyLedger } from "./evidence-ledger.mjs";
 
 const DEFAULT_MAX_EVENTS = 200;
 
@@ -31,17 +32,19 @@ export class AuditRecord {
       return Response.json({ taskIds });
     }
 
+    if (request.method === "GET" && url.pathname.endsWith("/evidence")) {
+      const ledger = (await this.state.storage.get("ledger")) || null;
+      return Response.json({ ledger });
+    }
+
     if (request.method === "POST" && url.pathname.endsWith("/ledger/mark-partial")) {
       const body = await request.json();
-      const current = (await this.state.storage.get("ledger")) || {};
-      const next = {
-        ...current,
-        audit_state: "partial",
-        recovery: body?.recovery || { state: "partial", failedAt: new Date().toISOString() },
-        updated_at: new Date().toISOString(),
-      };
-      await this.state.storage.put("ledger", next);
-      return Response.json({ ok: true, ledger: next });
+      const current = (await this.state.storage.get("ledger")) || createEmptyLedger(body || {});
+      current.audit_state = "partial";
+      current.recovery = body?.recovery || { state: "partial", failedAt: new Date().toISOString() };
+      current.updated_at = new Date().toISOString();
+      await this.state.storage.put("ledger", current);
+      return Response.json({ ok: true, ledger: current });
     }
 
     if (request.method === "POST" && url.pathname.endsWith("/config/max-events")) {
@@ -100,6 +103,11 @@ export class AuditRecord {
 
     await this.state.storage.put("event_ids", keptIds);
     await this.state.storage.put("terminal_event_ids", [...terminalIds]);
+
+    const currentLedger = (await this.state.storage.get("ledger")) || null;
+    const nextLedger = applyEventToLedger(currentLedger, event);
+    await this.state.storage.put("ledger", nextLedger);
+
     return Response.json({ ok: true, eventId: id, retained: keptIds.length }, { status: 201 });
   }
 }

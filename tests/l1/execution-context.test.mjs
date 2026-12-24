@@ -56,11 +56,11 @@ function makeEnv(repos = ["org-a/repo-a", "org-a/repo-b"]) {
   return env;
 }
 
-const USER_A = { userId: "user-a", actorId: "user-a", actorType: "user", authnMethod: "access" };
+const USER_A = { userId: "user-a", actorId: "user-a", actorType: "user", authnMethod: "cloudflare-access" };
 
 test("client payload cannot replace server-authenticated identity", () => {
   const trusted = {
-    principal: { tenantId: "tenant-a", userId: "user-a", actorId: "actor-a", actorType: "user", authnMethod: "access" },
+    principal: { tenantId: "tenant-a", userId: "user-a", actorId: "actor-a", actorType: "user", authnMethod: "cloudflare-access" },
     task: { projectId: "org/repo", taskId: "task-a", correlationId: "corr-a" },
     authorization: { policyDecisionId: "decision", capabilitySet: ["task:create"], resourceScope: { tenantId: "tenant-a", projectId: "org/repo", resourceId: "task-a" } },
     control: { deadline: "2030-01-01T00:00:00Z", budget: { steps: 10 }, idempotencyKey: "idem" },
