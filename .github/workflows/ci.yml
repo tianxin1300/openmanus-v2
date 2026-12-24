@@ -176,7 +176,8 @@ jobs:
             fi
 
             index_request_id=$(node -e 'process.stdout.write(require("crypto").randomUUID())')
-            if CF_ACCESS_APP_DOMAIN="${CF_ACCESS_APP_DOMAIN}" CF_ACCESS_CLIENT_ID="${CF_ACCESS_CLIENT_ID}" CF_ACCESS_CLIENT_SECRET="${CF_ACCESS_CLIENT_SECRET}" EXPECTED_REPO="${EXPECTED_REPO}" REQUEST_ID="${index_request_id}" node --input-type=module <<'NODE'
+            export REQUEST_ID="${index_request_id}"
+            if node --input-type=module <<'NODE'
           const origin = "https://" + process.env.CF_ACCESS_APP_DOMAIN;
           const repo = process.env.EXPECTED_REPO;
           const requestId = process.env.REQUEST_ID;
