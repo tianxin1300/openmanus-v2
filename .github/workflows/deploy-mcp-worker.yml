@@ -55,17 +55,27 @@ jobs:
         with:
           node-version: 22
 
-      - name: Fail closed unless the legacy Workers Builds link is disconnected
+      - name: Check required production Environment Secrets exist
         run: |
           set -euo pipefail
-          test -n "${CLOUDFLARE_API_TOKEN}" || { echo "::error::Missing production Environment secret CLOUDFLARE_API_TOKEN"; exit 1; }
-          test -n "${MCP_DISPATCH_TOKEN}" || { echo "::error::Missing production Environment secret MCP_DISPATCH_TOKEN"; exit 1; }
-          test "${MCP_LEGACY_WORKERS_BUILDS_DISABLED}" = "true" || {
-            echo "::error::Disconnect the legacy openmanus-gateway Workers Builds link, verify it in Cloudflare, then set production Environment variable MCP_LEGACY_WORKERS_BUILDS_DISABLED=true. No deployment was attempted."
+          missing=0
+          if [[ -z "${CLOUDFLARE_API_TOKEN:-}" ]]; then
+            echo "::error::Missing production Environment secret CLOUDFLARE_API_TOKEN"
+            missing=1
+          fi
+          if [[ -z "${MCP_DISPATCH_TOKEN:-}" ]]; then
+            echo "::error::Missing production Environment secret MCP_DISPATCH_TOKEN"
+            missing=1
+          fi
+          if [[ "${missing}" -ne 0 ]]; then
+            echo "::error::Deployment stopped before any Cloudflare mutation; secret values were not read or printed."
             exit 1
-          }
+          fi
           status=$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/user/tokens/verify" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(d.result?.status||"")')
           test "${status}" = "active" || { echo "::error::Cloudflare API token is not active"; exit 1; }
+
+      - name: Verify legacy Workers Builds config is absent and triggers are empty
+        run: node verify-legacy-builds.mjs
 
       - name: Install isolated MCP Worker dependencies
         run: npm ci
