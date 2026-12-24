@@ -28,14 +28,14 @@
   },
   "allowlist": {
     "frontend/js/api.mjs": {
-      "currentMainSha256": "c9ecbe330389d7aebc48bffae2451d0c6bc9609edc75471a2d3a39cd33f538c3",
+      "currentMainSha256": "76b0c6fe5f8db7bb1746283c15f62e5c0878675d52c77d1e13d6a12d18681ded",
       "baselineSha256": "9270c7c7d64695e1cc7fffe275182cab71fa398486d43b914bde9dc921d0e0a6",
-      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling"
+      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling; Forward parentTaskId and ref in api.chat for same-conversation follow-up branch inheritance"
     },
     "frontend/js/app.mjs": {
-      "currentMainSha256": "bbc55f7b7d15ff875e4d3a6c39a43d04f0cb205bc0acdf44f22d12531ab7f6f8",
+      "currentMainSha256": "5ef10438c73463cd0edf515b57bea5c8db63fa59a982528dc7f30e2c63c722c1",
       "baselineSha256": "2a82d4a7a39a5042e2f0165749abd98ac648889e61359f031017680623a0250a",
-      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling"
+      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling; Pass parentTaskId and ref on follow-up chat messages to inherit prior task branch and file state (compact formatting <= 500 lines)"
     },
     "frontend/js/tools-sheet.mjs": {
       "currentMainSha256": "489d537eae1ddc93f143c69cfacdc104f2a2fa636e8293222d6ee385d579600c",
@@ -43,14 +43,24 @@
       "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling"
     },
     "frontend/js/i18n.mjs": {
-      "currentMainSha256": "cc0853c7e3cb53dbaed1988157912a7acef45e8d7742b6b9ab934d4ffa4129cb",
+      "currentMainSha256": "e4fe4101db5d13c26de8ee198060c554239ea11c360e21cbf0257458f9fe3ff2",
       "baselineSha256": null,
-      "reason": "Added after 056fe8e1 for bilingual GitHub connection and repository settings copy"
+      "reason": "Added after 056fe8e1 for bilingual GitHub connection and repository settings copy; Add bilingual i18n keys for file viewer menu actions and copy-path success/fallback notices"
     },
     "frontend/styles/app.css": {
-      "currentMainSha256": "3d40b8d6257d44ba904b7976dd70e828fccbfd2bf82e8b0fbcb5cb4eecdd6e84",
+      "currentMainSha256": "2d07f29c5d0b35f603435db33c6296a308825a22613e76cebdd616d6f98375e7",
       "baselineSha256": "a0a53fe4718dfceb9f2f4e20ce7e4159c6eebc282b6244a97e4679b6de056b31",
-      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling"
+      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling; Tighten #item-sheet menu density (width, padding, row height 44px, icon/label alignment, top item visible) and copy-path feedback styles"
+    },
+    "frontend/js/file-viewer-menu.mjs": {
+      "currentMainSha256": "cf431622d8b3f3283f4699d884b5ae45f8ad70ace2480b0731ea4e60a904884d",
+      "baselineSha256": "383175628be4724f180ba979c97959ee5a0c675ae863bc59de1d6071735ecbfc",
+      "reason": "Fix silent clipboard failure with copyPathWithFallback (Clipboard API -> textarea execCommand -> manual hint) and i18n labels"
+    },
+    "frontend/js/file-viewer.mjs": {
+      "currentMainSha256": "3eeef03bc357bf90ee3e6b668ebad3ff4a25f4ef66d99691b6a137e2b9120b25",
+      "baselineSha256": "af7ea15116da3433508fc3d80a582700fddaf61d12edd3267b02bcb5f5928efc",
+      "reason": "Wire copy-path notice banner and selectable fallback input into file viewer"
     }
   }
 }

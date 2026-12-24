@@ -365,10 +365,10 @@ async function submitPrompt(text, explicitRepo) {
   try {
     const result = await api.chat(text, targetRepo, activeTaskId, {
       threadId: !activeTaskId && activeChatThreadId ? activeChatThreadId : undefined,
-      preferredProvider: selectedModel.provider || undefined,
-      preferredModel: selectedModel.model || undefined,
-      approvalMode: userSettings.approvalMode,
-      attachments: sentAttachments,
+      parentTaskId: !activeTaskId && currentTask?.taskId ? currentTask.taskId : undefined,
+      ref: !activeTaskId && currentTask?.branch ? currentTask.branch : undefined,
+      preferredProvider: selectedModel.provider || undefined, preferredModel: selectedModel.model || undefined,
+      approvalMode: userSettings.approvalMode, attachments: sentAttachments,
     });
     if (result.kind === "chat" || result.kind === "clarify") {
       if (result.threadId) {
@@ -471,10 +471,8 @@ if (fixture) {
     const email = session.user?.email || session.user?.id || "";
     for (const sEl of [$("#session-state"), $("#home-avatar")]) {
       if (!sEl) continue;
-      sEl.textContent = email ? email.slice(0, 2).toUpperCase() : "已登";
-      sEl.title = email || "已登录";
-      sEl.classList.add("signed-in");
-      sEl.removeAttribute("href");
+      sEl.textContent = email ? email.slice(0, 2).toUpperCase() : "已登"; sEl.title = email || "已登录";
+      sEl.classList.add("signed-in"); sEl.removeAttribute("href");
     }
     const params = new URLSearchParams(location.search);
     const ghNoticeMap = { connected: ["githubStatusConnected", "info"], updated: ["githubStatusUpdated", "info"], denied: ["githubStatusDenied", "error"], error: ["githubStatusError", "error"] };
@@ -493,8 +491,5 @@ if (fixture) {
     else if (id && repo()) await loadTaskById(id, repo());
     else if (viewParam === "chat") showChatView();
     else showHomeView();
-  } catch {
-    $("#session-state").textContent = "登录";
-    $("#home-avatar").textContent = "登录";
-  }
+  } catch { $("#session-state").textContent = "登录"; $("#home-avatar").textContent = "登录"; }
 }

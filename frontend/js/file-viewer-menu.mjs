@@ -1,11 +1,44 @@
 import { createIcon } from "./icons.mjs";
 import { splitFilePath } from "./diff-core.mjs";
+import { t } from "./i18n.mjs";
 
 function el(tag, className, text) {
   const n = document.createElement(tag);
   if (className) n.className = className;
   if (text !== undefined) n.textContent = text;
   return n;
+}
+
+export async function copyPathWithFallback(text, { nav = globalThis.navigator, doc = globalThis.document } = {}) {
+  const value = String(text || "");
+  if (nav?.clipboard && typeof nav.clipboard.writeText === "function") {
+    try {
+      await nav.clipboard.writeText(value);
+      return { ok: true, method: "clipboard", message: t("fvCopySuccess") };
+    } catch {
+      /* Fall through to textarea execCommand fallback (iOS Safari / restricted contexts). */
+    }
+  }
+  if (doc?.createElement && doc?.body) {
+    try {
+      const area = doc.createElement("textarea");
+      area.value = value;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.top = "-9999px";
+      area.style.left = "-9999px";
+      doc.body.append(area);
+      area.focus?.();
+      area.select?.();
+      area.setSelectionRange?.(0, value.length);
+      const copied = typeof doc.execCommand === "function" && doc.execCommand("copy");
+      area.remove?.();
+      if (copied) return { ok: true, method: "execCommand", message: t("fvCopySuccess") };
+    } catch {
+      /* Fall through to visible selectable input fallback. */
+    }
+  }
+  return { ok: false, method: "manual", value, message: t("fvCopyFallbackHint") };
 }
 
 export function renderFileViewerMenu({
@@ -18,6 +51,8 @@ export function renderFileViewerMenu({
   ignoreWhitespace,
   collapseAll,
   onClose,
+  onNotice,
+  onCopyFallback,
   onToggleSearch,
   onToggleWhitespace,
   onToggleCollapseAll,
@@ -38,7 +73,7 @@ export function renderFileViewerMenu({
   };
 
   if (path) {
-    menuEl.append(makeItem("download", "下载文件", "", () => {
+    menuEl.append(makeItem("download", t("fvDownload"), "", () => {
       const content = cachedContent || (typeof fileEntry?.after === "string" ? fileEntry.after : fileEntry?.before || "");
       const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
       const url = URL.createObjectURL(blob);
@@ -50,11 +85,14 @@ export function renderFileViewerMenu({
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }));
-    menuEl.append(makeItem("copy", "复制路径", "", () => {
-      navigator?.clipboard?.writeText?.(path).catch(() => {});
+    menuEl.append(makeItem("copy", t("fvCopyPath"), "", async () => {
+      const result = await copyPathWithFallback(path);
+      if (result.ok) onNotice?.(result.message);
+      else if (onCopyFallback) onCopyFallback(result.value, result.message);
+      else onNotice?.(result.message);
     }));
   }
-  menuEl.append(makeItem("search", "文件内搜索", searchOpen ? "开" : "", onToggleSearch));
-  menuEl.append(makeItem("diff", "隐藏空白变化", ignoreWhitespace ? "开" : "关", onToggleWhitespace));
-  menuEl.append(makeItem(collapseAll ? "chevronDown" : "chevronUp", collapseAll ? "全部展开" : "全部收起", "", onToggleCollapseAll));
+  menuEl.append(makeItem("search", t("fvSearch"), searchOpen ? t("fvOn") : "", onToggleSearch));
+  menuEl.append(makeItem("diff", t("fvIgnoreWhitespace"), ignoreWhitespace ? t("fvOn") : t("fvOff"), onToggleWhitespace));
+  menuEl.append(makeItem(collapseAll ? "chevronDown" : "chevronUp", collapseAll ? t("fvExpandAll") : t("fvCollapseAll"), "", onToggleCollapseAll));
 }

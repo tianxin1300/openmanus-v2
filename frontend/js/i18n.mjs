@@ -51,6 +51,10 @@ const COPY = {
     deleteConfirmHint: "删除后将移除任务记录和列表索引，保留审计事件，无法恢复。",
     deleteConfirmBtn: "确认删除", deleting: "正在删除…", deletedToast: "已删除对话",
     deleteFailed: "删除失败：{error}", deleteRunningError: "运行中的任务禁止删除，请先取消或等待完成。",
+    fvDownload: "下载文件", fvCopyPath: "复制路径", fvCopySuccess: "已复制路径",
+    fvCopyFallbackHint: "复制受限，已选中路径，请长按或按 Ctrl/Cmd+C 复制",
+    fvSearch: "文件内搜索", fvIgnoreWhitespace: "隐藏空白变化",
+    fvExpandAll: "全部展开", fvCollapseAll: "全部收起", fvOn: "开", fvOff: "关",
   },
   en: {
     close: "Close", github: "GitHub connection", connected: "Connected", notConnected: "Not connected",
@@ -104,6 +108,10 @@ const COPY = {
     deleteConfirmHint: "This permanently removes the task record and list entry. Audit history is preserved.",
     deleteConfirmBtn: "Delete", deleting: "Deleting…", deletedToast: "Conversation deleted",
     deleteFailed: "Delete failed: {error}", deleteRunningError: "Running tasks cannot be deleted. Cancel or wait for completion first.",
+    fvDownload: "Download file", fvCopyPath: "Copy path", fvCopySuccess: "Path copied",
+    fvCopyFallbackHint: "Copy restricted. Path selected—press Ctrl/Cmd+C or long-press.",
+    fvSearch: "Find in file", fvIgnoreWhitespace: "Hide whitespace changes",
+    fvExpandAll: "Expand all", fvCollapseAll: "Collapse all", fvOn: "On", fvOff: "Off",
   }
 };
 const locale = /^zh(?:-|$)/i.test(globalThis.navigator?.language || "") ? "zh" : "en";

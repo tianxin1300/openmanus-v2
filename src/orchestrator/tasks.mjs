@@ -20,6 +20,8 @@ import {
   listRepositoryFiles,
   mergePullRequest,
   readRepositoryFileContent,
+  isFileNotFoundError,
+  describeMissingFile,
   requiresDeployment,
 } from "../tools/github.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
@@ -149,8 +151,16 @@ export async function readRepoFile(url, env, user) {
     offset: hasOffset ? Number(url.searchParams.get("offset")) : 0,
     limit: hasLimit ? Number(url.searchParams.get("limit")) : 64000,
   } : undefined;
-  const data = await readRepositoryFileContent(env, repo, resolvedSha, path, options, { user });
-  return json({ ...data, branch: rawRef });
+  try {
+    const data = await readRepositoryFileContent(env, repo, resolvedSha, path, options, { user });
+    return json({ ...data, branch: rawRef });
+  } catch (err) {
+    if (isFileNotFoundError(err)) {
+      const info = await describeMissingFile(env, repo, rawRef, path, { user });
+      return json({ error: "file_not_found_on_branch", branch: rawRef, path, message: info.message, foundInPullRequest: info.foundInPullRequest }, 404);
+    }
+    throw err;
+  }
 }
 
 export async function listPlugins(env, user) {

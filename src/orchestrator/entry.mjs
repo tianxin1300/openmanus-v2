@@ -192,7 +192,7 @@ export async function handleChat(request, env, user) {
     attachments: parsedAtt.items,
     priorThread: existingThread,
     parentTaskId: typeof body.parentTaskId === "string" ? body.parentTaskId.trim() : (typeof body.parent_task_id === "string" ? body.parent_task_id.trim() : null),
-    ref: typeof body.ref === "string" && body.ref.trim() ? body.ref.trim() : "main",
+    ref: typeof body.ref === "string" && body.ref.trim() ? body.ref.trim() : "",
   });
 }
 
@@ -261,8 +261,6 @@ async function persistChatTurn({ env, user, repo, chatTask, existingThread, inst
 export async function startTask(instruction, repo, env, user, provider, options = {}) {
   const access = await githubAppAccess(env, user, repo);
   if (!access.ok) return json({ error: access.reason }, access.status || 403);
-  const ref = typeof options.ref === "string" && options.ref ? options.ref : "main";
-  if (!isValidRef(ref)) return json({ error: "invalid_ref" }, 400);
   const id = crypto.randomUUID().replace(/-/g, "");
   const priorThread = options.priorThread || null;
   let parentTask = null;
@@ -273,10 +271,18 @@ export async function startTask(instruction, repo, env, user, provider, options 
       return json({ error: "parent_task_not_found" }, 404);
     }
   }
+  const inheritSource = parentTask || (priorThread?.branch ? priorThread : null);
+  const inheritBranch = inheritSource?.branch && inheritSource.branch !== "main" && !inheritSource?.mergeSha && !inheritSource?.pr?.merged
+    ? inheritSource.branch
+    : null;
+  const ref = typeof options.ref === "string" && options.ref.trim()
+    ? options.ref.trim()
+    : (inheritBranch || "main");
+  if (!isValidRef(ref)) return json({ error: "invalid_ref" }, 400);
   const parentTaskId = parentTask ? parentTask.taskId : null;
   const correlationId = priorThread?.correlationId || deriveCorrelationId({ taskId: id, parentTask });
-  const priorMessages = Array.isArray(priorThread?.messages) ? priorThread.messages : [];
-  const priorAttachments = Array.isArray(priorThread?.attachments) ? priorThread.attachments : [];
+  const priorMessages = Array.isArray(priorThread?.messages) ? priorThread.messages : (Array.isArray(parentTask?.messages) ? parentTask.messages : []);
+  const priorAttachments = Array.isArray(priorThread?.attachments) ? priorThread.attachments : (Array.isArray(parentTask?.attachments) ? parentTask.attachments : []);
   const newAttachments = Array.isArray(options.attachments) ? options.attachments : [];
   const attachments = [...priorAttachments, ...newAttachments].slice(-8);
   const longDocSpec = extractLongDocSpec(instruction, attachments, id);
@@ -304,6 +310,7 @@ export async function startTask(instruction, repo, env, user, provider, options 
     providerOrder: Array.isArray(options.providerOrder) ? options.providerOrder : null,
     rotateKeysOn429: typeof options.rotateKeysOn429 === "boolean" ? options.rotateKeysOn429 : true,
     ...(longDocSpec.enabled ? { longDoc: longDocSpec } : {}),
+    ...(inheritBranch ? { inheritBranch, inheritHeadSha: inheritSource.headSha || null, inheritDiff: Array.isArray(inheritSource.diff) ? inheritSource.diff : [], inheritPr: inheritSource.pr || null } : {}),
     approvalMode: normalizeApprovalMode(options.approvalMode || "confirm_each"),
     steps: [],
     diff: [],

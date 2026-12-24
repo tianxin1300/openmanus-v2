@@ -185,7 +185,14 @@ export async function patchFiles(env, repo, baseSha, branch, patches, scope, opt
     seen.add(patch.path);
     const current = await getBranch(env, repo, branch, scope);
     if (current?.commit?.sha !== expectedSha) fail("branch_head_conflict:" + branch);
-    const before = patch.action === "create" ? "" : await readFile(env, repo, branch, patch.path);
+    let before = "";
+    if (patch.action !== "create") {
+      try { before = await readFile(env, repo, branch, patch.path); }
+      catch (err) {
+        if (isFileNotFoundError(err)) throw new Error((await describeMissingFile(env, repo, branch, patch.path, scope)).message);
+        throw err;
+      }
+    }
     if (patch.action === "create") {
       if (typeof patch.content !== "string") fail("patch_content_required:" + patch.path);
       const chunks = splitUtf8Chunks(patch.content, chunkBytes);
@@ -227,6 +234,15 @@ export async function patchFiles(env, repo, baseSha, branch, patches, scope, opt
         written = written.slice(0, cursor) + chunks[i] + written.slice(cursor);
         cursor += chunks[i].length;
       }
+    } else if (patch.action === "delete") {
+      await callMcp(env, "delete_file", {
+        repo, path: patch.path, branch,
+        message: "chore: delete file per task",
+      });
+      expectedSha = await advanceBranch(env, repo, branch, scope, expectedSha);
+      const truncated = before.length > 18000;
+      changes.push({ path: patch.path, status: "deleted", before: before.slice(0, 18000), after: "", ...(truncated ? { truncated: true } : {}) });
+      continue;
     } else fail("unsupported_patch_action");
     const after = await readFile(env, repo, branch, patch.path);
     const lines = after ? after.split(/\r?\n/).length - (after.endsWith("\n") ? 1 : 0) : 0;
@@ -355,5 +371,47 @@ export async function readRepositoryFileContent(env, repo, commitSha, path, opti
     limit,
     nextOffset: truncated ? offset + sliced.length : null,
     truncated,
+  };
+}
+
+export function isFileNotFoundError(error) {
+  const msg = String(error instanceof Error ? error.message : error || "");
+  return /github_read_failed_http_404|file_not_found|http_404|\b404\b/i.test(msg);
+}
+
+export async function describeMissingFile(env, repo, ref, path, scope) {
+  const matches = [];
+  const taskBranch = scope?.task?.branch || scope?.task?.inheritBranch || null;
+  const taskPr = scope?.task?.pr || null;
+  if (taskBranch && taskBranch !== ref && Array.isArray(scope?.task?.diff) && scope.task.diff.some((d) => d?.path === path)) {
+    matches.push({ number: taskPr?.number || null, branch: taskBranch, url: taskPr?.url || null });
+  }
+  if (!matches.length) {
+    try {
+      const raw = resultObject(await callMcp(env, "list_prs", { repo, state: "open", per_page: 10, page: 1 }));
+      const list = Array.isArray(raw) ? raw : raw?.pull_requests || raw?.items || [];
+      for (const pr of list.slice(0, 10)) {
+        if (!Number.isInteger(pr?.number) || !pr?.head?.ref || pr.head.ref === ref) continue;
+        try {
+          const files = await listPullRequestFiles(env, repo, pr.number, scope);
+          if (files.includes(path)) {
+            matches.push({ number: pr.number, branch: pr.head.ref, url: pr.html_url || null });
+            break;
+          }
+        } catch {}
+      }
+    } catch {}
+  }
+  if (matches.length) {
+    const hit = matches[0];
+    const prLabel = hit.number ? "开放 PR #" + hit.number : "关联任务";
+    return {
+      foundInPullRequest: hit,
+      message: "当前分支「" + ref + "」上找不到文件「" + path + "」，该文件位于" + prLabel + "（分支「" + hit.branch + "」）。请切换到该分支继续查看/修改，或先合并该 PR 后再操作。",
+    };
+  }
+  return {
+    foundInPullRequest: null,
+    message: "当前分支「" + ref + "」及开放 PR 分支中均未找到文件「" + path + "」。请确认文件路径是否正确，或在对应分支上先创建该文件。",
   };
 }

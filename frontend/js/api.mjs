@@ -40,6 +40,8 @@ export const api = {
         repo,
         ...(taskId ? { taskId } : {}),
         ...(options.threadId ? { threadId: options.threadId } : {}),
+        ...(options.parentTaskId ? { parentTaskId: options.parentTaskId } : {}),
+        ...(options.ref ? { ref: options.ref } : {}),
         ...(options.preferredProvider ? { preferredProvider: options.preferredProvider } : {}),
         ...(options.preferredModel ? { preferredModel: options.preferredModel } : {}),
         ...(options.approvalMode ? { approvalMode: options.approvalMode } : {}),

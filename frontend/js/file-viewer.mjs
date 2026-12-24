@@ -29,6 +29,27 @@ export function createFileViewer({ api, getRepo, getTask }) {
   const searchNext = document.querySelector("#fv-search-next");
   const searchClose = document.querySelector("#fv-search-close");
   const bodyEl = document.querySelector("#fv-body");
+  const noticeEl = el("div", "fv-notice");
+  noticeEl.hidden = true;
+  if (bodyEl?.parentElement) bodyEl.parentElement.insertBefore(noticeEl, bodyEl);
+  let noticeTimer = null;
+  function showNotice(message) {
+    clearTimeout(noticeTimer);
+    noticeEl.replaceChildren(el("span", "", message));
+    noticeEl.hidden = false;
+    noticeTimer = setTimeout(() => { noticeEl.hidden = true; }, 2600);
+  }
+  function showCopyFallback(value, message) {
+    clearTimeout(noticeTimer);
+    const input = el("input", "fv-copy-input");
+    input.type = "text";
+    input.readOnly = true;
+    input.value = value;
+    input.setAttribute("aria-label", t("fvCopyPath"));
+    noticeEl.replaceChildren(el("span", "", message), input);
+    noticeEl.hidden = false;
+    setTimeout(() => { input.focus(); input.select(); input.setSelectionRange(0, value.length); }, 20);
+  }
   let diffFiles = [];
   let diffMeta = { branch: "main", headSha: "", pinned: false };
   let mdView = "render"; // "render" | "source"
@@ -341,9 +362,11 @@ export function createFileViewer({ api, getRepo, getTask }) {
     renderFileViewerMenu({
       menuEl, menuOpen, path,
       fileEntry: path ? fileEntryFor(path) : null,
-      cachedContent: path ? (fullCache.get(path)?.content || "") : "",
+      cachedContent: path ? (fullCache.get(cacheKey(path))?.content || fullCache.get(path)?.content || "") : "",
       searchOpen, ignoreWhitespace, collapseAll,
       onClose: () => { menuOpen = false; menuEl.hidden = true; },
+      onNotice: showNotice,
+      onCopyFallback: showCopyFallback,
       onToggleSearch: () => {
         searchOpen = !searchOpen;
         searchBar.hidden = !searchOpen;
