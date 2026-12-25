@@ -44,7 +44,7 @@ test("command failures, deployment denials and unknown task states stay human-re
   const progress = await readFile(new URL("../../frontend/js/progress.mjs", import.meta.url), "utf8");
   const tasks = await readFile(new URL("../../src/orchestrator/tasks.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(command, /Actions Run/);
-  assert.match(command, /humanizeToolError\\(execution\\.error/);
+  assert.match(command, /humanizeToolError\(execution\.error/);
   assert.match(progress, /STATUS_LABELS\\[status\\] \\|\\| "处理中"/);
   assert.doesNotMatch(progress, /STATUS_LABELS\\[status\\] \\|\\| status/);
   assert.match(tasks, /没有申请这项任务生产部署的权限/);
