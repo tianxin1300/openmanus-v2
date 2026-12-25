@@ -343,5 +343,7 @@ test("frontend renders #thread-binding-bar and forwards rootThreadId", () => {
   assert.ok(app.includes("conversationThreadId = task.conversationThreadId || task.taskId"));
   assert.ok(app.includes("onNewChat: () => { clearConversation();"));
   assert.ok(app.includes("function enterRepoThread(text, target) { if (currentTask || activeChatThreadId || activeChatThread)"));
+  assert.ok(app.includes("mergeConversationMessages(rootThread.messages, latest.messages)"));
+  assert.ok(app.includes("const activeRepo = currentTask?.repo || activeChatThread?.repo ||"));
   assert.ok(memory.includes("会话连续性不变量（PR #79）"));
 });
