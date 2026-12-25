@@ -162,7 +162,7 @@ export async function handleChat(request, env, user) {
       }
       if (detTurn.resolvedAction?.actionType === "workspace_exec" || detTurn.resolvedAction?.actionType === "deployment_command") {
         return handleConfirmedChatCommand({
-          env, user, repo, task: existingThread || chatTask, command: detTurn.resolvedAction.command,
+          env, user, repo, task: canonicalThread || chatTask, command: detTurn.resolvedAction.command,
           branch: detTurn.resolvedAction.branch || continuity?.boundBranch || resolvedPrCtx?.branch || null,
           provider, principal: actor(user), boundPayload,
           persist: ({ reply, kind, thread }) => persistChatTurn({
