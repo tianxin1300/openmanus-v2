@@ -46,6 +46,14 @@ on:
         description: Unique tool call identifier
         required: true
         type: string
+      expires_at:
+        description: Relay HMAC signature expiry (Unix seconds)
+        required: true
+        type: string
+      signature:
+        description: Relay HMAC-SHA256 signature of the fixed operation envelope
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -58,6 +66,52 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - name: Verify Relay HMAC before checkout or Git commands
+        env:
+          GIT_OPS_RELAY_HMAC_SECRET: ${{ secrets.GIT_OPS_RELAY_HMAC_SECRET }}
+          REQUEST_ID: ${{ inputs.request_id }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          SOURCE_BRANCH: ${{ inputs.source_branch }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          EXPIRES_AT: ${{ inputs.expires_at }}
+          SIGNATURE: ${{ inputs.signature }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, hmac, json, os, re, time
+
+          secret_hex = os.environ.get("GIT_OPS_RELAY_HMAC_SECRET", "")
+          if not re.fullmatch(r"(?:[0-9a-fA-F]{2})+", secret_hex):
+              raise SystemExit("git_ops_relay_hmac_secret_unavailable")
+          secret = bytes.fromhex(secret_hex)
+          if len(secret) < 32:
+              raise SystemExit("git_ops_relay_hmac_secret_too_short")
+          signature = os.environ.get("SIGNATURE", "")
+          if not re.fullmatch(r"[0-9a-f]{64}", signature):
+              raise SystemExit("git_ops_relay_signature_missing_or_invalid")
+          expires_at = os.environ.get("EXPIRES_AT", "")
+          if not re.fullmatch(r"[0-9]{10,12}", expires_at):
+              raise SystemExit("git_ops_relay_expiry_invalid")
+          expiry = int(expires_at)
+          now = int(time.time())
+          if expiry <= now or expiry > now + 600:
+              raise SystemExit("git_ops_relay_signature_expired_or_out_of_window")
+          payload = {
+              "request_id": os.environ.get("REQUEST_ID", ""),
+              "pr_number": os.environ.get("PR_NUMBER", ""),
+              "source_branch": os.environ.get("SOURCE_BRANCH", ""),
+              "target_branch": os.environ.get("TARGET_BRANCH", ""),
+              "expected_head_sha": os.environ.get("EXPECTED_HEAD_SHA", ""),
+              "expires_at": expires_at,
+          }
+          canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+          expected = hmac.new(secret, canonical, hashlib.sha256).hexdigest()
+          if not hmac.compare_digest(expected, signature):
+              raise SystemExit("git_ops_relay_signature_mismatch")
+          print("git_ops_relay_signature_valid=true")
+          PY
+
       - name: Validate fixed operation envelope
         env:
           INPUT_REPO: ${{ inputs.repo }}
