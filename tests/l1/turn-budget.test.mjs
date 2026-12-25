@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createTurn, instrumentEnv, nearLimit, rotationFor, runTurn, scrubEndpoints } from "../src/shared/turn-budget.mjs";
+import { clearTurnCaches, createTurn, instrumentEnv, nearLimit, rotationFor, runTurn, scrubEndpoints } from "../src/shared/turn-budget.mjs";
 import { conversationFor, startNewConversation, withConversation } from "../frontend/js/conversation.mjs";
 
 test("same conversation id is reused until the plus action starts a new one", () => {
