@@ -90,17 +90,10 @@ export async function runChatToolLoop({
     }, 503);
   }
 
-  const toolCache = env.TURN_METRICS?.toolListCache || { status: "unknown" };
-  const allTools = [...mounted.tools, buildTerminalToolSpec()];
+  const toolCache = env.TURN_METRICS?.toolListCache || { status: "unknown" }, allTools = [...mounted.tools, buildTerminalToolSpec()];
   const toolMap = new Map(mounted.toolMap);
   toolMap.set("workspace_exec", allTools[allTools.length - 1]);
-
-  if (toolCache.status !== "hit") {
-    await emitThreadEvents(env, targetTask, [
-      { type: "tool.mounted", data: { count: allTools.length, tools: allTools.slice(0, 40).map((t) => t.name), cache: toolCache.status } },
-    ]);
-    await safeAudit(env, targetTask, "mcp.tools.mounted", { count: allTools.length, cache: toolCache.status });
-  }
+  if (toolCache.status !== "hit") { await emitThreadEvents(env, targetTask, [{ type: "tool.mounted", data: { count: allTools.length, tools: allTools.slice(0, 40).map((t) => t.name), cache: toolCache.status } }]); await safeAudit(env, targetTask, "mcp.tools.mounted", { count: allTools.length, cache: toolCache.status }); }
 
   const sysPrompt = [
     "你是 OpenManus 工程助手，从第一轮起已挂载全部 my-github-mcp 工具与 workspace_exec 终端工具。",
