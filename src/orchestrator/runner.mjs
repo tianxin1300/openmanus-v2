@@ -420,7 +420,7 @@ export async function executeCodeTask(env, task, provider) {
         asyncCiPending = true;
         ci = {
           status: "pending", conclusion: "pending", async: true, headSha: task.headSha,
-          runId: probe.runId || null, runUrl: probe.runUrl || ("https://github.com/" + task.repo + "/commit/" + task.headSha + "/checks"),
+          runId: probe.runId || null, runIds: probe.runIds || [], checkedRunCount: probe.runIds?.length || 0, runUrl: probe.runUrl || ("https://github.com/" + task.repo + "/commit/" + task.headSha + "/checks"),
           startedAt: verifyStartIso, checkedAt: verifyStartIso, artifacts: [],
         };
       }
