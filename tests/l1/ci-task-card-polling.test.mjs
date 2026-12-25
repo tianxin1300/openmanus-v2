@@ -20,6 +20,13 @@ test("pending CI becomes a terminal timeout with a user-facing explanation after
   assert.equal(timeout.patch.messages[0].metaType, "async_ci_timeout");
 });
 
+test("CI alarm scheduling errors are surfaced to the caller", async () => {
+  await assert.rejects(() => scheduleCiFollowUpAlarm({ storage: {} }, { status: "AWAITING_APPROVAL", ci: { status: "pending" } }), /ci_alarm_storage_unavailable/);
+  await assert.rejects(() => requestCiFollowUpSchedule({}, { userId: "u", repo: "o/r", taskId: "t" }), /ci_alarm_task_binding_unavailable/);
+  const env = { TASKS: { idFromName: (key) => key, get: () => ({ fetch: async () => new Response("no", { status: 503 }) }) } };
+  await assert.rejects(() => requestCiFollowUpSchedule(env, { userId: "u", repo: "o/r", taskId: "t" }), /ci_alarm_schedule_http_503/);
+});
+
 test("awaiting approval copy reflects pending, failed and exact-head successful CI", () => {
   const base = { status: "AWAITING_APPROVAL", headSha: "a".repeat(40), pr: { number: 79, url: "https://github.com/org/repo/pull/79" } };
   assert.match(buildStatusSummaryText({ ...base, ci: { status: "pending" } }), /CI 仍在检查当前提交/);
