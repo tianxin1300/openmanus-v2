@@ -197,7 +197,7 @@ test("/api/chat validates bounded attachments and /api/tasks returns per-user in
       }
       call += 1;
       if (call === 1) {
-        return Response.json({ choices: [{ message: { content: JSON.stringify({ kind: "work" }) } }] });
+        return Response.json({ choices: [{ message: { content: JSON.stringify({ intent: "work", confidence: 0.95, missingSlots: [] }) } }] });
       }
       return Response.json({
         choices: [{ message: { content: JSON.stringify({ steps: [{ id: "add-doc", title: "新增文档" }] }) } }],
@@ -297,7 +297,7 @@ test("task meta mutations (rename, pin, unread, archive, plugins), duplicate, an
       }
       call += 1;
       return Response.json({
-        choices: [{ message: { content: JSON.stringify(call === 1 ? { kind: "work" } : { steps: [{ id: "step-1", title: "Step 1" }] }) } }],
+        choices: [{ message: { content: JSON.stringify(call === 1 ? { intent: "work", confidence: 0.95, missingSlots: [] } : { steps: [{ id: "step-1", title: "Step 1" }] }) } }],
       });
     };
     const env = {
@@ -473,7 +473,7 @@ test("/api/chat falls back to a full chat completion when classifier omits reply
       }
       call += 1;
       return Response.json({
-        choices: [{ message: { content: call === 1 ? JSON.stringify({ kind: "chat" }) : "指数退避说明：\n\n```js\nconst delay = ms * 2 ** n;\n```\n调用 `sleep(delay)`。" } }],
+        choices: [{ message: { content: call === 1 ? JSON.stringify({ intent: "chat", confidence: 0.95, missingSlots: [] }) : "指数退避说明：\n\n```js\nconst delay = ms * 2 ** n;\n```\n调用 `sleep(delay)`。" } }],
       });
     };
     const env = {
@@ -485,7 +485,7 @@ test("/api/chat falls back to a full chat completion when classifier omits reply
     const res = await worker.fetch(new Request("https://app.example/api/chat", {
       method: "POST",
       headers: { "cf-access-jwt-assertion": auth.jwt, "content-type": "application/json" },
-      body: JSON.stringify({ message: "什么是指数退避", repo: "tianxin1300/openmanus-v2" }),
+      body: JSON.stringify({ message: "请概述指数退避的数学原理", repo: "tianxin1300/openmanus-v2" }),
     }), env);
     assert.equal(res.status, 200, await res.clone().text());
     const body = await res.json();
