@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 
 const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
 
@@ -18,6 +19,18 @@ test("V2 dispatch relay is limited to the authorized app, repository, and minimu
   assert.match(relay, /relay_workspace_runner_input_schema_invalid/);
   assert.match(relay, /relay_workspace_branch_scope_denied/);
   assert.match(relay, /relay_duplicate_request_id/);
+});
+
+test("Relay embedded Python validator has valid syntax", async () => {
+  const relay = await read("../../.github/workflows/controlled-workflow-dispatch-relay.yml");
+  const marker = "          python3 - <<'PY'\\n";
+  const start = relay.indexOf(marker);
+  assert.ok(start >= 0, "Relay must contain its inline Python validator");
+  const bodyStart = start + marker.length;
+  const end = relay.indexOf("\\n          PY", bodyStart);
+  assert.ok(end > bodyStart, "Relay Python heredoc must close");
+  const script = relay.slice(bodyStart, end).split("\\n").map((line) => line.startsWith("          ") ? line.slice(10) : line).join("\\n");
+  execFileSync("python3", ["-c", "import sys; compile(sys.stdin.read(), '<controlled-relay>', 'exec')"], { input: script });
 });
 
 test("MCP relay source validation matches V2 contract and rejects the frozen comment relay", async () => {
