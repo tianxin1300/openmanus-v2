@@ -215,6 +215,7 @@ export async function checkRunsOnce(env, repo, sha, scope) {
   const jobResults = await Promise.all(latestRuns.map(async (run) => {
     const raw = resultObject(await callMcp(env, "list_run_jobs", { repo, run_id: run.id, filter: "latest", per_page: 100, page: 1 }));
     const jobs = Array.isArray(raw) ? raw : raw?.jobs || [];
+    const incomplete = Number(raw?.total_count) > jobs.length;
     const applicable = jobs.filter((job) => !(job.conclusion === "skipped" && ["credential-preflight", "deploy", "rollback", "smoke-only-production"].includes(job.name)));
     const bad = applicable.filter((job) => job.status !== "completed" || job.conclusion !== "success");
     return { run, jobs, bad };
