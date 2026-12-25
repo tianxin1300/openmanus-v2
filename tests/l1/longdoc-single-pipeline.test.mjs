@@ -40,6 +40,12 @@ test("long-form tasks bypass the generic dynamic planner and use chapter progres
   assert.match(entry, /else if \(longDocSpec\.enabled\)\s*\{\s*modelSteps = \[\];/);
   assert.match(runner, /!task\.longDoc\?\.enabled\) throw new Error\("model_plan_empty"\)/);
   assert.match(runner, /executeLongDocWorkStep/);
-  assert.match(runner, /writeToVerifyMs > 30000/);
+  const writtenAt = "2026-12-25T06:00:00.000Z";
+  assert.deepEqual(measureLongDocWriteToVerify(writtenAt, "2026-12-25T06:00:30.000Z"), {
+    finalWrittenAt: writtenAt, verificationStartedAt: "2026-12-25T06:00:30.000Z", writeToVerifyMs: 30000, exceeded: false,
+  });
+  assert.equal(measureLongDocWriteToVerify(writtenAt, "2026-12-25T06:00:30.001Z").writeToVerifyMs, 30001);
+  assert.equal(measureLongDocWriteToVerify(writtenAt, "2026-12-25T06:00:30.001Z").exceeded, true);
+  assert.equal(measureLongDocWriteToVerify("invalid", "2026-12-25T06:00:30.001Z"), null);
   assert.doesNotMatch(runner, /waitForChecks\(/);
 });
