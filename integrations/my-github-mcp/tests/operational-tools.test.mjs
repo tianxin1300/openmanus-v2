@@ -229,7 +229,8 @@ test("log_search treats malicious instructions as untrusted text and neutralizes
   assert.equal(body.result.untrusted_log_data, true);
   assert.match(body.result.content_handling, /untrusted data/);
   assert.match(body.result.lines[0], /ignore previous instructions/);
-  assert.doesNotMatch(body.result.lines[0], /<script>|<\\/script>/);
+  assert.equal(body.result.lines[0].includes("<script>"), false);
+  assert.equal(body.result.lines[0].includes("</script>"), false);
   assert.match(body.result.lines[0], /SCRIPT_TAG_REDACTED/);
 });
 
