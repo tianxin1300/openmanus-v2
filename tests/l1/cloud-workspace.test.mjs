@@ -102,7 +102,7 @@ function makeRepoHarness({ repo, branch, initialSha, initialFiles = {} }) {
         }] });
       }
       if (name === "list_run_jobs") return ok({ jobs: [{ id: 7002, name: "exec", status: "completed", conclusion: "success" }] });
-      if (name === "get_job_logs") return ok("AFTER_SHA=" + headSha + "\\nCHANGED_PATHS=src/demo.mjs\\nSTDOUT: PASS");
+      if (name === "get_job_logs") return ok("AFTER_SHA=" + headSha + "\nCHANGED_PATHS=src/demo.mjs\nSTDOUT: PASS");
       return ok({ ok: true });
     },
   };
@@ -200,8 +200,8 @@ test("default Workspace Runner dispatch waits for completion and returns stdout 
   assert.equal(result.ok, true);
   assert.equal(result.status, "completed");
   assert.equal(result.run_id, 7001);
-  assert.match(result.run_url, /actions\\/runs\\/7001/);
-  assert.match(result.logs.join("\\n"), /STDOUT: PASS/);
+  assert.match(result.run_url, /actions\/runs\/7001/);
+  assert.match(result.logs.join("\n"), /STDOUT: PASS/);
   assert.deepEqual(result.changed_paths, ["src/demo.mjs"]);
 });
 
