@@ -278,7 +278,7 @@ test("5 consecutive follow-up rounds preserve one rootThreadId and continuous pa
       if (d.kind === "work") {
         // planner consumes extra fetch call
         parentTaskId = d.taskId;
-        threadId = d.taskId;
+        threadId = d.threadId;
       } else {
         threadId = d.threadId;
         parentTaskId = d.threadId;
