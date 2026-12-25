@@ -161,7 +161,7 @@ export async function main(env = process.env) {
   const input = JSON.parse(env.GIT_OPS_INPUT || "null");
   const result = await executeGitOps({ input, cwd: process.cwd(), token: env.GITHUB_TOKEN, runId: env.GITHUB_RUN_ID || null });
   const serialized = JSON.stringify(result);
-  if (env.GIT_OPS_RESULT_PATH) writeFileSync(env.GIT_OPS_RESULT_PATH, serialized + "\\n", { mode: 0o600 });
+  if (env.GIT_OPS_RESULT_PATH) writeFileSync(env.GIT_OPS_RESULT_PATH, serialized + "\n", { mode: 0o600 });
   console.log("GIT_OPS_RESULT_JSON=" + serialized);
   if (result.new_head) console.log("HEAD_SHA=" + result.new_head);
   console.log("PUSH_RESULT=" + result.push_result);
