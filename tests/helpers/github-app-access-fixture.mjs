@@ -1,4 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
+import { AuditRecord } from "../../src/audit/audit-record.mjs";
 
 const { privateKey } = generateKeyPairSync("rsa", {
   modulusLength: 2048,
