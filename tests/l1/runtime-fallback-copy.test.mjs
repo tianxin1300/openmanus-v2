@@ -13,6 +13,19 @@ test("chat UI does not synthesize generic task acknowledgement receipts", async 
   assert.match(actions, /const summary = buildStatusSummaryText\(latest\);/);
 });
 
+test("unknown and GitHub errors explain impact and recovery without showing machine codes", () => {
+  const github = humanizeToolError("github_mcp_tool_failed:github_api_http_403");
+  assert.match(github.humanMessage, /GitHub 拒绝了这次仓库操作/);
+  assert.match(github.humanMessage, /没有确认写入成功/);
+  assert.match(github.humanMessage, /检查 GitHub App/);
+  assert.doesNotMatch(github.humanMessage, /github_mcp|http_403|错误代码/);
+  const unknown = humanizeToolError("workspace_runner_internal_failure");
+  assert.match(unknown.humanMessage, /当前步骤未能完成/);
+  assert.match(unknown.humanMessage, /任务尚未交付/);
+  assert.match(unknown.humanMessage, /查看失败步骤/);
+  assert.doesNotMatch(unknown.humanMessage, /workspace_runner_internal_failure/);
+});
+
 test("task cancellation receipt remains derived from the actual task state and changed paths", () => {
   const receipt = buildStatusSummaryText({
     status: "CANCELLED",
