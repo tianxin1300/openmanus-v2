@@ -126,7 +126,14 @@ export async function executeGitOps({ input: rawInput, cwd = process.cwd(), toke
         abortOperation(cwd, "rebase");
         throw new Error("git_rebase_failed_without_conflict_files");
       }
-      if (input.operation !== "continue" || iterations >= 20 || !applyExplicitResolutions(cwd, files, input.resolutions)) {
+      let resolved = false;
+      try {
+        resolved = input.operation === "continue" && iterations < 20 && applyExplicitResolutions(cwd, files, input.resolutions);
+      } catch (error) {
+        abortOperation(cwd, "rebase");
+        throw error;
+      }
+      if (!resolved) {
         abortOperation(cwd, "rebase");
         return { status: "conflict_aborted", request_id: input.request_id, repository: input.repo, operation: input.operation, source_branch: input.source_branch, target_branch: input.target_branch, old_head: currentHead, target_head: targetSha, new_head: currentHead, conflict_files: files, run_id: runId, push_result: "not_attempted" };
       }
