@@ -191,7 +191,7 @@ export async function syncPendingDeployment(env, task) {
     const completed = await updateTaskRecord(env, task, null, {
       ...runPatch, deployStatus: "completed", deployError: null,
       deployedVersionId: versionId, deployedAt: run.updated_at || new Date().toISOString(),
-      deployDeploymentId: deploymentId || null, deployTrafficPercent: 100,
+      deployDeploymentId: deploymentId, deployTrafficPercent: trafficPercent,
     });
     await auditFor(env, completed).write(buildEventEnvelope(completed, "task.deploy.completed", {
       source: completed.deploySource || "task-deploy", versionId, deploymentId: deploymentId || null,
