@@ -1,4 +1,4 @@
-import { api } from "./api.mjs";
+import { api, startNewConversation } from "./api.mjs";
 import { t } from "./i18n.mjs";
 import { showDiff } from "./diff.mjs";
 import { isTerminalStatus, renderIdleProgress, renderProgress } from "./progress.mjs";
