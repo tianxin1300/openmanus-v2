@@ -391,7 +391,11 @@ export function resolvePendingActionTurn({ pendingAction, message, repo, continu
     const sameSelection = selectedIndexes.length && selectedIndexes.length === pendingAction.selectionIndexes?.length
       && selectedIndexes.every((n, i) => n === pendingAction.selectionIndexes[i]);
     if (confirmed || sameSelection) resolvedPaths = pendingAction.knownParams.targetPaths;
-    else if (selectedIndexes.length) resolvedPaths = candidates.filter((_, i) => selectedIndexes.includes(i + 1)).map((c) => c.path);
+    else if (selectedIndexes.length) {
+      const selectedPaths = candidates.filter((_, i) => selectedIndexes.includes(i + 1)).map((c) => c.path);
+      const nextPendingAction = { ...buildPendingAction({ actionType: pendingAction.actionType, knownParams: { repo, prNumber, prUrl, branch, targetPaths: selectedPaths }, missingSlots: ["confirmation"], candidateOptions: candidates, question: "已将选择更新为「" + selectedPaths.join("、") + "」。请再次回复「" + selectedIndexes.join("+") + "」确认删除。" }), selectionIndexes: selectedIndexes };
+      return { matched: true, decision: "clarify", clearPendingAction: false, pendingAction: nextPendingAction, question: nextPendingAction.question };
+    }
   } else if (pendingAction.missingSlots?.includes("targetPath") && selectedIndexes.length > 1) {
     const selectedPaths = candidates.filter((_, i) => selectedIndexes.includes(i + 1)).map((c) => c.path);
     const nextPendingAction = {
