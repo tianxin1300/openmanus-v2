@@ -21,6 +21,9 @@ test("unknown and GitHub errors explain impact and recovery without showing mach
   assert.match(github.humanMessage, /没有确认写入成功/);
   assert.match(github.humanMessage, /检查 GitHub App/);
   assert.doesNotMatch(github.humanMessage, /github_mcp|http_403|错误代码/);
+  const timeout = humanizeToolError("step_timeout");
+  assert.match(timeout.humanMessage, /超过 60 秒/);
+  assert.match(timeout.humanMessage, /切换可用模型/);
   const unknown = humanizeToolError("workspace_runner_internal_failure");
   assert.match(unknown.humanMessage, /当前步骤未能完成/);
   assert.match(unknown.humanMessage, /任务尚未交付/);
