@@ -71,7 +71,7 @@ export function humanizeToolError(rawError, context = {}) {
     return { machineCode, humanMessage: `操作失败：${inner}` };
   }
   if (/github_mcp_/i.test(msg)) {
-    return { machineCode, humanMessage: "调用 GitHub 工具失败，请稍后重试或检查分支与 PR 状态。" };
+    return { machineCode, humanMessage: "错误代码：" + machineCode + "；详细原因已记录到审计日志。" };
   }
   if (/^[a-z][a-z0-9_.:-]+$/i.test(msg)) {
     return { machineCode, humanMessage: "错误代码：" + machineCode + "；详细原因已记录到审计日志。" };
