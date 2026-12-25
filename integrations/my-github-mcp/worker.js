@@ -243,8 +243,12 @@ async function directBearerContext(env, operation, args = {}) {
     throw new Error("direct_bearer_github_token_unavailable");
   }
   const taskId = "task-mcp-" + crypto.randomUUID();
+  const suppliedRequestId = operation === "dispatch_workflow"
+    ? String(args?.target_inputs?.request_id || args?.request_id || "").trim()
+    : "";
+  if (suppliedRequestId && !/^mcp-[0-9a-f]{48}$/.test(suppliedRequestId)) throw new Error("invalid_request_id");
   const random = crypto.getRandomValues(new Uint8Array(24));
-  const requestId = "mcp-" + Array.from(random, value => value.toString(16).padStart(2, "0")).join("");
+  const requestId = suppliedRequestId || "mcp-" + Array.from(random, value => value.toString(16).padStart(2, "0")).join("");
   return {
     installation_token: env.GATEWAY_GITHUB_TOKEN, repo: (args.repo || configuredDefaultRepo(env)), task_id: taskId,
     request_id: requestId, operation, branch: "", base_ref: "main",
