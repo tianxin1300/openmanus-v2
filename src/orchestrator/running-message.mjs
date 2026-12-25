@@ -199,6 +199,10 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     if (!clarification) throw new Error("running_message_clarification_empty");
     return json({ kind: "running_clarify", taskId, status: task.status, reply: clarification + "\n\n" + formatProgress(progress), progress, missingSlots: routed.missingSlots || [] });
   }
+  if (task.status === "VERIFYING" && routed.intent === "correction") {
+    return json({ kind: "running_chat", taskId, status: task.status, task, progress,
+      reply: "当前任务已进入验证阶段，验证针对现有分支提交「" + String(task.headSha || "").slice(0, 8) + "」。这条新要求不会再注入当前任务，也不会改变正在验证的提交；验证完成后可在原对话发起后续任务。" + "\\n\\n" + formatProgress(progress) });
+  }
   if (!allowed(user, "task:advance", resource)) return json({ error: "policy_denied" }, 403);
   await auditFor(env, task).write(buildEventEnvelope(task, "task.message.received", {
     messageLength: message.length, attachmentCount: attachments.length, intent: "correction",
