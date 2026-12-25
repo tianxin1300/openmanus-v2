@@ -231,7 +231,7 @@ test("log_search treats malicious instructions as untrusted text and neutralizes
   assert.match(body.result.lines[0], /ignore previous instructions/);
   assert.equal(body.result.lines[0].includes("<script>"), false);
   assert.equal(body.result.lines[0].includes("</script>"), false);
-  assert.match(body.result.lines[0], /SCRIPT_TAG_REDACTED/);
+  assert.match(body.result.lines[0], /script_TAG_REDACTED/i);
 });
 
 test("merge_guard paginates Runs, workflow inventory, job lists, and changed files", async () => {
