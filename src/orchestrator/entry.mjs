@@ -442,7 +442,8 @@ export async function startTask(instruction, repo, env, user, provider, options 
       { role: "system", content: "Return JSON {steps:[{id,title}]} using lowercase hyphenated slug ids (e.g. add-smoke-note). Make a concrete ordered implementation plan for FILE MODIFICATIONS ONLY. Write every step title in natural Chinese. Every step must create, modify, or delete repository files. Never include branch creation, test-running, verification, CI, PR, approval, merge, or deployment steps — the server executes those deterministically." + (continuity ? "\n\n" + buildContinuityPromptBlock(continuity, instruction, resolvedPrCtx) : "") + (longDocSpec.enabled ? "\n\n" + LONGDOC_SYSTEM_RULES : "") },
       { role: "user", content: instruction + (skipReplayHistory ? "" : formatConversationContext(priorMessages)) + formatAttachmentSummary(attachments) },
     ];
-    const plan = parseModelJson(await provider.complete(planMessages, { timeoutMs: 60000 }));
+    const runPlan = (messages, switchProviderOrKey = false) => withStepHeartbeat({ task, step: "生成初始任务计划", save: async (patch) => Object.assign(task, patch), read: async () => task, timeoutMs: 60000 }, (signal) => provider.complete(messages, { timeoutMs: 60000, signal, switchProviderOrKey }));
+    const plan = parseModelJson(await runPlan(planMessages));
     try {
       modelSteps = sanitizePlan(plan);
     } catch (err) {
