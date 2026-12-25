@@ -4,6 +4,7 @@ import { buildPendingAction } from "../../src/orchestrator/pending-action.mjs";
 import {
   buildCommandConfirmationQuestion,
   commandNeedsImpactConfirmation,
+  extractRollbackVersionId,
   isExplicitHighImpactConfirmation,
   isCommandExecuteIntent,
   isDeploymentCommand,
@@ -21,7 +22,10 @@ test("pasted dangerous commands retain a scoped pending confirmation", () => {
   });
   assert.equal(pending.knownParams.command, "wrangler deploy");
   assert.equal(commandNeedsImpactConfirmation("wrangler deploy"), true);
-  assert.equal(isDeploymentCommand("wrangler rollback --deployment-id abc"), true);
+  assert.equal(isDeploymentCommand("wrangler rollback 84eb57fd-7159-49a7-93b6-2b6bb24fe7f5"), true);
+  assert.equal(extractRollbackVersionId("wrangler rollback 84eb57fd-7159-49a7-93b6-2b6bb24fe7f5 --name openmanus-v2"), "84eb57fd-7159-49a7-93b6-2b6bb24fe7f5");
+  assert.equal(commandNeedsImpactConfirmation("mv docs/old.md docs/archive.md"), true);
+  assert.equal(commandNeedsImpactConfirmation("cp config.json config.bak.json"), true);
 });
 
 test("dangerous command execution requires an explicit second confirmation", () => {
