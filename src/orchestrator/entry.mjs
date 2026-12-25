@@ -238,10 +238,14 @@ export async function handleChat(request, env, user) {
     const command = routed.intent === "command_execution";
     const commandText = command ? redactAllSecrets(message, env) : message;
     const branch = resolvedPrCtx?.branch || continuity?.boundBranch || null;
-    const question = command ? buildCommandConfirmationQuestion(commandText, repo, branch)
-      : /^(?:删掉|删除|移除)[。！!？?]*$/u.test(message.trim())
-        ? "你要删除哪个文件？请给出仓库内相对路径；在目标明确前不会删除任何文件。"
-        : "我还不能确定你的意思。你是想先分析说明，还是直接修改代码或文档？也可以补充目标文件路径、期望结果，或说明你只是想查看 PR。";
+    let question = command ? buildCommandConfirmationQuestion(commandText, repo, branch) : "";
+    if (!command) {
+      question = String(await provider.complete([
+        { role: "system", content: "你正在帮助用户澄清一条尚未启动任务的消息。结合仓库、分支、已有会话上下文和用户原话，只问一个最关键的澄清问题。不要执行任务，不要给固定选项菜单，不要假设用户要修改代码；用自然中文简短回答。" },
+        { role: "user", content: JSON.stringify({ message, repo, branch, continuity: continuityBlock || "", resolvedPullRequest: resolvedPrCtx || null, missingSlots: routed.missingSlots || [], routedIntent: routed.intent }) },
+      ], { timeoutMs: 30000 })).trim();
+      if (!question) throw new Error("intent_clarification_empty");
+    }
     const pendingAction = command
       ? buildPendingAction({ actionType: "command_confirmation", knownParams: { repo, branch, command: commandText }, missingSlots: ["action"], question })
       : buildClarifyForResult({ message, question, repo, continuity, resolvedPrCtx });
