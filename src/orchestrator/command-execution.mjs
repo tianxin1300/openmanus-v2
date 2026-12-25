@@ -30,7 +30,7 @@ export async function executeConfirmedCommand({ env, user, repo, task, command, 
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo, targetVersionId, taskId: task?.taskId || null }),
     }), env, user);
     const data = await response.json().catch(() => ({}));
-    const link = data.runUrl ? "\n\nActions Run: " + data.runUrl : "";
+    const link = data.runUrl ? "\n\nGitHub Actions 运行记录：" + data.runUrl : "";
     return { kind: "chat", status: response.status, reply: String(data.message || data.error || "回滚请求已交由生产部署通道处理。") + link, data };
   }
   if (!branch || branch === "main") {
