@@ -405,6 +405,9 @@ export async function executeWorkspaceTool({
       runId: run.id, runUrl: run.html_url || null,
     };
   });
+  const execStartedMs = Date.now();
+  await registerRunnerClaim(env, task, callId);
+  await appendTaskEvents(env, task, [{ type: "exec.started", data: { toolCallId: callId, branch, commands: cmdCheck.commands.map((c) => c.command) } }]);
   const execResult = await dispatch({
     repo,
     branch,
