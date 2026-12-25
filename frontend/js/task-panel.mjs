@@ -1,0 +1,181 @@
+import { t } from "./i18n.mjs";
+import { isTerminalStatus, formatStepDuration } from "./progress.mjs";
+import { createTaskStreams } from "./task-stream.mjs";
+
+const MAX_LINES = 2000;
+const REFRESH_TYPES = new Set(["status", "step", "ci", "deploy", "exec.finished"]);
+
+export function createTaskState(summary = {}) {
+  return { taskId: summary.taskId, repo: summary.repo, title: summary.customTitle || summary.instruction || "", status: summary.status || "", createdAt: summary.createdAt || null, finishedAt: null, lastSeq: 0, steps: [], lines: [] };
+}
+
+function pushLines(target, lines) {
+  target.push(...lines);
+  if (target.length > MAX_LINES) target.splice(0, target.length - MAX_LINES);
+}
+
+function upsertStep(state, key, patch) {
+  let step = state.steps.find((item) => item.key === key);
+  if (!step) { step = { key, kind: patch.kind, title: "", status: "pending", durationMs: null, lines: [] }; state.steps.push(step); }
+  Object.assign(step, patch);
+  return step;
+}
+
+export function reduceTaskEvent(state, event) {
+  if (!event || event.seq <= state.lastSeq) return state;
+  state.lastSeq = event.seq;
+  const data = event.data || {};
+  const call = data.toolCallId || "";
+  if (event.type === "exec.started") {
+    upsertStep(state, "exec:" + call, { kind: "exec", title: (data.commands || []).join(" && "), status: "in_progress" });
+  } else if (event.type === "command.started") {
+    upsertStep(state, "cmd:" + call + ":" + data.index, { kind: "command", title: data.command || "", status: "in_progress" });
+    pushLines(state.lines, ["$ " + (data.command || "")]);
+  } else if (event.type === "output") {
+    const lines = Array.isArray(data.lines) ? data.lines : [];
+    const step = state.steps.find((item) => item.key === "cmd:" + call + ":" + data.index) || state.steps.find((item) => item.key === "exec:" + call);
+    if (step) pushLines(step.lines, lines);
+    pushLines(state.lines, lines);
+  } else if (event.type === "command.finished") {
+    upsertStep(state, "cmd:" + call + ":" + data.index, { kind: "command", status: data.exitCode === 0 && !data.timedOut ? "completed" : "failed", durationMs: data.durationMs ?? null, exitCode: data.exitCode });
+  } else if (event.type === "exec.finished") {
+    upsertStep(state, "exec:" + call, { kind: "exec", status: data.status === "completed" ? "completed" : "failed", durationMs: data.durationMs ?? null });
+  } else if (event.type === "status") {
+    state.status = data.to || state.status;
+    if (isTerminalStatus(state.status)) state.finishedAt = event.at;
+    upsertStep(state, "status:" + event.seq, { kind: "status", title: t("bgStatusChange", { from: data.from || "-", to: data.to || "-" }), status: "completed", durationMs: data.durationMs ?? null });
+  } else if (event.type === "step") {
+    upsertStep(state, "step:" + data.id, { kind: "step", title: data.title || data.id, status: data.status || "pending", durationMs: data.durationMs ?? null });
+  } else if (event.type === "ci" || event.type === "deploy") {
+    const done = data.status === "completed" && (data.conclusion || "success") === "success";
+    upsertStep(state, event.type, { kind: event.type, title: t(event.type === "ci" ? "bgCi" : "bgDeploy", { status: data.conclusion || data.status }), status: data.status === "pending" ? "in_progress" : done ? "completed" : "failed", url: data.runUrl || null });
+  }
+  return state;
+}
+
+export function runtimeLabel(state, nowMs = Date.now()) {
+  const start = Date.parse(state.createdAt || "");
+  if (!Number.isFinite(start)) return "";
+  const end = state.finishedAt ? Date.parse(state.finishedAt) : nowMs;
+  const seconds = Math.max(0, Math.round((end - start) / 1000));
+  const text = seconds >= 60 ? Math.floor(seconds / 60) + "m" + String(seconds % 60).padStart(2, "0") + "s" : seconds + "s";
+  return t(state.finishedAt ? "bgFinished" : "bgRuntime", { time: text });
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, EventSourceImpl = globalThis.EventSource }) {
+  const states = new Map();
+  let activeId = null, open = false, renderQueued = false;
+  const toggle = el("button", "bg-task-toggle");
+  toggle.type = "button";
+  toggle.hidden = true;
+  const panel = el("aside", "bg-task-panel");
+  panel.hidden = true;
+  panel.setAttribute("aria-label", t("bgTasks"));
+  const head = el("header", "bg-task-head");
+  const closeBtn = el("button", "bg-task-close", "×");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", t("close"));
+  head.append(el("strong", "", t("bgTasks")), closeBtn);
+  const tabs = el("div", "bg-task-tabs");
+  tabs.setAttribute("role", "tablist");
+  const body = el("div", "bg-task-body");
+  panel.append(head, tabs, body);
+  document.body.append(toggle, panel);
+
+  const notifyList = debounce(() => onListChanged?.(), 800);
+  const streams = createTaskStreams({
+    urlFor: (taskId, repo) => api.taskEventsUrl(taskId, repo),
+    EventSourceImpl,
+    onEvent: (taskId, event) => {
+      const state = states.get(taskId);
+      if (!state) return;
+      reduceTaskEvent(state, event);
+      if (REFRESH_TYPES.has(event.type)) { onTaskEvent?.(taskId, state.repo, event); notifyList(); }
+      scheduleRender();
+    },
+    onEnd: (taskId) => { const state = states.get(taskId); if (state && !state.finishedAt) state.finishedAt = new Date().toISOString(); notifyList(); scheduleRender(); },
+  });
+
+  function debounce(fn, ms) {
+    let timer = null;
+    return () => { clearTimeout(timer); timer = setTimeout(fn, ms); };
+  }
+  function scheduleRender() {
+    if (renderQueued) return;
+    renderQueued = true;
+    requestAnimationFrame(() => { renderQueued = false; render(); });
+  }
+  function track(summary, { focus = false } = {}) {
+    if (!summary?.taskId || !summary.repo) return;
+    if (!states.has(summary.taskId)) states.set(summary.taskId, createTaskState(summary));
+    else Object.assign(states.get(summary.taskId), { status: summary.status || states.get(summary.taskId).status });
+    streams.open(summary.taskId, summary.repo);
+    if (focus || !activeId) activeId = summary.taskId;
+    scheduleRender();
+  }
+  async function discover() {
+    try {
+      const data = await api.tasks(getRepo());
+      const items = Array.isArray(data) ? data : data?.tasks || [];
+      items.filter((item) => item?.threadType !== "chat" && !isTerminalStatus(item.status)).slice(0, 4).forEach((item) => track(item));
+    } catch { /* Signed-out or offline: the panel stays hidden. */ }
+  }
+  function renderStep(step) {
+    const details = el("details", "bg-step");
+    details.dataset.state = step.status;
+    details.open = step.status === "in_progress" || step.status === "failed";
+    const summary = el("summary", "bg-step-head");
+    summary.append(el("span", "bg-step-dot"), el("span", "bg-step-title", step.title || step.kind));
+    const meta = [step.exitCode !== undefined && step.exitCode !== 0 ? t("bgExit", { code: step.exitCode }) : "", Number.isFinite(step.durationMs) ? formatStepDuration(step.durationMs) : ""].filter(Boolean).join(" · ");
+    if (meta) summary.append(el("small", "bg-step-meta", meta));
+    details.append(summary);
+    if (step.lines.length) details.append(el("pre", "bg-term bg-step-term", step.lines.join("\n")));
+    else if (step.url) { const link = el("a", "bg-step-link", step.url); link.href = step.url; link.target = "_blank"; link.rel = "noopener noreferrer"; details.append(link); }
+    return details;
+  }
+  function render() {
+    toggle.hidden = states.size === 0;
+    const running = [...states.values()].filter((s) => !isTerminalStatus(s.status)).length;
+    toggle.textContent = t("bgTasksCount", { count: running || states.size });
+    toggle.dataset.running = running ? "true" : "false";
+    panel.hidden = !open || states.size === 0;
+    if (panel.hidden) return;
+    tabs.replaceChildren(...[...states.values()].map((state) => {
+      const tab = el("button", "bg-task-tab");
+      tab.type = "button";
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-selected", String(state.taskId === activeId));
+      tab.dataset.running = String(!isTerminalStatus(state.status));
+      tab.dataset.taskId = state.taskId;
+      tab.append(el("span", "bg-tab-title", (state.title || t("bgUntitled")).slice(0, 24)), el("small", "bg-tab-time", runtimeLabel(state)));
+      tab.addEventListener("click", () => { activeId = state.taskId; streams.open(state.taskId, state.repo); render(); });
+      return tab;
+    }));
+    const state = states.get(activeId);
+    if (!state) { body.replaceChildren(); return; }
+    const term = el("pre", "bg-term", state.lines.length ? state.lines.join("\n") : t("bgTerminalEmpty"));
+    const steps = el("div", "bg-steps");
+    steps.append(...state.steps.map(renderStep));
+    body.replaceChildren(el("h4", "bg-section", t("bgTerminal")), term, el("h4", "bg-section", t("bgSteps")), steps);
+    term.scrollTop = term.scrollHeight;
+  }
+
+  toggle.addEventListener("click", () => { open = !open; render(); });
+  closeBtn.addEventListener("click", () => { open = false; render(); });
+  setInterval(() => {
+    if (!open || panel.hidden) return;
+    for (const tab of tabs.children) {
+      const state = states.get(tab.dataset.taskId), time = tab.querySelector(".bg-tab-time");
+      if (state && time) time.textContent = runtimeLabel(state);
+    }
+  }, 1000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { discover(); notifyList(); } });
+  return { track, discover, has: (taskId) => states.has(taskId), state: (taskId) => states.get(taskId) };
+}
