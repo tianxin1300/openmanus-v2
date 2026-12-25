@@ -257,7 +257,7 @@ export async function handleChat(request, env, user) {
   if (canonicalThread?.pendingAction) {
     await updateTaskRecord(env, canonicalThread, null, { pendingAction: null });
   }
-  return startTask(message, repo, env, user, provider, {
+  return startTask(message, repo, env, user, provider, { conversationThread: canonicalThread,
     preferredProvider, preferredModel, providerOrder, rotateKeysOn429, approvalMode,
     attachments: parsedAtt.items, priorThread: existingThread,
     parentTaskId: resolvedParentHintId || existingThread?.taskId || null,
