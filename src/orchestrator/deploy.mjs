@@ -178,8 +178,7 @@ export async function syncPendingDeployment(env, task) {
         trafficPercent = trafficMatch ? Number(trafficMatch[1]) : null;
       }
     } catch {}
-    if (!versionId) versionId = (await listWorkerDeployments(env)).versionId || "";
-    if (!versionId) {
+    if (!versionId || !deploymentId || trafficPercent !== 100) {
       if (Number.isFinite(requestedMs) && Date.now() - requestedMs > 15 * 60 * 1000) {
         return await updateTaskRecord(env, task, null, {
           ...runPatch, deployStatus: "failed",
