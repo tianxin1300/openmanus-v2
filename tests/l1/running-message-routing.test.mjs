@@ -177,13 +177,15 @@ test("dangerous workspace commands require an explicit second confirmation", asy
   assert.equal(after.pendingAction.impactConfirmed, true);
 });
 
-test("confirmed command handler delegates to workspace_exec and returns runner output", async () => {
+test("confirmed command handler delegates to the shared workspace executor and returns runner output", async () => {
   const source = await readFile(new URL("../../src/orchestrator/running-message.mjs", import.meta.url), "utf8");
-  assert.match(source, /executeWorkspaceTool\(/);
-  assert.match(source, /toolName: "workspace_exec"/);
-  assert.match(source, /args: \{ commands: \[command\] \}/);
-  assert.match(source, /execution\.logs/);
-  assert.match(source, /execution\.run_url/);
+  const executor = await readFile(new URL("../../src/orchestrator/chat-command-execution.mjs", import.meta.url), "utf8");
+  assert.match(source, /executeConfirmedCommand/);
+  assert.match(executor, /executeWorkspaceTool\(/);
+  assert.match(executor, /toolName: "workspace_exec"/);
+  assert.match(executor, /args: \{ commands: \[command\] \}/);
+  assert.match(executor, /execution\.logs/);
+  assert.match(executor, /execution\.run_url/);
   assert.doesNotMatch(source, /buildCommandExecutionUnavailableReply/);
   assert.doesNotMatch(source, /暂时无法解释这条命令|我没有把这条消息加入任务|我还不能确定你的意思|没有运行这条命令/);
 });
