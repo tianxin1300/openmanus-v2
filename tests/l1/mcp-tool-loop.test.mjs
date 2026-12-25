@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -294,4 +295,14 @@ test("handleConfirmedChatCommand mirrors runner output events onto chat thread",
   const ev = await listTaskEvents(env, thread, 0);
   assert.ok(ev.events.some((e) => e.type === "command.started"));
   assert.ok(ev.events.some((e) => e.type === "exec.finished"));
+});
+
+test("workspace-runner.yml writes result JSON into a writable sandbox temp dir and installs it back to RESULT_DIR", () => {
+  const yml = readFileSync(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
+  assert.match(yml, /SANDBOX_RESULT_DIR="\$\(mktemp -d \/tmp\/workspace-exec-result\.XXXXXX\)"/);
+  assert.match(yml, /sudo chown nobody:nogroup "\$SANDBOX_RESULT_DIR"/);
+  assert.match(yml, /"RUNNER_TEMP=\$SANDBOX_RESULT_DIR"/);
+  assert.match(yml, /mkdirSync\(resultDir, \{ recursive: true \}\)/);
+  assert.match(yml, /sudo install -o "\$RUNNER_USER" -g "\$RUNNER_GROUP" -m 600 "\$SANDBOX_RESULT_DIR\/workspace-exec-result\.json" "\$RESULT_DIR\/workspace-exec-result\.json"/);
+  assert.match(yml, /sudo rm -rf "\$SANDBOX_HOME" "\$SANDBOX_RESULT_DIR"/);
 });
