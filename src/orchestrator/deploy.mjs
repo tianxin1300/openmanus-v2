@@ -209,7 +209,7 @@ export async function syncPendingDeployment(env, task) {
 
 export async function executeTaskDeploy(task, resource, env, user) {
   const access = await githubAppAccessForTask(env, task, task.repo);
-  if (!access.ok) return json({ error: access.errorCode || "github_installation_validation_failed", message: access.message || "GitHub App 仓库授权校验未通过。" }, access.status || 403);
+  if (!access.ok) return json({ message: access.message || "GitHub App 仓库授权校验未通过；底层原因已记录在审计中。" }, access.status || 403);
   if (!authorize(user, "task:approve", resource).allowed) return json({ error: "policy_denied", message: "当前账号没有触发生产部署的权限；本次没有触发部署。" }, 403);
   if (task.deployedVersionId) {
     return json({
@@ -248,7 +248,7 @@ export async function executeTaskDeploy(task, resource, env, user) {
   } catch (error) {
     const detail = redactAllSecrets(error instanceof Error ? error.message : String(error), env);
     await auditFor(env, task).write(buildEventEnvelope(task, "task.deploy.dispatch_failed", { reason: detail })).catch(() => {});
-    return json({ error: "deploy_dispatch_failed", message: "无法提交生产部署请求，生产环境没有被本次请求修改。请检查部署流水线权限后重试。" }, 502);
+    return json({ message: "无法提交生产部署请求，生产环境没有被本次请求修改。请检查 GitHub Actions 部署权限后重试；底层原因已记录在审计中。" }, 502);
   }
 }
 
@@ -257,7 +257,7 @@ export async function deployRuntimeManual(request, env, user) {
   const repo = typeof body?.repo === "string" ? body.repo.trim() : "";
   if (!repo) return json({ error: "repo_required", message: "请先选择要部署的仓库。" }, 400);
   const access = await githubAppAccess(env, user, repo);
-  if (!access.ok) return json({ error: access.errorCode || "github_installation_validation_failed", message: access.message || access.reason }, access.status || 403);
+  if (!access.ok) return json({ message: access.message || "GitHub App 仓库授权校验未通过；底层原因已记录在审计中。" }, access.status || 403);
   const resource = { tenantId: user.userId, projectId: repo, resourceId: "runtime:deploy" };
   if (!authorize(user, "task:approve", resource).allowed) return json({ error: "policy_denied", message: "当前账号没有触发生产部署的权限；本次没有触发部署。" }, 403);
   const auditTask = { userId: user.userId, repo, taskId: "manual-deploy-" + crypto.randomUUID() };
@@ -272,6 +272,6 @@ export async function deployRuntimeManual(request, env, user) {
   } catch (error) {
     const detail = redactAllSecrets(error instanceof Error ? error.message : String(error), env);
     await auditFor(env, auditTask).write(buildEventEnvelope(auditTask, "runtime.deploy.dispatch_failed", { reason: detail })).catch(() => {});
-    return json({ error: "deploy_dispatch_failed", message: "无法提交手动部署请求，生产环境没有被本次请求修改。请检查部署流水线权限后重试。" }, 502);
+    return json({ message: "无法提交手动部署请求，生产环境没有被本次请求修改。请检查 GitHub Actions 部署权限后重试；底层原因已记录在审计中。" }, 502);
   }
 }
