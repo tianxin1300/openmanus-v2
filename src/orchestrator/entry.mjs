@@ -238,7 +238,7 @@ async function persistChatTurn({ env, user, repo, chatTask, existingThread, inst
   };
   if (existingThread) {
     const mergedAtt = [...(existingThread.attachments || []), ...attachments].slice(-8);
-    return updateTaskRecord(env, existingThread, null, { messages: [...(existingThread.messages || []), ...nextTurns], attachments: mergedAtt, modelUsed, ...metaPatch, updatedAt: now });
+    return updateTaskRecord(env, existingThread, null, { messages: [...(existingThread.messages || []), ...nextTurns], instruction: userPrompt.slice(0, 140), attachments: mergedAtt, modelUsed, ...metaPatch, updatedAt: now });
   }
   return createTaskRecord(env, {
     taskId: chatTask.taskId, parentTaskId: turnMeta.parentTaskId ?? null, threadType: "chat", userId: user.userId, repo, ref: turnMeta.boundBranch || "main",

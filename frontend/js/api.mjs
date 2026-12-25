@@ -9,6 +9,10 @@ function saveConversations(next) {
   try { localStorage.setItem(CONVERSATION_KEY, JSON.stringify(next)); } catch {}
 }
 const conversationStorageKey = (repo) => repo || "__no_repo__";
+export function storedConversationId(repo) {
+  const id = loadConversations()[conversationStorageKey(repo)];
+  return typeof id === "string" && id ? id : null;
+}
 export function conversationFor(repo, threadId) {
   const key = conversationStorageKey(repo), map = loadConversations();
   if (threadId) {
