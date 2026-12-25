@@ -162,6 +162,7 @@ test("P0-4, P0-5 & P0-7: isolation, pre-effect audit 503, post-effect partial re
   assert.equal(unauthRepo.status, 403);
 
   // Pre-merge audit failure returns 503 with ZERO merge_pr calls
+  failAudit = true;
   const preFail = await approveTask("t-p0-merge", new URL("https://v2/api/tasks/t-p0-merge/approve?repo=" + encodeURIComponent(REPO_A)), env, USER_A);
   assert.equal(preFail.status, 503);
   assert.equal(mergeCalls, 0);
