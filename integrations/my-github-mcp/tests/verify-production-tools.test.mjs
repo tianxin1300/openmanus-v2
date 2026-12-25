@@ -17,7 +17,7 @@ test("source declares exactly 75 unique MCP tools", () => {
 test("production inventory must match source names and count exactly", () => {
   const names = declaredToolNames(source);
   const result = compareToolInventory(source, names.map((name) => ({ name })));
-  assert.equal(result.declared_count, 74);
+  assert.equal(result.declared_count, 75);
   assert.equal(result.production_count, 74);
   assert.deepEqual(result.names, names);
 });
