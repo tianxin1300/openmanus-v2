@@ -115,6 +115,9 @@ const COPY = {
     fvCopyFallbackHint: "Copy restricted. Path selected—press Ctrl/Cmd+C or long-press.",
     fvSearch: "Find in file", fvIgnoreWhitespace: "Hide whitespace changes",
     fvExpandAll: "Expand all", fvCollapseAll: "Collapse all", fvOn: "On", fvOff: "Off",
+    bgTasks: "Background tasks", bgTasksCount: "Tasks {count}", bgTerminal: "Terminal", bgSteps: "Steps",
+    bgTerminalEmpty: "No output yet", bgRuntime: "Running {time}", bgFinished: "Took {time}", bgExit: "exit {code}",
+    bgStatusChange: "Status {from} → {to}", bgCi: "CI: {status}", bgDeploy: "Deploy: {status}", bgUntitled: "Untitled task",
   }
 };
 const locale = /^zh(?:-|$)/i.test(globalThis.navigator?.language || "") ? "zh" : "en";
