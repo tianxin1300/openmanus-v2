@@ -218,6 +218,16 @@ async function poll(taskId, targetRepo) {
     await new Promise((resolve) => setTimeout(resolve, 2500));
   }
 }
+function mergeConversationMessages(rootMessages, taskMessages) {
+  const merged = new Map();
+  for (const message of [...(Array.isArray(rootMessages) ? rootMessages : []), ...(Array.isArray(taskMessages) ? taskMessages : [])]) {
+    if (!message || typeof message.content !== "string") continue;
+    const key = [message.role, message.content, message.at || ""].join("\\u0000");
+    merged.set(key, message);
+  }
+  return [...merged.values()].sort((a, b) => (Date.parse(a.at || "") || 0) - (Date.parse(b.at || "") || 0));
+}
+
 async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
   const seq = ++loadSeq;
   showChatView();
