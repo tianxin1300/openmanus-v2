@@ -166,7 +166,7 @@ export async function handleChat(request, env, user) {
           branch: detTurn.resolvedAction.branch || continuity?.boundBranch || resolvedPrCtx?.branch || null,
           provider, principal: actor(user), boundPayload,
           persist: ({ reply, kind, thread }) => persistChatTurn({
-            env, user, repo, chatTask, existingThread: thread || existingThread, instruction: message, userPrompt,
+            env, user, repo, chatTask, existingThread: thread || canonicalThread, instruction: message, userPrompt,
             reply, kind, attachments: parsedAtt.items, modelUsed: null, canPersistChat,
             turnMeta: { ...turnMeta, pendingAction: null },
           }),
