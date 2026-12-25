@@ -178,6 +178,7 @@ export class TaskRecord {
       const current = await this.state.storage.get("task");
       if (!current || current.taskId !== body?.taskId) return Response.json({ error: "task_not_found" }, { status: 404 });
       await this.state.storage.deleteAlarm?.();
+      await clearEvents(this.state.storage);
       await this.state.storage.delete("task");
       return Response.json({ deleted: true, taskId: body.taskId });
     }
