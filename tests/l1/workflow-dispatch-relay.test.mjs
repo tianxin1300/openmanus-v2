@@ -2,8 +2,54 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
+import { createHmac } from "node:crypto";
 
 const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
+
+function extractRunnerHmacScript(workflow) {
+  const step = "      - name: Verify Relay HMAC before checkout or Git commands\n";
+  const stepStart = workflow.indexOf(step);
+  assert.ok(stepStart >= 0, "Runner must verify Relay HMAC before checkout");
+  const marker = "          python3 - <<'PY'\n";
+  const start = workflow.indexOf(marker, stepStart);
+  const bodyStart = start + marker.length;
+  const end = workflow.indexOf("\n          PY", bodyStart);
+  assert.ok(start > stepStart && end > bodyStart, "Runner HMAC verifier heredoc must close");
+  return workflow.slice(bodyStart, end).split("\n").map(line => line.startsWith("          ") ? line.slice(10) : line).join("\n");
+}
+
+function runRunnerHmacVerifier(workflow, { payloadOverrides = {}, envOverrides = {} } = {}) {
+  const secret = "ab".repeat(32);
+  const now = Math.floor(Date.now() / 1000);
+  const payload = {
+    request_id: "mcp-" + "a".repeat(48),
+    pr_number: "106",
+    source_branch: "fix/git-ops-runner-relay-bot-actor",
+    target_branch: "main",
+    expected_head_sha: "b".repeat(40),
+    expires_at: String(now + 300),
+    ...payloadOverrides,
+  };
+  const canonical = JSON.stringify(Object.fromEntries(Object.entries(payload).sort(([a], [b]) => a.localeCompare(b))));
+  const signature = createHmac("sha256", Buffer.from(secret, "hex")).update(canonical).digest("hex");
+  const env = {
+    GIT_OPS_RELAY_HMAC_SECRET: secret,
+    REQUEST_ID: payload.request_id,
+    PR_NUMBER: payload.pr_number,
+    SOURCE_BRANCH: payload.source_branch,
+    TARGET_BRANCH: payload.target_branch,
+    EXPECTED_HEAD_SHA: payload.expected_head_sha,
+    EXPIRES_AT: payload.expires_at,
+    SIGNATURE: signature,
+    ...envOverrides,
+  };
+  try {
+    execFileSync("python3", ["-c", extractRunnerHmacScript(workflow)], { encoding: "utf8", env: { ...process.env, ...env } });
+    return { ok: true, output: "" };
+  } catch (error) {
+    return { ok: false, output: String(error.stderr || "") };
+  }
+}
 
 test("V2 dispatch relay is limited to workflow_dispatch by repository owner and minimum token scopes", async () => {
   const relay = await read("../../.github/workflows/controlled-workflow-dispatch-relay.yml");
@@ -25,6 +71,55 @@ test("V2 dispatch relay is limited to workflow_dispatch by repository owner and 
   assert.match(relay, /relay_workspace_runner_input_schema_invalid/);
   assert.match(relay, /relay_workspace_branch_scope_denied/);
   assert.match(relay, /relay_duplicate_request_id/);
+});
+
+test("Relay signs the exact Git Ops request envelope with a short-lived HMAC", async () => {
+  const relay = await read("../../.github/workflows/controlled-workflow-dispatch-relay.yml");
+  assert.ok(relay.includes("GIT_OPS_RELAY_HMAC_SECRET: ${{ secrets.GIT_OPS_RELAY_HMAC_SECRET }}"));
+  assert.ok(relay.includes("hmac.new(secret, canonical, hashlib.sha256).hexdigest()"));
+  for (const field of ["request_id", "pr_number", "source_branch", "target_branch", "expected_head_sha", "expires_at"]) {
+    assert.ok(relay.includes('"' + field + '"'));
+  }
+  assert.ok(relay.includes("int(time.time()) + 600"));
+});
+
+test("Runner verifies Relay HMAC before checkout and every Git command", async () => {
+  const workflow = await read("../../.github/workflows/git-ops-runner.yml");
+  const verifyAt = workflow.indexOf("Verify Relay HMAC before checkout or Git commands");
+  const checkoutAt = workflow.indexOf("Checkout trusted Runner source on main");
+  const gitAt = workflow.indexOf("git fetch --no-tags origin");
+  assert.ok(verifyAt >= 0 && verifyAt < checkoutAt && checkoutAt < gitAt);
+  assert.match(workflow, /expires_at:/);
+  assert.match(workflow, /signature:/);
+  assert.equal(runRunnerHmacVerifier(workflow).ok, true);
+});
+
+test("Runner rejects a missing Relay signature before Git can run", async () => {
+  const workflow = await read("../../.github/workflows/git-ops-runner.yml");
+  const result = runRunnerHmacVerifier(workflow, { envOverrides: { SIGNATURE: "" } });
+  assert.equal(result.ok, false);
+  assert.match(result.output, /git_ops_relay_signature_missing_or_invalid/);
+});
+
+test("Runner rejects an incorrect Relay signature before Git can run", async () => {
+  const workflow = await read("../../.github/workflows/git-ops-runner.yml");
+  const result = runRunnerHmacVerifier(workflow, { envOverrides: { SIGNATURE: "0".repeat(64) } });
+  assert.equal(result.ok, false);
+  assert.match(result.output, /git_ops_relay_signature_mismatch/);
+});
+
+test("Runner rejects a source branch changed after Relay signing before Git can run", async () => {
+  const workflow = await read("../../.github/workflows/git-ops-runner.yml");
+  const result = runRunnerHmacVerifier(workflow, { envOverrides: { SOURCE_BRANCH: "code/tampered-branch" } });
+  assert.equal(result.ok, false);
+  assert.match(result.output, /git_ops_relay_signature_mismatch/);
+});
+
+test("Runner rejects an expired but otherwise correctly signed Relay envelope before Git can run", async () => {
+  const workflow = await read("../../.github/workflows/git-ops-runner.yml");
+  const result = runRunnerHmacVerifier(workflow, { payloadOverrides: { expires_at: String(Math.floor(Date.now() / 1000) - 1) } });
+  assert.equal(result.ok, false);
+  assert.match(result.output, /git_ops_relay_signature_expired_or_out_of_window/);
 });
 
 test("Relay embedded Python validator has valid syntax", async () => {
@@ -54,6 +149,10 @@ test("MCP relay source validation matches V2 contract and rejects the frozen com
   assert.ok(contract.includes(String.raw`ci\.yml`));
   assert.ok(contract.includes(String.raw`contents:\s*read`));
   assert.match(contract, /issue_comment/);
+  assert.match(contract, /GIT_OPS_RELAY_HMAC_SECRET/);
+  assert.match(contract, /hmac/);
+  assert.match(contract, /expires_at/);
+  assert.match(contract, /signature/);
 });
 
 test("target workflows expose request_id correlation required by the controlled relay", async () => {
@@ -72,13 +171,15 @@ test("target workflows expose request_id correlation required by the controlled 
 
 
 test("Git Ops Runner executes trusted main code in an isolated PR worktree", async () => {
-  const [workflow, runnerScript, worker] = await Promise.all([
+  const [workflow, relay, runnerScript, worker] = await Promise.all([
     read("../../.github/workflows/git-ops-runner.yml"),
+    read("../../.github/workflows/controlled-workflow-dispatch-relay.yml"),
     read("../../integrations/my-github-mcp/git-ops-runner.mjs"),
     read("../../integrations/my-github-mcp/worker.js")
   ]);
   assert.ok(workflow.includes("request_id:"));
-  assert.ok(workflow.includes("github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner"));
+  assert.ok(relay.includes("github.actor == github.repository_owner"));
+  assert.ok(workflow.includes("github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]'"));
   assert.doesNotMatch(workflow, /openmanus-gateway-app\[bot\]/);
   assert.ok(workflow.includes("run-name: Git Ops"));
   assert.ok(workflow.includes('test "$GITHUB_REF" = "refs/heads/main"'));

@@ -41,11 +41,12 @@ jobs:
           TARGET_INPUTS: ${{ inputs.target_inputs }}
           REQUEST_ID: ${{ inputs.request_id }}
           CURRENT_RUN_ID: ${{ github.run_id }}
+          GIT_OPS_RELAY_HMAC_SECRET: ${{ secrets.GIT_OPS_RELAY_HMAC_SECRET }}
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json, os, re, urllib.request, urllib.error
+          import hashlib, hmac, json, os, re, time, urllib.request, urllib.error
 
           repo = os.environ.get("CURRENT_REPOSITORY", "")
           actor = os.environ.get("TRIGGER_ACTOR", "")
@@ -136,6 +137,24 @@ jobs:
                   seen_paths.add(path)
               if inputs["operation"] != "continue" and resolutions:
                   raise SystemExit("relay_git_ops_resolutions_only_for_continue")
+              secret_hex = os.environ.get("GIT_OPS_RELAY_HMAC_SECRET", "")
+              if not re.fullmatch(r"(?:[0-9a-fA-F]{2})+", secret_hex):
+                  raise SystemExit("relay_git_ops_hmac_secret_unavailable")
+              secret = bytes.fromhex(secret_hex)
+              if len(secret) < 32:
+                  raise SystemExit("relay_git_ops_hmac_secret_too_short")
+              expires_at = str(int(time.time()) + 600)
+              signed_payload = {
+                  "request_id": str(inputs["request_id"]),
+                  "pr_number": str(inputs["pr_number"]),
+                  "source_branch": str(inputs["source_branch"]),
+                  "target_branch": str(inputs["target_branch"]),
+                  "expected_head_sha": str(inputs["expected_head_sha"]),
+                  "expires_at": expires_at,
+              }
+              canonical = json.dumps(signed_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+              inputs["expires_at"] = expires_at
+              inputs["signature"] = hmac.new(secret, canonical, hashlib.sha256).hexdigest()
           elif workflow == "ci.yml":
               required = {"mode", "source", "task_id", "expected_merge_sha", "target_version_id", "request_id"}
               if set(inputs) != required or inputs["mode"] not in {"smoke-only", "deploy-manual", "rollback-manual"}:
