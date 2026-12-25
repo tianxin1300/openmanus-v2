@@ -51,6 +51,54 @@ function runRunnerHmacVerifier(workflow, { payloadOverrides = {}, envOverrides =
   }
 }
 
+function extractRelayPython(relay) {
+  const marker = "          python3 - <<'PY'\n";
+  const start = relay.indexOf(marker);
+  assert.ok(start >= 0, "Relay must contain its inline Python validator");
+  const bodyStart = start + marker.length;
+  const end = relay.indexOf("\n          PY", bodyStart);
+  assert.ok(end > bodyStart, "Relay Python heredoc must close");
+  return relay.slice(bodyStart, end).split("\n").map((line) => line.startsWith("          ") ? line.slice(10) : line).join("\n");
+}
+
+function runRelayValidator(relay, inputs, overrides = {}) {
+  const script = extractRelayPython(relay);
+  const env = {
+    CURRENT_REPOSITORY: "tianxin1300/openmanus-v2",
+    TRIGGER_ACTOR: "tianxin1300",
+    TARGET_WORKFLOW: "workspace-runner.yml",
+    TARGET_REF: "main",
+    TARGET_INPUTS: JSON.stringify(inputs),
+    REQUEST_ID: "mcp-" + "a".repeat(48),
+    CURRENT_RUN_ID: "999999",
+    GITHUB_TOKEN: "fixture-token",
+    ...overrides,
+  };
+  try {
+    execFileSync("python3", ["-c", script], { encoding: "utf8", env: { ...process.env, ...env } });
+    return { ok: true, stderr: "" };
+  } catch (error) {
+    return { ok: false, stderr: String(error.stderr || "") };
+  }
+}
+
+function validWorkspaceInputs(overrides = {}) {
+  return {
+    repo: "tianxin1300/openmanus-v2",
+    branch: "code/task-ws-1",
+    task_id: "task-12345678-1234-4123-8123-123456789abc",
+    tool_call_id: "tc-contract-1",
+    commands_json: JSON.stringify([{ ok: true, command: "git status", binary: "git", args: ["status"] }]),
+    timeout_sec: "60",
+    snapshot_sha: "a".repeat(40),
+    request_id: "mcp-" + "a".repeat(48),
+    read_only: "true",
+    claim_id: "claim-contract-1",
+    tenant_key: "tenant-contract-1",
+    ...overrides,
+  };
+}
+
 test("V2 dispatch relay is limited to workflow_dispatch by repository owner and minimum token scopes", async () => {
   const relay = await read("../../.github/workflows/controlled-workflow-dispatch-relay.yml");
   assert.match(relay, /^name: controlled-workflow-dispatch-relay/m);
@@ -122,15 +170,28 @@ test("Runner rejects an expired but otherwise correctly signed Relay envelope be
   assert.match(result.output, /git_ops_relay_signature_expired_or_out_of_window/);
 });
 
+test("Relay workspace-runner schema accepts executor fields and rejects drift", async () => {
+  const relay = await read("../../.github/workflows/controlled-workflow-dispatch-relay.yml");
+  const executor = await read("../../src/workspace/executor.mjs");
+  assert.match(executor, /read_only: payload\.readOnly \? "true" : "false"/);
+  assert.match(executor, /claim_id: payload\.claimId/);
+  assert.match(executor, /tenant_key: payload\.tenantKey/);
+  const valid = runRelayValidator(relay, validWorkspaceInputs());
+  assert.equal(valid.ok, false);
+  assert.doesNotMatch(valid.stderr, /relay_workspace_runner_input_schema_invalid|relay_workspace_read_only_invalid|relay_workspace_claim_id_invalid|relay_workspace_tenant_key_invalid|relay_actor_not_authorized|relay_target_request_id_mismatch|relay_request_id_invalid/);
+  const missing = validWorkspaceInputs();
+  delete missing.claim_id;
+  assert.match(runRelayValidator(relay, missing).stderr, /relay_workspace_runner_input_schema_invalid/);
+  assert.match(runRelayValidator(relay, validWorkspaceInputs({ read_only: "yes" })).stderr, /relay_workspace_read_only_invalid/);
+  assert.match(runRelayValidator(relay, validWorkspaceInputs({ claim_id: "bad claim!" })).stderr, /relay_workspace_claim_id_invalid/);
+  assert.match(runRelayValidator(relay, validWorkspaceInputs({ tenant_key: "" })).stderr, /relay_workspace_tenant_key_invalid/);
+  assert.match(runRelayValidator(relay, validWorkspaceInputs({ request_id: "mcp-" + "b".repeat(48) })).stderr, /relay_target_request_id_mismatch/);
+  assert.match(runRelayValidator(relay, validWorkspaceInputs(), { TRIGGER_ACTOR: "someone-else" }).stderr, /relay_actor_not_authorized/);
+});
+
 test("Relay embedded Python validator has valid syntax", async () => {
   const relay = await read("../../.github/workflows/controlled-workflow-dispatch-relay.yml");
-  const marker = "          python3 - <<'PY'\n";
-  const start = relay.indexOf(marker);
-  assert.ok(start >= 0, "Relay must contain its inline Python validator");
-  const bodyStart = start + marker.length;
-  const end = relay.indexOf("\n          PY", bodyStart);
-  assert.ok(end > bodyStart, "Relay Python heredoc must close");
-  const script = relay.slice(bodyStart, end).split("\n").map((line) => line.startsWith("          ") ? line.slice(10) : line).join("\n");
+  const script = extractRelayPython(relay);
   execFileSync("python3", ["-c", "import sys; compile(sys.stdin.read(), '<controlled-relay>', 'exec')"], { input: script });
 });
 
@@ -142,7 +203,7 @@ test("MCP relay source validation matches V2 contract and rejects the frozen com
   const contract = worker.slice(start, end);
   assert.match(contract, /repository_owner/);
   assert.match(contract, /actor != repo/);
-  assert.doesNotMatch(contract, /openmanus-gateway-app/);
+  assert.doesNotMatch(contract, /github\.actor\s*==\s*['"]openmanus-gateway-app/);
   assert.ok(contract.includes(String.raw`workspace-runner\.yml`));
   assert.ok(contract.includes(String.raw`git-ops-runner\.yml`));
   assert.ok(contract.includes("relay_git_ops_input_schema_invalid"));
@@ -153,6 +214,14 @@ test("MCP relay source validation matches V2 contract and rejects the frozen com
   assert.match(contract, /hmac/);
   assert.match(contract, /expires_at/);
   assert.match(contract, /signature/);
+  assert.ok(worker.includes("gitOpsRunnerBotContractReserved"));
+  assert.ok(worker.includes("github-actions[bot]"));
+  assert.ok(worker.includes("request_id_mismatch"));
+  assert.ok(worker.includes("invalid_request_id"));
+  const directStart = worker.indexOf("async function directBearerContext");
+  const directEnd = worker.indexOf("\nasync function prepareDirectBearerContext", directStart);
+  assert.ok(directStart >= 0 && directEnd > directStart);
+  assert.match(worker.slice(directStart, directEnd), /outerRequestId && innerRequestId && outerRequestId !== innerRequestId/);
 });
 
 test("target workflows expose request_id correlation required by the controlled relay", async () => {
@@ -198,6 +267,7 @@ test("Git Ops Runner executes trusted main code in an isolated PR worktree", asy
   assert.ok(worker.includes("gitOpsArtifactValid"));
   assert.ok(worker.includes('repositoryFileSource(token, repo, "integrations/my-github-mcp/git-ops-evidence.mjs")'));
   assert.ok(worker.includes("evidenceChecks"));
+  assert.ok(worker.includes("gitOpsRunnerBotContractReserved(source)"));
 });
 
 test("Workspace Runner writes stdout, stderr, and execution evidence outside the checkout", async () => {

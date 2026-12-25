@@ -415,12 +415,34 @@ export async function executeWorkspaceTool({
   ];
   const startPersist = await appendTaskEvents(env, task, startEvents);
   if (startPersist && startPersist.ok === false) warnings.push({ code: startPersist.error || "event_persist_failed", message: startPersist.message || "事件日志持久化失败。" });
-  const requestId = "mcp-" + [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join("");
-  const execResult = await dispatch({
-    repo, branch: execBranch, readOnly: isReadOnlyExec, taskId: task.taskId, toolCallId: callId, requestId,
-    claimId: claim?.ok ? claim.claimId : "", tenantKey: claim?.ok ? claim.tenantKey : "",
-    commands: cmdCheck.commands, timeoutMs, timeoutSec, snapshotSha: beforeSha,
-  });
+  // Only explicitly supplied request ids bind to dispatch; internal UUID correlation ids do not.
+  const explicitRequestId = typeof task?.request_id === "string" ? task.request_id.trim() : "";
+  const explicitRequestIdCamel = typeof task?.requestId === "string" ? task.requestId.trim() : "";
+  if (explicitRequestId && explicitRequestIdCamel && explicitRequestId !== explicitRequestIdCamel) {
+    return { ok: false, status: "failed", error: "request_id_mismatch", branch: execBranch, run_url: null, logs: ["request_id_mismatch"], ...(warnings.length ? { warnings } : {}) };
+  }
+  const boundRequestId = explicitRequestId || explicitRequestIdCamel;
+  if (boundRequestId && !/^mcp-[0-9a-f]{48}$/.test(boundRequestId)) {
+    return { ok: false, status: "failed", error: "invalid_request_id", request_id: boundRequestId, branch: execBranch, run_url: null, logs: ["invalid_request_id"], ...(warnings.length ? { warnings } : {}) };
+  }
+  const requestId = boundRequestId || ("mcp-" + [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join(""));
+  let execResult;
+  try {
+    execResult = await dispatch({
+      repo, branch: execBranch, readOnly: isReadOnlyExec, taskId: task.taskId, toolCallId: callId, requestId,
+      claimId: claim?.ok ? claim.claimId : "", tenantKey: claim?.ok ? claim.tenantKey : "",
+      commands: cmdCheck.commands, timeoutMs, timeoutSec, snapshotSha: beforeSha,
+    });
+  } catch (error) {
+    const detail = String(error instanceof Error ? error.message : error || "workspace_dispatch_failed").slice(0, 240);
+    execResult = {
+      status: "failed",
+      error: detail || "workspace_dispatch_failed",
+      afterSha: beforeSha,
+      changedPaths: [],
+      logs: [detail || "workspace_dispatch_failed"],
+    };
+  }
   let cancelled = false;
   if (execResult?.status === "timed_out" && execResult?.runId) {
     try { await callGithubMcpTool(env, "cancel_run", { repo, run_id: Number(execResult.runId) }, scope); cancelled = true; }
@@ -469,6 +491,7 @@ export async function executeWorkspaceTool({
     request_id: requestId, ...(execResult?.runId ? { run_id: execResult.runId } : {}),
     ...(cancelled ? { cancelled: true } : {}),
     run_url: execResult?.runUrl || null,
+    error: execResult?.error || null,
     logs: Array.isArray(execResult?.logs) ? execResult.logs : [],
     ...(streamWarningText ? { stream_warning: streamWarningText, stream_warnings: warnings } : {}),
   };

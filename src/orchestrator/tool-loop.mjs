@@ -114,6 +114,7 @@ export async function runChatToolLoop({
   let modelUsed = null;
   let lastPrResult = null;
   let evidenceMeta = null;
+  let terminalFailure = null;
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
     let detail;
@@ -170,18 +171,25 @@ export async function runChatToolLoop({
               env, user, repo, targetTask, boundBranch, callId, commands: cmds, executeWorkspace, runnerDispatch,
             });
             executedCalls.push({ toolCallId: callId, tool: toolName, args: { commands: cmds }, ok: Boolean(res?.ok), readOnly: true, result: output.slice(0, 500), access: "read" });
+            const toolError = res?.error || res?.status || "exec_failed";
             messages.push({
               role: "tool", tool_call_id: callId, name: toolName,
-              content: JSON.stringify({ ok: Boolean(res?.ok), readOnly: true, branch: execBranch, status: res?.status || "", output, run_url: res?.run_url || null, error: res?.error || null }),
+              content: JSON.stringify({ ok: Boolean(res?.ok), terminal: !res?.ok, retryable: false, readOnly: true, branch: execBranch, status: res?.status || "", output, run_url: res?.run_url || null, error: toolError }),
             });
+            if (!res?.ok) {
+              terminalFailure = "workspace_exec 执行失败（" + String(toolError).slice(0, 240) + "）。";
+              break;
+            }
           } catch (err) {
             const safeErr = redactAllSecrets(err instanceof Error ? err.message : String(err), env).slice(0, 240);
             await emitThreadEvents(env, targetTask, [
               { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: false, readOnly: true, error: safeErr } },
             ]);
             executedCalls.push({ toolCallId: callId, tool: toolName, args: { commands: cmds }, ok: false, readOnly: true, error: safeErr, access: "read" });
-            messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ ok: false, error: safeErr }) });
+            messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ ok: false, terminal: true, retryable: false, error: safeErr }) });
+            terminalFailure = "workspace_exec 执行失败（" + safeErr + "）。";
           }
+          if (terminalFailure) break;
           continue;
         }
         const highImpact = deployCmd || commandNeedsImpactConfirmation(firstCmd);
@@ -277,6 +285,10 @@ export async function runChatToolLoop({
         executedCalls.push({ toolCallId: callId, tool: toolName, args: normalizedArgs, ok: false, error: safeErr, access: "read" });
         messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ error: safeErr }) });
       }
+    }
+    if (terminalFailure) {
+      finalReply = terminalFailure;
+      break;
     }
   }
 
