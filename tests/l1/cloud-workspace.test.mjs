@@ -201,7 +201,9 @@ test("Workspace Runner consumes structured argv and isolates write credentials f
   const commandStep = workflow.slice(commandStart, commitStart);
   assert.ok(commandStart >= 0 && commitStart > commandStart);
   assert.match(commandStep, /spawnSync\(binary, args/);
-  assert.doesNotMatch(commandStep, /GITHUB_TOKEN/);
+  assert.doesNotMatch(commandStep, /secrets\\.GITHUB_TOKEN/);
+  assert.match(commandStep, /GITHUB_TOKEN: ""/);
+  assert.match(commandStep, /sudo -u nobody/);
   assert.doesNotMatch(commandStep, /split\(\/\\s\+\//);
   assert.match(workflow, /persist-credentials: false/);
   assert.match(workflow, /runner_repository_input_mismatch/);
