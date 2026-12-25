@@ -28,10 +28,6 @@ export function rememberConversation(repo, threadId) {
   if (threadId) save({ ...load(), [storageKey(repo)]: threadId });
 }
 
-export function forgetConversation(id) {
-  save(Object.fromEntries(Object.entries(load()).filter(([, value]) => value !== id)));
-}
-
 export function startNewConversation(repo = "") {
   const key = storageKey(repo);
   const id = "chat-" + crypto.randomUUID();
