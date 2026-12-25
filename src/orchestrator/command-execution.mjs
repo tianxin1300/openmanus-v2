@@ -68,7 +68,7 @@ export async function executeConfirmedCommand({ env, user, repo, task, command, 
     };
   }
   const output = (execution.logs || []).map((line) => redactAllSecrets(String(line), env)).join("\n").trim();
-  const link = execution.run_url ? "\n\nActions Run: " + execution.run_url : "";
+  const link = execution.run_url ? "\n\n执行记录：" + execution.run_url : "";
   const reply = execution.ok
     ? "命令已在分支「" + branch + "」执行（" + execution.status + "）。输出：" + (output ? "\n\n" + output : "（Runner 未返回文本输出。）")
     : "命令未执行成功（" + String(execution.error || execution.status || "unknown") + "）。输出：" + (output || "（无输出）");
