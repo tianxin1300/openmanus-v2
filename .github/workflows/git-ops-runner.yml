@@ -1,0 +1,132 @@
+name: Git Operations Runner
+run-name: Git Ops ${{ inputs.operation }} · ${{ inputs.tool_call_id }} · ${{ inputs.request_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: Fixed repository scope
+        required: true
+        type: string
+      source_branch:
+        description: Open same-repository PR head branch
+        required: true
+        type: string
+      target_branch:
+        description: PR base branch to rebase onto or merge from
+        required: true
+        type: string
+      pr_number:
+        description: Open pull request number
+        required: true
+        type: string
+      operation:
+        description: Explicit Git operation
+        required: true
+        type: choice
+        options: [rebase, merge, continue]
+      expected_head_sha:
+        description: Source branch SHA locked by MCP before dispatch
+        required: true
+        type: string
+      resolutions_json:
+        description: Explicit conflict path choices for continue only
+        required: true
+        default: "[]"
+        type: string
+      request_id:
+        description: MCP-generated correlation identifier
+        required: true
+        type: string
+      task_id:
+        description: MCP-generated task identifier
+        required: true
+        type: string
+      tool_call_id:
+        description: Unique tool call identifier
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: read
+  actions: read
+
+jobs:
+  git-ops:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Validate fixed operation envelope
+        env:
+          INPUT_REPO: ${{ inputs.repo }}
+          SOURCE_BRANCH: ${{ inputs.source_branch }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          OPERATION: ${{ inputs.operation }}
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          REQUEST_ID: ${{ inputs.request_id }}
+          TASK_ID: ${{ inputs.task_id }}
+          TOOL_CALL_ID: ${{ inputs.tool_call_id }}
+        run: |
+          set -euo pipefail
+          test "$INPUT_REPO" = "$GITHUB_REPOSITORY"
+          test -n "$SOURCE_BRANCH"
+          test "$SOURCE_BRANCH" != main
+          test "$SOURCE_BRANCH" != master
+          test "$SOURCE_BRANCH" != "$TARGET_BRANCH"
+          [[ "$SOURCE_BRANCH" =~ ^[A-Za-z0-9._/-]{1,160}$ ]]
+          [[ "$TARGET_BRANCH" =~ ^[A-Za-z0-9._/-]{1,160}$ ]]
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,8}$ ]]
+          [[ "$OPERATION" =~ ^(rebase|merge|continue)$ ]]
+          [[ "$EXPECTED_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$REQUEST_ID" =~ ^mcp-[0-9a-f]{48}$ ]]
+          [[ "$TASK_ID" =~ ^task-[A-Za-z0-9][A-Za-z0-9._:-]{7,100}$ ]]
+          [[ "$TOOL_CALL_ID" =~ ^mcp-[0-9a-f]{48}$ ]]
+
+      - name: Checkout verified PR source branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Configure isolated Git identity
+        run: |
+          git config user.name "openmanus-v2-git-ops"
+          git config user.email "openmanus-v2-git-ops@users.noreply.github.com"
+
+      - name: Execute structured Git operation
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_REPO: ${{ inputs.repo }}
+          SOURCE_BRANCH: ${{ inputs.source_branch }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          OPERATION: ${{ inputs.operation }}
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          RESOLUTIONS_JSON: ${{ inputs.resolutions_json }}
+          REQUEST_ID: ${{ inputs.request_id }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GIT_OPS_RESULT_PATH: ${{ runner.temp }}/git-ops-result.json
+        run: |
+          set -euo pipefail
+          export GIT_OPS_INPUT="$(node --input-type=module -e '
+            const p = process.env;
+            const resolutions = JSON.parse(p.RESOLUTIONS_JSON || "[]");
+            process.stdout.write(JSON.stringify({
+              repo: p.INPUT_REPO, source_branch: p.SOURCE_BRANCH, target_branch: p.TARGET_BRANCH,
+              pr_number: Number(p.PR_NUMBER), operation: p.OPERATION,
+              expected_head_sha: p.EXPECTED_HEAD_SHA, resolutions, request_id: p.REQUEST_ID
+            }));
+          ')"
+          node integrations/my-github-mcp/git-ops-runner.mjs
+
+      - name: Upload immutable Git operation result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: git-ops-result-${{ inputs.request_id }}
+          path: ${{ runner.temp }}/git-ops-result.json
+          if-no-files-found: warn
+          retention-days: 7
