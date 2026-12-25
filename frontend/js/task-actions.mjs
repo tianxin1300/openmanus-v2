@@ -15,7 +15,7 @@ export function buildStatusSummaryText(task) {
     const ciReady = task.ci?.status === "completed" && task.ci?.conclusion === "success" && Boolean(task.headSha) && task.ci?.headSha === task.headSha;
     const ciPending = task.ci?.status === "pending" || task.ci?.runStatus === "in_progress";
     const ciText = ciReady ? "CI 已通过当前提交的全部必需检查。" : ciPending ? "CI 仍在检查当前提交，暂不能批准合并。" : "当前提交的 CI 未通过或缺少匹配的成功证据，暂不能批准合并。";
-    return ciText + (pr ? "\\nPR 待审批：" + pr : "");
+    return ciText + (pr ? "\nPR 待审批：" + pr : "");
   }
   if (task.status === "DELIVERED" && task.mergeSha) {
     return prNum + " 已合并（`" + task.mergeSha.slice(0, 8) + "`）。" + (pr ? "\n" + pr : "");
