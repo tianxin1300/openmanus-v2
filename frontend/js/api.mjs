@@ -16,7 +16,7 @@ const ERROR_COPY = {
 function fallbackErrorMessage(data, status) {
   const code = String(data?.error || "").trim();
   const raw = String(data?.message || "").trim();
-  const containsMachineCode = /(?:github_api_http_\\d{3}|model_returned_no_patches_for_step|step_timeout|audit_storage_http_\\d{3}|unrecognized_tool_failure|unknown_error)/i.test(raw);
+  const containsMachineCode = /(?:github_api_http_\d{3}|model_returned_no_patches_for_step|step_timeout|audit_storage_http_\d{3}|unrecognized_tool_failure|unknown_error)/i.test(raw);
   if (raw && !containsMachineCode) return raw;
   if (ERROR_COPY[code]) return ERROR_COPY[code];
   if (status === 403) return "当前账号无权执行这项操作，未进行修改。请检查账号权限和仓库授权范围后重试。";
