@@ -8,7 +8,7 @@ export function actor(user) {
       "chat:send", "task:create", "task:read", "task:approve", "task:cancel",
       "task:advance", "audit:append", "workflow:schedule", "provider:invoke",
       "github:read", "github:branch:create", "github:file:write", "github:checks:read",
-      "github:pr:create", "github:pr:merge", "workspace:exec",
+      "github:pr:create", "github:pr:merge",
     ],
   };
 }
