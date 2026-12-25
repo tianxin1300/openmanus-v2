@@ -143,6 +143,19 @@ function syncComposerMode() {
 function resetApproveArm() { confirmApproveArmed = false; approveBtn.textContent = userSettings.approvalMode === "pr_only" ? "批准并合并" : "批准此 PR"; approveBtn.classList.remove("armed"); approveCancelBtn.hidden = true; }
 const fileViewer = createFileViewer({ api, getRepo: repo, getTask: () => currentTask });
 const menus = createMenuControllers({ getAllowedRepos: () => allowedRepos, getRepo: repo, onSelectRepo: (next) => setRepo(next), onSelectModel: (m) => { selectedModel = m; }, onOpenHistory: () => contextSheet.open("history"), onClearChat: clearConversation });
+function safeMessageMeta(meta) {
+  if (!meta?.modelUsed?.model) return meta;
+  const label = (value) => {
+    const raw = String(value || "").trim();
+    if (/^ep-/i.test(raw)) return "火山模型（接口未返回名称）";
+    return raw.split("/").filter(Boolean).pop() || raw;
+  };
+  const used = meta.modelUsed;
+  const model = used.rotation
+    ? label(used.rotation.from) + " → " + label(used.rotation.to) + " · " + String(used.rotation.reason || "上游不可用")
+    : label(used.model);
+  return { ...meta, modelUsed: { ...used, model } };
+}
 function addMessage(role, text, meta = {}) {
   const conv = $("#conversation");
   $("#welcome")?.remove();
