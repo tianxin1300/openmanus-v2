@@ -138,6 +138,17 @@ test("checkFrontendChurn fails when additions > 2x deletions and > 50 on fronten
   assert.match(errors[0], /FRONTEND_CHURN_EXCEEDED frontend\/js\/app\.mjs: \+51 \/ -25/);
 });
 
+test("checkFrontendChurn exempts newly added frontend files but still limits existing files", () => {
+  const rows = [
+    { file: "frontend/js/new-panel.mjs", additions: 300, deletions: 0, binary: false },
+    { file: "frontend/js/app.mjs", additions: 60, deletions: 0, binary: false },
+  ];
+  const errors = checkFrontendChurn(rows, ["frontend/js/new-panel.mjs"]);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /FRONTEND_CHURN_EXCEEDED frontend\/js\/app\.mjs: \+60 \/ -0/);
+  assert.equal(checkFrontendChurn(rows).length, 2);
+});
+
 test("checkSrcHardcodes catches account, repo, owner/repo, installation ID, and callback URL while honoring exact allowlist", () => {
   const root = makeTempRepo({
     "src/orchestrator/github-app.mjs": [
