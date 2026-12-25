@@ -152,9 +152,10 @@ export async function executeGitOps({ input: rawInput, cwd = process.cwd(), toke
   }
   const newHead = requireGit(cwd, ["rev-parse", "HEAD"], "new_head_read_failed");
   const auth = Buffer.from("x-access-token:" + token).toString("base64");
-  const push = git(cwd, ["-c", "http.extraheader=AUTHORIZATION: basic " + auth,
+  const push = git(cwd, [
     "push", "--force-with-lease=refs/heads/" + input.source_branch + ":" + input.expected_head_sha,
-    "origin", "HEAD:refs/heads/" + input.source_branch]);
+    "origin", "HEAD:refs/heads/" + input.source_branch
+  ], { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.extraheader", GIT_CONFIG_VALUE_0: "AUTHORIZATION: basic " + auth });
   if (push.code !== 0) throw new Error("source_branch_push_failed:" + push.stderr.slice(0, 240));
   const remoteHead = requireGit(cwd, ["ls-remote", "origin", "refs/heads/" + input.source_branch], "pushed_head_verification_failed").split(/\s+/)[0];
   if (remoteHead !== newHead) throw new Error("pushed_head_mismatch");
