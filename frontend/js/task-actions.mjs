@@ -12,7 +12,10 @@ export function buildStatusSummaryText(task) {
   const pr = task.pr?.url || task.prUrl || "";
   const prNum = task.pr?.number ? "PR #" + task.pr.number : "PR";
   if (task.status === "AWAITING_APPROVAL") {
-    return pr ? "已完成修改与验证，PR 待审批：\n" + pr : "已完成修改与验证，等待审批。";
+    const ciReady = task.ci?.status === "completed" && task.ci?.conclusion === "success" && Boolean(task.headSha) && task.ci?.headSha === task.headSha;
+    const ciPending = task.ci?.status === "pending" || task.ci?.runStatus === "in_progress";
+    const ciText = ciReady ? "CI 已通过当前提交的全部必需检查。" : ciPending ? "CI 仍在检查当前提交，暂不能批准合并。" : "当前提交的 CI 未通过或缺少匹配的成功证据，暂不能批准合并。";
+    return ciText + (pr ? "\\nPR 待审批：" + pr : "");
   }
   if (task.status === "DELIVERED" && task.mergeSha) {
     return prNum + " 已合并（`" + task.mergeSha.slice(0, 8) + "`）。" + (pr ? "\n" + pr : "");
