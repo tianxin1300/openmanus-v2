@@ -187,12 +187,20 @@ async function deployVerify(args, env) {
   const active = Array.isArray(deployments?.deployments) ? deployments.deployments[0] : null;
   const version = active?.versions?.[0] || null;
   if (!active || !version?.version_id) throw new Error("active_production_version_unavailable");
+  const expected = args.expected_merge_sha ? sha(args.expected_merge_sha, "expected_merge_sha") : null;
   let details = {};
-  try { details = await cloudflare(`/workers/scripts/${encodeURIComponent(script)}/versions/${encodeURIComponent(version.version_id)}`, token, account); } catch {}
+  if (expected) {
+    try {
+      details = await cloudflare(`/workers/scripts/${encodeURIComponent(script)}/versions/${encodeURIComponent(version.version_id)}`, token, account);
+    } catch {
+      throw new Error("deployment_sha_unverifiable:version_metadata_unavailable");
+    }
+  }
   const metadata = { ...(version.metadata || {}), ...(details?.metadata || {}), ...(details?.annotations || {}) };
   const candidates = [metadata.git_commit_sha, metadata.commit_sha, metadata.source_sha, metadata.commit_hash, active.source?.sha].filter(Boolean).map(String);
-  const expected = args.expected_merge_sha ? sha(args.expected_merge_sha, "expected_merge_sha") : null;
-  return { account_id: account, script_name: script, deployment_id: active.id, version_id: version.version_id, traffic_percent: Number(version.percentage), deployed_at: active.created_on || active.modified_on || null, expected_merge_sha: expected, matched: expected ? candidates.some((value) => value.toLowerCase() === expected) : null, source_sha_candidates: candidates };
+  if (expected && candidates.length === 0) throw new Error("deployment_sha_unverifiable:source_sha_missing");
+  const matched = expected ? candidates.some((value) => value.toLowerCase() === expected) : null;
+  return { account_id: account, script_name: script, deployment_id: active.id, version_id: version.version_id, traffic_percent: Number(version.percentage), deployed_at: active.created_on || active.modified_on || null, expected_merge_sha: expected, matched, sha_verification: expected ? (matched ? "matched" : "mismatched") : "not_requested", source_sha_candidates: candidates };
 }
 
 async function logSearch(args, env) {
