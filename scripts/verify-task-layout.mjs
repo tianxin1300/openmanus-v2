@@ -116,6 +116,11 @@ export async function checkTaskViewports(page) {
         await page.locator(".progress-summary").click();
       }
       await page.waitForSelector("#progress-details:not([hidden])");
+      const visibleErrorCopy = (await page.locator("#conversation").innerText()) + " " + (await page.locator("#progress-panel").innerText());
+      assert.match(visibleErrorCopy, /任务尚未交付/);
+      assert.doesNotMatch(visibleErrorCopy, /model_returned_no_patches|unrecognized_tool_failure|unknown_error|step_timeout/i);
+      const visibleStepTitles = await page.locator(".step-title").allInnerTexts();
+      assert.ok(visibleStepTitles.every((title) => /[\\u3400-\\u9fff]/u.test(title)), `non-Chinese progress title at ${vp.width}: ${visibleStepTitles.join(" | ")}`);
       assert.equal(await page.locator("#progress-pr").isVisible(), false, `task without PR must NOT show #progress-pr at ${vp.width}`);
       await assertNoTaskHorizontalOverflow(page, "long-tokens-no-pr", vp);
       if (vp.width === 428) {
