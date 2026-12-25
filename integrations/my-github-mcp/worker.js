@@ -212,9 +212,11 @@ function gitOpsRunnerContractValid(workflow, runnerScript, evidenceSource) {
     "conflict_files", "--force-with-lease=refs/heads/", '"HEAD:refs/heads/" + input.source_branch',
     "pushed_head_mismatch", 'input.operation === "merge"', 'const pushArgs = ["push", "--force-with-lease=refs/heads/"'
   ];
+  const evidenceChecks = ["export function validateGitOpsArtifact", "artifact.run_id", "artifact.old_head", "artifact.pr_number", "artifact.push_result", "remoteHead !== expectedRemoteHead", "prHead !== expectedRemoteHead", "prState !=="];
   return workflowChecks.every(value => source.includes(value)) &&
     scriptChecks.every(value => script.includes(value)) &&
-    !/shell_command|commands_json|arbitrary_shell/i.test(source + script);
+    evidenceChecks.every(value => evidence.includes(value)) &&
+    !/shell_command|commands_json|arbitrary_shell/i.test(source + script + evidence);
 }
 async function assertDispatchContracts(token, repo, targetWorkflow) {
   const relay = await workflowSource(token, repo, RELAY);
