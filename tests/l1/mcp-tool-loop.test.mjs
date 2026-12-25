@@ -136,6 +136,13 @@ test("update_ref and cancel_run execute real readback verification via get_ref a
   assert.equal(badCancel.verified, false);
 });
 
+test("workspace dispatch preserves supplied request_id in direct MCP context", async () => {
+  const worker = await readFile(new URL("../../integrations/my-github-mcp/worker.js", import.meta.url), "utf8");
+  assert.match(worker, /suppliedRequestId = operation === "dispatch_workflow"/);
+  assert.match(worker, /requestId = suppliedRequestId \\|\\| "mcp-"/);
+  assert.match(worker, /invalid_request_id/);
+});
+
 test("workspace executor dispatches request_id matching workspace-runner contract", async () => {
   const execSrc = await readFile(new URL("../../src/workspace/executor.mjs", import.meta.url), "utf8");
   assert.match(execSrc, /request_id:\s*reqId/);
