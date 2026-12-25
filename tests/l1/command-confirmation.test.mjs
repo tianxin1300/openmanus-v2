@@ -1,4 +1,5 @@
 import test from "node:test";
+import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { buildPendingAction } from "../../src/orchestrator/pending-action.mjs";
 import {
@@ -26,6 +27,20 @@ test("pasted dangerous commands retain a scoped pending confirmation", () => {
   assert.equal(extractRollbackVersionId("wrangler rollback 84eb57fd-7159-49a7-93b6-2b6bb24fe7f5 --name openmanus-v2"), "84eb57fd-7159-49a7-93b6-2b6bb24fe7f5");
   assert.equal(commandNeedsImpactConfirmation("mv docs/old.md docs/archive.md"), true);
   assert.equal(commandNeedsImpactConfirmation("cp config.json config.bak.json"), true);
+});
+
+test("rollback commands are routed through the production deployment workflow, never Workspace Runner", async () => {
+  const [running, deploy, workflow] = await Promise.all([
+    readFile(new URL("../../src/orchestrator/running-message.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../../src/orchestrator/deploy.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8"),
+  ]);
+  assert.match(running, /rollbackRuntimeManual/);
+  assert.match(deploy, /mode: "rollback-manual"/);
+  assert.match(deploy, /target_version_id/);
+  assert.match(workflow, /TARGET_VERSION_ID/);
+  assert.match(workflow, /npx wrangler rollback/);
+  assert.match(workflow, /Run authenticated production smoke checks after rollback/);
 });
 
 test("dangerous command execution requires an explicit second confirmation", () => {
