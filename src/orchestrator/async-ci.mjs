@@ -113,7 +113,7 @@ export async function syncPendingDocsCi(env, task, scope) {
   );
   const timings = computeTaskTimings({ ...task, steps }, {}, nowMs);
   await auditFor(env, task).write(buildEventEnvelope(task, "task.verification.passed", {
-    headSha: task.headSha, runId: nextCi.runId, runUrl: nextCi.runUrl, conclusion: "success", async: true,
+    headSha: task.headSha, runId: nextCi.runId, runIds: nextCi.runIds, checkedRunCount: nextCi.checkedRunCount, runUrl: nextCi.runUrl, conclusion: "success", async: true,
   })).catch(() => {});
 
   const prUrl = task.pr?.url || null;
