@@ -147,7 +147,7 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
   if (stepEl) {
     stepEl.textContent = deployPending ? "生产部署正在排队" : deployFailed ? "生产部署失败：" + (task.deployError || "请查看部署运行记录")
       : deployComplete ? "已部署生产版本 " + (task.deployedVersionId || "已确认") + "（" + deploySourceLabel + "）"
-      : partial ? t("partialDelivered") : awaiting ? "等待审批" : merged ? "已合并"
+      : partial ? t("partialDelivered") : awaiting ? awaitingLabel : merged ? "已合并"
         : totalChapters > 0 && current?.source === "longdoc" ? current.title + "（" + (completedChapters + 1) + "/" + totalChapters + "章）"
           : failed ? (current?.title || STATUS_LABELS[status] || "失败") : (current?.title || STATUS_LABELS[status] || "执行中");
   }
