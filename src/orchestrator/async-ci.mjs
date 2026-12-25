@@ -11,11 +11,29 @@ function hasAsyncMessage(messages, kind) {
   return Array.isArray(messages) && messages.some((m) => m?.metaType === kind);
 }
 
+export function isPendingCiExpired(task, nowMs = Date.now()) {
+  const startedMs = Date.parse(task?.ci?.startedAt || task?.createdAt || "");
+  return Number.isFinite(startedMs) && nowMs - startedMs >= MAX_PENDING_CI_AGE_MS;
+}
+
+export function buildPendingCiTimeoutUpdate(task, nowMs = Date.now()) {
+  const checkedAt = new Date(nowMs).toISOString();
+  const message = "CI 检查超过 15 分钟仍未完成，已将任务标记为超时失败；PR 保持未批准、未合并。请检查对应提交的 GitHub Actions 运行记录后重新发起验证。";
+  const steps = (task.steps || []).map((step) => step.id === "server-verification"
+    ? { ...step, status: "failed", endedAt: checkedAt, error: message,
+        ...(Number.isFinite(Date.parse(step.startedAt || task.ci?.startedAt || "")) ? { durationMs: Math.max(1, nowMs - Date.parse(step.startedAt || task.ci?.startedAt || "")) } : {}) }
+    : step);
+  const messages = hasAsyncMessage(task.messages, "async_ci_timeout") ? task.messages : [
+    ...(task.messages || []), { role: "assistant", metaType: "async_ci_timeout", content: message, at: checkedAt },
+  ];
+  return { status: "TIMED_OUT", patch: { error: message, steps, messages,
+    ci: { ...task.ci, status: "completed", conclusion: "failure", error: "ci_timeout_15m", completedAt: checkedAt, timedOut: true } } };
+}
+
 export async function scheduleCiFollowUpAlarm(state, task, delayMs = 12000) {
-  if (!state?.storage?.setAlarm) return;
   if (!task || task.status !== "AWAITING_APPROVAL" || task.ci?.status !== "pending") return;
-  const startedMs = Date.parse(task.ci?.startedAt || task.createdAt || "");
-  if (Number.isFinite(startedMs) && Date.now() - startedMs > MAX_PENDING_CI_AGE_MS) return;
+  if (!state?.storage?.setAlarm) throw new Error("ci_alarm_storage_unavailable");
+  if (isPendingCiExpired(task)) return;
   await state.storage.setAlarm(Date.now() + Math.max(500, delayMs));
 }
 
