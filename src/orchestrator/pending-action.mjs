@@ -292,6 +292,27 @@ export function resolvePendingActionTurn({ pendingAction, message, repo, continu
       reply: pendingAction.actionType === "command_confirmation" ? "已取消这条命令请求；命令尚未执行。" : "已取消待办操作，尚未对仓库文件做出改动。",
     };
   }
+
+  if (pendingAction.actionType === "command_confirmation") {
+    const command = String(pendingAction.knownParams?.command || "").trim();
+    if (!command || isCommandExplainIntent(trimmed) || !isCommandExecuteIntent(trimmed)) return null;
+    const needsSecondConfirmation = commandNeedsImpactConfirmation(command);
+    if (needsSecondConfirmation && (!pendingAction.impactConfirmed || !isExplicitHighImpactConfirmation(trimmed))) {
+      const confirmedPendingAction = { ...pendingAction, impactConfirmed: true };
+      return {
+        matched: true, decision: "clarify", clearPendingAction: false, pendingAction: confirmedPendingAction,
+        question: "该命令涉及删除、覆盖、权限或生产影响。目标仓库「" + String(pendingAction.knownParams?.repo || "") +
+          "」，分支「" + String(pendingAction.knownParams?.branch || "尚未绑定任务分支") +
+          "」。请再次明确回复「确认影响并执行」；未收到二次确认前不会运行命令。",
+      };
+    }
+    return {
+      matched: true, decision: "execute", clearPendingAction: true, skipReplayHistory: true,
+      instruction: "在任务工作区执行已确认命令：" + command,
+      resolvedAction: { actionType: isDeploymentCommand(command) ? "deployment_command" : "workspace_exec", command, impactConfirmed: true },
+      auditType: "task.command.confirmed",
+    };
+  }
   const candidates = normalizeCandidateFiles(
     continuity,
     resolvedPrCtx?.files?.length ? resolvedPrCtx : { files: pendingAction.candidateOptions || [] },
