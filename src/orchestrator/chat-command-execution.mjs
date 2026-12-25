@@ -6,7 +6,7 @@ import { json } from "../shared/http.mjs";
 import { extractRollbackVersionId, isDeploymentCommand } from "./command-confirmation.mjs";
 import { deployRuntimeManual, rollbackRuntimeManual } from "./deploy.mjs";
 
-async function executeConfirmedCommand({ env, user, repo, task, command, branch, provider, principal }) {
+export async function executeConfirmedCommand({ env, user, repo, task, command, branch, provider, principal }) {
   if (isDeploymentCommand(command)) {
     if (/\bwrangler\s+deploy\b/i.test(command)) {
       const response = await deployRuntimeManual(new Request("https://app.internal/api/runtime/deploy", {
@@ -26,7 +26,7 @@ async function executeConfirmedCommand({ env, user, repo, task, command, branch,
       return { kind: "clarify", status: 200, reply };
     }
     const response = await rollbackRuntimeManual(new Request("https://app.internal/api/runtime/rollback", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo, targetVersionId }),
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo, targetVersionId, taskId: task?.taskId || null }),
     }), env, user);
     const data = await response.json().catch(() => ({}));
     const link = data.runUrl ? "\n\nActions Run: " + data.runUrl : "";
