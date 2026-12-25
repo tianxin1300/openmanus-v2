@@ -1,4 +1,6 @@
 import { authenticate } from "./identity/access.mjs";
+import { handleRunnerClaim, handleRunnerEvents } from "./workspace/runner-stream.mjs";
+import { streamTaskEvents } from "./orchestrator/task-stream.mjs";
 import { handleChat } from "./orchestrator/entry.mjs";
 import {
   listTasks,
