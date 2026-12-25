@@ -46,13 +46,11 @@ test("task card stream stays open during awaiting-approval CI pending and repain
   const source = await readFile(new URL("../../frontend/js/app.mjs", import.meta.url), "utf8");
   const progress = await readFile(new URL("../../frontend/js/progress.mjs", import.meta.url), "utf8");
   assert.equal(isTerminalStatus("AWAITING_APPROVAL"), true);
-  assert.ok(paintIndex >= 0);
-  const stopIndex = ciPendingIndex + 'task.ci?.status !== "pending"'.length;
-  assert.ok(ciPendingIndex > paintIndex, "CI pending participates in the poll stop condition");
-  assert.ok(stopIndex > paintIndex, "the card is refreshed before terminal-state polling is stopped");
-  assert.match(source.slice(paintIndex, stopIndex), /isTerminalStatus\(task.status\)/);
-  assert.match(source.slice(paintIndex, stopIndex), /task.deployStatus !== "pending"/);
-  assert.ok(source.slice(paintIndex, stopIndex).includes('task.ci?.status !== "pending"'));
+  assert.equal(streamFinished({ status: "AWAITING_APPROVAL", ci: { status: "pending" } }), false);
+  assert.equal(streamFinished({ status: "DELIVERED", deployStatus: "pending" }), false);
+  assert.equal(streamFinished({ status: "AWAITING_APPROVAL", ci: { status: "completed", conclusion: "success" } }), true);
+  assert.doesNotMatch(source, /setTimeout\(resolve, 2500\)|async function poll\(/);
+  assert.match(source, /onTaskEvent: \(taskId, taskRepo\) => \{ if \(currentTask\?\.taskId === taskId\) api\.task\(taskId, taskRepo\)\.then\(\(task\) => \{ if \(currentTask\?\.taskId === taskId\) paint\(task, \{ notify: true \}\)/);
   assert.match(progress, /approve\.disabled = awaiting && !ciReady/);
   assert.match(progress, /setVisible\(approve, awaiting && !approved && ciReady\)/);
 });
