@@ -31,6 +31,16 @@ test("pasted dangerous commands retain a scoped pending confirmation", () => {
   assert.equal(commandNeedsImpactConfirmation("cp config.json config.bak.json"), true);
 });
 
+test("Wrangler deploy dry-run is not a production deployment and can only run as the exact terminal preview", () => {
+  const command = "npx --yes wrangler@4 deploy --dry-run";
+  assert.equal(isDryRunCommand(command), true);
+  assert.equal(isDeploymentCommand(command), false);
+  assert.doesNotMatch(buildCommandConfirmationQuestion(command, "tianxin1300/openmanus-v2", "code/test"), /生产环境|生产部署队列/);
+  assert.equal(validateWorkspaceCommand(command).ok, true);
+  assert.equal(validateWorkspaceCommand("npx --yes wrangler@4 deploy").ok, false);
+  assert.equal(validateWorkspaceCommand("npx --yes wrangler@4 deploy --dry-run --name other-worker").ok, false);
+});
+
 test("rollback commands are routed through the production deployment workflow, never Workspace Runner", async () => {
   const [running, execution, deploy, workflow] = await Promise.all([
     readFile(new URL("../../src/orchestrator/running-message.mjs", import.meta.url), "utf8"),
