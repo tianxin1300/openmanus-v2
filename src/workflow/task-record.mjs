@@ -212,6 +212,7 @@ export class TaskRecord {
       };
       if (next.status !== current.status) next.statusChangedAt = nowIso;
       await this.state.storage.put("task", next);
+      await this.publish(taskChangeEvents(current, next));
       return Response.json(next);
     }
     return Response.json({ error: "not_found" }, { status: 404 });
