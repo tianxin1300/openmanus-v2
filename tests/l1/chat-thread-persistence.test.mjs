@@ -143,6 +143,7 @@ test("chat and clarify threads persist in TaskRecord without branch, PR, taskId,
     const threadDoc = await readRes.json();
     assert.equal(threadDoc.messages.length, 4);
     assert.equal(threadDoc.messages.some((m) => m.role === "user" && m.content.includes("解释一下状态机")), true);
+    assert.equal(threadDoc.messages.some((m) => m.role === "user" && m.content.includes("解释一下状态机")), true);
     assert.equal(threadDoc.branch, null);
     assert.equal(threadDoc.pr, null);
     assert.deepEqual(threadDoc.diff, []);
