@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile, stat } from "node:fs/promises";
 import mcpWorker from "../../integrations/my-github-mcp/worker.js";
+import { callGithubMcpTool } from "../../src/tools/github.mjs";
 
 const TEST_SECRET = "test-mcp-dispatch-token";
 const TEST_GH_TOKEN = "ghp_test_fixture_secret_token_1234567890";
@@ -262,6 +263,45 @@ test("external calling direct bearer permits allowed repos and denies non-allowl
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test("V2 server MCP calls remain limited by the requesting user's authorized repositories", async () => {
+  const calls = [];
+  const env = {
+    MCP_DISPATCH_TOKEN: TEST_SECRET,
+    MY_GITHUB_MCP: {
+      fetch: async (request) => {
+        const body = await request.json();
+        calls.push(body);
+        return new Response(JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { content: [{ type: "text", text: "authorized V2 repository" }] },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      },
+    },
+  };
+
+  await assert.rejects(
+    () => callGithubMcpTool(
+      env,
+      "get_file",
+      { repo: "tianxin1300/openmanus-v2", path: "README.md" },
+      { authorizedRepos: new Set(["acme-org/other-repo"]) },
+    ),
+    /repository_not_authorized/,
+  );
+  assert.equal(calls.length, 0, "unauthorized V2 user must be rejected before calling MCP");
+
+  const result = await callGithubMcpTool(
+    env,
+    "get_file",
+    { repo: "tianxin1300/openmanus-v2", path: "README.md" },
+    { authorizedRepos: new Set(["tianxin1300/openmanus-v2"]) },
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].params.arguments.repo, "tianxin1300/openmanus-v2");
+  assert.equal(result.content[0].text, "authorized V2 repository");
 });
 
 test("codespaces_list calls GitHub /user/codespaces and redacts secrets", async () => {
