@@ -1,6 +1,6 @@
 const EXPLAIN_RE = /^(?:解释|说明|解释一下|说明一下|什么意思|讲讲|它有什么作用|作用是什么)[！!。.\s？?]*$/u;
 const EXECUTE_RE = /^(?:执行|运行|跑一下|执行它|运行它|确认执行|确认影响并执行|我确认影响并执行|二次确认执行|确认|好的执行|就执行|确定执行|好)[！!。.\s]*$/u;
-const DANGEROUS_RE = /(?:wrangler\s+(?:deploy|rollback|delete)|\brollback\b|\brm\s+-rf\b|\brm\b|\bgit\s+push\b|\bgit\s+reset\s+--hard\b|\bterraform\s+destroy\b|\bkubectl\s+delete\b|\bdrop\s+table\b|\bdelete\s+from\b)/i;
+const DANGEROUS_RE = /(?:wrangler\s+(?:deploy|rollback|delete)|\brollback\b|\brm\s+-rf\b|\brm\b|\bmv\b|\bcp\b|\bgit\s+push\b|\bgit\s+reset\s+--hard\b|\bterraform\s+destroy\b|\bkubectl\s+delete\b|\bdrop\s+table\b|\bdelete\s+from\b)/i;
 
 export function isCommandExplainIntent(message) {
   return EXPLAIN_RE.test(String(message || "").trim());
