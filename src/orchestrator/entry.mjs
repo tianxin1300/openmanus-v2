@@ -71,8 +71,7 @@ export async function handleChat(request, env, user) {
     if (isChatOrClarify(loaded)) existingThread = loaded;
     else requestedWorkTask = loaded;
   }
-  canonicalThread = existingThread || requestedWorkTask;
-  let explicitParentTask = null;
+  canonicalThread = existingThread || requestedWorkTask; let explicitParentTask = null;
   const resolvedParentHintId = bodyParentId || canonicalThread?.latestTaskId || requestedWorkTask?.taskId || "";
   if (resolvedParentHintId && env?.TASKS && repo && canPersistChat) {
     const pLoaded = requestedWorkTask && requestedWorkTask.taskId === resolvedParentHintId
