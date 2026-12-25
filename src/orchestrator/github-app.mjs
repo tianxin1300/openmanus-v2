@@ -480,6 +480,7 @@ export async function githubAppAccess(env, user, repositoryFullName) {
     setCachedGithubAppAccess(env, cacheKey, value, tokenExpiresAt, INSTALLATION_ACCESS_TTL_MS, TOKEN_MARGIN_MS);
     return value;
   } catch (error) {
+    if (error?.code === "subrequest_budget_near_limit") throw error;
     const status = error.status || 503, detail = safeError(error, env);
     await writeInstallationStage(env, user.userId, stage, { outcome: "failure", error, installationId: record?.installationId, repositoryFullName }).catch(() => {});
     logInstallationValidationFailed({ error, status, installationId: record?.installationId, repositoryFullName, stage }); await writeAudit(env, user, "github.app.installation.validation_failed", { status, reason: detail }).catch(() => {});
