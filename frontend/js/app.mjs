@@ -236,8 +236,14 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
   try {
     task = await api.task(id, targetRepo);
     conversationThreadId = task.conversationThreadId || task.taskId;
-    if (conversationThreadId !== task.taskId) { const root = await api.task(conversationThreadId, targetRepo); task = root.latestTaskId ? await api.task(root.latestTaskId, targetRepo) : root; }
-    else if (task.latestTaskId) task = await api.task(task.latestTaskId, targetRepo);
+    const rootThread = conversationThreadId !== task.taskId ? await api.task(conversationThreadId, targetRepo) : (task.latestTaskId ? task : null);
+    if (rootThread) {
+      let latest = rootThread;
+      if (rootThread.latestTaskId && rootThread.latestTaskId !== rootThread.taskId) {
+        try { latest = await api.task(rootThread.latestTaskId, targetRepo); } catch { latest = rootThread; }
+      }
+      task = { ...latest, conversationThreadId, messages: mergeConversationMessages(rootThread.messages, latest.messages) };
+    }
   } catch (error) {
     if (seq !== loadSeq) return;
     $("#conversation").replaceChildren();
