@@ -8,7 +8,6 @@ import {
   patchFiles,
   checkRunsOnce,
   createPullRequest,
-  mergePullRequest,
   requiresDeployment,
   isFileNotFoundError,
   describeMissingFile,
@@ -29,6 +28,7 @@ import { looksLikeDeleteIntent } from "./pending-action.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
 import { startStepTiming, completeStepTiming, computeTaskTimings } from "./fast-lane.mjs";
 import { requestCiFollowUpSchedule } from "./async-ci.mjs";
+import { completeWithStepHeartbeat, withStepHeartbeat } from "./step-heartbeat.mjs";
 
 const RESUME_STOP_STATES = new Set([
   "AWAITING_APPROVAL", "DELIVERED", "FAILED", "BLOCKED", "CANCELLED", "TIMED_OUT", "PARTIALLY_DELIVERED",
@@ -174,6 +174,9 @@ export async function executeCodeTask(env, task, provider) {
     if (task.status === "EXECUTING" && !isDeleteTask && !isDetPatch && isLongDocRequest(task.instruction, task)) {
       const longRes = await executeLongDocWorkStep({
         env, task, branch, provider, checkCancel, authorizeTask, assertInstallationAccess, audit, save, nextOpPatch, getBranch, patchFiles,
+        withHeartbeat: ({ step, timeoutMs, run }) => withStepHeartbeat({
+          task, step, timeoutMs, save: (patch) => save(env, task, "EXECUTING", patch), read: () => readTask(env, task),
+        }, run),
       });
       totalChanges += longRes.paths.length;
     } else if (task.status === "EXECUTING") {
@@ -294,7 +297,10 @@ export async function executeCodeTask(env, task, provider) {
               await save(env, task, "EXECUTING", {
                 heartbeatAt: new Date().toISOString(), heartbeatStep: next.title || next.id, heartbeatDetail: "正在请求模型生成改动",
               });
-              rawGen = await provider.complete(genMessages(), { timeoutMs: 60000 });
+              rawGen = await completeWithStepHeartbeat({
+                task, step: next.title || next.id, save: (patch) => save(env, task, "EXECUTING", patch),
+                read: () => readTask(env, task), provider, messages: genMessages(), timeoutMs: 60000,
+              });
               await save(env, task, "EXECUTING", {
                 heartbeatAt: new Date().toISOString(), heartbeatStep: next.title || next.id, heartbeatDetail: "模型已返回，正在检查结果",
               });
@@ -332,7 +338,12 @@ export async function executeCodeTask(env, task, provider) {
             await audit(env, task, "task.step.empty_patches_retry", { stepId: next.id, previousProvider: provider.lastUsed || null });
             authorizeTask(task, "provider:invoke");
             try {
-              const retryOutput = parseModelJson(await provider.complete([...genMessages(), { role: "user", content: "上一次生成未返回有效文件修改补丁。请针对步骤「" + (next.title || next.id) + "」返回至少一条 patches 操作（create、patch 或 delete）。" }], { switchProviderOrKey: true, timeoutMs: 60000 }));
+              const retryMessages = [...genMessages(), { role: "user", content: "上一次生成未返回有效文件修改补丁。请针对步骤「" + (next.title || next.id) + "」返回至少一条 patches 操作（create、patch 或 delete）。" }];
+              const retryRaw = await completeWithStepHeartbeat({
+                task, step: next.title || next.id, save: (patch) => save(env, task, "EXECUTING", patch),
+                read: () => readTask(env, task), provider, messages: retryMessages, timeoutMs: 60000,
+              }, { switchProviderOrKey: true });
+              const retryOutput = parseModelJson(retryRaw);
               const retryPatches = validPatches(retryOutput?.patches);
               if (retryPatches.length) { output = retryOutput; patches = retryPatches; }
             } catch {}
@@ -436,26 +447,6 @@ export async function executeCodeTask(env, task, provider) {
       if (pr.reused) await audit(env, task, "git.pr.reused", { prNumber: pr.number, url: pr.html_url, branch, headSha: task.headSha });
     }
     const prStep = completeStepTiming(task.steps.find((s) => s.id === "server-pr"), { evidence: { url: pr.html_url, number: pr.number } });
-    if (task.approvalMode === "auto_merge_docs" && docsOnly && !asyncCiPending && ci?.conclusion === "success") {
-      try {
-        authorizeTask(task, "github:pr:merge");
-        const merged = await mergePullRequest(env, task.repo, pr.number, { sha: task.headSha, mergeMethod: "squash", commitTitle: "[V2 Task] " + String(task.instruction || ("PR #" + pr.number)).slice(0, 72) }, { task });
-        const at = new Date().toISOString();
-        const approvalDone = completeStepTiming(task.steps.find((s) => s.id === "server-approval"), { evidence: { autoMerged: true, mode: "auto_merge_docs", at, prNumber: pr.number, mergeSha: merged.sha } });
-        task.steps = task.steps.map((s) => (s.id === prStep.id ? prStep : s.id === approvalDone.id ? approvalDone : s));
-        const mergePayload = { prNumber: pr.number, url: pr.html_url, branch, headSha: task.headSha, mergeSha: merged.sha, autoMerged: true, needsDeploy: false };
-        authorizeTask(task, "audit:append");
-        authorizeTask(task, "task:advance");
-        await persistTerminalAuditOrPartial({
-          env, task, events: [{ type: "git.pr.merged", payload: mergePayload }],
-          patch: { steps: task.steps, pr: { number: pr.number, url: pr.html_url, merged: true, mergeSha: merged.sha }, ci, timings: computeTaskTimings(task), approvedAt: at, approvedBy: "policy:auto_merge_docs", mergedAt: at, mergeSha: merged.sha, needsDeploy: false, autoMerged: true },
-          sideEffect: "pr_merge", completeOp: "task.delivered", partialOp: "git.pr.merge.audit_partial", partialMessage: "PR 已自动合并但终态审计写入失败。",
-        });
-        return;
-      } catch (mergeErr) {
-        await audit(env, task, "git.pr.auto_merge_failed", { prNumber: pr.number, error: mergeErr instanceof Error ? mergeErr.message : String(mergeErr) });
-      }
-    }
     const approval = { ...task.steps.find((s) => s.id === "server-approval"), status: "in_progress", startedAt: new Date().toISOString() };
     task.steps = task.steps.map((s) => (s.id === prStep.id ? prStep : s.id === approval.id ? approval : s));
     const finalTimings = computeTaskTimings(task, asyncCiPending ? { ciMs: null } : {});
