@@ -120,7 +120,7 @@ test("semantic routing: ambiguous request returns clarify question without start
   const access = await makeAccessFixture();
   const mcpCalls = [];
   const env = makeEnv(access, mcpCalls);
-  const restore = mockFetch(access, () => JSON.stringify({ kind: "clarify", question: "你想只做分析说明，还是直接修改具体文件？" }));
+  const restore = mockFetch(access, () => JSON.stringify({ intent: "clarify_slot", confidence: 0.92, missingSlots: ["intent"] }));
   try {
     const res = await worker.fetch(new Request("https://v2.example/api/chat", {
       method: "POST",
@@ -144,7 +144,7 @@ test("semantic routing: explicit change request creates task and starts full dyn
   let callNum = 0;
   const restore = mockFetch(access, () => {
     callNum += 1;
-    if (callNum === 1) return JSON.stringify({ kind: "work" });
+    if (callNum === 1) return JSON.stringify({ intent: "work", confidence: 0.95, missingSlots: [] });
     return JSON.stringify({ steps: [{ id: "update-doc", title: "更新说明文档" }] });
   });
   try {
