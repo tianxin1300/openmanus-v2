@@ -210,6 +210,7 @@ export class TaskRecord {
         version: current.version + 1,
         updatedAt: nowIso,
       };
+      if (next.status !== current.status) next.statusChangedAt = nowIso;
       await this.state.storage.put("task", next);
       return Response.json(next);
     }
