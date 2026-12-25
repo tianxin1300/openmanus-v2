@@ -387,7 +387,25 @@ export function resolvePendingActionTurn({ pendingAction, message, repo, continu
 
   let resolvedPaths = [];
   if (explicitPaths.length) resolvedPaths = explicitPaths;
-  else if (idxChoice) resolvedPaths = [idxChoice.path];
+  else if (pendingAction.missingSlots?.includes("confirmation") && pendingAction.knownParams?.targetPaths?.length) {
+    const sameSelection = selectedIndexes.length && selectedIndexes.length === pendingAction.selectionIndexes?.length
+      && selectedIndexes.every((n, i) => n === pendingAction.selectionIndexes[i]);
+    if (confirmed || sameSelection) resolvedPaths = pendingAction.knownParams.targetPaths;
+    else if (selectedIndexes.length) resolvedPaths = candidates.filter((_, i) => selectedIndexes.includes(i + 1)).map((c) => c.path);
+  } else if (pendingAction.missingSlots?.includes("targetPath") && selectedIndexes.length) {
+    const selectedPaths = candidates.filter((_, i) => selectedIndexes.includes(i + 1)).map((c) => c.path);
+    const nextPendingAction = {
+      ...buildPendingAction({
+        actionType: pendingAction.actionType,
+        knownParams: { repo, prNumber, prUrl, branch, targetPaths: selectedPaths },
+        missingSlots: ["confirmation"],
+        candidateOptions: candidates,
+        question: "已选择「" + selectedPaths.join("、") + "」。请再次回复「" + selectedIndexes.join("+") + "」确认删除；未确认前不会删除文件。",
+      }),
+      selectionIndexes: selectedIndexes,
+    };
+    return { matched: true, decision: "clarify", clearPendingAction: false, pendingAction: nextPendingAction, question: nextPendingAction.question };
+  } else if (idxChoice) resolvedPaths = [idxChoice.path];
   else if (chooseAll) resolvedPaths = candidates.map((c) => c.path);
   else if (confirmed) {
     if (pendingAction.knownParams?.targetPaths?.length) resolvedPaths = pendingAction.knownParams.targetPaths;
