@@ -357,7 +357,7 @@ async function gitOps(args, context, dispatch) {
   }
   const expectedHead = sha(String(pr.head?.sha || ""), "pr_head_sha");
   const [protection, targetBranch] = await Promise.all([
-    fetch(API + "/repos/" + repo + "/branches/" + source.split("/").map(encodeURIComponent).join("/") + "/protection", {
+    fetch(API + "/repos/" + repo + "/branches/" + encodeURIComponent(source) + "/protection", {
       headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "my-github-mcp" }
     }),
     github("/repos/" + repo + "/branches/" + target.split("/").map(encodeURIComponent).join("/"), token)
