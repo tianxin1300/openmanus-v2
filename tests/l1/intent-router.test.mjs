@@ -5,6 +5,8 @@ import {
   cosineSimilarity,
   embedText,
   routeIntent,
+  semanticMatch,
+  INTENT_EXAMPLES,
 } from "../../src/orchestrator/intent-router.mjs";
 
 test("layer one routes punctuation questions, cancel words, shell commands and PR references deterministically", () => {
