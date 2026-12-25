@@ -45,6 +45,8 @@ test("MCP relay source validation matches V2 contract and rejects the frozen com
   const contract = worker.slice(start, end);
   assert.match(contract, /openmanus-gateway-app/);
   assert.ok(contract.includes(String.raw`workspace-runner\.yml`));
+  assert.ok(contract.includes(String.raw`git-ops-runner\.yml`));
+  assert.ok(contract.includes("relay_git_ops_input_schema_invalid"));
   assert.ok(contract.includes(String.raw`ci\.yml`));
   assert.ok(contract.includes(String.raw`contents:\s*read`));
   assert.match(contract, /issue_comment/);
