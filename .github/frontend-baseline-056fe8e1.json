@@ -45,7 +45,7 @@
     "frontend/js/i18n.mjs": {
       "currentMainSha256": "ab04ae561821c3407fc8411fb86abaad8e3659103f4041ae2dd2160da36d9364",
       "baselineSha256": null,
-      "reason": "Added after 056fe8e1 for bilingual GitHub connection and repository settings copy; Add bilingual i18n keys for file viewer menu actions and copy-path success/fallback notices"
+      "reason": "Added after 056fe8e1 for bilingual GitHub connection and repository settings copy; Add bilingual i18n keys for file viewer menu actions and copy-path success/fallback notices; Background task panel: SSE task event stream replaces polling"
     },
     "frontend/styles/app.css": {
       "currentMainSha256": "43887869609474a88a10a7e03d2c603bfbf77baf08f44663cb9d2dd5e9d6f164",
