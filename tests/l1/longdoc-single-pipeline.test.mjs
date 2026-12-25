@@ -49,3 +49,22 @@ test("long-form tasks bypass the generic dynamic planner and use chapter progres
   assert.equal(measureLongDocWriteToVerify("invalid", "2026-12-25T06:00:30.001Z"), null);
   assert.doesNotMatch(runner, /waitForChecks\(/);
 });
+
+test("write-to-verify SLA starts at the actual successful branch persistence time", async () => {
+  let commitReturnedAt = 0;
+  const persisted = await persistMarkdownToBranch({
+    env: {}, task: { repo: "owner/repo" }, branch: "code/longdoc-test", path: "docs/test.md",
+    content: "# persisted\n", branchSha: "a".repeat(40), isNewFile: true,
+    patchFiles: async (_env, _repo, _branchSha, _branch, patches) => {
+      assert.equal(patches[0].action, "create");
+      commitReturnedAt = Date.now();
+      return { headSha: "b".repeat(40), changes: [{ path: "docs/test.md", status: "added" }] };
+    },
+  });
+  const writtenAtMs = Date.parse(persisted.persistedAt);
+  assert.ok(Number.isFinite(writtenAtMs));
+  assert.ok(writtenAtMs >= commitReturnedAt, "write timestamp must be captured after the branch commit returns");
+  const measured = measureLongDocWriteToVerify(persisted.persistedAt, new Date(writtenAtMs + 30001).toISOString());
+  assert.equal(measured.writeToVerifyMs, 30001);
+  assert.equal(measured.exceeded, true);
+});
