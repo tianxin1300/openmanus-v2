@@ -169,6 +169,7 @@ test("confirmed command handler delegates to workspace_exec and returns runner o
   assert.match(source, /execution\.logs/);
   assert.match(source, /execution\.run_url/);
   assert.doesNotMatch(source, /buildCommandExecutionUnavailableReply/);
+  assert.doesNotMatch(source, /暂时无法解释这条命令|我没有把这条消息加入任务|我还不能确定你的意思|没有运行这条命令/);
 });
 
 test("explaining a pasted command answers in chat without changing the running task", async () => {
