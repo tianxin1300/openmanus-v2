@@ -87,7 +87,7 @@ Direct Bearer `update_file` and non-L4 `dispatch_workflow` calls are forwarded o
 
 Other direct Bearer GitHub operations use the Worker-held `GATEWAY_GITHUB_TOKEN`; GitHub enforces its actual permissions and the MCP returns the real API errors. Branch/file writes reject `main`, `master`, the repository default branch, and branches reported protected (including a protection-read failure); path traversal and sensitive Secrets/credential paths are rejected. `delete_branch` is restricted to this repository, reports the pre-delete Head SHA, and verifies the branch is absent after deletion.
 
-The Worker currently declares **70 MCP tools** in its `tools/list` response. `get_file_range` is the bounded line-oriented read tool; `get_file` remains the full-file read tool:
+The Worker currently declares **75 MCP tools** in its `tools/list` response. `get_file_range` is the bounded line-oriented read tool; `get_file` remains the full-file read tool:
 
 | Area | Tools |
 | --- | --- |
