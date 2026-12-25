@@ -152,7 +152,7 @@ export async function handleChat(request, env, user) {
     }
     if (detTurn.decision === "execute") {
       if (!repo) return json({ kind: "clarify", reply: "请先选择要操作的目标仓库，再继续执行这项改动。", question: "请先选择要操作的目标仓库，再继续执行这项改动。" });
-      if (existingThread) await updateTaskRecord(env, existingThread, null, { pendingAction: null }).catch(() => {});
+      if (canonicalThread?.pendingAction) await updateTaskRecord(env, canonicalThread, null, { pendingAction: null });
       if (detTurn.auditType !== null) {
         await audit(env, chatTask, "pending_action.resolved", {
           actionType: detTurn.resolvedAction?.actionType || null,
