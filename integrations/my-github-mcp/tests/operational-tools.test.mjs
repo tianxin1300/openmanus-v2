@@ -274,7 +274,7 @@ test("log_search redacts quoted JSON credential properties", async () => {
   const body = await call("log_search", { keyword: "deploy", since: "2026-12-25T00:00:00Z", until: "2026-12-25T01:00:00Z", service_name: "openmanus-v2" });
   const output = body.result.lines.join("\\n");
   assert.equal(body.result.count, 1);
-  assert.doesNotMatch(output, /token-secret-value|api-token-secret-value|client-secret-value/);
+  assert.doesNotMatch(output, /alpha-value|beta-value|gamma-value/);
   assert.equal((output.match(/REDACTED/g) || []).length >= 3, true);
 });
 
