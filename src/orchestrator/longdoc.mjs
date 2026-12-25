@@ -94,6 +94,7 @@ export async function generateChapterWithContinuation({
   onPartial = null,
   onGateRejected = null,
   onHeartbeat = null,
+  withHeartbeat = null,
 }) {
   const routed = resolveLongDocProvider(env, provider);
   const modelsUsed = [];
@@ -127,14 +128,25 @@ export async function generateChapterWithContinuation({
 
   const runCall = async (msgs, switchModel = false) => {
     if (typeof onHeartbeat === "function") await onHeartbeat({ phase: "模型请求已发出", provider: routed.provider, switchModel });
-    const res = await invokeDetailed(routed, msgs, {
+    const invoke = (activeSignal, switchProviderOrKey) => invokeDetailed(routed, msgs, {
       maxTokens: LONGDOC_MAX_TOKENS,
       jsonMode: false,
       temperature: 0.45,
       timeoutMs,
-      signal,
-      switchProviderOrKey: switchModel,
+      signal: activeSignal || signal,
+      switchProviderOrKey,
     });
+    let res;
+    try {
+      res = withHeartbeat
+        ? await withHeartbeat({ step: chapterTitle, timeoutMs, run: (activeSignal) => invoke(activeSignal, switchModel) })
+        : await invoke(signal, switchModel);
+    } catch (error) {
+      if (error?.message === "task_cancelled" || !/timeout|provider_all_unavailable/i.test(String(error?.message || ""))) throw error;
+      res = withHeartbeat
+        ? await withHeartbeat({ step: chapterTitle, timeoutMs, run: (activeSignal) => invoke(activeSignal, true) })
+        : await invoke(signal, true);
+    }
     recordModel(res);
     finishReason = res.finish_reason || "stop";
     if (typeof onHeartbeat === "function") await onHeartbeat({ phase: "模型响应已返回", provider: res.provider || routed.provider });
@@ -259,7 +271,7 @@ export async function preservePartialProseOnJsonError({ env, task, branch, rawTe
 }
 
 export async function executeLongDocWorkStep({
-  env, task, branch, provider, checkCancel, authorizeTask, assertInstallationAccess, audit, save, nextOpPatch, getBranch, patchFiles, onHeartbeat = null,
+  env, task, branch, provider, checkCancel, authorizeTask, assertInstallationAccess, audit, save, nextOpPatch, getBranch, patchFiles, onHeartbeat = null, withHeartbeat = null,
 }) {
   const spec = task.longDoc || extractLongDocSpec(task.instruction, task.attachments, task.taskId);
   const targetPath = task.longDocState?.path || spec.targetPath || "docs/新论文.md";
@@ -272,10 +284,18 @@ export async function executeLongDocWorkStep({
       await save(env, task, "EXECUTING", {
         heartbeatAt: new Date().toISOString(), heartbeatStep: "拆分文章章节", heartbeatDetail: "正在确定章节结构",
       });
-      rawPlan = await provider.complete([
+      const planMessages = [
         { role: "system", content: "Return JSON {chapters:[{title,summary,targetChars}]}. Split the long document into ordered chapters targeting 2000-3000 chars each. Include any user-requested parts verbatim in chapter titles. Chapter titles must be Chinese. Only return valid JSON." },
         { role: "user", content: task.instruction },
-      ], { timeoutMs: 60000 });
+      ];
+      const planRun = (switchProviderOrKey) => withHeartbeat
+        ? withHeartbeat({ step: "拆分文章章节", timeoutMs: 60000, run: (signal) => provider.complete(planMessages, { timeoutMs: 60000, signal, switchProviderOrKey }) })
+        : provider.complete(planMessages, { timeoutMs: 60000, switchProviderOrKey });
+      try { rawPlan = await planRun(false); }
+      catch (error) {
+        if (error?.message === "task_cancelled" || !/timeout|provider_all_unavailable/i.test(String(error?.message || ""))) throw error;
+        rawPlan = await planRun(true);
+      }
       await save(env, task, "EXECUTING", {
         heartbeatAt: new Date().toISOString(), heartbeatStep: "拆分文章章节", heartbeatDetail: "章节结构已返回",
       });
@@ -349,6 +369,7 @@ export async function executeLongDocWorkStep({
       chapterSummary: ch.summary, priorTail, initialPartial: resumePartial, targetChars: ch.targetChars, minChars: perChapterMin,
       requiredParts: chapters.length === 1 ? spec.requiredParts : [],
       onGateRejected: async (info) => audit(env, task, "longdoc.gate.rejected", { path: targetPath, ...info }),
+      withHeartbeat,
       onHeartbeat: async (info) => {
         const at = new Date().toISOString();
         await save(env, task, "EXECUTING", { heartbeatAt: at, heartbeatStep: "第 " + (idx + 1) + " 章：" + chapterName, heartbeatDetail: info.phase });
