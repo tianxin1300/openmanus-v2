@@ -4,7 +4,7 @@ import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { createTaskRecord, getTaskRecord } from "../../src/workflow/task-store.mjs";
 import { syncPendingDeployment, scheduleDeployFollowUpAlarm } from "../../src/orchestrator/deploy.mjs";
 
-function makeEnv(taskId) {
+function makeEnv(taskId, jobLogs = null) {
   const envRef = { env: null };
   const objects = new Map();
   const alarms = [];
