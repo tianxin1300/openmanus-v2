@@ -160,7 +160,7 @@ test("regression: create thesis.md -> clarify turn -> delete keeps same rootThre
       }),
     }), env, USER);
     assert.equal(r3.status, 200);
-    assert.equal(callIdx, 2, "approval-waiting messages may classify but must return chat rather than start work");
+    assert.equal(callIdx, 1, "approval-waiting confirmations are answered in chat without creating work");
     const d3 = await r3.json();
     assert.equal(d3.kind, "chat");
     assert.equal(d3.threadId, d2.threadId);
