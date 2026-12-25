@@ -216,13 +216,49 @@ async function deployVerify(args, env) {
   } catch {
     metadataLookupFailed = true;
   }
-  const metadata = { ...(version.metadata || {}), ...(active.annotations || {}), ...(details?.metadata || {}), ...(details?.annotations || {}) };
-  const tagSha = typeof metadata["workers/tag"] === "string" ? metadata["workers/tag"].match(/\b([0-9a-f]{40})\b/i)?.[1] : null;
-  const msgSha = typeof metadata["workers/message"] === "string" ? metadata["workers/message"].match(/(?:source_sha|git_commit_sha|commit_sha)\s*[:=]\s*([0-9a-f]{40})\b/i)?.[1] : null;
-  const candidates = [...new Set([metadata.git_commit_sha, metadata.commit_sha, metadata.source_sha, metadata.commit_hash, active.source?.sha, tagSha, msgSha].filter(Boolean).map(String))];
+  const normalizeCandidate = (value) => {
+    if (typeof value !== "string") return null;
+    const trimmed = value.trim();
+    return SHA_RE.test(trimmed) ? trimmed.toLowerCase() : null;
+  };
+  const extractMessageSha = (value) => {
+    if (typeof value !== "string") return null;
+    const m = value.match(/(?:^|[\s,;])(?:source_sha|git_commit_sha|commit_sha)\s*[:=]\s*([0-9a-f]{40})(?=$|[\s,;])/i);
+    return m ? m[1].toLowerCase() : null;
+  };
+  const candidates = [...new Set([
+    active.annotations?.["workers/tag"],
+    details?.annotations?.["workers/tag"],
+    version.metadata?.["workers/tag"],
+    details?.metadata?.["workers/tag"],
+    extractMessageSha(active.annotations?.["workers/message"]),
+    extractMessageSha(details?.annotations?.["workers/message"]),
+    extractMessageSha(version.metadata?.["workers/message"]),
+    extractMessageSha(details?.metadata?.["workers/message"]),
+    active.annotations?.source_sha,
+    details?.annotations?.source_sha,
+    details?.metadata?.source_sha,
+    version.metadata?.source_sha,
+    active.annotations?.git_commit_sha,
+    details?.annotations?.git_commit_sha,
+    details?.metadata?.git_commit_sha,
+    version.metadata?.git_commit_sha,
+    active.annotations?.commit_sha,
+    details?.annotations?.commit_sha,
+    details?.metadata?.commit_sha,
+    version.metadata?.commit_sha,
+    active.annotations?.commit_hash,
+    details?.annotations?.commit_hash,
+    details?.metadata?.commit_hash,
+    version.metadata?.commit_hash,
+    active.source?.sha,
+  ].map(normalizeCandidate).filter(Boolean))];
   if (expected && candidates.length === 0) throw new Error(metadataLookupFailed ? "deployment_sha_unverifiable:version_metadata_unavailable" : "deployment_sha_unverifiable:source_sha_missing");
-  const matched = expected ? candidates.some((value) => value.toLowerCase() === expected) : null;
-  return { account_id: account, script_name: script, deployment_id: active.id, version_id: version.version_id, traffic_percent: Number(version.percentage), deployed_at: active.created_on || active.modified_on || null, source_sha: candidates[0] || null, expected_merge_sha: expected, matched, sha_verification: expected ? (matched ? "matched" : "mismatched") : "not_requested", source_sha_candidates: candidates };
+  const conflict = candidates.length > 1;
+  const resolvedSha = conflict ? null : (candidates[0] || null);
+  const matched = expected ? (!conflict && resolvedSha === expected) : null;
+  const shaVerification = conflict ? "conflict" : (expected ? (matched ? "matched" : "mismatched") : "not_requested");
+  return { account_id: account, script_name: script, deployment_id: active.id, version_id: version.version_id, traffic_percent: Number(version.percentage), deployed_at: active.created_on || active.modified_on || null, source_sha: resolvedSha, expected_merge_sha: expected, matched, sha_conflict: conflict, sha_verification: shaVerification, source_sha_candidates: candidates };
 }
 
 function redactLogLine(value) {

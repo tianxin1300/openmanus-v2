@@ -423,3 +423,81 @@ test("deploy_verify ignores non-SHA workers/message text and deploy workflows ta
   assert.match(mcpYml, /wrangler@4 deploy --config wrangler\.toml --name my-github-mcp --keep-vars --tag "\$\{GITHUB_SHA\}" --message "source_sha=\$\{GITHUB_SHA\}"/);
   assert.match(mcpYml, /Tag final active MCP Worker version with source SHA/);
 });
+
+test("deploy_verify filters invalid SHA formats and prioritizes deployment workers/tag annotation", async () => {
+  const UPPER = HEAD.toUpperCase();
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith("/deployments")) {
+      return githubResponse(url.pathname, {
+        success: true,
+        result: {
+          deployments: [{
+            id: "dep-prio",
+            annotations: { "workers/tag": `  ${UPPER}  `, git_commit_sha: "main", commit_sha: "deadbeef" },
+            versions: [{ version_id: "v-prio", percentage: 100, metadata: { source_sha: "invalid-" + HEAD } }],
+          }],
+        },
+      });
+    }
+    if (url.pathname.endsWith("/versions/v-prio")) {
+      return githubResponse(url.pathname, {
+        success: true,
+        result: {
+          annotations: { "workers/tag": HEAD, "workers/message": "source_sha=not-a-valid-sha" },
+          metadata: { commit_hash: "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz" },
+        },
+      });
+    }
+    throw new Error("unexpected " + url.pathname);
+  };
+  const body = await call("deploy_verify", { expected_merge_sha: HEAD });
+  assert.equal(body.result.source_sha, HEAD);
+  assert.equal(body.result.sha_conflict, false);
+  assert.equal(body.result.matched, true);
+  assert.equal(body.result.sha_verification, "matched");
+  assert.deepEqual(body.result.source_sha_candidates, [HEAD]);
+});
+
+test("deploy_verify returns explicit conflict status without picking first candidate when valid SHAs disagree", async () => {
+  const OTHER = "b".repeat(40);
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith("/deployments")) {
+      return githubResponse(url.pathname, {
+        success: true,
+        result: {
+          deployments: [{
+            id: "dep-conflict",
+            annotations: { "workers/tag": HEAD, "workers/message": `source_sha=${OTHER}` },
+            versions: [{ version_id: "v-conflict", percentage: 100 }],
+          }],
+        },
+      });
+    }
+    if (url.pathname.endsWith("/versions/v-conflict")) {
+      return githubResponse(url.pathname, {
+        success: true,
+        result: {
+          annotations: { "workers/tag": HEAD },
+          metadata: { git_commit_sha: OTHER },
+        },
+      });
+    }
+    throw new Error("unexpected " + url.pathname);
+  };
+
+  const withoutExpected = await call("deploy_verify", {});
+  assert.equal(withoutExpected.result.source_sha, null);
+  assert.equal(withoutExpected.result.sha_conflict, true);
+  assert.equal(withoutExpected.result.sha_verification, "conflict");
+  assert.equal(withoutExpected.result.matched, null);
+  assert.deepEqual(withoutExpected.result.source_sha_candidates, [HEAD, OTHER]);
+
+  const withExpected = await call("deploy_verify", { expected_merge_sha: HEAD });
+  assert.equal(withExpected.result.source_sha, null);
+  assert.equal(withExpected.result.sha_conflict, true);
+  assert.equal(withExpected.result.sha_verification, "conflict");
+  assert.equal(withExpected.result.matched, false);
+  assert.deepEqual(withExpected.result.source_sha_candidates, [HEAD, OTHER]);
+});
