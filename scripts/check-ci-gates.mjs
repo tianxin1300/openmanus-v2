@@ -96,11 +96,12 @@ export function checkPrFileList({ changedFiles, prBody }) {
   return errors;
 }
 
-export function checkFrontendChurn(numstatRows) {
+export function checkFrontendChurn(numstatRows, addedFiles = []) {
   const errors = [];
+  const added = new Set(addedFiles);
   for (const row of numstatRows) {
     if (!row.file.startsWith("frontend/")) continue;
-    if (row.binary) continue;
+    if (row.binary || added.has(row.file)) continue;
     if (row.additions > row.deletions * 2 && row.additions > 50) {
       errors.push(`FRONTEND_CHURN_EXCEEDED ${row.file}: +${row.additions} / -${row.deletions} (additions > 2 * deletions and > 50)`);
     }
