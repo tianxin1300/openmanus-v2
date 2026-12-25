@@ -607,7 +607,8 @@ async function dispatchThroughRelay(context, targetWorkflow, targetRef, targetIn
     gitOpsResult.operation === expectedOperation &&
     gitOpsResult.source_branch === inputs.source_branch &&
     gitOpsResult.target_branch === inputs.target_branch &&
-    gitOpsResult.old_head === inputs.expected_head_sha &&
+    String(gitOpsResult.pr_number) === String(inputs.pr_number) &&
+    gitOpsResult.old_head === inputs.expected_head_sha && /^[0-9a-f]{40}$/.test(String(gitOpsResult.target_head || "")) &&
     String(gitOpsResult.run_id) === String(targetRun?.id) &&
     ((gitOpsResult.status === "success" && /^[0-9a-f]{40}$/.test(String(gitOpsResult.new_head || "")) &&
       gitOpsResult.push_result === "pushed_and_verified" && Array.isArray(gitOpsResult.conflict_files) && gitOpsResult.conflict_files.length === 0) ||
