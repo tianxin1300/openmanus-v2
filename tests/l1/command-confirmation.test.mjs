@@ -31,6 +31,7 @@ test("pasted dangerous commands retain a scoped pending confirmation", () => {
 test("dangerous command execution requires an explicit second confirmation", () => {
   assert.equal(isExplicitHighImpactConfirmation("确认影响并执行"), true);
   assert.equal(isCommandExecuteIntent("确认影响并执行"), true);
+  assert.equal(isCommandExecuteIntent("确认改走应用内生产部署队列"), true);
   assert.equal(isExplicitHighImpactConfirmation("执行"), false);
   assert.equal(isExplicitHighImpactConfirmation("好"), false);
 });
