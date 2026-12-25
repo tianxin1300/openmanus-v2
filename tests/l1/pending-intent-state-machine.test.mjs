@@ -279,20 +279,40 @@ test("2. clarify persists pendingAction, slot-fill skips classifier & clears pen
     const d2 = await r2.json();
     assert.equal(d2.pendingAction?.status, "pending");
 
-    const r3 = await handleChat(new Request("https://v2.example.com/api/chat", {
+    const r3a = await handleChat(new Request("https://v2.example.com/api/chat", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "thesis.md", repo: REPO, threadId: d2.threadId }),
+      body: JSON.stringify({ message: "全部1和2", repo: REPO, threadId: d2.threadId }),
     }), env, USER);
-    assert.equal(r3.status, 202);
+    assert.equal(r3a.status, 200);
+    const d3a = await r3a.json();
+    assert.equal(d3a.kind, "clarify");
+    assert.equal(d3a.threadId, d2.threadId, "selection must stay on the original thread id");
+    assert.deepEqual(d3a.pendingAction?.knownParams?.targetPaths, ["notes.md", "thesis.md"]);
+    assert.deepEqual(d3a.pendingAction?.missingSlots, ["confirmation"]);
+
+    const r3b = await handleChat(new Request("https://v2.example.com/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "1+2", repo: REPO, threadId: d3a.threadId }),
+    }), env, USER);
+    assert.equal(r3b.status, 202);
     assert.equal(llmCalls, 0);
-    const d3 = await r3.json();
+    const d3 = await r3b.json();
+    assert.equal(d3.threadId, d2.threadId);
+    assert.equal(d3.rootThreadId, d2.threadId);
     assert.equal(d3.pendingActionCleared, true);
-    assert.deepEqual(d3.resolvedAction?.targetPaths, ["thesis.md"]);
+    assert.deepEqual(d3.resolvedAction?.targetPaths, ["notes.md", "thesis.md"]);
     const task3 = await getTaskRecord(env, USER.userId, REPO, d3.taskId);
     assert.equal(task3.skipReplayHistory, true);
-    assert.equal(task3.instruction, "删除目标文件：thesis.md");
+    assert.equal(task3.instruction, "删除目标文件：notes.md、thesis.md");
     assert.ok(task3.turnMessageStartIndex >= 1);
     assert.equal((await getTaskRecord(env, USER.userId, REPO, d2.threadId)).pendingAction, null);
+    assert.equal((await getTaskRecord(env, USER.userId, REPO, d2.threadId)).latestTaskId, d3.taskId);
+
+    await executeCodeTask(env, structuredClone(task3), { provider: "fake", model: "fake-1", complete: async () => { throw new Error("unexpected LLM call"); } });
+    const done = await getTaskRecord(env, USER.userId, REPO, d3.taskId);
+    assert.equal(done.status, "AWAITING_APPROVAL");
+    assert.deepEqual(done.diff.filter((f) => f.status === "deleted").map((f) => f.path).sort(), ["notes.md", "thesis.md"]);
+    assert.deepEqual(mcp.calls.filter((call) => call.name === "delete_file").map((call) => call.args.path).sort(), ["notes.md", "thesis.md"]);
   } finally {
     globalThis.fetch = origFetch;
   }
