@@ -194,7 +194,6 @@ function paint(task, { notify = false } = {}) {
   if (notify) notifyTransition(task);
 }
 function clearConversation() {
-  pollController?.abort();
   currentTask = null;
   activeChatThreadId = null; activeChatThread = null; rootThreadId = null; lastWorkTaskId = null; boundBranch = ""; boundPr = null; boundBranchState = "none"; lastDiffData = null;
   expanded = false;
