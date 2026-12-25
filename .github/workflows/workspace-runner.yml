@@ -284,8 +284,8 @@ jobs:
               for (const item of result.results || []) {
                 console.log("COMMAND: " + item.command);
                 console.log("EXIT_CODE: " + item.exitCode);
-                if (item.stdout) console.log("STDOUT:\\n" + item.stdout);
-                if (item.stderr) console.log("STDERR:\\n" + item.stderr);
+                if (item.stdout) console.log("STDOUT:\n" + item.stdout);
+                if (item.stderr) console.log("STDERR:\n" + item.stderr);
               }
             '
           fi
