@@ -1,0 +1,60 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+
+const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
+
+test("V2 dispatch relay is limited to the authorized app, repository, and minimum token scopes", async () => {
+  const relay = await read("../../.github/workflows/controlled-workflow-dispatch-relay.yml");
+  assert.match(relay, /^name: controlled-workflow-dispatch-relay/m);
+  assert.match(relay, /github\.actor == 'openmanus-gateway-app\[bot\]'/);
+  assert.match(relay, /actions: write/);
+  assert.match(relay, /contents: read/);
+  assert.doesNotMatch(relay, /^\s+contents: write$/m);
+  assert.doesNotMatch(relay, /^\s+issue_comment:/m);
+  assert.match(relay, /mcp-\[0-9a-f\]\{48\}/);
+  assert.match(relay, /workspace-runner\.yml/);
+  assert.match(relay, /ci\.yml/);
+  assert.match(relay, /relay_workspace_runner_input_schema_invalid/);
+  assert.match(relay, /relay_workspace_branch_scope_denied/);
+  assert.match(relay, /relay_duplicate_request_id/);
+});
+
+test("MCP relay source validation matches V2 contract and rejects the frozen comment relay", async () => {
+  const worker = await read("../../integrations/my-github-mcp/worker.js");
+  const start = worker.indexOf("function relaySourceContractValid(source) {");
+  const end = worker.indexOf("\nfunction workbenchSourceContractValid", start);
+  assert.ok(start >= 0 && end > start);
+  const contract = worker.slice(start, end);
+  assert.match(contract, /openmanus-gateway-app/);
+  assert.match(contract, /workspace-runner\.yml/);
+  assert.match(contract, /ci\.yml/);
+  assert.match(contract, /contents:\\s\*read/);
+  assert.doesNotMatch(contract, /issue_comment/);
+});
+
+test("target workflows expose request_id correlation required by the controlled relay", async () => {
+  const [runner, ci, executor] = await Promise.all([
+    read("../../.github/workflows/workspace-runner.yml"),
+    read("../../.github/workflows/ci.yml"),
+    read("../../src/workspace/executor.mjs"),
+  ]);
+  assert.match(runner, /request_id:/);
+  assert.match(runner, /run-name: Workspace Exec .*inputs\.request_id/);
+  assert.match(runner, /REQUEST_ID: \$\{\{ inputs\.request_id \}\}/);
+  assert.match(ci, /request_id:/);
+  assert.match(ci, /inputs\.request_id/);
+  assert.match(executor, /String\(item\.display_title \|\| ""\)\.includes\(runName\)/);
+});
+
+test("Workspace Runner writes stdout, stderr, and execution evidence outside the checkout", async () => {
+  const runner = await read("../../.github/workflows/workspace-runner.yml");
+  assert.match(runner, /RUNNER_TEMP\/workspace-exec-result/);
+  assert.match(runner, /Emit command output to runner logs/);
+  assert.match(runner, /STDOUT:/);
+  assert.match(runner, /STDERR:/);
+  assert.match(runner, /AFTER_SHA=/);
+  assert.match(runner, /CHANGED_PATHS=/);
+  assert.match(runner, /persist-credentials: false/);
+  assert.match(runner, /sudo -u nobody/);
+});
