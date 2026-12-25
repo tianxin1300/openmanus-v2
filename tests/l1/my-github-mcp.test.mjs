@@ -158,8 +158,8 @@ test("get_file_range reads exact lines, reports middle offsets, enforces caps, a
     assert.match(firstText, new RegExp("^total_bytes: " + new TextEncoder().encode(source).byteLength + "$", "m"));
     assert.match(firstText, /^truncated: false$/m);
     assert.match(firstText, /^next_start_line: none$/m);
-    const firstContent = firstText.split("content:\\n")[1];
-    assert.deepEqual(firstContent.split("\\n"), lines.slice(0, 20).map((line, index) => (index + 1) + ": " + line));
+    const firstContent = firstText.split("content:\n")[1];
+    assert.deepEqual(firstContent.split("\n"), lines.slice(0, 20).map((line, index) => (index + 1) + ": " + line));
     assert.ok(firstContent.trim().length > 0, "range output must contain file lines");
 
     const middleStart = 410;
@@ -174,7 +174,7 @@ test("get_file_range reads exact lines, reports middle offsets, enforces caps, a
     const middleText = middle.result.content[0].text;
     assert.match(middleText, new RegExp("^start_line: " + middleStart + "$", "m"));
     assert.match(middleText, new RegExp("^end_line: " + (middleStart + 4) + "$", "m"));
-    assert.deepEqual(middleText.split("content:\\n")[1].split("\\n"), lines.slice(middleStart - 1, middleStart + 4).map((line, index) => (middleStart + index) + ": " + line));
+    assert.deepEqual(middleText.split("content:\n")[1].split("\n"), lines.slice(middleStart - 1, middleStart + 4).map((line, index) => (middleStart + index) + ": " + line));
 
     const cappedEnv = { ...env, MCP_FILE_RANGE_MAX_LINES: "3" };
     const cappedRes = await mcpWorker.fetch(rpc("tools/call", {
@@ -191,7 +191,7 @@ test("get_file_range reads exact lines, reports middle offsets, enforces caps, a
     assert.match(cappedText, /^end_line: 3$/m);
     assert.match(cappedText, /^truncated: true$/m);
     assert.match(cappedText, /^next_start_line: 4$/m);
-    assert.equal(cappedText.split("content:\\n")[1].split("\\n").length, 3);
+    assert.equal(cappedText.split("content:\n")[1].split("\n").length, 3);
 
     const outOfRange = await call({
       repo: "tianxin1300/openmanus-v2",
