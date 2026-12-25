@@ -61,8 +61,7 @@ export async function handleChat(request, env, user) {
   const approvalMode = normalizeApprovalMode(body.approvalMode || userSettings.approvalMode || "confirm_each");
   const providerOrder = Array.isArray(userSettings.providerOrder) ? userSettings.providerOrder : undefined;
   const rotateKeysOn429 = typeof userSettings.rotateKeysOn429 === "boolean" ? userSettings.rotateKeysOn429 : true;
-  const canPersistChat = Boolean(env?.TASKS && repo);
-  let existingThread = null, requestedWorkTask = null, canonicalThread = null;
+  const canPersistChat = Boolean(env?.TASKS && repo); let existingThread = null, requestedWorkTask = null, canonicalThread = null;
   if (requestedThreadId) {
     if (!canPersistChat) return json({ error: "repository_not_allowlisted" }, 403);
     const tRes = { tenantId: user.userId, projectId: repo, resourceId: requestedThreadId };
