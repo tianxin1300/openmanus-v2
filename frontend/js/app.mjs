@@ -234,7 +234,6 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
     await api.updateTask(id, targetRepo, { unread: false }).catch(() => {});
   }
   if (seq !== loadSeq) return;
-  pollController?.abort();
   currentTask = null;
   activeChatThread = null;
   lastDiffData = null;
