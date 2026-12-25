@@ -2,7 +2,7 @@ const SHA_RE = /^[0-9a-f]{40}$/i;
 const API = "https://api.github.com";
 const CF_API = "https://api.cloudflare.com/client/v4";
 
-export const OPERATIONAL_TOOL_NAMES = new Set(["merge_guard", "ci_watch", "deploy_verify", "log_search"]);
+export const OPERATIONAL_TOOL_NAMES = new Set(["merge_guard", "ci_watch", "deploy_verify", "log_search", "git_ops"]);
 
 const json = (value) => JSON.stringify(value);
 const int = (value, name, min = 1, max = Number.MAX_SAFE_INTEGER) => {
