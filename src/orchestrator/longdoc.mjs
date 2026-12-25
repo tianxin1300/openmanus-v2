@@ -211,7 +211,7 @@ export async function generateChapterWithContinuation({
         : [
             { role: "system", content: LONGDOC_SYSTEM_RULES },
             { role: "assistant", content: chapterText.slice(-1500) },
-            { role: "user", content: contInstruction },
+            { role: "user", content: (corrections ? `用户后续纠偏要求（必须应用于本章）：\n${corrections}\n\n` : "") + contInstruction },
           ];
 
       const nextRes = await runCall(contMsgs, true);
