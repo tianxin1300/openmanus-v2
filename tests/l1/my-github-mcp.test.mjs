@@ -22,7 +22,7 @@ function makeEnv(overrides = {}) {
   return {
     MCP_DISPATCH_TOKEN: TEST_SECRET,
     GATEWAY_GITHUB_TOKEN: TEST_GH_TOKEN,
-    MCP_ALLOWED_REPOSITORIES: JSON.stringify(["tianxin1300/openmanus-v2", "acme-org/workspace-demo"]),
+    MCP_ALLOWED_REPOSITORIES: JSON.stringify(["tianxin1300/*"]),
     ...overrides,
   };
 }
@@ -39,7 +39,7 @@ test("my-github-mcp wrangler config is dedicated and preserves out-of-band secre
   assert.match(toml, /service\s*=\s*"openmanus-gateway"/);
   const allowlist = toml.match(/^MCP_ALLOWED_REPOSITORIES\s*=\s*'([^']+)'$/m);
   assert.ok(allowlist, "external bearer repository scope must be configured");
-  assert.deepEqual(JSON.parse(allowlist[1]), ["tianxin1300/openmanus-v2"]);
+  assert.deepEqual(JSON.parse(allowlist[1]), ["tianxin1300/*"]);
   assert.doesNotMatch(toml, /MCP_DISPATCH_TOKEN\s*=/);
   assert.doesNotMatch(toml, /GATEWAY_GITHUB_TOKEN\s*=/);
 });
@@ -334,31 +334,43 @@ test("codespaces_list calls GitHub /user/codespaces and redacts secrets", async 
   }
 });
 
-test("my-github-mcp fails closed when allowlist is missing and allows non-owner scoped repo", async () => {
+test("owner-wide bearer scope allows every repository under tianxin1300", async () => {
   const origFetch = globalThis.fetch;
   globalThis.fetch = async (input) => {
     const url = new URL(typeof input === "string" ? input : input.url);
-    if (url.pathname.includes("/repos/acme-org/workspace-demo/contents/README.md")) {
-      return new Response("# Demo\n", { status: 200, headers: { "content-type": "text/plain" } });
+    if (url.pathname.includes("/repos/tianxin1300/another-private-repo/contents/README.md")) {
+      return new Response("# Account repository\n", { status: 200, headers: { "content-type": "text/plain" } });
     }
     return new Response("Not Found", { status: 404 });
   };
   try {
-    const noListEnv = { MCP_DISPATCH_TOKEN: TEST_SECRET, GATEWAY_GITHUB_TOKEN: TEST_GH_TOKEN };
-    const denied = await mcpWorker.fetch(rpc("tools/call", {
+    const allowed = await mcpWorker.fetch(rpc("tools/call", {
       name: "get_file",
-      arguments: { repo: "acme-org/workspace-demo", path: "README.md" },
-    }), noListEnv);
-    const deniedBody = await denied.json();
-    assert.match(deniedBody.error?.message, /repository_not_allowlisted/);
-
-    const scopedRes = await mcpWorker.fetch(rpc("tools/call", {
-      name: "get_file",
-      arguments: { repo: "acme-org/workspace-demo", path: "README.md" },
+      arguments: { repo: "tianxin1300/another-private-repo", path: "README.md" },
     }), makeEnv());
-    const scopedBody = await scopedRes.json();
-    assert.ok(scopedBody.result?.content?.[0]?.text?.includes("# Demo"));
+    const allowedBody = await allowed.json();
+    assert.ok(allowedBody.result?.content?.[0]?.text?.includes("# Account repository"));
   } finally {
     globalThis.fetch = origFetch;
+  }
+});
+
+test("owner-wide bearer scope rejects repositories owned by other accounts", async () => {
+  const denied = await mcpWorker.fetch(rpc("tools/call", {
+    name: "get_file",
+    arguments: { repo: "acme-org/workspace-demo", path: "README.md" },
+  }), makeEnv());
+  const deniedBody = await denied.json();
+  assert.match(deniedBody.error?.message, /repository_not_allowlisted/);
+});
+
+test("owner-wide bearer scope fails closed for malformed or invalid configuration formats", async () => {
+  for (const invalidScope of ["not-json", JSON.stringify(["tianxin1300/**"]), JSON.stringify(["tianxin1300"])]) {
+    const denied = await mcpWorker.fetch(rpc("tools/call", {
+      name: "get_file",
+      arguments: { repo: "tianxin1300/another-private-repo", path: "README.md" },
+    }), makeEnv({ MCP_ALLOWED_REPOSITORIES: invalidScope }));
+    const deniedBody = await denied.json();
+    assert.match(deniedBody.error?.message, /repository_not_allowlisted/);
   }
 });
