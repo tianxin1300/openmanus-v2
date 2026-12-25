@@ -12,6 +12,8 @@ import {
 import { validateCommandBatch } from "./command-policy.mjs";
 import { applyWorkspaceChanges, sliceFileLineRange } from "./file-ops.mjs";
 import { normalizeProviderName, WORKSPACE_TOOL_NAMES } from "./tools.mjs";
+import { registerRunnerClaim, closeRunnerClaim } from "./runner-stream.mjs";
+import { appendTaskEvents } from "../workflow/task-store.mjs";
 
 const ALLOWED_TOOL_SET = new Set(WORKSPACE_TOOL_NAMES);
 const WORKSPACE_RUNNER_WORKFLOW = "workspace-runner.yml";
