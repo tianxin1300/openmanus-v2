@@ -50,6 +50,7 @@ function makeEnv(taskId, jobLogs = null) {
     },
   };
   envRef.env = {
+    ...githubAppTestBindings(["tianxin1300/openmanus-v2"]),
     TASKS, MY_GITHUB_MCP, MCP_DISPATCH_TOKEN: "test-dispatch-token",
     AUDIT: { idFromName: (key) => key, get: () => ({ fetch: async () => Response.json({ ok: true }) }) },
     CF_VERSION_METADATA: { id: versionId, timestamp: new Date().toISOString() },
