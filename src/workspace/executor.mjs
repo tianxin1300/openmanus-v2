@@ -377,7 +377,7 @@ export async function executeWorkspaceTool({
       if (run?.status === "completed") break;
       await new Promise((resolve) => setTimeout(resolve, 1500));
     }
-    if (!run || run.status !== "completed") return { status: "timed_out", afterSha: payload.snapshotSha, changedPaths: [], logs: ["Workspace Runner did not reach a terminal state before timeout."] };
+    if (!run || run.status !== "completed") return { status: "timed_out", afterSha: payload.snapshotSha, changedPaths: [], logs: ["Workspace Runner did not reach a terminal state before timeout."], runId: run?.id || null, runUrl: run?.html_url || null };
     const jobsResult = parseResult(await callGithubMcpTool(env, "list_run_jobs", {
       repo: payload.repo, run_id: run.id, filter: "latest", per_page: 100, page: 1,
     }, scope));
@@ -391,7 +391,12 @@ export async function executeWorkspaceTool({
         ? parsedLogs.logs
         : (logResult?.content || []).map((item) => item.text || "").join("\n");
     const afterSha = logText.match(/AFTER_SHA=([0-9a-f]{40})/i)?.[1] || payload.snapshotSha;
-    const changedPaths = logText.match(/CHANGED_PATHS=([^\r\n]+)/)?.[1]?.split(",").filter(Boolean) || [];
+    const changedText = logText.match(/CHANGED_PATHS=([^\r\n]+)/)?.[1]?.trim() || "";
+    let changedPaths = [];
+    if (changedText) {
+      try { const parsed = JSON.parse(changedText); changedPaths = Array.isArray(parsed) ? parsed : changedText.split(",").filter(Boolean); }
+      catch { changedPaths = changedText.split(",").filter(Boolean); }
+    }
     return {
       status: run.conclusion === "success" && job?.conclusion === "success" ? "completed" : "failed",
       afterSha, changedPaths, logs: logText ? [logText.slice(-16000)] : [],
@@ -408,8 +413,18 @@ export async function executeWorkspaceTool({
     timeoutSec,
     snapshotSha: beforeSha,
   });
+  let cancelled = false;
+  if (execResult?.status === "timed_out" && execResult?.runId) {
+    try {
+      await callGithubMcpTool(env, "cancel_run", { repo, run_id: Number(execResult.runId) }, scope);
+      cancelled = true;
+    } catch {
+      cancelled = false;
+    }
+  }
   const afterSha = execResult?.afterSha || (await adapter.getBranchHead()) || beforeSha;
   const changedPaths = Array.isArray(execResult?.changedPaths) ? execResult.changedPaths : [];
+  const execStatus = execResult?.status || "completed";
   await auditFor(env, task).writeBound("workspace.tool.executed", {
     actor_id: actorId,
     agent_provider: providerName,
@@ -420,10 +435,12 @@ export async function executeWorkspaceTool({
     after_sha: afterSha,
     changed_paths: changedPaths,
     snapshot_id: snap.snapshot_id,
-    exec_status: execResult?.status || "completed",
+    exec_status: execStatus,
+    ...(execResult?.runId ? { run_id: execResult.runId } : {}),
+    ...(cancelled ? { cancelled: true } : {}),
   });
   return {
-    ok: execResult?.status !== "failed" && execResult?.status !== "timed_out",
+    ok: execStatus !== "failed" && execStatus !== "timed_out",
     tool: toolName,
     actor_id: actorId,
     agent_provider: providerName,
@@ -432,8 +449,9 @@ export async function executeWorkspaceTool({
     before_sha: beforeSha,
     after_sha: afterSha,
     changed_paths: changedPaths,
-    status: execResult?.status || "completed",
-    run_id: execResult?.runId || null,
+    status: execStatus,
+    ...(execResult?.runId ? { run_id: execResult.runId } : {}),
+    ...(cancelled ? { cancelled: true } : {}),
     run_url: execResult?.runUrl || null,
     logs: Array.isArray(execResult?.logs) ? execResult.logs : [],
   };
