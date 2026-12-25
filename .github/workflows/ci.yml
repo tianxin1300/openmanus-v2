@@ -59,7 +59,7 @@ jobs:
           node-version: 22
       - name: Validate GitHub Actions workflow YAML
         run: |
-          ruby -e 'require "yaml"; ARGV.each { |file| YAML.parse_file(file); puts "#{file} YAML syntax OK" }' .github/workflows/ci.yml .github/workflows/workspace-runner.yml .github/workflows/controlled-workflow-dispatch-relay.yml
+          ruby -e 'require "yaml"; ARGV.each { |file| YAML.parse_file(file); puts "#{file} YAML syntax OK" }' .github/workflows/ci.yml .github/workflows/workspace-runner.yml .github/workflows/git-ops-runner.yml .github/workflows/controlled-workflow-dispatch-relay.yml
       - name: Run CI governance gates
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}

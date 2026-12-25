@@ -44,6 +44,7 @@ try {
   await mkdir(baselineRoot, { recursive: true });
   await copyFile(join(here, "worker.js"), join(baselineRoot, "worker.js"));
   await copyFile(join(here, "operational-tools.js"), join(baselineRoot, "operational-tools.js"));
+  await copyFile(join(here, "git-ops-evidence.mjs"), join(baselineRoot, "git-ops-evidence.mjs"));
   await copyFile(join(here, "wrangler.toml"), join(baselineRoot, "wrangler.toml"));
   await writeFile(join(baselineRoot, "sealed-box.js"),
     'export async function sealSecret() { throw new Error("baseline_sealed_box_stub"); }\n');

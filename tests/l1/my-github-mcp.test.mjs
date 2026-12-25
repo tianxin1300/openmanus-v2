@@ -80,13 +80,13 @@ test("my-github-mcp enforces HTTP methods, dispatch token auth, and JSON-RPC 2.0
   assert.equal(initData.result?.protocolVersion, "2024-11-05");
 });
 
-test("tools/list declares 74 tools with strict schemas and includes the expanded GitHub operations", async () => {
+test("tools/list declares 75 tools with strict schemas and includes the expanded GitHub operations", async () => {
   const env = makeEnv();
   const res = await mcpWorker.fetch(rpc("tools/list"), env);
   assert.equal(res.status, 200);
   const data = await res.json();
   const tools = data.result?.tools || [];
-  assert.equal(tools.length, 74, "must expose all 74 tools");
+  assert.equal(tools.length, 75, "must expose all 75 tools");
 
   const names = new Set(tools.map((t) => t.name));
   for (const required of [
@@ -98,7 +98,7 @@ test("tools/list declares 74 tools with strict schemas and includes the expanded
     "list_issues", "get_issue", "create_issue", "list_workflows", "list_runs",
     "get_run", "list_run_jobs", "get_job_logs", "cancel_run", "rerun_run",
     "list_releases", "get_release", "list_tags", "get_rate_limit",
-    "get_token_permissions", "codespaces_list"
+    "get_token_permissions", "codespaces_list", "git_ops"
   ]) {
     assert.ok(names.has(required), "missing tool " + required);
   }

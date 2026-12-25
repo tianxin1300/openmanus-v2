@@ -100,6 +100,42 @@ jobs:
                       raise SystemExit("relay_workspace_binary_not_allowlisted")
                   if not isinstance(command.get("args"), list) or any(not isinstance(arg, str) or len(arg) > 512 for arg in command["args"]):
                       raise SystemExit("relay_workspace_args_invalid")
+          elif workflow == "git-ops-runner.yml":
+              required = {"repo", "source_branch", "target_branch", "pr_number", "operation", "expected_head_sha", "resolutions_json", "request_id", "task_id", "tool_call_id"}
+              if set(inputs) != required:
+                  raise SystemExit("relay_git_ops_input_schema_invalid")
+              source = str(inputs["source_branch"])
+              target = str(inputs["target_branch"])
+              if inputs["repo"] != repo or not re.fullmatch(r"[A-Za-z0-9._/-]{1,160}", source) or source in {"main", "master"} or source == target or any(part in {"", ".", ".."} for part in source.split("/")):
+                  raise SystemExit("relay_git_ops_source_branch_denied")
+              if not re.fullmatch(r"[A-Za-z0-9._/-]{1,160}", target) or any(part in {"", ".", ".."} for part in target.split("/")):
+                  raise SystemExit("relay_git_ops_target_branch_invalid")
+              if not re.fullmatch(r"[1-9][0-9]{0,8}", str(inputs["pr_number"])):
+                  raise SystemExit("relay_git_ops_pr_number_invalid")
+              if inputs["operation"] not in {"rebase", "merge", "continue"}:
+                  raise SystemExit("relay_git_ops_operation_invalid")
+              if not re.fullmatch(r"[0-9a-f]{40}", str(inputs["expected_head_sha"])):
+                  raise SystemExit("relay_git_ops_expected_head_invalid")
+              if not re.fullmatch(r"task-[A-Za-z0-9][A-Za-z0-9._:-]{7,100}", str(inputs["task_id"])):
+                  raise SystemExit("relay_task_id_invalid")
+              if not re.fullmatch(r"mcp-[0-9a-f]{48}", str(inputs["tool_call_id"])):
+                  raise SystemExit("relay_git_ops_tool_call_id_invalid")
+              try:
+                  resolutions = json.loads(str(inputs["resolutions_json"]))
+              except Exception:
+                  raise SystemExit("relay_git_ops_resolutions_invalid")
+              if not isinstance(resolutions, list) or len(resolutions) > 50:
+                  raise SystemExit("relay_git_ops_resolutions_invalid")
+              seen_paths = set()
+              for resolution in resolutions:
+                  if not isinstance(resolution, dict) or set(resolution) != {"path", "strategy"}:
+                      raise SystemExit("relay_git_ops_resolution_invalid")
+                  path = resolution.get("path")
+                  if not isinstance(path, str) or not path or path.startswith("/") or any(part in {"", ".", "..", ".git"} for part in path.split("/")) or resolution.get("strategy") not in {"ours", "theirs"} or path in seen_paths:
+                      raise SystemExit("relay_git_ops_resolution_invalid")
+                  seen_paths.add(path)
+              if inputs["operation"] != "continue" and resolutions:
+                  raise SystemExit("relay_git_ops_resolutions_only_for_continue")
           elif workflow == "ci.yml":
               required = {"mode", "source", "task_id", "expected_merge_sha", "target_version_id", "request_id"}
               if set(inputs) != required or inputs["mode"] not in {"smoke-only", "deploy-manual", "rollback-manual"}:

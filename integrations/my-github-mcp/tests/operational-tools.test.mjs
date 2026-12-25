@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "../worker.js";
+import { handleOperationalTool } from "../operational-tools.js";
 
 const TOKEN = "dispatch-test-token";
 const GH_TOKEN = "github-test-token";
@@ -26,12 +27,79 @@ function githubResponse(path, data, status = 200) {
 const originalFetch = globalThis.fetch;
 test.afterEach(() => { globalThis.fetch = originalFetch; });
 
-test("tools/list exposes exactly four operational tools with strict schemas", async () => {
+test("tools/list exposes five operational tools with strict schemas", async () => {
   const response = await worker.fetch(new Request("https://mcp.internal/mcp", { method: "POST", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) }), env());
   const data = await response.json();
-  const tools = data.result.tools.filter((tool) => ["merge_guard", "ci_watch", "deploy_verify", "log_search"].includes(tool.name));
-  assert.equal(tools.length, 4);
+  const tools = data.result.tools.filter((tool) => ["merge_guard", "ci_watch", "deploy_verify", "log_search", "git_ops"].includes(tool.name));
+  assert.equal(tools.length, 5);
   assert.ok(tools.every((tool) => tool.inputSchema.additionalProperties === false));
+});
+
+
+test("git_ops validates an open same-repository PR and returns verified Runner evidence", async () => {
+  const calls = [];
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    calls.push(url.pathname);
+    if (url.pathname.endsWith("/pulls/17")) return githubResponse(url.pathname, {
+      state: "open", head: { ref: "feature/git-ops", sha: HEAD, repo: { full_name: REPO } },
+      base: { ref: "main", repo: { full_name: REPO } }
+    });
+    if (url.pathname.endsWith("/branches/main")) return githubResponse(url.pathname, { commit: { sha: "b".repeat(40) } });
+    if (url.pathname.endsWith("/protection")) return githubResponse(url.pathname, {}, 404);
+    throw new Error("unexpected " + url.pathname);
+  };
+  const context = { direct_bearer: true, repo: REPO, installation_token: GH_TOKEN, task_id: "task-gitops-12345678", request_id: "mcp-" + "c".repeat(48) };
+  let dispatched = null;
+  const result = await handleOperationalTool("git_ops", {
+    repo: REPO, pr_number: 17, source_branch: "feature/git-ops", target_branch: "main", operation: "rebase"
+  }, context, {}, async (workflow, ref, inputs) => {
+    dispatched = { workflow, ref, inputs };
+    return {
+      relay_run_id: 501, target_run_id: 502, target_run_url: "https://github.com/" + REPO + "/actions/runs/502",
+      status: "completed", conclusion: "success", evidence_valid: true, evidence_error: "",
+      artifact_result: {
+        request_id: context.request_id, repository: REPO, operation: "rebase",
+        source_branch: "feature/git-ops", target_branch: "main", old_head: HEAD,
+        new_head: "d".repeat(40), conflict_files: [], run_id: 502, push_result: "pushed_and_verified", status: "success"
+      }
+    };
+  });
+  assert.equal(dispatched.workflow, "git-ops-runner.yml");
+  assert.equal(dispatched.ref, "main");
+  assert.equal(dispatched.inputs.expected_head_sha, HEAD);
+  assert.equal(dispatched.inputs.resolutions_json, "[]");
+  assert.equal(result.status, "success");
+  assert.equal(result.new_head, "d".repeat(40));
+  assert.equal(result.run_id, 502);
+  assert.equal(result.push_result, "pushed_and_verified");
+  assert.equal(result.evidence_valid, true);
+  assert.ok(calls.some(path => path.endsWith("/pulls/17")));
+});
+
+test("git_ops rejects main as a source branch before making any API call", async () => {
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; throw new Error("must_not_fetch"); };
+  await assert.rejects(() => handleOperationalTool("git_ops", {
+    repo: REPO, pr_number: 17, source_branch: "main", target_branch: "main", operation: "rebase"
+  }, { direct_bearer: true, repo: REPO, installation_token: GH_TOKEN }, {}, async () => {
+    throw new Error("must_not_dispatch");
+  }), /main_source_branch_forbidden_or_invalid/);
+  assert.equal(calls, 0);
+});
+
+test("git_ops rejects closed, forked, or mismatched PR source branches fail-closed", async () => {
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith("/pulls/17")) return githubResponse(url.pathname, {
+      state: "closed", head: { ref: "feature/git-ops", sha: HEAD, repo: { full_name: "fork/other" } },
+      base: { ref: "main", repo: { full_name: REPO } }
+    });
+    throw new Error("unexpected " + url.pathname);
+  };
+  await assert.rejects(() => handleOperationalTool("git_ops", {
+    repo: REPO, pr_number: 17, source_branch: "feature/git-ops", target_branch: "main", operation: "rebase"
+  }, { direct_bearer: true, repo: REPO, installation_token: GH_TOKEN }, {}, async () => ({})), /source_pull_request_not_open/);
 });
 
 test("merge_guard skips deploy-mcp-worker when PR does not touch integrations/my-github-mcp", async () => {

@@ -87,7 +87,7 @@ Direct Bearer `update_file` and non-L4 `dispatch_workflow` calls are forwarded o
 
 Other direct Bearer GitHub operations use the Worker-held `GATEWAY_GITHUB_TOKEN`; GitHub enforces its actual permissions and the MCP returns the real API errors. Branch/file writes reject `main`, `master`, the repository default branch, and branches reported protected (including a protection-read failure); path traversal and sensitive Secrets/credential paths are rejected. `delete_branch` is restricted to this repository, reports the pre-delete Head SHA, and verifies the branch is absent after deletion.
 
-The Worker currently declares **70 MCP tools** in its `tools/list` response. `get_file_range` is the bounded line-oriented read tool; `get_file` remains the full-file read tool:
+The Worker currently declares **75 MCP tools** in its `tools/list` response. `get_file_range` is the bounded line-oriented read tool; `get_file` remains the full-file read tool:
 
 | Area | Tools |
 | --- | --- |
@@ -102,6 +102,13 @@ The Worker currently declares **70 MCP tools** in its `tools/list` response. `ge
 | Secrets and variables | `list_secret_names`, `set_secret`, `list_variable_names`, `set_variable` |
 | Other | `get_branch_protection`, `get_rate_limit`, `get_token_permissions`, `codespaces_list` |
 | Git Data | `get_ref`, `get_tree`, `create_blob`, `create_tree`, `create_commit`, `update_ref` |
+| Git operations | `git_ops` (Runner-backed `rebase`, `merge`, explicit conflict-resolution `continue`, and verified source-branch push) |
+### `git_ops` safety contract
+
+`git_ops` accepts only `{repo, pr_number, source_branch, target_branch, operation, resolutions?}`. The MCP validates that the source is the same-repository head of the named OPEN PR, that the PR base matches the target, and that the source branch is not protected. The controlled Relay admits only `.github/workflows/git-ops-runner.yml` with an exact structured input schema; the workflow job additionally requires `workflow_dispatch` from `openmanus-gateway-app[bot]`, so direct user/manual dispatch is rejected before any Runner step executes. The workflow rechecks PR state, repository, branch names and the locked source Head before executing fixed Git subcommands. It never accepts a shell command.
+
+`rebase` rebases the PR head onto the target; `merge` merges the target into the PR head. A conflict is reported by exact unmerged paths and the operation is aborted without pushing. `continue` is a fresh, explicit retry: every conflicting path must be named with an `ours` or `theirs` choice; unlisted or extra paths abort. Successful operations push only to the verified PR source branch. `rebase`, `continue`, and `merge` use `--force-with-lease` locked to the old Head SHA; the merge operation still requires the remote update to be valid against that exact source revision. The remote ref and PR Head are then verified. `main` is never a source or push target. The result artifact binds request ID, operation, old/new Head, conflict files, Run ID and push result.
+
 ### New and expanded tool risk levels
 
 | Tool | Risk | Contract |
@@ -137,7 +144,7 @@ All generic repository operations are restricted to repositories owned by `tianx
 
 `get_token_permissions` reports the OAuth scope headers when GitHub supplies them. An absent or empty `x-oauth-scopes` header is **unknown/not exposed**, not proof that the token has no access. The repository `permissions` object is the authenticated principal's repository role (for example `admin` or `push`), not a fine-grained token permission list. The probe is read-only and deliberately does not attempt destructive writes to infer permissions; write capability is proven only by the actual GitHub API result or a controlled task-bound write.
 
-The 70-tool contract adds contextual code search, file history, PR diff/check summaries, atomic multi-file patching, file moves, annotated tags/releases, Actions secret/variable management, artifact metadata/download links, and failed-job reruns. `set_secret` uses the repository Actions public key and Libsodium sealed boxes; it never falls back to plaintext. Secret values are not returned. `list_secret_names` and `list_variable_names` return metadata only. On the 2026-12-23 repository audit, `main` returned `protected: false`; this PR does not silently change repository settings. Enable required `main` rules separately in GitHub repository settings after agreeing the required checks and admin policy.
+The 75-tool contract adds contextual code search, file history, PR diff/check summaries, atomic multi-file patching, file moves, annotated tags/releases, Actions secret/variable management, artifact metadata/download links, and failed-job reruns. `set_secret` uses the repository Actions public key and Libsodium sealed boxes; it never falls back to plaintext. Secret values are not returned. `list_secret_names` and `list_variable_names` return metadata only. On the 2026-12-23 repository audit, `main` returned `protected: false`; this PR does not silently change repository settings. Enable required `main` rules separately in GitHub repository settings after agreeing the required checks and admin policy.
 
 The source declaration is the inventory contract, not proof that a particular
 production deployment is serving it. Verify the deployed Worker version and call

@@ -1,4 +1,5 @@
 import { sealSecret } from "./sealed-box.js";
+import { validateGitOpsArtifact } from "./git-ops-evidence.mjs";
 import { OPERATIONAL_TOOL_NAMES, OPERATIONAL_TOOLS, handleOperationalTool } from "./operational-tools.js";
 
 const REPO_FULL_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -127,7 +128,8 @@ function relaySourceContractValid(source) {
     /relay_repository_scope_denied/,
     /relay_actor_not_authorized/,
     /mcp-\[0-9a-f\]\{48\}/,
-    /workspace-runner\.yml/, /ci\.yml/,
+    /workspace-runner\.yml/, /git-ops-runner\.yml/, /ci\.yml/,
+    /relay_git_ops_input_schema_invalid/, /relay_git_ops_source_branch_denied/, /relay_git_ops_resolution_invalid/,
     /relay_workspace_runner_input_schema_invalid/,
     /relay_workspace_branch_scope_denied/,
     /relay_ci_input_schema_invalid/,
@@ -193,6 +195,29 @@ function workflowRunCorrelationValid(source) {
   const hasRunName = /^run-name:[^\n]*request_id/m.test(String(source || ""));
   return hasInput && hasRunName;
 }
+function gitOpsRunnerContractValid(workflow, runnerScript, evidenceSource) {
+  const source = String(workflow || "");
+  const script = String(runnerScript || "");
+  const evidence = String(evidenceSource || "");
+  const workflowChecks = [
+    "name: Git Operations Runner", "run-name: Git Ops", "if: github.event_name == 'workflow_dispatch' && github.actor == 'openmanus-gateway-app[bot]'", "source_branch:", "target_branch:",
+    "pr_number:", "expected_head_sha:", "resolutions_json:", "request_id:", "options: [rebase, merge, continue]",
+    "contents: write", "pull-requests: read", "Checkout trusted Runner source on main", "persist-credentials: false", "test \"$GITHUB_REF\" = \"refs/heads/main\"", "git worktree add -b",
+    "node \"$GITHUB_WORKSPACE/integrations/my-github-mcp/git-ops-runner.mjs\"", "integrations/my-github-mcp/git-ops-runner.mjs", "git-ops-result-"
+  ];
+  const scriptChecks = [
+    'new Set(["rebase", "merge", "continue"])', "source_pull_request_not_open",
+    "source_branch_not_matching_open_same_repo_pr", "main_source_branch_forbidden",
+    'git(cwd, ["rebase", targetRef])', 'git(cwd, ["rebase", "--abort"])',
+    "conflict_files", "--force-with-lease=refs/heads/", '"HEAD:refs/heads/" + input.source_branch',
+    "pushed_head_mismatch", 'input.operation === "merge"', 'const pushArgs = ["push", "--force-with-lease=refs/heads/"'
+  ];
+  const evidenceChecks = ["export function validateGitOpsArtifact", "artifact.run_id", "artifact.old_head", "artifact.pr_number", "artifact.push_result", "remoteHead !== expectedRemoteHead", "prHead !== expectedRemoteHead", "prState !=="];
+  return workflowChecks.every(value => source.includes(value)) &&
+    scriptChecks.every(value => script.includes(value)) &&
+    evidenceChecks.every(value => evidence.includes(value)) &&
+    !/shell_command|commands_json|arbitrary_shell/i.test(source + script + evidence);
+}
 async function assertDispatchContracts(token, repo, targetWorkflow) {
   const relay = await workflowSource(token, repo, RELAY);
   if (!relaySourceContractValid(relay)) throw new Error("relay_workflow_contract_invalid");
@@ -201,6 +226,10 @@ async function assertDispatchContracts(token, repo, targetWorkflow) {
     const validator = await repositoryFileSource(token, repo, "scripts/workbench-github-write-validate.py");
     const runnerScript = await repositoryFileSource(token, repo, "scripts/runner-log-stream.py");
     if (!workbenchSourceContractValid(target, validator, runnerScript)) throw new Error("workbench_write_workflow_contract_invalid");
+  } else if (targetWorkflow === "git-ops-runner.yml") {
+    const runnerScript = await repositoryFileSource(token, repo, "integrations/my-github-mcp/git-ops-runner.mjs");
+    const evidenceSource = await repositoryFileSource(token, repo, "integrations/my-github-mcp/git-ops-evidence.mjs");
+    if (!gitOpsRunnerContractValid(target, runnerScript, evidenceSource)) throw new Error("git_ops_runner_contract_invalid");
   } else if (!workflowRunCorrelationValid(target)) {
     throw new Error("target_workflow_missing_request_id_correlation_contract");
   }
@@ -347,6 +376,31 @@ async function downloadWorkbenchArtifact(token, repo, runId, requestId) {
   let result = null;
   try { result = JSON.parse(files["workbench-result.json"] || "null"); } catch {}
   return { result, log: String(files["workbench-run.log"] || "").slice(-12000) };
+}
+async function downloadGitOpsArtifact(token, repo, runId, requestId) {
+  const listing = await gh("/repos/" + repo + "/actions/runs/" + encodeURIComponent(runId) + "/artifacts?per_page=100", token);
+  if (!listing.response.ok) return null;
+  const artifact = (listing.data?.artifacts || []).find(item => item.name === "git-ops-result-" + requestId && !item.expired);
+  if (!artifact) return null;
+  const response = await fetch(API + "/repos/" + repo + "/actions/artifacts/" + encodeURIComponent(artifact.id) + "/zip", {
+    headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "my-github-mcp" },
+    redirect: "manual"
+  });
+  if (response.status >= 300 && response.status < 400) {
+    const location = response.headers.get("location");
+    if (!location || !location.startsWith("https://")) return null;
+    const archive = await fetch(location, { redirect: "error" });
+    if (!archive.ok) return null;
+    const files = await unzipTextEntries(await archive.arrayBuffer());
+    let result = null;
+    try { result = JSON.parse(files["git-ops-result.json"] || "null"); } catch {}
+    return { result, log: String(files["git-ops-result.json"] || "").slice(-12000) };
+  }
+  if (!response.ok) return null;
+  const files = await unzipTextEntries(await response.arrayBuffer());
+  let result = null;
+  try { result = JSON.parse(files["git-ops-result.json"] || "null"); } catch {}
+  return { result, log: String(files["git-ops-result.json"] || "").slice(-12000) };
 }
 async function fetchRunJobs(token, repo, runId) {
   if (!runId) return { available: false, jobs: [], error: "run_id_missing" };
@@ -520,15 +574,25 @@ async function dispatchThroughRelay(context, targetWorkflow, targetRef, targetIn
       await new Promise(resolve => setTimeout(resolve, 750));
       targetRun = await findRun(context.installation_token, repo, targetWorkflow, context.request_id, targetBranchFilter);
     }
+  } else if (targetWorkflow === "git-ops-runner.yml") {
+    for (let i = 0; i < 45 && targetRun && targetRun.status !== "completed"; i++) {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      targetRun = await findRun(context.installation_token, repo, targetWorkflow, context.request_id, targetBranchFilter);
+    }
   }
   let artifact = null;
+  let gitOpsArtifact = null;
   if (targetRun && targetRun.status === "completed" && targetWorkflow === "workbench-github-write.yml") {
     try { artifact = await downloadWorkbenchArtifact(context.installation_token, repo, targetRun.id, context.request_id); } catch {}
+  }
+  if (targetRun && targetRun.status === "completed" && targetWorkflow === "git-ops-runner.yml") {
+    try { gitOpsArtifact = await downloadGitOpsArtifact(context.installation_token, repo, targetRun.id, context.request_id); } catch {}
   }
   const relayJobs = await fetchRunJobs(context.installation_token, repo, relayRun?.id);
   const targetJobs = await fetchRunJobs(context.installation_token, repo, targetRun?.id);
   const result = artifact?.result || null;
-  const artifactLog = String(artifact?.log || "");
+  const gitOpsResult = gitOpsArtifact?.result || null;
+  const artifactLog = String(artifact?.log || gitOpsArtifact?.log || "");
   const expectedOperation = String(inputs.operation || "");
   const expectedPath = String(inputs.path || "");
   const artifactPaths = Array.isArray(result?.changed_paths) ? result.changed_paths : [];
@@ -542,15 +606,31 @@ async function dispatchThroughRelay(context, targetWorkflow, targetRef, targetIn
     artifactLog.includes("RESULT_REQUEST_ID=" + context.request_id);
   const targetJobsValid = targetJobs.available && targetJobs.jobs.length > 0 &&
     targetJobs.jobs.every(job => job.status === "completed" && job.conclusion === "success");
+  let gitOpsArtifactValid = false;
+  if (targetWorkflow === "git-ops-runner.yml" && gitOpsResult && targetRun?.id) {
+    const [branchState, pullState] = await Promise.all([
+      gh("/repos/" + repo + "/branches/" + encodeURIComponent(inputs.source_branch), context.installation_token),
+      gh("/repos/" + repo + "/pulls/" + encodeURIComponent(inputs.pr_number), context.installation_token)
+    ]);
+    gitOpsArtifactValid = branchState.response.ok && pullState.response.ok && validateGitOpsArtifact({
+      artifact: gitOpsResult, requestId: context.request_id, repo, inputs, targetRunId: targetRun.id,
+      remoteHead: branchState.data?.commit?.sha, prHead: pullState.data?.head?.sha,
+      prState: pullState.data?.state, prHeadRef: pullState.data?.head?.ref, prBaseRef: pullState.data?.base?.ref
+    });
+  }
   const evidenceValid = targetWorkflow === "workbench-github-write.yml"
     ? (!(targetRun && targetRun.status === "completed" && targetRun.conclusion === "success") || (artifactValid && targetJobsValid))
-    : !!targetRun;
+    : targetWorkflow === "git-ops-runner.yml"
+      ? (!!targetRun && targetRun.status === "completed" && targetRun.conclusion === "success" && gitOpsArtifactValid && targetJobsValid)
+      : !!targetRun;
   const evidenceError = evidenceValid ? "" : targetWorkflow === "workbench-github-write.yml"
     ? [
         !artifactValid ? "artifact_result_or_log_mismatch" : "",
         !targetJobsValid ? (targetJobs.error || "target_jobs_missing_or_not_successful") : ""
       ].filter(Boolean).join(";")
-    : "target_run_not_correlated";
+    : targetWorkflow === "git-ops-runner.yml"
+      ? [!gitOpsArtifactValid ? "git_ops_result_artifact_invalid_or_missing" : "", !targetJobsValid ? (targetJobs.error || "target_jobs_missing_or_not_successful") : ""].filter(Boolean).join(";")
+      : "target_run_not_correlated";
   let status = targetRun?.status || "running";
   let conclusion = targetRun?.conclusion || null;
   if (!targetRun && relayRun?.status === "completed" && relayRun.conclusion && relayRun.conclusion !== "success") {
@@ -590,8 +670,8 @@ async function dispatchThroughRelay(context, targetWorkflow, targetRef, targetIn
     conclusion,
     head_sha: targetRun?.head_sha || null,
     commit_sha: artifactValid ? result.commit_sha : null,
-    artifact_result: artifactValid ? result : null,
-    artifact_log: artifactValid ? artifactLog.slice(-12000) : artifactLog.slice(-12000),
+    artifact_result: artifactValid ? result : (gitOpsArtifactValid ? gitOpsResult : null),
+    artifact_log: artifactLog.slice(-12000),
     jobs: targetJobs.jobs,
     jobs_available: targetJobs.available,
     jobs_error: targetJobs.error || "",
@@ -727,7 +807,7 @@ async function fetchBranchProtection(token, repo, branch) {
 }
 
 
-const GENERIC_TOOL_NAMES=new Set("get_repo list_repos search_code search_code_context search_repos list_branches get_branch get_branch_protection create_branch delete_branch list_commits list_file_commits get_commit get_ref get_tree create_blob create_tree create_commit update_ref update_file compare_commits get_pr_diff get_check_status batch_patch move_file patch_file create_file delete_file list_directory list_prs get_pr create_pr update_pr close_pr merge_pr list_pr_files list_pr_reviews create_pr_review add_pr_comment list_issues get_issue create_issue update_issue close_issue add_issue_comment list_workflows list_runs get_run list_run_jobs get_job_logs cancel_run rerun_run rerun_failed_jobs list_releases get_release create_release list_tags create_tag list_secret_names set_secret list_variable_names set_variable download_artifact get_rate_limit get_token_permissions codespaces_list get_file_range merge_guard ci_watch deploy_verify log_search".split(" "));
+const GENERIC_TOOL_NAMES=new Set("get_repo list_repos search_code search_code_context search_repos list_branches get_branch get_branch_protection create_branch delete_branch list_commits list_file_commits get_commit get_ref get_tree create_blob create_tree create_commit update_ref update_file compare_commits get_pr_diff get_check_status batch_patch move_file patch_file create_file delete_file list_directory list_prs get_pr create_pr update_pr close_pr merge_pr list_pr_files list_pr_reviews create_pr_review add_pr_comment list_issues get_issue create_issue update_issue close_issue add_issue_comment list_workflows list_runs get_run list_run_jobs get_job_logs cancel_run rerun_run rerun_failed_jobs list_releases get_release create_release list_tags create_tag list_secret_names set_secret list_variable_names set_variable download_artifact get_rate_limit get_token_permissions codespaces_list get_file_range merge_guard ci_watch deploy_verify log_search git_ops".split(" "));
 const validOwnedRepo=v=>typeof v==="string"&&REPO_FULL_NAME_RE.test(v),ep=v=>encodeURIComponent(String(v));
 const qp=(path,values)=>{const q=new URLSearchParams();for(const[k,v]of Object.entries(values||{}))if(v!==undefined&&v!==null&&v!=="")q.set(k,String(v));return q.size?path+"?"+q.toString():path;};
 const positiveId=(v,k)=>{const n=Number(v);if(!Number.isSafeInteger(n)||n<1)throw new Error("invalid_"+k);return n;};
@@ -1195,7 +1275,7 @@ async function callTool(name, args, context, env) {
     }
     return { content: [{ type: "text", text: "Update pending: " + result.request_id + (result.evidence_error ? " (evidence incomplete: " + result.evidence_error + ")" : "") + " (Relay Run " + String(result.run_id || "pending") + "; target Run " + String(result.target_run_id || "pending") + ")" }, { type: "text", text: "Run evidence: " + JSON.stringify({ relay_run_id: result.relay_run_id, target_run_id: result.target_run_id, head_sha: result.head_sha, commit_sha: result.commit_sha, jobs_available: result.jobs_available, jobs: result.jobs || [], jobs_error: result.jobs_error || "", evidence_error: result.evidence_error || "" }) }, ...(result.artifact_log ? [{ type: "text", text: "Run logs (tail):\\n" + result.artifact_log }] : [])] };
   }
-  if(OPERATIONAL_TOOL_NAMES.has(name)){if(name === "deploy_verify" || name === "log_search") return { content: [{ type: "text", text: JSON.stringify(await handleOperationalTool(name,args,context,env)) }] };return { content: [{ type: "text", text: JSON.stringify(await handleOperationalTool(name,args,context,env)) }] };}
+  if(OPERATIONAL_TOOL_NAMES.has(name)){const dispatch=(workflow,ref,inputs)=>dispatchThroughRelay(context,workflow,ref,inputs);return { content: [{ type: "text", text: JSON.stringify(await handleOperationalTool(name,args,context,env,dispatch)) }] };}
   if(GENERIC_TOOL_NAMES.has(name)){if(context?.direct_bearer!==true)throw new Error("direct_gateway_github_token_context_required");if(name==="get_file_range"){const data=await genericGitHubTool(name,args,context,env);return{content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data};}return{content:[{type:"text",text:JSON.stringify(await genericGitHubTool(name,args,context,env))}]};}
   throw new Error("tool_not_allowlisted");
 }
