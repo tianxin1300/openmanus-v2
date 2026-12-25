@@ -59,17 +59,22 @@ export function githubAppTestBindings(repositoryNames = DEFAULT_REPOSITORIES) {
       };
     },
   };
-  const auditEvents = [];
+  const auditInstances = new Map();
   const audit = {
     idFromName: (name) => name,
     get: (name) => ({
       async fetch(input, init = {}) {
+        if (!auditInstances.has(name)) {
+          const values = new Map();
+          const storage = {
+            get: async (key) => values.has(key) ? structuredClone(values.get(key)) : undefined,
+            put: async (key, value) => values.set(key, structuredClone(value)),
+            delete: async (key) => values.delete(key),
+          };
+          auditInstances.set(name, new AuditRecord({ storage }));
+        }
         const request = input instanceof Request ? input : new Request(input, init);
-        const path = new URL(request.url).pathname;
-        if (path.endsWith("/append")) { auditEvents.push(JSON.parse(init.body || "{}")); return Response.json({ ok: true }, { status: 201 }); }
-        if (path.endsWith("/events")) return Response.json({ events: auditEvents });
-        if (path.endsWith("/evidence")) return Response.json({ ledger: null });
-        return Response.json({ ok: true });
+        return auditInstances.get(name).fetch(request);
       },
     }),
   };
