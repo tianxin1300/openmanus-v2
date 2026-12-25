@@ -40,6 +40,13 @@ export {
   validateProseAcceptance,
 };
 
+export function measureLongDocWriteToVerify(finalWrittenAt, verificationStartedAt) {
+  const writtenMs = Date.parse(finalWrittenAt || ""), startedMs = Date.parse(verificationStartedAt || "");
+  if (!Number.isFinite(writtenMs) || !Number.isFinite(startedMs) || startedMs < writtenMs) return null;
+  const writeToVerifyMs = startedMs - writtenMs;
+  return { finalWrittenAt: new Date(writtenMs).toISOString(), verificationStartedAt: new Date(startedMs).toISOString(), writeToVerifyMs, exceeded: writeToVerifyMs > 30000 };
+}
+
 export function resolveLongDocProvider(env = {}, fallbackProvider = null) {
   const configured = listConfiguredProviders(env, { longDoc: true });
   if (configured.providers.length > 0) {
