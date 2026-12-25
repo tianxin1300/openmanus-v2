@@ -110,15 +110,21 @@ jobs:
           RUNNER_USER="$(id -un)"
           RUNNER_GROUP="$(id -gn)"
           SANDBOX_HOME="$(mktemp -d /tmp/workspace-exec.XXXXXX)"
+          RESULT_DIR="$RUNNER_TEMP/workspace-exec-result"
+          mkdir -p "$RESULT_DIR"
+          sudo chown nobody:nogroup "$RESULT_DIR"
+          sudo chmod 755 "$RESULT_DIR"
           SAFE_PATH="$PATH"
           sudo chown -R -h nobody:nogroup "$GITHUB_WORKSPACE"
           sudo chmod -R u+rwX "$GITHUB_WORKSPACE"
           sudo chown nobody:nogroup "$SANDBOX_HOME"
           set +e
-          sudo -u nobody -- /usr/bin/env HOME="$SANDBOX_HOME" PATH="$SAFE_PATH" CI=true NODE_ENV=test TIMEOUT_SEC="$TIMEOUT_SEC" COMMANDS_JSON="$COMMANDS_JSON" TASK_ID="$TASK_ID" TOOL_CALL_ID="$TOOL_CALL_ID" node --input-type=module -e '
+          sudo -u nobody -- /usr/bin/env HOME="$SANDBOX_HOME" PATH="$SAFE_PATH" CI=true NODE_ENV=test TIMEOUT_SEC="$TIMEOUT_SEC" COMMANDS_JSON="$COMMANDS_JSON" TASK_ID="$TASK_ID" TOOL_CALL_ID="$TOOL_CALL_ID" RUNNER_TEMP="$RESULT_DIR" node --input-type=module -e '
             import { spawnSync } from "node:child_process";
             import { writeFileSync } from "node:fs";
+            import { join } from "node:path";
             const commands = JSON.parse(process.env.COMMANDS_JSON || "[]");
+            const beforeSha = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
             if (!Array.isArray(commands) || commands.length < 1 || commands.length > 20) {
               throw new Error("commands_count_out_of_range");
             }
@@ -153,7 +159,8 @@ jobs:
               if (res.status !== 0 || res.error) break;
             }
             const failed = results.some((r) => r.exitCode !== 0 || r.timedOut);
-            writeFileSync("workspace-exec-result.json", JSON.stringify({ taskId: process.env.TASK_ID, toolCallId: process.env.TOOL_CALL_ID, ok: !failed, results }, null, 2));
+            const resultPath = join(process.env.RUNNER_TEMP || ".", "workspace-exec-result.json");
+            writeFileSync(resultPath, JSON.stringify({ taskId: process.env.TASK_ID, toolCallId: process.env.TOOL_CALL_ID, beforeSha, afterSha: beforeSha, changedPaths: [], ok: !failed, results }, null, 2));
             if (failed) process.exit(1);
           '
           EXEC_STATUS=$?
@@ -161,6 +168,8 @@ jobs:
           sudo chown -R -h "$RUNNER_USER:$RUNNER_GROUP" "$GITHUB_WORKSPACE"
           sudo chmod -R u+rwX "$GITHUB_WORKSPACE"
           sudo rm -rf "$SANDBOX_HOME"
+          sudo chown -R "$RUNNER_USER:$RUNNER_GROUP" "$RESULT_DIR"
+          sudo chmod -R u+rwX "$RESULT_DIR"
           exit "$EXEC_STATUS"
 
       - name: Emit command output to runner logs
