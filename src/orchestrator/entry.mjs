@@ -21,7 +21,7 @@ import {
   looksLikeDeleteIntent,
 } from "./pending-action.mjs";
 import { tryFastLaneChat, tryFastLaneWork } from "./fast-lane.mjs";
-import { withStepHeartbeat } from "./step-heartbeat.mjs";
+import { completeWithStepHeartbeat } from "./step-heartbeat.mjs";
 import { handleRunningTaskMessage } from "./running-message.mjs";
 import { routeIntent, classifyDeterministicIntent } from "./intent-router.mjs";
 import { buildCommandConfirmationQuestion, isCommandExplainIntent } from "./command-confirmation.mjs";
@@ -447,7 +447,7 @@ export async function startTask(instruction, repo, env, user, provider, options 
       { role: "system", content: "Return JSON {steps:[{id,title}]} using lowercase hyphenated slug ids (e.g. add-smoke-note). Make a concrete ordered implementation plan for FILE MODIFICATIONS ONLY. Write every step title in natural Chinese. Every step must create, modify, or delete repository files. Never include branch creation, test-running, verification, CI, PR, approval, merge, or deployment steps — the server executes those deterministically." + (continuity ? "\n\n" + buildContinuityPromptBlock(continuity, instruction, resolvedPrCtx) : "") + (longDocSpec.enabled ? "\n\n" + LONGDOC_SYSTEM_RULES : "") },
       { role: "user", content: instruction + (skipReplayHistory ? "" : formatConversationContext(priorMessages)) + formatAttachmentSummary(attachments) },
     ];
-    const runPlan = async (messages, switchProviderOrKey = false) => { try { return parseModelJson(await withStepHeartbeat({ task, step: "生成初始任务计划", save: async (patch) => Object.assign(task, await updateTaskRecord(env, task, null, patch)), read: async () => await getTaskRecord(env, user.userId, repo, id) || task, timeoutMs: 60000 }, (signal) => provider.complete(messages, { timeoutMs: 60000, signal, switchProviderOrKey }))); } catch (error) { const failure = humanizeToolError(error); await updateTaskRecord(env, task, "FAILED", { error: failure.humanMessage, errorCode: failure.machineCode }).catch(() => {}); throw error; } };
+    const runPlan = async (messages, switchProviderOrKey = false) => { try { return parseModelJson(await completeWithStepHeartbeat({ task, step: "生成初始任务计划", provider, messages, save: async (patch) => Object.assign(task, await updateTaskRecord(env, task, null, patch)), read: async () => await getTaskRecord(env, user.userId, repo, id) || task, timeoutMs: 60000 }, { switchProviderOrKey })); } catch (error) { const failure = humanizeToolError(error); await audit(env, task, "task.planning.failed", { error: failure.machineCode, humanMessage: failure.humanMessage }).catch(() => {}); await updateTaskRecord(env, task, "FAILED", { error: failure.humanMessage }).catch(() => {}); throw error; } };
     const plan = await runPlan(planMessages);
     try {
       modelSteps = sanitizePlan(plan);

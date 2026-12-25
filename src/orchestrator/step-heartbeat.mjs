@@ -1,4 +1,4 @@
-const STOP_STATES = new Set(["AWAITING_APPROVAL", "DELIVERED", "FAILED", "BLOCKED", "CANCELLED", "TIMED_OUT", "PARTIALLY_DELIVERED"]);
+const STOP_STATES = new Set(["AWAITING_APPROVAL", "DELIVERED", "FAILED", "BLOCKED", "CANCELLED", "TIMED_OUT", "PARTIALLY_DELIVERED", "EXPIRED"]);
 
 export async function withStepHeartbeat({
   task, step, save, read, intervalMs = 15000, timeoutMs = 60000,
@@ -7,15 +7,30 @@ export async function withStepHeartbeat({
   let active = true;
   let timer = null;
   let timeoutTimer = null;
+  let lastProgressAt = Date.now();
   let heartbeat = Promise.resolve();
   let rejectStopped;
+  let rejectTimedOut;
   const stopped = new Promise((_, reject) => { rejectStopped = reject; });
-  const timedOut = new Promise((_, reject) => {
+  const timedOut = new Promise((_, reject) => { rejectTimedOut = reject; });
+  const armIdleTimeout = () => {
+    if (timeoutTimer) clearTimeout(timeoutTimer);
+    if (!active) return;
+    const waitMs = Math.max(1, timeoutMs - (Date.now() - lastProgressAt));
     timeoutTimer = setTimeout(() => {
+      if (!active) return;
+      const idleMs = Date.now() - lastProgressAt;
+      if (idleMs < timeoutMs) { armIdleTimeout(); return; }
       controller.abort();
-      reject(new Error("step_timeout"));
-    }, timeoutMs);
-  });
+      rejectTimedOut(new Error("step_timeout"));
+    }, waitMs);
+  };
+  const reportProgress = () => {
+    if (!active) return;
+    lastProgressAt = Date.now();
+    armIdleTimeout();
+  };
+  armIdleTimeout();
   const beat = () => {
     if (!active) return;
     heartbeat = heartbeat.then(async () => {
@@ -43,7 +58,7 @@ export async function withStepHeartbeat({
   };
   timer = setTimeout(beat, intervalMs);
   try {
-    const running = Promise.resolve().then(() => run(controller.signal));
+    const running = Promise.resolve().then(() => run(controller.signal, { reportProgress }));
     return await Promise.race([running, timedOut, stopped]);
   } finally {
     active = false;
@@ -58,23 +73,29 @@ export async function completeWithStepHeartbeat({
 }, options = {}) {
   const run = (switchProviderOrKey) => withStepHeartbeat({
     task, step, save, read, timeoutMs, intervalMs,
-  }, (signal) => provider.complete(messages, {
+  }, (signal, ctx) => provider.complete(messages, {
     ...options,
     timeoutMs,
     signal,
     switchProviderOrKey,
+    onProgress: () => ctx?.reportProgress?.(),
   }));
   const firstSwitch = options.switchProviderOrKey === true;
+  const timeoutSec = Math.max(1, Math.round(timeoutMs / 1000));
   try {
     return await run(firstSwitch);
   } catch (error) {
     if (error?.message === "task_cancelled" || error?.message === "step_heartbeat_failed") throw error;
     if (!/timeout|provider_all_unavailable/i.test(String(error?.message || ""))) throw error;
+    const shouldSwitch = options.allowSwitch !== false;
+    if (!shouldSwitch) {
+      throw new Error("模型在当前步骤连续 " + timeoutSec + " 秒无进展，尚未切换其他模型：" + String(error?.message || "模型无响应"));
+    }
     try {
       return await run(true);
     } catch (retryError) {
       if (retryError?.message === "task_cancelled") throw retryError;
-      throw new Error("模型在当前步骤等待 60 秒仍未返回，系统已切换可用模型重试但仍失败：" + String(retryError?.message || "模型无响应"));
+      throw new Error("模型在当前步骤连续 " + timeoutSec + " 秒无进展，已尝试切换可用模型重试但仍失败：" + String(retryError?.message || "模型无响应"));
     }
   }
 }

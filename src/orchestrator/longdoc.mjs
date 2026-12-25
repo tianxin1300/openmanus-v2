@@ -1,5 +1,6 @@
 import { LONGDOC_FAILOVER_ORDER, ResilientProvider, getProvider, listConfiguredProviders } from "../providers/index.mjs";
 import { parseModelJson } from "../providers/keys.mjs";
+import { normalizePureChineseTitle } from "./plan.mjs";
 import {
   LONGDOC_AUTO_CONT_MAX,
   LONGDOC_CHAPTER_COMPLETE_MARKER,
@@ -324,7 +325,7 @@ export async function executeLongDocWorkStep({
       }));
     } catch (error) {
       if (/provider_all_unavailable|provider_timeout|timeout/i.test(String(error?.message || ""))) {
-        throw new Error("章节规划在等待 60 秒后仍未获得模型响应。系统已尝试切换可用模型，但仍无结果；任务停在章节规划，未开始写入正文。");
+        throw new Error("章节规划超时，未获得模型响应；任务停在章节规划，未开始写入正文。");
       }
       if (rawPlan && rawPlan.trim().length >= 80 && !rawPlan.trim().startsWith("{")) {
         await preservePartialProseOnJsonError({ env, task, branch, rawText: rawPlan, reason: "planner_json_parse_failed", getBranch, patchFiles, audit, save });
@@ -359,7 +360,7 @@ export async function executeLongDocWorkStep({
   for (let idx = completed.length; idx < chapters.length; idx++) {
     await checkCancel(env, task);
     const ch = chapters[idx];
-    const chapterName = /[\u3400-\u9fff]/u.test(String(ch.title || "")) ? String(ch.title).trim() : "正文内容";
+    const chapterName = /[\u3400-\u9fff]/u.test(String(ch.title || "")) ? normalizePureChineseTitle(ch.title) : "正文内容";
     const chapterId = "longdoc-chapter-" + (idx + 1);
     const chapterStartedAt = new Date().toISOString();
     const chapterSteps = task.steps.filter((step) => step.source === "longdoc" && step.id !== chapterId);

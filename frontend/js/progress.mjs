@@ -7,9 +7,10 @@ const TERMINAL_STATUSES = [
   "CANCELLED",
   "TIMED_OUT",
   "PARTIALLY_DELIVERED",
+  "EXPIRED",
 ];
 
-const STATUS_LABELS = {
+export const STATUS_LABELS = {
   RECEIVED: "已接收",
   CONTEXT_BOUND: "准备中",
   PLANNED: "已规划",
@@ -23,8 +24,13 @@ const STATUS_LABELS = {
   BLOCKED: "已阻塞",
   CANCELLED: "已取消",
   TIMED_OUT: "已超时",
-  PARTIALLY_DELIVERED: t("partialDelivered"),
+  PARTIALLY_DELIVERED: "部分交付",
+  EXPIRED: "已过期",
 };
+
+export function localizeStatusLabel(status) {
+  return STATUS_LABELS[status] || "处理中";
+}
 
 export function isTerminalStatus(status) {
   return TERMINAL_STATUSES.includes(status);
@@ -125,7 +131,9 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
   const failed = ["FAILED", "BLOCKED", "TIMED_OUT"].includes(status);
   const cancelled = status === "CANCELLED";
   const partial = status === "PARTIALLY_DELIVERED" || task.auditState === "partial";
-  const merged = status === "DELIVERED" && !partial && Boolean(task.mergeSha || task.pr?.merged);
+  const expired = status === "EXPIRED";
+  const planningLongDoc = Boolean(task.longDoc?.enabled) && totalChapters === 0 && !awaiting && !isTerminalStatus(status);
+  const merged = status === "DELIVERED" && !partial && task.pr?.state !== "open" && task.pr?.merged !== false && Boolean(task.mergeSha || task.pr?.merged);
   const deployPending = task.deployStatus === "pending";
   const deployFailed = task.deployStatus === "failed";
   const deployUnconfirmed = task.deployStatus === "unconfirmed";
@@ -135,7 +143,7 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
   const terminal = isTerminalStatus(status);
 
   const stateName = deployFailed || deployUnconfirmed ? "warning" : deployPending ? "active" : partial ? "warning"
-    : merged ? "done" : approved ? "approved" : awaiting ? "awaiting" : failed ? "failed" : cancelled ? "cancelled" : terminal ? "done" : "active";
+    : merged ? "done" : approved ? "approved" : awaiting ? "awaiting" : expired ? "cancelled" : failed ? "failed" : cancelled ? "cancelled" : terminal ? "done" : "active";
 
   panel.hidden = false;
   panel.dataset.state = stateName;
@@ -149,7 +157,8 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
     stepEl.textContent = deployPending ? "生产部署正在排队" : deployFailed ? "生产部署失败：" + (task.deployError || "请查看部署运行记录")
       : deployUnconfirmed ? "部署结果未确认：" + (task.deployError || "未能核验本次生产部署") + "（" + deploySourceLabel + "）"
       : deployComplete ? "部署流水线已完成" + (task.deployedVersionId ? "，生产版本 " + task.deployedVersionId : "，但未返回本次部署 Version ID") + "（" + deploySourceLabel + "）"
-      : partial ? t("partialDelivered") : awaiting ? awaitingLabel : merged ? "已合并"
+      : partial ? t("partialDelivered") : expired ? "已过期（保留 Diff/PR/审计）" : awaiting ? awaitingLabel : merged ? "已合并"
+        : planningLongDoc ? "正在规划章节"
         : totalChapters > 0 && current?.source === "longdoc" ? current.title + "（" + (completedChapters + 1) + "/" + totalChapters + "章）"
           : failed ? (current?.title || STATUS_LABELS[status] || "失败") : (current?.title || STATUS_LABELS[status] || "执行中");
   }
@@ -164,7 +173,7 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
   const countEl = panel.querySelector("#progress-count");
   if (countEl) {
     countEl.textContent = deployPending ? "等待生产流水线" : deployFailed ? "部署未完成" : deployUnconfirmed ? "本次 Version 未确认" : deployComplete
-      ? (task.deployedVersionId ? "生产版本 " + task.deployedVersionId : "版本编号未确认") : totalChapters > 0 ? completedChapters + "/" + totalChapters + "章完成" : done + "/" + steps.length;
+      ? (task.deployedVersionId ? "生产版本 " + task.deployedVersionId : "版本编号未确认") : planningLongDoc ? "正在规划章节" : totalChapters > 0 ? completedChapters + "/" + totalChapters + "章完成" : done + "/" + steps.length;
   }
 
   const details = panel.querySelector("#progress-details");
@@ -193,7 +202,7 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
   const prEl = panel.querySelector("#progress-pr");
   if (prEl) {
     if (prUrl) {
-      const prState = merged || task.pr?.merged ? "merged" : status === "CANCELLED" ? "closed" : "awaiting";
+      const prState = merged ? "merged" : (task.pr?.state === "closed" || status === "CANCELLED") ? "closed" : "awaiting";
       prEl.href = prUrl;
       if (prEl.dataset) prEl.dataset.status = prState;
       prEl.className = "pr-link inline-link";
@@ -215,19 +224,16 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
 
   const errEl = panel.querySelector("#progress-error");
   if (errEl) {
-    if (task.error) {
-      errEl.textContent = "失败原因：" + task.error;
-      errEl.hidden = false;
-    } else {
-      errEl.textContent = "";
-      errEl.hidden = true;
-    }
+    const warnMsg = task.error ? "失败原因：" + task.error : (task.streamWarning ? "实时日志提醒：" + task.streamWarning : "");
+    errEl.textContent = warnMsg;
+    errEl.hidden = !warnMsg;
   }
 
   const list = panel.querySelector("#progress-list");
   if (list) {
     list.replaceChildren();
-    for (const step of steps) {
+    const visibleSteps = planningLongDoc ? [{ title: "正在规划章节", status: "in_progress", source: "longdoc" }] : steps;
+    for (const step of visibleSteps) {
       const li = document.createElement("li");
       const isWaitingApprovalStep =
         awaiting && ciReady && !approved && step.id === "server-approval" && step.status === "in_progress";
@@ -260,7 +266,7 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
       head.className = "step-head";
       const label = document.createElement("span");
       label.className = "step-title";
-      label.textContent = step.title || step.id || "步骤";
+      label.textContent = step.title || "执行步骤";
       head.append(label);
       if (step.source) {
         const tag = document.createElement("span");

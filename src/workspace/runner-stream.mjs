@@ -32,16 +32,25 @@ function post(stub, path, body) {
 
 export async function registerRunnerClaim(env, task, toolCallId) {
   try {
-    if (!env?.TASKS || !task?.userId || !REPO_RE.test(String(task.repo || "")) || !ID_RE.test(String(task.taskId || "")) || !ID_RE.test(String(toolCallId || ""))) return null;
+    if (!env?.TASKS || !task?.userId || !REPO_RE.test(String(task.repo || "")) || !ID_RE.test(String(task.taskId || "")) || !ID_RE.test(String(toolCallId || ""))) {
+      return { ok: false, reason: "invalid_claim_inputs", message: "Runner 认领参数缺失或不合法，实时输出未建立。" };
+    }
     const claimId = generateClaimId();
     const tenantKey = await runnerTenantKey(task.userId);
     const pointer = { userId: task.userId, tenantKey, claimId, repo: task.repo, taskId: task.taskId, toolCallId, claimDeadline: Date.now() + CLAIM_WINDOW_MS };
-    if (!(await post(pointerStub(env, tenantKey, claimId), "/claim/pointer", pointer)).ok) return null;
+    const ptrRes = await post(pointerStub(env, tenantKey, claimId), "/claim/pointer", pointer);
+    if (!ptrRes.ok) {
+      return { ok: false, reason: "claim_pointer_http_" + ptrRes.status, message: "Runner 认领指针写入失败（HTTP " + ptrRes.status + "），实时输出不可用。" };
+    }
     const reg = await post(taskRecordStub(env, task.userId, task.repo, task.taskId), "/claim/register", { toolCallId, claimId, userId: task.userId });
-    if (!reg.ok) return null;
+    if (!reg.ok) {
+      return { ok: false, reason: "claim_register_http_" + reg.status, message: "Runner 认领注册失败（HTTP " + reg.status + "），实时输出不可用。" };
+    }
     return { ok: true, claimId, tenantKey };
-  } catch {
-    return null;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    console.error("registerRunnerClaim_failed", task?.taskId || "", reason);
+    return { ok: false, reason: "claim_register_error:" + reason.slice(0, 120), message: "Runner 认领异常：" + reason.slice(0, 120) };
   }
 }
 

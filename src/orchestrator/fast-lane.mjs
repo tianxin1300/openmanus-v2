@@ -43,7 +43,7 @@ export function computeTaskTimings(task, extra = {}, nowMs = Date.now()) {
   const modelMs = modelSteps.reduce((sum, step) => sum + step.durationMs, 0);
   const createdMs = Date.parse(task?.createdAt || "");
   const prev = task?.timings && typeof task.timings === "object" ? task.timings : {};
-  const terminal = ["AWAITING_APPROVAL", "DELIVERED", "FAILED", "BLOCKED", "CANCELLED", "TIMED_OUT", "PARTIALLY_DELIVERED"].includes(task?.status);
+  const terminal = ["AWAITING_APPROVAL", "DELIVERED", "FAILED", "BLOCKED", "CANCELLED", "TIMED_OUT", "PARTIALLY_DELIVERED", "EXPIRED"].includes(task?.status);
   const updatedMs = Date.parse(task?.updatedAt || "");
   const endMs = terminal && Number.isFinite(updatedMs) ? updatedMs : nowMs;
   const cleanPrev = Object.fromEntries(Object.entries(prev).filter(([key, value]) => !/Ms$/.test(key) || (Number.isFinite(value) && value > 0)));

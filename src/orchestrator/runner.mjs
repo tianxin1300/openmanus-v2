@@ -29,9 +29,11 @@ import { humanizeToolError } from "./humanize-error.mjs";
 import { startStepTiming, completeStepTiming, computeTaskTimings } from "./fast-lane.mjs";
 import { requestCiFollowUpSchedule } from "./async-ci.mjs";
 import { completeWithStepHeartbeat, withStepHeartbeat } from "./step-heartbeat.mjs";
+import { buildPullRequestBody } from "./pr-state.mjs";
+import { computeApprovalExpiresAt } from "./approval-expiry.mjs";
 
 const RESUME_STOP_STATES = new Set([
-  "AWAITING_APPROVAL", "DELIVERED", "FAILED", "BLOCKED", "CANCELLED", "TIMED_OUT", "PARTIALLY_DELIVERED",
+  "AWAITING_APPROVAL", "DELIVERED", "FAILED", "BLOCKED", "CANCELLED", "TIMED_OUT", "PARTIALLY_DELIVERED", "EXPIRED",
 ]);
 
 async function assertInstallationAccess(env, task) {
@@ -444,9 +446,10 @@ export async function executeCodeTask(env, task, provider) {
       const ciLine = asyncCiPending ? ("异步检查进行中（HEAD `" + task.headSha.slice(0, 8) + "`）：" + (ci.runUrl || "pending")) : (ci?.runUrl || "pending");
       authorizeTask(task, "github:read");
       authorizeTask(task, "github:pr:create");
+      const prBody = buildPullRequestBody({ task, ciLine, artifacts, changedPaths });
       pr = await createPullRequest(
         env, task.repo, branch, "[V2 Task] " + task.instruction.slice(0, 72),
-        "Task: " + task.taskId + "\n\nSummary: " + (task.summary || "Repository changes prepared.") + "\n\nHead SHA: " + task.headSha + "\n\nCI: " + ciLine + "\n\nScreenshots:\n" + (artifacts || "Screenshot artifact missing.") + "\n\nStatus: awaiting_approval. Not merged. Not deployed.",
+        prBody,
         "main", { task }
       );
       if (pr.reused) await audit(env, task, "git.pr.reused", { prNumber: pr.number, url: pr.html_url, branch, headSha: task.headSha });
@@ -456,7 +459,8 @@ export async function executeCodeTask(env, task, provider) {
     task.steps = task.steps.map((s) => (s.id === prStep.id ? prStep : s.id === approval.id ? approval : s));
     const finalTimings = computeTaskTimings(task, asyncCiPending ? { ciMs: null } : {});
     await audit(env, task, "task.awaiting_approval", { prNumber: pr.number, url: pr.html_url, branch, headSha: task.headSha, runId: ci.runId, runUrl: ci.runUrl, asyncCi: asyncCiPending });
-    const savedAwaiting = await save(env, task, "AWAITING_APPROVAL", { steps: task.steps, pr: { number: pr.number, url: pr.html_url }, ci, timings: finalTimings, ...nextOpPatch(task, "task.awaiting_approval") });
+    const awaitingAt = Date.now(), approvalExpiresAt = computeApprovalExpiresAt(awaitingAt);
+    const savedAwaiting = await save(env, task, "AWAITING_APPROVAL", { steps: task.steps, pr: { number: pr.number, url: pr.html_url, state: "open", merged: false, mergeSha: null }, mergeSha: null, branchState: "unmerged_branch", approvalExpiresAt, ci, timings: finalTimings, ...nextOpPatch(task, "task.awaiting_approval") });
     if (asyncCiPending) await requestCiFollowUpSchedule(env, savedAwaiting || task, 12000);
   } catch (error) {
     const rawMessage = error instanceof Error ? error.message : String(error);

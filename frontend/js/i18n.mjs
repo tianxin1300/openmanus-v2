@@ -57,7 +57,7 @@ const COPY = {
     fvExpandAll: "全部展开", fvCollapseAll: "全部收起", fvOn: "开", fvOff: "关",
     bgTasks: "后台任务", bgTasksCount: "后台任务 {count}", bgTerminal: "终端", bgSteps: "工作步骤",
     bgTerminalEmpty: "暂无输出", bgRuntime: "运行 {time}", bgFinished: "用时 {time}", bgAwaitingApproval: "等待批准 · {time}", bgExit: "退出码 {code}",
-    bgStatusChange: "状态 {from} → {to}", bgCi: "CI：{status}", bgDeploy: "部署：{status}", bgUntitled: "未命名任务",
+    bgStatusChange: "状态 {from} → {to}", bgCi: "自动检查：{status}", bgDeploy: "部署：{status}", bgUntitled: "未命名任务", bgStreamWarning: "实时日志提醒", bgStepFallback: "执行步骤",
   },
   en: {
     close: "Close", github: "GitHub connection", connected: "Connected", notConnected: "Not connected",
@@ -117,7 +117,7 @@ const COPY = {
     fvExpandAll: "Expand all", fvCollapseAll: "Collapse all", fvOn: "On", fvOff: "Off",
     bgTasks: "Background tasks", bgTasksCount: "Tasks {count}", bgTerminal: "Terminal", bgSteps: "Steps",
     bgTerminalEmpty: "No output yet", bgRuntime: "Running {time}", bgFinished: "Took {time}", bgAwaitingApproval: "Awaiting approval · {time}", bgExit: "exit {code}",
-    bgStatusChange: "Status {from} → {to}", bgCi: "CI: {status}", bgDeploy: "Deploy: {status}", bgUntitled: "Untitled task",
+    bgStatusChange: "Status {from} → {to}", bgCi: "Checks: {status}", bgDeploy: "Deploy: {status}", bgUntitled: "Untitled task", bgStreamWarning: "Stream warning", bgStepFallback: "Step",
   }
 };
 const locale = /^zh(?:-|$)/i.test(globalThis.navigator?.language || "") ? "zh" : "en";

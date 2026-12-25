@@ -83,7 +83,7 @@ jobs:
           fi
 
       - name: Claim task stream token
-        continue-on-error: true
+        id: claim_stream
         env:
           CF_ACCESS_CLIENT_ID: ${{ secrets.RUNNER_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.RUNNER_ACCESS_CLIENT_SECRET }}
@@ -98,12 +98,32 @@ jobs:
           umask 077
           STREAM_DIR="$RUNNER_TEMP/task-stream"
           mkdir -p "$STREAM_DIR"
-          if [ -z "$CF_ACCESS_CLIENT_ID" ] || [ -z "$CF_ACCESS_CLIENT_SECRET" ]; then echo "::warning::Runner Access credentials missing; live task stream disabled."; exit 0; fi
-          if [ -z "$CLAIM_ID" ] || [ -z "$TENANT_KEY" ]; then echo "::warning::Runner claim identity missing; live task stream disabled."; exit 0; fi
+          if [ -z "$CF_ACCESS_CLIENT_ID" ] || [ -z "$CF_ACCESS_CLIENT_SECRET" ]; then
+            echo "STREAM_CLAIM_REASON=missing_access_credentials"
+            echo "stream_claim_status=failed" >> "$GITHUB_OUTPUT"
+            echo "stream_claim_reason=missing_access_credentials" >> "$GITHUB_OUTPUT"
+            echo "::warning::Runner Access credentials missing; live task stream disabled."
+            exit 0
+          fi
+          if [ -z "$CLAIM_ID" ] || [ -z "$TENANT_KEY" ]; then
+            echo "STREAM_CLAIM_REASON=missing_claim_identity"
+            echo "stream_claim_status=failed" >> "$GITHUB_OUTPUT"
+            echo "stream_claim_reason=missing_claim_identity" >> "$GITHUB_OUTPUT"
+            echo "::warning::Runner claim identity missing; live task stream disabled."
+            exit 0
+          fi
           BODY="$(jq -cn --arg repo "$INPUT_REPO" --arg task "$TASK_ID" --arg call "$TOOL_CALL_ID" --arg claim "$CLAIM_ID" --arg tenant "$TENANT_KEY" --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '{repo:$repo,task_id:$task,tool_call_id:$call,claim_id:$claim,tenant_key:$tenant,run_id:$run,run_attempt:$attempt}')"
           RESPONSE="$(curl -sS -m 20 -X POST "$WORKER_URL/api/runner/claim" -H "content-type: application/json" -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" --data "$BODY" || true)"
           TOKEN="$(printf '%s' "$RESPONSE" | jq -r '.token // empty' 2>/dev/null || true)"
-          if [ -z "$TOKEN" ]; then echo "::warning::Task stream claim rejected: $(printf '%s' "$RESPONSE" | jq -r '.error // "no_response"' 2>/dev/null | head -c 80 || true)"; exit 0; fi
+          if [ -z "$TOKEN" ]; then
+            CLAIM_ERR="$(printf '%s' "$RESPONSE" | jq -r '.error // "no_response"' 2>/dev/null | head -c 80 || echo "no_response")"
+            echo "STREAM_CLAIM_REASON=claim_rejected:${CLAIM_ERR}"
+            echo "stream_claim_status=failed" >> "$GITHUB_OUTPUT"
+            echo "stream_claim_reason=claim_rejected:${CLAIM_ERR}" >> "$GITHUB_OUTPUT"
+            echo "::warning::Task stream claim rejected: ${CLAIM_ERR}"
+            exit 0
+          fi
+          echo "stream_claim_status=ok" >> "$GITHUB_OUTPUT"
           echo "::add-mask::$TOKEN"
           printf '%s' "$TOKEN" > "$STREAM_DIR/token"
 
@@ -209,7 +229,12 @@ jobs:
                 if (!finalRes.ok) failures += 1;
               } catch { failures += 1; }
             }
-            console.log("Task stream batches sent: " + seq + (failures ? " (delivery degraded)" : ""));
+            if (!token) {
+              console.warn("STREAM_WARNING=推送令牌缺失，无法实时流式推送，已回退为最终日志尾部兜底。");
+            } else if (failures > 0) {
+              console.warn("STREAM_WARNING=实时推送部分失败或降级（失败计数 " + failures + "），已保留最终日志尾部兜底。");
+            }
+            console.log("Task stream batches sent: " + seq + (failures ? " (delivery degraded)" : (!token ? " (token missing)" : "")));
           });
           STREAMER
           # SANDBOX_ENV_BUILDER_START
