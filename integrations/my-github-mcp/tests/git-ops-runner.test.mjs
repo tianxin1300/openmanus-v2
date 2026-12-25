@@ -140,6 +140,22 @@ test("git_ops continue requires explicit per-file resolution before rebase and p
   assert.equal(command(f.runner, ["show", "HEAD:shared.txt"]), "source change");
 });
 
+test("git_ops applies explicit choices across sequential rebase conflicts", async (t) => {
+  const f = fixture({ sequentialConflict: true });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const result = await executeGitOps({
+    input: input(f.sourceHead, "continue", [
+      { path: "shared.txt", strategy: "theirs" },
+      { path: "shared2.txt", strategy: "theirs" }
+    ]),
+    cwd: f.runner, token: "test-token", runId: "905", fetchImpl: f.fetchImpl
+  });
+  assert.equal(result.status, "success");
+  assert.deepEqual(result.resolved_paths, ["shared.txt", "shared2.txt"]);
+  assert.equal(command(f.runner, ["show", "HEAD:shared.txt"]), "source one");
+  assert.equal(command(f.runner, ["show", "HEAD:shared2.txt"]), "source two");
+});
+
 test("git_ops rejects main as a source branch before any GitHub or Git side effect", async () => {
   let fetchCalls = 0;
   await assert.rejects(() => executeGitOps({
