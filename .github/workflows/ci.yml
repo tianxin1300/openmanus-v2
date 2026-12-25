@@ -1,5 +1,5 @@
 name: CI
-run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'rollback-manual' && format('生产回滚 {0}', inputs.rollback_deployment_id) || github.event_name == 'workflow_dispatch' && inputs.task_id != '' && format('手动部署 {0}', inputs.task_id) || github.event_name == 'workflow_dispatch' && '应用内手动部署' || '主线自动部署' }}
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'rollback-manual' && format('生产回滚 {0}', inputs.target_version_id) || github.event_name == 'workflow_dispatch' && inputs.task_id != '' && format('手动部署 {0}', inputs.task_id) || github.event_name == 'workflow_dispatch' && '应用内手动部署' || '主线自动部署' }}
 on:
   pull_request:
   push:
@@ -34,8 +34,8 @@ on:
         required: false
         default: ""
         type: string
-      rollback_deployment_id:
-        description: Existing production Worker deployment ID to roll back to
+      target_version_id:
+        description: Existing production Worker Version ID to roll back to
         required: false
         default: ""
         type: string
@@ -499,32 +499,29 @@ jobs:
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID || '09ed899db903b3657d82a62425f6afec' }}
-      ROLLBACK_DEPLOYMENT_ID: ${{ inputs.rollback_deployment_id }}
+      TARGET_VERSION_ID: ${{ inputs.target_version_id }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Validate rollback target and resolve its immutable Worker Version
+      - name: Validate rollback target Version exists in production history
         run: |
           set -euo pipefail
-          if [[ ! "${ROLLBACK_DEPLOYMENT_ID}" =~ ^[0-9a-fA-F-]{36}$ ]]; then
-            echo "::error::A valid Cloudflare Worker deployment ID is required."
+          if [[ ! "${TARGET_VERSION_ID}" =~ ^[0-9a-fA-F-]{36}$ ]]; then
+            echo "::error::A valid Cloudflare Worker Version ID is required."
             exit 1
           fi
           response=$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/scripts/openmanus-v2/deployments?per_page=100")
-          target_version=$(printf '%s' "${response}" | ROLLBACK_DEPLOYMENT_ID="${ROLLBACK_DEPLOYMENT_ID}" node -e '
+          printf '%s' "${response}" | TARGET_VERSION_ID="${TARGET_VERSION_ID}" node -e '
             const d=JSON.parse(require("fs").readFileSync(0,"utf8"));
-            const target=(d.result?.deployments||[]).find(x=>x.id===process.env.ROLLBACK_DEPLOYMENT_ID);
-            const version=target?.versions?.[0]?.version_id;
-            if(!d.success||!version||!Array.isArray(target.versions)||target.versions[0].percentage!==100){
-              console.error("Rollback target is absent or not a single 100% Worker deployment.");
+            const found=(d.result?.deployments||[]).some(x=>(x.versions||[]).some(v=>v.version_id===process.env.TARGET_VERSION_ID));
+            if(!d.success||!found){
+              console.error("Rollback target Version is absent from the recent production deployment history.");
               process.exit(1);
             }
-            process.stdout.write(version);
-          ')
-          echo "TARGET_VERSION_ID=${target_version}" >> "$GITHUB_ENV"
-          echo "rollback_target_version_id=${target_version}" >> "$GITHUB_OUTPUT"
+            console.log("rollback_target_version_id="+process.env.TARGET_VERSION_ID);
+          '
       - name: Roll back through the serialized production deployment channel
         run: npx --yes wrangler@4 rollback "${TARGET_VERSION_ID}" --name openmanus-v2 --message "Manual rollback via application deployment channel"
       - name: Verify the requested production Version is active at 100 percent
