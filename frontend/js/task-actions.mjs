@@ -221,7 +221,8 @@ export async function runTaskCancel({ api, task, pollController, addMessage, pai
     await api.cancel(task.taskId, task.repo);
     pollController?.abort();
     const latest = await api.task(task.taskId, task.repo);
-    addMessage("assistant", buildStatusSummaryText(latest) || "任务状态已更新，请查看当前步骤和文件改动。");
+    const summary = buildStatusSummaryText(latest);
+    if (summary) addMessage("assistant", summary);
     paint(latest, { notify: false });
   } catch (error) {
     addMessage("assistant", "取消失败：" + error.message);
