@@ -8,16 +8,21 @@ import { spawn } from "node:child_process";
 import { buildPullRequestBody, deriveAuthoritativePrState, sanitizeTaskPrTruth } from "../../src/orchestrator/pr-state.mjs";
 import { parseApprovedFiles, checkPrFileList } from "../../scripts/check-ci-gates.mjs";
 import { registerRunnerClaim } from "../../src/workspace/runner-stream.mjs";
-import { appendTaskEvents, summarizeTask } from "../../src/workflow/task-store.mjs";
+import { appendTaskEvents, createTaskRecord, getTaskRecord, summarizeTask, updateTaskRecord } from "../../src/workflow/task-store.mjs";
 import { TASK_STATES, canTransition } from "../../src/contracts/v1/task-state.mjs";
 import { APPROVAL_TTL_MS, expireTaskIfNeeded, isApprovalExpired } from "../../src/orchestrator/approval-expiry.mjs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
+import { AuditRecord } from "../../src/audit/audit-record.mjs";
+import { auditFor } from "../../src/audit/index.mjs";
+import { executeWorkspaceTool } from "../../src/workspace/executor.mjs";
+import { createExecutionEnvelope } from "../../src/contracts/v1/execution-context.mjs";
+import { listTasks } from "../../src/orchestrator/tasks.mjs";
 import { completeWithStepHeartbeat, withStepHeartbeat } from "../../src/orchestrator/step-heartbeat.mjs";
 import { humanizeToolError } from "../../src/orchestrator/humanize-error.mjs";
 import { serverSteps, normalizePureChineseTitle, sanitizePlan } from "../../src/orchestrator/plan.mjs";
 import { extractTargetFilename, resolveUniqueLongDocPath } from "../../src/orchestrator/longdoc-gate.mjs";
 import { classifyDeterministicIntent } from "../../src/orchestrator/intent-router.mjs";
-import { createTaskState, formatTaskStepMeta, reduceTaskEvent } from "../../frontend/js/task-panel.mjs";
+import { createTaskPanel, createTaskState, formatTaskStepMeta, reduceTaskEvent } from "../../frontend/js/task-panel.mjs";
 import { STATUS_LABELS, renderProgress, localizeStatusLabel } from "../../frontend/js/progress.mjs";
 import { handleChat } from "../../src/orchestrator/entry.mjs";
 import { githubAppAccess } from "../../src/orchestrator/github-app.mjs";
@@ -33,6 +38,8 @@ function makeFakeElement(tag = "div") {
     style: {},
     children: [],
     attrs: {},
+    _listeners: {},
+    addEventListener(type, fn) { this._listeners[type] = fn; },
     append(...items) { this.children.push(...items); },
     replaceChildren(...items) { this.children = [...items]; },
     setAttribute(k, v) { this.attrs[k] = String(v); },
@@ -289,53 +296,69 @@ test("7. task panel filters out 0ms step duration matching main progress panel",
   assert.doesNotMatch(formatTaskStepMeta({ durationMs: 0, exitCode: 1 }), /0ms/);
 });
 
-test("8. intent routing persists layer/intent/confidence/latencyMs to audit and layer 1 completes < 300ms", async () => {
-  const auditEvents = [];
-  const taskMap = new Map();
-  const makeStub = (name) => ({
-    fetch: async (url, init) => {
-      if (url.includes("/append")) { auditEvents.push(JSON.parse(init.body)); return Response.json({ ok: true }); }
-      if (url.endsWith("/create") || url.endsWith("/upsert")) { const d = JSON.parse(init.body); taskMap.set(name, d); return Response.json(d); }
-      if (url.endsWith("/update")) { const u = JSON.parse(init.body); const n = { ...(taskMap.get(name) || {}), ...u.patch }; taskMap.set(name, n); return Response.json(n); }
-      if (url.endsWith("/read")) return Response.json(taskMap.get(name) ?? null);
-      if (url.endsWith("/index/list")) return Response.json({ tasks: [] });
-      return Response.json({ ok: true });
+function makeMemoryDoStorage({ failEventKeys = false } = {}) {
+  const values = new Map();
+  const guard = (k) => { if (failEventKeys && (k === "evMeta" || String(k).startsWith("ev:"))) throw new Error("event_storage_down"); };
+  return {
+    values,
+    async get(k) { guard(k); return values.has(k) ? structuredClone(values.get(k)) : undefined; },
+    async put(k, v) { guard(k); values.set(k, structuredClone(v)); },
+    async delete(k) { guard(k); return values.delete(k); },
+    async setAlarm() {}, async deleteAlarm() {},
+  };
+}
+function makeDoEnv({ repos = ["o/r"], failEventKeys = false } = {}) {
+  const bindings = githubAppTestBindings(repos);
+  const tasks = new Map();
+  const audits = new Map();
+  const env = { ...bindings, AUTH_ALLOWED_REPOS: repos.join(","), PROVIDER: "groq", AI_MODEL: "openai/gpt-oss-120b", AI_API_KEY: "test-key" };
+  env.TASKS = {
+    idFromName: (k) => k,
+    get(k) {
+      if (!tasks.has(k)) tasks.set(k, new TaskRecord({ storage: makeMemoryDoStorage({ failEventKeys }) }, env));
+      const rec = tasks.get(k);
+      return { fetch: (u, i) => rec.fetch(u instanceof Request ? u : new Request(u, i)) };
     },
-  });
-  const env = {
-    AUTH_ALLOWED_REPOS: "o/r",
-    AUDIT: { idFromName: (k) => k, get: (k) => makeStub(k) },
-    TASKS: { idFromName: (k) => k, get: (k) => makeStub(k) },
   };
-  const user = {
-    userId: "u1", actorId: "u1", actorType: "user", authnMethod: "access_jwt",
-    capabilitySet: ["chat:send", "task:read", "task:create", "audit:append"],
+  env.AUDIT = {
+    idFromName: (k) => k,
+    get(k) {
+      if (!audits.has(k)) audits.set(k, new AuditRecord({ storage: makeMemoryDoStorage() }));
+      const rec = audits.get(k);
+      return { fetch: (u, i) => rec.fetch(u instanceof Request ? u : new Request(u, i)) };
+    },
   };
+  return { env, tasks, audits };
+}
+test("8. intent routing persists layer/intent/confidence/latencyMs in real TaskRecord/AuditRecord DOs and layer 1 < 300ms", async () => {
+  const { env } = makeDoEnv();
+  const user = { userId: "u1", actorId: "u1", actorType: "user", authnMethod: "access_jwt", capabilitySet: ["chat:send", "task:read", "task:create", "audit:append"] };
   const t0 = performance.now();
   const det = classifyDeterministicIntent("git 是干什么的？", { running: false });
-  const detMs = performance.now() - t0;
   assert.equal(det?.intent, "chat");
-  assert.ok(detMs < 300, "layer 1 took " + detMs + "ms");
-
+  assert.ok(performance.now() - t0 < 300);
   const start = performance.now();
   const req = new Request("https://example.test/api/chat", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
+    method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ message: "wrangler rollback --name openmanus-v2", repo: "o/r" }),
   });
-  const resp = await handleChat(req, { ...env, PROVIDER: "groq", AI_MODEL: "openai/gpt-oss-120b", AI_API_KEY: "test-key" }, user);
+  const resp = await handleChat(req, env, user);
   const elapsed = performance.now() - start;
   assert.equal(resp.status, 200);
   assert.ok(elapsed < 300, "layer 1 entry took " + elapsed + "ms");
-  const routedEv = auditEvents.find((e) => (e.eventType || e.type || e.op) === "intent.routed");
-  assert.ok(routedEv, "intent.routed audit event must be persisted");
-  const p = routedEv.payload || routedEv;
-  assert.equal(p.layer, 1);
-  assert.equal(typeof p.intent, "string");
-  assert.equal(typeof p.confidence, "number");
-  assert.ok(Number.isFinite(p.latencyMs) && p.latencyMs >= 0);
+  const body = await resp.json();
+  assert.ok(body.threadId);
+  const persistedTask = await getTaskRecord(env, "u1", "o/r", body.threadId);
+  assert.equal(persistedTask.taskId, body.threadId);
+  assert.equal(persistedTask.status, "CHAT");
+  const persistedEvents = await auditFor(env, { userId: "u1", repo: "o/r", taskId: body.threadId }).read();
+  const routedEv = persistedEvents.find((e) => e.type === "intent.routed");
+  assert.ok(routedEv, "intent.routed must be re-read from AuditRecord DO storage");
+  assert.equal(routedEv.payload.layer, 1);
+  assert.equal(typeof routedEv.payload.intent, "string");
+  assert.equal(typeof routedEv.payload.confidence, "number");
+  assert.ok(Number.isFinite(routedEv.payload.latencyMs) && routedEv.payload.latencyMs >= 0);
 });
-
 test("9. longdoc shows planning state before chapters return, and handles empty titles and filename conflicts", () => {
   const origDoc = globalThis.document;
   globalThis.document = { createElement: (t) => makeFakeElement(t) };
@@ -407,5 +430,62 @@ test("11. github_installation_validation_failed emits structured console log wit
     assert.doesNotMatch(serialized, /ghs_LEAK_TOKEN_123456|PRIVATE KEY|193439823/i);
   } finally {
     console.error = originalConsoleError;
+  }
+});
+
+test("12. event persistence failure writes streamWarning out-of-band to task snapshot and task panel renders it", async () => {
+  const { env } = makeDoEnv({ failEventKeys: true });
+  env.MCP_DISPATCH_TOKEN = "test-dispatch-token";
+  env.MY_GITHUB_MCP = { async fetch(req) { const rpc = await req.json(); const data = rpc.params.name === "get_branch" ? { name: "code/t-oob", commit: { sha: "a".repeat(40) } } : {}; return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: JSON.stringify(data) }] } }); } };
+  const user = { tenantId: "u1", userId: "u1", actorId: "u1", actorType: "user", authnMethod: "cloudflare-access", capabilitySet: ["workspace:exec", "task:read"] };
+  const execCtx = createExecutionEnvelope({ user: "u1", repo: "o/r", ref: "main", taskId: "t-oob-warn", operation: "workspace.init" });
+  const task = {
+    taskId: "t-oob-warn", userId: "u1", repo: "o/r", status: "EXECUTING", version: 1,
+    branch: "code/t-oob", instruction: "run checks", correlationId: execCtx.correlation_id,
+    executionContext: execCtx, steps: [], diff: [], createdAt: "2026-12-20T00:00:00.000Z", updatedAt: "2026-12-20T00:00:00.000Z",
+  };
+  await createTaskRecord(env, task);
+  const res = await executeWorkspaceTool({
+    env, principal: user, task, toolName: "workspace_exec", agentProvider: "gpt", toolCallId: "tc-oob",
+    args: { commands: ["echo ok"] },
+    runnerDispatch: async () => ({ status: "completed", afterSha: "a".repeat(40), changedPaths: [], logs: ["tail-line"], runId: 12 }),
+  });
+  assert.equal(res.ok, true);
+  assert.match(res.stream_warning, /事件日志写入失败|事件日志持久化异常/);
+  const snapshot = await getTaskRecord(env, "u1", "o/r", "t-oob-warn");
+  assert.match(snapshot.streamWarning || "", /事件日志写入失败|事件日志持久化异常/);
+  const listRes = await listTasks(new URL("https://example.test/api/tasks?repo=o%2Fr"), env, user);
+  assert.equal(listRes.status, 200);
+  const listJson = await listRes.json();
+  assert.match(listJson.tasks[0]?.streamWarning || "", /事件日志写入失败|事件日志持久化异常/);
+  const origDoc = globalThis.document, origRaf = globalThis.requestAnimationFrame, origInterval = globalThis.setInterval;
+  const body = makeFakeElement("body");
+  globalThis.document = { body, visibilityState: "visible", createElement: (t) => makeFakeElement(t), addEventListener() {} };
+  globalThis.requestAnimationFrame = (fn) => fn();
+  globalThis.setInterval = () => 0;
+  try {
+    let payload = listJson;
+    const panel = createTaskPanel({
+      api: { tasks: async () => payload, taskEventsUrl: (id, r) => "/api/tasks/" + id + "/events?repo=" + r },
+      getRepo: () => "o/r",
+      EventSourceImpl: class { addEventListener() {} close() {} },
+    });
+    await panel.discover();
+    const st = panel.state("t-oob-warn");
+    assert.match(st.streamWarning || "", /事件日志写入失败|事件日志持久化异常/);
+    assert.ok(st.lines.some((l) => l.includes("⚠") && /事件日志/.test(l)));
+    assert.ok(st.steps.some((s) => s.kind === "warning" && /事件日志/.test(s.title)));
+    const toggle = body.children[0];
+    toggle._listeners.click();
+    const warnNode = body.children[1].children[2].children[0];
+    assert.equal(warnNode.className, "bg-stream-warning");
+    assert.match(warnNode.textContent, /^实时日志提醒：.*事件日志/);
+    await updateTaskRecord(env, task, "FAILED", { error: "测试执行失败" });
+    assert.equal((await getTaskRecord(env, "u1", "o/r", "t-oob-warn")).status, "FAILED");
+    payload = await (await listTasks(new URL("https://example.test/api/tasks?repo=o%2Fr"), env, user)).json();
+    await panel.discover();
+    assert.equal(panel.state("t-oob-warn").status, "FAILED");
+  } finally {
+    globalThis.document = origDoc; globalThis.requestAnimationFrame = origRaf; globalThis.setInterval = origInterval;
   }
 });

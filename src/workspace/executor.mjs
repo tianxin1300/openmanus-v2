@@ -13,7 +13,7 @@ import { validateCommandBatch } from "./command-policy.mjs";
 import { applyWorkspaceChanges, sliceFileLineRange } from "./file-ops.mjs";
 import { normalizeProviderName, WORKSPACE_TOOL_NAMES } from "./tools.mjs";
 import { registerRunnerClaim, closeRunnerClaim } from "./runner-stream.mjs";
-import { appendTaskEvents } from "../workflow/task-store.mjs";
+import { appendTaskEvents, updateTaskRecord } from "../workflow/task-store.mjs";
 
 const ALLOWED_TOOL_SET = new Set(WORKSPACE_TOOL_NAMES);
 const WORKSPACE_RUNNER_WORKFLOW = "workspace-runner.yml";
@@ -449,8 +449,13 @@ export async function executeWorkspaceTool({
     { type: "exec.finished", data: { toolCallId: callId, status: execStatus, durationMs: Date.now() - execStartedMs, afterSha, changedPaths, runUrl: execResult?.runUrl || null } },
   ]);
   if (endPersist && endPersist.ok === false) warnings.push({ code: endPersist.error || "event_persist_failed", message: endPersist.message || "事件日志持久化失败。" });
-  const streamWarningText = warnings.length ? warnings.map((w) => w.message).join("；") : null;
-  if (streamWarningText) task.streamWarning = streamWarningText;
+  const streamWarningText = warnings.length ? [...new Set(warnings.map((w) => w.message))].join("；") : null;
+  if (streamWarningText) {
+    task.streamWarning = streamWarningText;
+    await updateTaskRecord(env, task, null, { streamWarning: streamWarningText }).catch((err) => {
+      console.error("stream_warning_snapshot_persist_failed", task?.taskId || "", err instanceof Error ? err.message : String(err));
+    });
+  }
   await auditFor(env, task).writeBound("workspace.tool.executed", {
     actor_id: actorId,
     agent_provider: providerName,

@@ -229,7 +229,18 @@ export class TaskRecord {
         const { scheduleApprovalExpiryAlarm } = await import("../orchestrator/approval-expiry.mjs");
         await scheduleApprovalExpiryAlarm(this.state, next, Date.parse(nowIso));
       }
-      await this.publish(taskChangeEvents(current, next));
+      const changeEvents = taskChangeEvents(current, next);
+      if (changeEvents.length) {
+        try {
+          await this.publish(changeEvents);
+        } catch (err) {
+          console.error("task_update_event_persist_failed", next.taskId, err instanceof Error ? err.message : String(err));
+          if (!next.streamWarning) {
+            next.streamWarning = "事件日志持久化失败，已保留任务快照状态。";
+            await this.state.storage.put("task", next);
+          }
+        }
+      }
       return Response.json(next);
     }
     return Response.json({ error: "not_found" }, { status: 404 });

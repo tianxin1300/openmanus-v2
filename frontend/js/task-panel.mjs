@@ -12,13 +12,14 @@ const isPanelFinished = (status, deployStatus = null) =>
   isTerminalStatus(status) && !isAwaitingApproval(status) && deployStatus !== "pending";
 
 export function createTaskState(summary = {}) {
-  return {
+  const state = {
     taskId: summary.taskId, repo: summary.repo,
     title: summary.customTitle || summary.instruction || "",
     status: summary.status || "", deployStatus: summary.deployStatus || null,
     createdAt: summary.createdAt || null, finishedAt: null,
-    lastSeq: 0, steps: [], lines: [], streamWarning: summary.streamWarning || null,
+    lastSeq: 0, steps: [], lines: [], streamWarning: null,
   };
+  return summary.streamWarning ? applyTaskSummary(state, { streamWarning: summary.streamWarning }) : state;
 }
 
 function pushLines(target, lines) {
@@ -81,7 +82,11 @@ export function applyTaskSummary(state, summary = {}) {
   if (Object.hasOwn(summary, "deployStatus")) state.deployStatus = summary.deployStatus || null;
   if (summary.customTitle || summary.instruction) state.title = summary.customTitle || summary.instruction;
   if (summary.createdAt && !state.createdAt) state.createdAt = summary.createdAt;
-  if (summary.streamWarning && state.streamWarning !== summary.streamWarning) { state.streamWarning = summary.streamWarning; pushLines(state.lines, ["⚠ " + summary.streamWarning]); }
+  if (summary.streamWarning && state.streamWarning !== summary.streamWarning) {
+    state.streamWarning = summary.streamWarning;
+    pushLines(state.lines, ["⚠ " + summary.streamWarning]);
+    upsertStep(state, "warn:snapshot", { kind: "warning", title: summary.streamWarning, status: "failed" });
+  }
   if (isPanelFinished(state.status, state.deployStatus)) {
     state.finishedAt = state.finishedAt || summary.updatedAt || new Date().toISOString();
   } else {
@@ -178,7 +183,8 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
     try {
       const data = await api.tasks(getRepo());
       const items = Array.isArray(data) ? data : data?.tasks || [];
-      items.filter((item) => item?.threadType !== "chat" && !isPanelFinished(item.status, item.deployStatus)).slice(0, 4).forEach((item) => track(item));
+      items.filter((item) => item?.threadType !== "chat" && states.has(item.taskId)).forEach((item) => refresh(item));
+      items.filter((item) => item?.threadType !== "chat" && !states.has(item.taskId) && !isPanelFinished(item.status, item.deployStatus)).slice(0, 4).forEach((item) => track(item));
     } catch { /* Signed-out or offline: the panel stays hidden. */ }
   }
   function renderStep(step) {
@@ -215,10 +221,11 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
     }));
     const state = states.get(activeId);
     if (!state) { body.replaceChildren(); return; }
+    const warn = state.streamWarning ? el("p", "bg-stream-warning", "实时日志提醒：" + state.streamWarning) : null;
     const term = el("pre", "bg-term", state.lines.length ? state.lines.join("\n") : t("bgTerminalEmpty"));
     const steps = el("div", "bg-steps");
     steps.append(...state.steps.map(renderStep));
-    body.replaceChildren(el("h4", "bg-section", t("bgTerminal")), term, el("h4", "bg-section", t("bgSteps")), steps);
+    body.replaceChildren(...(warn ? [warn] : []), el("h4", "bg-section", t("bgTerminal")), term, el("h4", "bg-section", t("bgSteps")), steps);
     term.scrollTop = term.scrollHeight;
   }
 
