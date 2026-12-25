@@ -211,18 +211,54 @@ async function deployVerify(args, env) {
   const expected = args.expected_merge_sha ? sha(args.expected_merge_sha, "expected_merge_sha") : null;
   let details = {};
   let metadataLookupFailed = false;
-  if (expected) {
-    try {
-      details = await cloudflare(`/workers/scripts/${encodeURIComponent(script)}/versions/${encodeURIComponent(version.version_id)}`, token, account);
-    } catch {
-      metadataLookupFailed = true;
-    }
+  try {
+    details = await cloudflare(`/workers/scripts/${encodeURIComponent(script)}/versions/${encodeURIComponent(version.version_id)}`, token, account);
+  } catch {
+    metadataLookupFailed = true;
   }
-  const metadata = { ...(version.metadata || {}), ...(details?.metadata || {}), ...(details?.annotations || {}) };
-  const candidates = [metadata.git_commit_sha, metadata.commit_sha, metadata.source_sha, metadata.commit_hash, active.source?.sha].filter(Boolean).map(String);
+  const normalizeCandidate = (value) => {
+    if (typeof value !== "string") return null;
+    const trimmed = value.trim();
+    return SHA_RE.test(trimmed) ? trimmed.toLowerCase() : null;
+  };
+  const extractMessageSha = (value) => {
+    if (typeof value !== "string") return null;
+    const m = value.match(/(?:^|[\s,;])(?:source_sha|git_commit_sha|commit_sha)\s*[:=]\s*([0-9a-f]{40})(?=$|[\s,;])/i);
+    return m ? m[1].toLowerCase() : null;
+  };
+  const candidates = [...new Set([
+    active.annotations?.["workers/tag"],
+    details?.annotations?.["workers/tag"],
+    version.metadata?.["workers/tag"],
+    details?.metadata?.["workers/tag"],
+    extractMessageSha(active.annotations?.["workers/message"]),
+    extractMessageSha(details?.annotations?.["workers/message"]),
+    extractMessageSha(version.metadata?.["workers/message"]),
+    extractMessageSha(details?.metadata?.["workers/message"]),
+    active.annotations?.source_sha,
+    details?.annotations?.source_sha,
+    details?.metadata?.source_sha,
+    version.metadata?.source_sha,
+    active.annotations?.git_commit_sha,
+    details?.annotations?.git_commit_sha,
+    details?.metadata?.git_commit_sha,
+    version.metadata?.git_commit_sha,
+    active.annotations?.commit_sha,
+    details?.annotations?.commit_sha,
+    details?.metadata?.commit_sha,
+    version.metadata?.commit_sha,
+    active.annotations?.commit_hash,
+    details?.annotations?.commit_hash,
+    details?.metadata?.commit_hash,
+    version.metadata?.commit_hash,
+    active.source?.sha,
+  ].map(normalizeCandidate).filter(Boolean))];
   if (expected && candidates.length === 0) throw new Error(metadataLookupFailed ? "deployment_sha_unverifiable:version_metadata_unavailable" : "deployment_sha_unverifiable:source_sha_missing");
-  const matched = expected ? candidates.some((value) => value.toLowerCase() === expected) : null;
-  return { account_id: account, script_name: script, deployment_id: active.id, version_id: version.version_id, traffic_percent: Number(version.percentage), deployed_at: active.created_on || active.modified_on || null, expected_merge_sha: expected, matched, sha_verification: expected ? (matched ? "matched" : "mismatched") : "not_requested", source_sha_candidates: candidates };
+  const conflict = candidates.length > 1;
+  const resolvedSha = conflict ? null : (candidates[0] || null);
+  const matched = expected ? (!conflict && resolvedSha === expected) : null;
+  const shaVerification = conflict ? "conflict" : (expected ? (matched ? "matched" : "mismatched") : "not_requested");
+  return { account_id: account, script_name: script, deployment_id: active.id, version_id: version.version_id, traffic_percent: Number(version.percentage), deployed_at: active.created_on || active.modified_on || null, source_sha: resolvedSha, expected_merge_sha: expected, matched, sha_conflict: conflict, sha_verification: shaVerification, source_sha_candidates: candidates };
 }
 
 function redactLogLine(value) {
@@ -242,10 +278,25 @@ async function logSearch(args, env) {
   const until = String(args.until || "").trim();
   if (!keyword) throw new Error("keyword_required");
   if (!service) throw new Error("service_name_required");
-  if (!since || !until || Number.isNaN(Date.parse(since)) || Number.isNaN(Date.parse(until)) || Date.parse(since) > Date.parse(until)) throw new Error("invalid_time_range");
+  const fromMs = Date.parse(since);
+  const toMs = Date.parse(until);
+  if (!since || !until || Number.isNaN(fromMs) || Number.isNaN(toMs) || fromMs >= toMs) throw new Error("invalid_time_range");
   const queryPath = String(env.CF_OBSERVABILITY_QUERY_PATH || "/workers/observability/telemetry/query");
-  const result = await cloudflare(queryPath, token, account, { method: "POST", body: JSON.stringify({ query: { source: service, timeRange: { from: since, to: until }, filter: { keyword } } }) });
-  const events = list(result, ["events", "rows", "logs", "data"]);
+  const queryPayload = {
+    queryId: "log-search",
+    view: "events",
+    dry: true,
+    limit: 100,
+    timeframe: { from: fromMs, to: toMs },
+    parameters: {
+      datasets: ["cloudflare-workers"],
+      filterCombination: "and",
+      filters: [{ key: "$metadata.service", operation: "eq", type: "string", value: service }],
+      needle: { value: keyword, isRegex: false, matchCase: false },
+    },
+  };
+  const result = await cloudflare(queryPath, token, account, { method: "POST", body: JSON.stringify(queryPayload) });
+  const events = Array.isArray(result?.events?.events) ? result.events.events : list(result, ["events", "rows", "logs", "data"]);
   const rawLines = events.map((event) => typeof event === "string" ? event : json(event)).filter((line) => line.toLowerCase().includes(keyword.toLowerCase())).map(redactLogLine);
   const begin = "<<<BEGIN_UNTRUSTED_LOG_DATA>>>";
   const end = "<<<END_UNTRUSTED_LOG_DATA>>>";

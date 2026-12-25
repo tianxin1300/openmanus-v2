@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "../worker.js";
@@ -220,14 +221,39 @@ test("deploy_verify returns matched false only for a confirmed different SHA", a
   assert.equal(body.result.traffic_percent, 50);
 });
 
-test("log_search returns matching lines and count", async () => {
+test("log_search sends Cloudflare Observability telemetry/query schema and parses nested result.events.events", async () => {
+  let sentBody = null;
   globalThis.fetch = async (input, init = {}) => {
     const url = new URL(typeof input === "string" ? input : input.url);
     assert.equal(url.pathname, "/client/v4/accounts/00000000000000000000000000000000/workers/observability/telemetry/query");
     assert.equal(init.method, "POST");
-    return githubResponse(url.pathname, { success: true, result: { events: [{ message: "deploy ok" }, { message: "other" }] } });
+    sentBody = JSON.parse(init.body);
+    return githubResponse(url.pathname, {
+      success: true,
+      result: {
+        events: {
+          events: [{ source: { message: "deploy ok" } }, { source: { message: "other" } }],
+          count: 2,
+        },
+      },
+    });
   };
-  const body = await call("log_search", { keyword: "deploy", since: "2026-12-25T00:00:00Z", until: "2026-12-25T01:00:00Z", service_name: "openmanus-v2" });
+  const since = "2026-12-25T00:00:00Z";
+  const until = "2026-12-25T01:00:00Z";
+  const body = await call("log_search", { keyword: "deploy", since, until, service_name: "openmanus-v2" });
+  assert.equal(typeof sentBody.queryId, "string");
+  assert.ok(sentBody.queryId.length > 0);
+  assert.equal(sentBody.view, "events");
+  assert.equal(sentBody.dry, true);
+  assert.equal(sentBody.limit, 100);
+  assert.deepEqual(sentBody.timeframe, { from: Date.parse(since), to: Date.parse(until) });
+  assert.equal(sentBody.query, undefined);
+  assert.deepEqual(sentBody.parameters, {
+    datasets: ["cloudflare-workers"],
+    filterCombination: "and",
+    filters: [{ key: "$metadata.service", operation: "eq", type: "string", value: "openmanus-v2" }],
+    needle: { value: "deploy", isRegex: false, matchCase: false },
+  });
   assert.equal(body.result.count, 1);
   assert.match(body.result.lines[0], /deploy/);
 });
@@ -240,9 +266,11 @@ test("log_search reports zero matches and exact range", async () => {
   assert.match(body.result.message, /2026-12-25T00:00:00Z/);
 });
 
-test("log_search boundary rejects reversed time range", async () => {
-  const body = await call("log_search", { keyword: "x", since: "2026-12-25T02:00:00Z", until: "2026-12-25T01:00:00Z", service_name: "openmanus-v2" });
-  assert.match(body.error.message, /invalid_time_range/);
+test("log_search boundary rejects reversed or equal time range", async () => {
+  const reversed = await call("log_search", { keyword: "x", since: "2026-12-25T02:00:00Z", until: "2026-12-25T01:00:00Z", service_name: "openmanus-v2" });
+  assert.match(reversed.error.message, /invalid_time_range/);
+  const equal = await call("log_search", { keyword: "x", since: "2026-12-25T01:00:00Z", until: "2026-12-25T01:00:00Z", service_name: "openmanus-v2" });
+  assert.match(equal.error.message, /invalid_time_range/);
 });
 
 test("deploy_verify reports unverifiable when source SHA metadata is missing", async () => {
@@ -337,4 +365,139 @@ test("deploy_verify reports unverifiable when metadata lookup fails without prio
   };
   const body = await call("deploy_verify", { expected_merge_sha: HEAD });
   assert.match(body.error.message, /deployment_sha_unverifiable:version_metadata_unavailable/);
+});
+
+test("deploy_verify reads source_sha from Cloudflare workers/tag and workers/message annotations even without expected_merge_sha", async () => {
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith("/deployments")) {
+      return githubResponse(url.pathname, {
+        success: true,
+        result: {
+          deployments: [{
+            id: "dep-ann",
+            created_on: "2026-12-25T14:50:00Z",
+            annotations: { "workers/message": `source_sha=${HEAD}` },
+            versions: [{ version_id: "v-ann", percentage: 100 }],
+          }],
+        },
+      });
+    }
+    if (url.pathname.endsWith("/versions/v-ann")) {
+      return githubResponse(url.pathname, {
+        success: true,
+        result: {
+          annotations: { "workers/tag": HEAD, "workers/message": `source_sha=${HEAD}` },
+          metadata: {},
+        },
+      });
+    }
+    throw new Error("unexpected " + url.pathname);
+  };
+  const body = await call("deploy_verify", { script_name: "openmanus-v2" });
+  assert.equal(body.result.source_sha, HEAD);
+  assert.deepEqual(body.result.source_sha_candidates, [HEAD]);
+  assert.equal(body.result.sha_verification, "not_requested");
+});
+
+test("deploy_verify ignores non-SHA workers/message text and deploy workflows tag versions with GITHUB_SHA", async () => {
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith("/deployments")) {
+      return githubResponse(url.pathname, {
+        success: true,
+        result: { deployments: [{ id: "dep-msg", annotations: { "workers/message": "Automatic deployment on upload." }, versions: [{ version_id: "v-msg", percentage: 100 }] }] },
+      });
+    }
+    if (url.pathname.endsWith("/versions/v-msg")) {
+      return githubResponse(url.pathname, { success: true, result: { annotations: { "workers/message": "Automatic deployment on upload." }, metadata: {} } });
+    }
+    throw new Error("unexpected " + url.pathname);
+  };
+  const body = await call("deploy_verify", { expected_merge_sha: HEAD });
+  assert.match(body.error.message, /deployment_sha_unverifiable:source_sha_missing/);
+
+  const ciYml = readFileSync(new URL("../../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const mcpYml = readFileSync(new URL("../../../.github/workflows/deploy-mcp-worker.yml", import.meta.url), "utf8");
+  assert.match(ciYml, /wrangler@4 deploy --name openmanus-v2 --keep-vars --tag "\$\{GITHUB_SHA\}" --message "source_sha=\$\{GITHUB_SHA\}"/);
+  assert.match(mcpYml, /wrangler@4 deploy --config wrangler\.toml --name my-github-mcp --keep-vars --tag "\$\{GITHUB_SHA\}" --message "source_sha=\$\{GITHUB_SHA\}"/);
+  assert.match(mcpYml, /Tag final active MCP Worker version with source SHA/);
+});
+
+test("deploy_verify filters invalid SHA formats and prioritizes deployment workers/tag annotation", async () => {
+  const UPPER = HEAD.toUpperCase();
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith("/deployments")) {
+      return githubResponse(url.pathname, {
+        success: true,
+        result: {
+          deployments: [{
+            id: "dep-prio",
+            annotations: { "workers/tag": `  ${UPPER}  `, git_commit_sha: "main", commit_sha: "deadbeef" },
+            versions: [{ version_id: "v-prio", percentage: 100, metadata: { source_sha: "invalid-" + HEAD } }],
+          }],
+        },
+      });
+    }
+    if (url.pathname.endsWith("/versions/v-prio")) {
+      return githubResponse(url.pathname, {
+        success: true,
+        result: {
+          annotations: { "workers/tag": HEAD, "workers/message": "source_sha=not-a-valid-sha" },
+          metadata: { commit_hash: "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz" },
+        },
+      });
+    }
+    throw new Error("unexpected " + url.pathname);
+  };
+  const body = await call("deploy_verify", { expected_merge_sha: HEAD });
+  assert.equal(body.result.source_sha, HEAD);
+  assert.equal(body.result.sha_conflict, false);
+  assert.equal(body.result.matched, true);
+  assert.equal(body.result.sha_verification, "matched");
+  assert.deepEqual(body.result.source_sha_candidates, [HEAD]);
+});
+
+test("deploy_verify returns explicit conflict status without picking first candidate when valid SHAs disagree", async () => {
+  const OTHER = "b".repeat(40);
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith("/deployments")) {
+      return githubResponse(url.pathname, {
+        success: true,
+        result: {
+          deployments: [{
+            id: "dep-conflict",
+            annotations: { "workers/tag": HEAD, "workers/message": `source_sha=${OTHER}` },
+            versions: [{ version_id: "v-conflict", percentage: 100 }],
+          }],
+        },
+      });
+    }
+    if (url.pathname.endsWith("/versions/v-conflict")) {
+      return githubResponse(url.pathname, {
+        success: true,
+        result: {
+          annotations: { "workers/tag": HEAD },
+          metadata: { git_commit_sha: OTHER },
+        },
+      });
+    }
+    throw new Error("unexpected " + url.pathname);
+  };
+
+  const withoutExpected = await call("deploy_verify", {});
+  assert.equal(withoutExpected.result.source_sha, null);
+  assert.equal(withoutExpected.result.sha_conflict, true);
+  assert.equal(withoutExpected.result.sha_verification, "conflict");
+  assert.equal(withoutExpected.result.matched, null);
+  assert.deepEqual(withoutExpected.result.source_sha_candidates, [HEAD, OTHER]);
+
+  const withExpected = await call("deploy_verify", { expected_merge_sha: HEAD });
+  assert.equal(withExpected.result.source_sha, null);
+  assert.equal(withExpected.result.sha_conflict, true);
+  assert.equal(withExpected.result.sha_verification, "conflict");
+  assert.equal(withExpected.result.matched, false);
+  assert.deepEqual(withExpected.result.source_sha_candidates, [HEAD, OTHER]);
 });
