@@ -131,7 +131,7 @@ export async function handleChat(request, env, user) {
   const boundPayload = { rootThreadId: turnMeta.rootThreadId, parentTaskId: turnMeta.parentTaskId, lastWorkTaskId: turnMeta.lastWorkTaskId, boundBranch: turnMeta.boundBranch, boundPr: turnMeta.boundPr, branchState: turnMeta.branchState, associatedPrNumbers: turnMeta.associatedPrNumbers };
 
   const contextMs = Date.now() - routeStartMs;
-  const activePendingAction = continuity?.pendingAction || existingThread?.pendingAction || null;
+  const activePendingAction = continuity?.pendingAction || canonicalThread?.pendingAction || null;
   const detTurn = evaluateDeterministicTurn({
     activePendingAction,
     message,
