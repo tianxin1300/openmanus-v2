@@ -11,6 +11,7 @@ export function isCommandExecuteIntent(message) {
 }
 
 export function commandNeedsImpactConfirmation(command) {
+  if (isDryRunCommand(command)) return false;
   return DANGEROUS_RE.test(String(command || ""));
 }
 
