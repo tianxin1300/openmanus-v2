@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { LONGDOC_DEFAULT_TIMEOUT_MS } from "../../src/orchestrator/longdoc.mjs";
+import { LONGDOC_DEFAULT_TIMEOUT_MS, measureLongDocWriteToVerify } from "../../src/orchestrator/longdoc.mjs";
 import { extractTargetFilename, extractLongDocSpec } from "../../src/orchestrator/longdoc-gate.mjs";
 import { generateChapterWithContinuation } from "../../src/orchestrator/longdoc.mjs";
 
