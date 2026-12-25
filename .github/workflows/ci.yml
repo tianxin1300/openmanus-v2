@@ -457,7 +457,7 @@ jobs:
               echo "candidate_version_id=${candidate_version}"
               echo "candidate_deployment_id=$(printf '%s' "$candidate_response" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).result.deployments[0].id')"
               candidate_traffic_percent=$(printf '%s' "$candidate_response" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).result.deployments[0].versions[0].percentage')
-              echo "candidate_traffic_percent=\${candidate_traffic_percent}"
+              echo "candidate_traffic_percent=${candidate_traffic_percent}"
             else
               echo "::error::Candidate deployment could not be proven active at 100%."
               smoke_failed=true
