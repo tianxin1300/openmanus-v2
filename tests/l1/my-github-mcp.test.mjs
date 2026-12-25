@@ -86,7 +86,7 @@ test("tools/list declares 75 tools with strict schemas and includes the expanded
   assert.equal(res.status, 200);
   const data = await res.json();
   const tools = data.result?.tools || [];
-  assert.equal(tools.length, 74, "must expose all 74 tools");
+  assert.equal(tools.length, 75, "must expose all 75 tools");
 
   const names = new Set(tools.map((t) => t.name));
   for (const required of [
