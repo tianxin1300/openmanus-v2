@@ -270,7 +270,7 @@ test("log_search redacts bearer and named credentials and labels returned text u
 });
 
 test("log_search redacts quoted JSON credential properties", async () => {
-  globalThis.fetch = async () => githubResponse("/logs", { success: true, result: { events: [{ message: "deploy structured event", token: "token-secret-value", api_token: "api-token-secret-value", client_secret: "client-secret-value" }] } });
+  globalThis.fetch = async () => githubResponse("/logs", { success: true, result: { events: [{ message: "deploy structured event", token: "alpha-value", api_token: "beta-value", client_secret: "gamma-value" }] } });
   const body = await call("log_search", { keyword: "deploy", since: "2026-12-25T00:00:00Z", until: "2026-12-25T01:00:00Z", service_name: "openmanus-v2" });
   const output = body.result.lines.join("\\n");
   assert.equal(body.result.count, 1);
