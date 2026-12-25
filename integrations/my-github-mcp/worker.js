@@ -611,7 +611,7 @@ async function dispatchThroughRelay(context, targetWorkflow, targetRef, targetIn
     gitOpsResult.old_head === inputs.expected_head_sha && /^[0-9a-f]{40}$/.test(String(gitOpsResult.target_head || "")) &&
     String(gitOpsResult.run_id) === String(targetRun?.id) &&
     ((gitOpsResult.status === "success" && /^[0-9a-f]{40}$/.test(String(gitOpsResult.new_head || "")) &&
-      gitOpsResult.push_result === "pushed_and_verified" && Array.isArray(gitOpsResult.conflict_files) && gitOpsResult.conflict_files.length === 0) ||
+      gitOpsResult.push_result === "pushed_and_verified" && Array.isArray(gitOpsResult.conflict_files) && gitOpsResult.conflict_files.length === 0 && Array.isArray(gitOpsResult.resolved_paths)) ||
      (gitOpsResult.status === "conflict_aborted" && gitOpsResult.new_head === inputs.expected_head_sha &&
       gitOpsResult.push_result === "not_attempted" && Array.isArray(gitOpsResult.conflict_files) && gitOpsResult.conflict_files.length > 0));
   const evidenceValid = targetWorkflow === "workbench-github-write.yml"
