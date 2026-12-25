@@ -19,7 +19,7 @@ function configure(cwd) {
   command(cwd, ["config", "user.email", "git-ops-test@example.invalid"]);
 }
 
-function fixture({ conflict = false } = {}) {
+function fixture({ conflict = false, sequentialConflict = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "git-ops-test-"));
   const remote = join(root, "origin.git");
   const seed = join(root, "seed");
