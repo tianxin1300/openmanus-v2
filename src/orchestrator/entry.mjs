@@ -209,7 +209,7 @@ export async function handleChat(request, env, user) {
     const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread: canonicalThread, instruction: message, userPrompt, reply: fastChat.reply, kind: "chat", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction: null } });
     return json({ kind: "chat", reply: fastChat.reply, fastLane: fastChat.fastLane, timings: fastChat.timings, modelUsed: null, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
   }
-  const fastWork = repo ? tryFastLaneWork({ message, continuity, resolvedPrCtx }) : null;
+  const fastWork = repo && !awaitingApprovalHold ? tryFastLaneWork({ message, continuity, resolvedPrCtx }) : null;
   if (fastWork?.kind === "work") {
     await audit(env, chatTask, "intent.routed", { layer: 1, intent: "work", confidence: 1, latencyMs: Date.now() - routeStartMs, running: false });
     if (canonicalThread?.pendingAction) await updateTaskRecord(env, canonicalThread, null, { pendingAction: null });
