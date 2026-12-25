@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 const BRANCH_RE = /^[A-Za-z0-9._/-]{1,160}$/;
