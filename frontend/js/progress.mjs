@@ -311,7 +311,7 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
   const hasDiff = Array.isArray(task.diff) ? task.diff.length > 0 : Boolean(awaiting);
   const showDeploy = merged && Boolean(task.needsDeploy) && !task.deployRequestedAt;
   const showDiffBtn = awaiting || (failed && hasDiff) || (merged && hasDiff) || (partial && hasDiff);
-  const showActions = showDiffBtn || showDeploy || (awaiting && !approved);
+  const showActions = showDiffBtn || showDeploy || (awaiting && !approved && ciReady);
   setVisible(panel.querySelector("#task-actions"), showActions);
   setVisible(panel.querySelector("#show-diff"), showDiffBtn);
   setVisible(panel.querySelector("#approve-task"), awaiting && !approved);
