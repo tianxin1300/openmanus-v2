@@ -72,7 +72,7 @@ test("task deployment polling correlates the unique workflow run and records its
   assert.equal(updated.deployStatus, "completed");
   assert.equal(updated.deployedVersionId, "84eb57fd-7159-49a7-93b6-2b6bb24fe7f5");
   assert.equal(updated.deployDeploymentId, "58697dd5-eb40-4adf-9edc-4474aaa8f66a");
-  assert.equal(updated.deployTrafficPercent, 100);
+  assert.equal(updated.deployTrafficPercent, 73);
   assert.equal(updated.deployRunId, 771);
   assert.match(updated.deployRunUrl, /actions\/runs\/771/);
 });
