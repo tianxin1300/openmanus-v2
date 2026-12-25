@@ -172,6 +172,32 @@ function gitDiffData(repoRoot, baseRef) {
   return { changedFiles, addedFiles, numstatRows, baseResolved: target };
 }
 
+export function checkWranglerToml({ repoRoot, content = null }) {
+  const fullPath = repoRoot ? join(repoRoot, "wrangler.toml") : "wrangler.toml";
+  const text = content !== null ? String(content) : readFileSync(fullPath, "utf8");
+  const py = [
+    "import json, sys",
+    "try:",
+    "    import tomllib",
+    "except ImportError:",
+    "    sys.stderr.write('tomllib_unavailable')",
+    "    sys.exit(2)",
+    "data = tomllib.loads(sys.stdin.read())",
+    "vars_obj = data.get('vars')",
+    "if vars_obj is not None and not isinstance(vars_obj, dict):",
+    "    sys.stderr.write('invalid_vars_table')",
+    "    sys.exit(3)",
+    "print(json.dumps({'ok': True, 'varsCount': len(vars_obj or {})}))",
+  ].join("\n");
+  try {
+    execFileSync("python3", ["-c", py], { input: text, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
+    return [];
+  } catch (err) {
+    const detail = String(err?.stderr || err?.message || "toml_parse_failed").trim().split(/\r?\n/).pop();
+    return [`WRANGLER_TOML_INVALID: ${detail}`];
+  }
+}
+
 function main() {
   const repoRoot = resolve(process.cwd());
   const eventName = process.env.GITHUB_EVENT_NAME || "";
@@ -198,6 +224,7 @@ function main() {
     errors.push(...checkFrontendChurn(numstatRows, addedFiles));
   }
   errors.push(...checkSrcHardcodes({ repoRoot, allowlist }));
+  errors.push(...checkWranglerToml({ repoRoot }));
 
   const debtCount = (allowlist.entries || []).filter((e) => e.status === "single_user_debt").length;
   console.log(JSON.stringify({
