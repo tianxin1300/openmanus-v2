@@ -503,7 +503,7 @@ const selected = selectionInitialized
 - 已接入门禁：
   1. 前端基线冻结（`.github/frontend-baseline-056fe8e1.json`）：`056fe8e1` 的 23 个 `frontend/` 文件逐文件 SHA-256；白名单仅 `api.mjs`、`app.mjs`、`tools-sheet.mjs`、`i18n.mjs`、`app.css`，白名单外改动必败，白名单内再改须在 PR 批准清单声明。
   2. PR 文件清单门禁：解析 PR 描述 `<!-- APPROVED_FILES_START -->` … `<!-- APPROVED_FILES_END -->` 固定区块，实际 diff 超出或缺区块必败。
-  3. 前端改动量门禁：单文件 `additions > deletions * 2 && additions > 50` 必败并报告精确增删数。
+  3. 前端改动量门禁：已有前端文件 `additions > deletions * 2 && additions > 50` 必败并报告精确增删数；本 PR 新增的前端文件（`git diff --diff-filter=A`）豁免此条，仍受冻结白名单、PR 文件清单与单文件 500 行上限约束。理由：门禁防的是往老文件里堆代码，不是禁止新模块。
   4. UI 截图对版门禁（`scripts/compare-ui-baseline.mjs`）：同 Runner 临时检出 `056fe8e1` 与当前 HEAD 渲染首页 428/390 视口，断言非空线程行并做像素差异对比，超阈值必败。
   5. `src/` 硬编码门禁（`.github/src-hardcode-allowlist.json`）：扫描 `src/` 中写死的账号名、回调域名、Worker/仓库名、CF Account ID、Installation ID 等长数字；仅放行逐项登记原因与公开化改造去向的 11 处存量项，其中 `src/tools/github.mjs:56` 账号名正则写死与 `src/orchestrator/github-app.mjs:11` 回调地址写死标为 `single_user_debt`（非永久放行，排队改造）。
 - 验收：两个负向测试分支（故意改白名单外前端文件、故意在 `src/` 写死仓库名）从本 PR 分支切出并验证被真实 CI 拦截后关 PR 删分支留证；主 PR CI 全绿后停等合并批准。
