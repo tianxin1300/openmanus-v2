@@ -147,7 +147,9 @@ test("regression: create thesis.md -> clarify turn -> delete keeps same rootThre
       callIdx++;
       const body = JSON.parse(init.body);
       seenPrompts.push(JSON.stringify(body.messages));
-      const content = "当前 PR #65 仍在等待审批；这条消息留在原对话，没有启动新工作任务。";
+      const content = callIdx === 1
+        ? JSON.stringify({ intent: "work", confidence: 0.95, missingSlots: [] })
+        : "当前 PR #65 仍在等待审批；这条消息留在原对话，没有启动新工作任务。";
       return Response.json({ choices: [{ message: { content } }], model: "openai/gpt-oss-120b" });
     };
     const r3 = await handleChat(new Request("https://v2.example.com/api/chat", {
