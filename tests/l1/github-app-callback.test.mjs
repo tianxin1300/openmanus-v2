@@ -125,6 +125,11 @@ test("oauth exception redirects to /?github_app=error without plain text leak", 
   assert.equal(step2.status, 302);
   assert.equal(step2.headers.get("location"), origin + "/?github_app=error");
   assert.ok(auditEvents.some((e) => e.type === "github.app.connection.failed"));
+  const failedStage = auditEvents.find((e) => e.type === "github.app.installation.stage" && e.payload.outcome === "failure");
+  assert.equal(failedStage.payload.stage, "app_identity");
+  assert.equal(failedStage.payload.installation_id, "193439823");
+  assert.equal(failedStage.payload.failure_code, "github_app_private_key_invalid");
+  assert.doesNotMatch(JSON.stringify(auditEvents), /invalid-key-triggers-failure/);
 });
 
 test("frontend repository dialog orders selected first, uses same-tab GitHub link, and restores on all 4 statuses", async () => {
