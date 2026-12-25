@@ -22,15 +22,14 @@ test("concurrent append-only chat turns survive task version conflicts without o
   }));
   let initialReads = 0, releaseReads;
   const gate = new Promise((resolve) => { releaseReads = resolve; });
+  let queue = Promise.resolve();
   const stub = {
-    async fetch(input, init) {
+    fetch(input, init) {
       const url = input instanceof Request ? input.url : String(input);
-      if (url.endsWith("/read")) {
-        initialReads += 1;
-        if (initialReads === 2) releaseReads();
-        if (initialReads <= 2) await gate;
-      }
-      return record.fetch(input instanceof Request ? input : new Request(input, init));
+      const barrier = url.endsWith("/read") && initialReads < 2 ? (initialReads += 1, initialReads === 2 ? releaseReads() : null, gate) : Promise.resolve();
+      const run = queue.then(async () => { await barrier; return record.fetch(input instanceof Request ? input : new Request(input, init)); });
+      queue = run.then(() => undefined, () => undefined);
+      return run;
     },
   };
   env.TASKS = { idFromName: (key) => key, get: () => stub };
