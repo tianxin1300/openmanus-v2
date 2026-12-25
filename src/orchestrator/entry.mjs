@@ -427,14 +427,7 @@ export async function startTask(instruction, repo, env, user, provider, options 
   const providerDecision = authorize(user, "provider:invoke", resource);
   if (!providerDecision.allowed) return json({ error: "policy_denied", reason: providerDecision.reason }, 403);
   await createTaskRecord(env, task);
-  if (rootThreadId && rootThreadId !== id) {
-    const rootRecord = await getTaskRecord(env, user.userId, repo, rootThreadId);
-    if (!rootRecord || rootRecord.userId !== user.userId || rootRecord.repo !== repo) {
-      await updateTaskRecord(env, task, "FAILED", { error: "对话主记录无法核验，任务未调度。", errorCode: "conversation_root_unavailable" });
-      return json({ error: "thread_not_found", message: "找不到原对话主记录，任务未调度；请从原对话重新打开。" }, 404);
-    }
-    await updateTaskRecord(env, rootRecord, null, { latestTaskId: id });
-  }
+  if (options.conversationThread && options.conversationThread.taskId !== id) await updateTaskRecord(env, options.conversationThread, null, { latestTaskId: id });
   let modelSteps;
   if (resolvedAction?.actionType === "delete_file" && Array.isArray(resolvedAction.targetPaths) && resolvedAction.targetPaths.length) {
     modelSteps = [{ id: "delete-target-files", title: "删除目标文件：" + resolvedAction.targetPaths.join("、"), status: "pending", source: "model" }];
