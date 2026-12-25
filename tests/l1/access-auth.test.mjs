@@ -120,7 +120,7 @@ test("service principal remains restricted to AUTH_ALLOWED_REPOS when creating t
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ message: "Add a small test file", repo: "tianxin1300/not-allowed-repo" })
     }), fakeEnv, serviceUser);
-    assert.equal(res.status, 403);
+    assert.equal(res.status, 403, await res.clone().text());
     assert.deepEqual(await res.json(), { error: "human_user_required" });
   } finally {
     globalThis.fetch = origFetch;
