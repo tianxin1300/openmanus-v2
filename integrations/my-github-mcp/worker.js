@@ -195,9 +195,10 @@ function workflowRunCorrelationValid(source) {
   const hasRunName = /^run-name:[^\n]*request_id/m.test(String(source || ""));
   return hasInput && hasRunName;
 }
-function gitOpsRunnerContractValid(workflow, runnerScript) {
+function gitOpsRunnerContractValid(workflow, runnerScript, evidenceSource) {
   const source = String(workflow || "");
   const script = String(runnerScript || "");
+  const evidence = String(evidenceSource || "");
   const workflowChecks = [
     "name: Git Operations Runner", "run-name: Git Ops", "if: github.event_name == 'workflow_dispatch' && github.actor == 'openmanus-gateway-app[bot]'", "source_branch:", "target_branch:",
     "pr_number:", "expected_head_sha:", "resolutions_json:", "request_id:", "options: [rebase, merge, continue]",
