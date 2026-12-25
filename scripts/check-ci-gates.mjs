@@ -181,9 +181,9 @@ function main() {
   const baseline = JSON.parse(readFileSync(join(repoRoot, ".github/frontend-baseline-056fe8e1.json"), "utf8"));
   const allowlist = JSON.parse(readFileSync(join(repoRoot, ".github/src-hardcode-allowlist.json"), "utf8"));
 
-  const { changedFiles, numstatRows, baseResolved } = isPr
+  const { changedFiles, addedFiles, numstatRows, baseResolved } = isPr
     ? gitDiffData(repoRoot, baseRef)
-    : { changedFiles: [], numstatRows: [], baseResolved: "N/A" };
+    : { changedFiles: [], addedFiles: [], numstatRows: [], baseResolved: "N/A" };
 
   const parsed = isPr ? parseApprovedFiles(prBody) : null;
   const errors = [];
