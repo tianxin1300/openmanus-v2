@@ -70,6 +70,19 @@ test("CI aggregation stays pending while any latest workflow run is still runnin
   assert.equal(calls.some((call) => call.name === "list_run_jobs"), false);
 });
 
+test("CI aggregation excludes the push-only Workspace Runner execution workflow from PR CI evidence", async () => {
+  const runs = [
+    { id: 501, workflow_id: 50, path: ".github/workflows/workspace-runner.yml", event: "push", head_sha: SHA, status: "completed", conclusion: "failure" },
+    { id: 502, workflow_id: 51, path: ".github/workflows/ci.yml", event: "pull_request", head_sha: SHA, status: "completed", conclusion: "success" },
+  ];
+  const { env, calls } = makeEnv(runs, { 502: [successfulJob()] });
+  const result = await checkRunsOnce(env, REPO, SHA, { authorizedRepos: [REPO] });
+  assert.equal(result.done, true);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.runIds, [502]);
+  assert.deepEqual(calls.filter((call) => call.name === "list_run_jobs").map((call) => call.args.run_id), [502]);
+});
+
 test("CI aggregation fails closed on truncated run listings and all-skipped workflows", async () => {
   const run = { id: 401, workflow_id: 4, run_number: 1, head_sha: SHA, status: "completed", conclusion: "success" };
   const truncated = makeEnv({ total_count: 2, workflow_runs: [run] }, {});
