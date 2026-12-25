@@ -150,9 +150,7 @@ export async function resolveAncestorContext(env, userId, repo, startTask, { max
   const boundPr = associatedPrs[0] || ancestorTask?.pr || ancestorTask?.inheritPr || null;
   const boundBranch = branchInfo.inheritBranch || (branchInfo.branchState === "merged_main" ? "main" : (ancestorTask?.branch || null));
 
-  const activePendingAction = isChatOrClarify(startTask) && startTask?.pendingAction?.status === "pending"
-    ? startTask.pendingAction
-    : null;
+  const activePendingAction = chain.find((t) => t?.pendingAction?.status === "pending")?.pendingAction || null;
 
   return {
     chain,
