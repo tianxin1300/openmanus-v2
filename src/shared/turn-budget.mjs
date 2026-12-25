@@ -86,23 +86,11 @@ function countedNamespace(turn, ns) {
   };
 }
 
-// Cache only successful installation identity/repository GET responses for five minutes.
-function cachedGithubFetch(base, turn) {
+// GitHub App access validation is cached in github-app.mjs; this wrapper only counts real fetches.
+function countedGithubFetch(base, turn) {
   return async (url, init = {}) => {
-    const path = new URL(url).pathname;
-    const isInstallation = /^\/app\/installations\/\d+$/.test(path);
-    const isRepoList = path === "/installation/repositories";
-    const cacheable = (init.method || "GET") === "GET" && (isInstallation || isRepoList);
-    const key = cacheable ? url + (isRepoList ? " " + init.headers?.Authorization : "") : "";
-    const hit = key ? verifyCache.get(key) : null;
-    if (hit && hit.expiresAt > Date.now()) return new Response(hit.body, { status: 200 });
-    if (key) verifyCache.delete(key);
     if (typeof base === "function") consumeExternal(turn, "github_app");
-    const response = await (base || globalThis.fetch)(url, init);
-    if (!key || !response.ok) return response;
-    const body = await response.text();
-    verifyCache.set(key, { body, expiresAt: Date.now() + VERIFY_TTL_MS });
-    return new Response(body, { status: 200 });
+    return (base || globalThis.fetch)(url, init);
   };
 }
 
