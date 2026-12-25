@@ -108,70 +108,52 @@ test("regression: create thesis.md -> clarify turn -> delete keeps same rootThre
     updatedAt: now,
   });
 
-  const origFetch = globalThis.fetch;
-  const seenPrompts = [];
-  let replyPayload = JSON.stringify({ intent: "clarify_slot", confidence: 0.95, missingSlots: ["intent"] });
-  globalThis.fetch = async (_url, init) => {
-    const body = JSON.parse(init.body);
-    seenPrompts.push(JSON.stringify(body.messages));
-    return Response.json({ choices: [{ message: { content: replyPayload } }], model: "openai/gpt-oss-120b" });
-  };
+  const specs = [
+    { name: "get_pr", description: "Read PR", inputSchema: { type: "object", properties: { repo: { type: "string" }, pr_number: { type: "number" } } } },
+    { name: "delete_file", description: "Delete file", inputSchema: { type: "object", properties: { repo: { type: "string" }, path: { type: "string" } } } },
+  ];
+  const r2 = await handleChat(new Request("https://v2.example.com/api/chat", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      message: "在65看下这个，怎么处理合适？",
+      repo: REPO,
+      threadId: "task-29a2b7674897",
+      parentTaskId: "task-29a2b7674897",
+    }),
+  }), env, USER, {
+    listSpecs: async () => specs,
+    provider: { provider: "stub", model: "s1", lastUsed: { provider: "stub", model: "s1" }, async completeDetailed() { return { text: "PR #65 当前有 docs/thesis.md，你想保留还是修改？", tool_calls: [] }; } },
+  });
+  assert.equal(r2.status, 200);
+  const d2 = await r2.json();
+  assert.equal(d2.kind, "chat");
+  assert.equal(d2.rootThreadId, "thread-thesis-1");
+  assert.equal(d2.boundBranch, "code/task-29a2b7674897");
+  assert.equal(d2.boundPr?.number, 65);
+  assert.equal(d2.branchState, "unmerged_branch");
 
-  try {
-    // Round 2: user asks ambiguous question about PR #65 -> model asks clarifying question (chat/clarify turn) & persists pendingAction
-    const r2 = await handleChat(new Request("https://v2.example.com/api/chat", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        message: "在65看下这个，怎么处理合适？",
-        repo: REPO,
-        threadId: "task-29a2b7674897",
-        parentTaskId: "task-29a2b7674897",
-      }),
-    }), env, USER);
-    assert.equal(r2.status, 200);
-    const d2 = await r2.json();
-    assert.equal(d2.kind, "clarify");
-    assert.equal(d2.pendingAction?.status, "pending");
-    assert.equal(d2.pendingAction?.actionType, "clarify_general");
-    assert.equal(d2.rootThreadId, "thread-thesis-1");
-    assert.equal(d2.boundBranch, "code/task-29a2b7674897");
-    assert.equal(d2.boundPr?.number, 65);
-    assert.equal(d2.branchState, "unmerged_branch");
-    assert.equal(d2.pendingAction?.knownParams?.prNumber, 65);
-    assert.ok(d2.pendingAction?.candidateOptions?.some((file) => file.path === "docs/thesis.md"));
-
-    // Round 3: user confirms the pending action while the PR is awaiting approval; keep it in chat and do not create a child task.
-    let callIdx = 0;
-    globalThis.fetch = async (_url, init) => {
-      callIdx++;
-      const body = JSON.parse(init.body);
-      seenPrompts.push(JSON.stringify(body.messages));
-      const content = "当前 PR #65 仍在等待审批；这条消息留在原对话，没有启动新工作任务。";
-      return Response.json({ choices: [{ message: { content } }], model: "openai/gpt-oss-120b" });
-    };
-    const r3 = await handleChat(new Request("https://v2.example.com/api/chat", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        message: "是的，删掉",
-        repo: REPO,
-        threadId: d2.threadId,
-      }),
-    }), env, USER);
-    assert.equal(r3.status, 200);
-    assert.equal(callIdx, 1, "approval-waiting confirmations are answered in chat without creating work");
-    const d3 = await r3.json();
-    assert.equal(d3.kind, "chat");
-    assert.equal(d3.threadId, d2.threadId);
-    assert.equal(d3.task.taskId, d2.task.taskId);
-    assert.equal(d3.rootThreadId, "thread-thesis-1");
-    assert.equal(d3.task.status, "AWAITING_APPROVAL");
-    assert.equal(d3.task.pendingAction?.status, "pending", "the pending action is preserved until approval is resolved");
-    assert.equal((await listTaskRecords(env, USER.userId, REPO)).length, 1, "no child work task is created while approval is pending");
-  } finally {
-    globalThis.fetch = origFetch;
-  }
+  const r3 = await handleChat(new Request("https://v2.example.com/api/chat", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      message: "是的，删掉",
+      repo: REPO,
+      threadId: d2.threadId,
+    }),
+  }), env, USER, {
+    listSpecs: async () => specs,
+    provider: { provider: "stub", model: "s1", lastUsed: { provider: "stub", model: "s1" }, async completeDetailed() { return { text: "", tool_calls: [{ id: "tc-d", name: "delete_file", arguments: { repo: REPO, path: "docs/thesis.md", branch: "code/task-29a2b7674897" } }] }; } },
+  });
+  assert.equal(r3.status, 200);
+  const d3 = await r3.json();
+  assert.equal(d3.awaitingToolApproval, true);
+  assert.equal(d3.approvalCard?.toolName, "delete_file");
+  assert.equal(d3.threadId, d2.threadId);
+  assert.equal(d3.task.taskId, d2.task.taskId);
+  assert.equal(d3.rootThreadId, "thread-thesis-1");
+  assert.equal(d3.task.status, "AWAITING_APPROVAL");
+  assert.equal((await listTaskRecords(env, USER.userId, REPO)).length, 1, "no child work task is created while approval is pending");
 });
 
 test("3-state branch resolution: merged PR resolves to latest main even after ancestor branch deleted", async () => {
@@ -251,22 +233,20 @@ test("messages during awaiting approval stay in the same conversation and do not
     messages: [{ role: "user", content: "开始修改" }], steps: [], attachments: [], diff: [],
     createdAt: now, updatedAt: now,
   });
-  const origFetch = globalThis.fetch;
-  let modelCalls = 0;
-  globalThis.fetch = async () => Response.json({ choices: [{ message: { content: ++modelCalls === 1 ? JSON.stringify({ intent: "work", confidence: 0.95, missingSlots: [] }) : "当前任务已准备好 PR #91，正在等待你的审批。" } }], model: "fixture-model" });
-  try {
-    const response = await handleChat(new Request("https://v2.example.com/api/chat", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "再新增一个文件 docs/new.md", repo: REPO, threadId: "thread-approval-hold" }),
-    }), env, USER);
-    assert.equal(response.status, 200);
-    const body = await response.json();
-    assert.equal(body.kind, "chat");
-    assert.equal(body.threadId, "thread-approval-hold");
-    assert.equal(body.task.taskId, "thread-approval-hold");
-    assert.equal(body.task.latestTaskId, "task-approval-hold");
-    assert.equal((await getTaskRecord(env, USER.userId, REPO, "task-approval-hold")).status, "AWAITING_APPROVAL");
-  } finally { globalThis.fetch = origFetch; }
+  const response = await handleChat(new Request("https://v2.example.com/api/chat", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ message: "再新增一个文件 docs/new.md", repo: REPO, threadId: "thread-approval-hold" }),
+  }), env, USER, {
+    listSpecs: async () => [{ name: "get_pr", description: "Read PR", inputSchema: { type: "object", properties: {} } }],
+    provider: { provider: "stub", model: "s1", lastUsed: { provider: "stub", model: "s1" }, async completeDetailed() { return { text: "当前任务已准备好 PR #91，正在等待你的审批。", tool_calls: [] }; } },
+  });
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.kind, "chat");
+  assert.equal(body.threadId, "thread-approval-hold");
+  assert.equal(body.task.taskId, "thread-approval-hold");
+  assert.equal(body.task.latestTaskId, "task-approval-hold");
+  assert.equal((await getTaskRecord(env, USER.userId, REPO, "task-approval-hold")).status, "AWAITING_APPROVAL");
 });
 
 test("commands sent while approval is pending remain chat turns in the original thread", async () => {
@@ -284,21 +264,21 @@ test("commands sent while approval is pending remain chat turns in the original 
     pr: { number: 92, url: "https://example.com/pr/92" }, instruction: "修改文件并开 PR",
     messages: [{ role: "user", content: "开始修改" }], steps: [], attachments: [], diff: [], createdAt: now, updatedAt: now,
   });
-  const origFetch = globalThis.fetch;
-  globalThis.fetch = async () => Response.json({ choices: [{ message: { content: JSON.stringify({ intent: "command_execution", confidence: 0.99, missingSlots: [] }) } }], model: "fixture-model" });
-  try {
-    const response = await handleChat(new Request("https://v2.example.com/api/chat", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "执行 npm test", repo: REPO, threadId: "thread-approval-command", parentTaskId: "task-approval-command" }),
-    }), env, USER);
-    assert.equal(response.status, 200);
-    const body = await response.json();
-    assert.equal(body.kind, "chat");
-    assert.equal(body.threadId, "thread-approval-command");
-    assert.equal(body.task.taskId, "thread-approval-command");
-    assert.equal((await getTaskRecord(env, USER.userId, REPO, "task-approval-command")).status, "AWAITING_APPROVAL");
-    assert.equal((await listTaskRecords(env, USER.userId, REPO)).length, 2, "approval-waiting messages must not create another work task");
-  } finally { globalThis.fetch = origFetch; }
+  const response = await handleChat(new Request("https://v2.example.com/api/chat", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ message: "执行 npm test", repo: REPO, threadId: "thread-approval-command", parentTaskId: "task-approval-command" }),
+  }), env, USER, {
+    listSpecs: async () => [{ name: "get_pr", description: "Read PR", inputSchema: { type: "object", properties: {} } }],
+    provider: { provider: "stub", model: "s1", lastUsed: { provider: "stub", model: "s1" }, async completeDetailed() { return { text: "", tool_calls: [{ id: "tc-npm", name: "workspace_exec", arguments: { commands: ["npm test"] } }] }; } },
+  });
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.awaitingToolApproval, true);
+  assert.equal(body.approvalCard?.toolName, "workspace_exec");
+  assert.equal(body.threadId, "thread-approval-command");
+  assert.equal(body.task.taskId, "thread-approval-command");
+  assert.equal((await getTaskRecord(env, USER.userId, REPO, "task-approval-command")).status, "AWAITING_APPROVAL");
+  assert.equal((await listTaskRecords(env, USER.userId, REPO)).length, 2, "approval-waiting messages must not create another work task");
 });
 
 test("5 consecutive follow-up rounds preserve one rootThreadId and continuous parentTaskId chain", async () => {

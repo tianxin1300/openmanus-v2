@@ -224,19 +224,11 @@ test("/api/chat validates bounded attachments and /api/tasks returns per-user in
     );
     assert.equal(tooMany.status, 400);
 
-    const created = await worker.fetch(
-      new Request("https://app.example/api/chat", {
-        method: "POST",
-        headers: { "cf-access-jwt-assertion": auth.jwt, "content-type": "application/json" },
-        body: JSON.stringify({
-          message: "在 docs/attachment-note.md 新增测试文档",
-          repo: "tianxin1300/openmanus-v2",
-          approvalMode: "direct_approve",
-          attachments: [{ kind: "file", name: "note.txt", content: "hello context" }],
-        }),
-      }),
-      env
-    );
+    const { startTask } = await import("../../src/orchestrator/entry.mjs");
+    const created = await startTask("在 docs/attachment-note.md 新增测试文档", "tianxin1300/openmanus-v2", env,
+      { userId: "user-1", actorId: "user-1", actorType: "user", authnMethod: "cloudflare-access" },
+      { provider: "groq", model: "openai/gpt-oss-120b", async complete() { return JSON.stringify({ steps: [{ id: "add-doc", title: "新增文档" }] }); } },
+      { approvalMode: "direct_approve", attachments: [{ kind: "file", name: "note.txt", content: "hello context" }] });
     assert.equal(created.status, 202, await created.clone().text());
     const createdBody = await created.json();
 
@@ -307,11 +299,14 @@ test("task meta mutations (rename, pin, unread, archive, plugins), duplicate, an
     };
     envRef.env = env;
 
-    const createdRes = await worker.fetch(new Request("https://app.example/api/chat", {
-      method: "POST",
-      headers: { "cf-access-jwt-assertion": auth.jwt, "content-type": "application/json" },
-      body: JSON.stringify({ message: "在 docs/meta-note.md 新增测试文件", repo: "tianxin1300/openmanus-v2" }),
-    }), env);
+    const { startTask } = await import("../../src/orchestrator/entry.mjs");
+    const createdRes = await startTask(
+      "在 docs/meta-note.md 新增测试文件",
+      "tianxin1300/openmanus-v2",
+      env,
+      { userId: "user-1", actorId: "user-1", actorType: "user", authnMethod: "cloudflare-access" },
+      { provider: "groq", model: "openai/gpt-oss-120b", async complete() { return JSON.stringify({ steps: [{ id: "step-1", title: "Step 1" }] }); } }
+    );
     assert.equal(createdRes.status, 202);
     const { taskId } = await createdRes.json();
 
@@ -463,7 +458,7 @@ test("/api/plugins, /api/repo/file, /api/runtime/status, and live /api/tasks/:id
   }
 });
 
-test("/api/chat falls back to a full chat completion when classifier omits reply", async () => {
+test("/api/chat returns direct single-agent-loop model reply with tools mounted", async () => {
   const origFetch = globalThis.fetch;
   const auth = await makeAccessFixture();
   try {
@@ -474,14 +469,14 @@ test("/api/chat falls back to a full chat completion when classifier omits reply
       }
       call += 1;
       return Response.json({
-        choices: [{ message: { content: call === 1 ? JSON.stringify({ intent: "chat", confidence: 0.95, missingSlots: [] }) : "指数退避说明：\n\n```js\nconst delay = ms * 2 ** n;\n```\n调用 `sleep(delay)`。" } }],
+        choices: [{ message: { content: "指数退避说明：\n\n```js\nconst delay = ms * 2 ** n;\n```\n调用 `sleep(delay)`。" } }],
       });
     };
     const env = {
+      ...githubAppTestBindings(),
       CF_ACCESS_TEAM_DOMAIN: auth.issuer,
       CF_ACCESS_AUD: auth.aud,
       GROQ_KEYS: "k-groq",
-      INTENT_ROUTER_THRESHOLD: "1.01",
       AUDIT: makeMemoryAuditBinding(),
       MCP_DISPATCH_TOKEN: "test-mcp-token", MY_GITHUB_MCP: { fetch: async (req) => { const b = await req.json(); return Response.json({ jsonrpc: "2.0", id: b.id, result: { tools: [{ name: "get_pr", description: "Read PR", inputSchema: { type: "object" } }] } }); } },
     };
@@ -493,6 +488,8 @@ test("/api/chat falls back to a full chat completion when classifier omits reply
     assert.equal(res.status, 200, await res.clone().text());
     const body = await res.json();
     assert.equal(body.kind, "chat");
+    assert.equal(call, 1);
+    assert.equal(body.toolsMounted, true);
     assert.match(body.reply, /const delay = ms/);
   } finally {
     globalThis.fetch = origFetch;

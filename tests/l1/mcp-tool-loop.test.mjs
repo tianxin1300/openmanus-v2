@@ -238,6 +238,10 @@ test("write gate intercepts close_pr, then approved write runs readback verifica
   const firstBody = await first.json();
   assert.equal(firstBody.pendingAction.actionType, "mcp_write_approval");
   assert.equal(firstBody.awaitingToolApproval, true);
+  assert.equal(firstBody.approvalCard?.status, "pending");
+  assert.equal(firstBody.approvalCard?.toolName, "close_pr");
+  assert.equal(firstBody.approvalCard?.highImpact, true);
+  assert.ok(Array.isArray(firstBody.approvalCard?.actions) && firstBody.approvalCard.actions.length === 2);
 
   let prState = "open";
   const calls = [];

@@ -166,8 +166,8 @@ test("long-document requests use the dedicated chapter pipeline instead of gener
   assert.match(gate, /hasLongNoun/);
   assert.match(gate, /hasWritingVerb/);
   assert.match(gate, /parseRequestedCharCount/);
-  assert.match(entry, /isLongDocRequest/);
-  assert.match(entry, /longDocIntent/);
+  assert.match(entry, /extractLongDocSpec/);
+  assert.match(entry, /longDocSpec\.enabled/);
   assert.match(runner, /task\.longDoc\?\.enabled/);
   assert.match(runner, /executeLongDocWorkStep/);
 });

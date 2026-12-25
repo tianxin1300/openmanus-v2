@@ -3,7 +3,6 @@ import {
   assertWriteCompletionEvidence,
   buildTerminalToolSpec,
   classifyMcpTool,
-  formatMcpWriteApprovalQuestion,
   looksLikeWriteClaim,
   mountMcpTools,
   normalizePrArgs,
@@ -12,70 +11,32 @@ import {
   summarizeToolPayload,
   verifyMcpWriteReadback,
 } from "../tools/mcp-catalog.mjs";
-import { appendTaskEvents, updateTaskRecord, getTaskRecord } from "../workflow/task-store.mjs";
-import { auditFor } from "../audit/index.mjs";
-import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
+import { updateTaskRecord, getTaskRecord } from "../workflow/task-store.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
-import { actor, authorize } from "./principal.mjs";
+import { isReadOnlyCommandBatch, validateCommandBatch } from "../workspace/command-policy.mjs";
+import { executeWorkspaceTool } from "../workspace/executor.mjs";
+import { authorize } from "./principal.mjs";
 import { githubAppAccess } from "./github-app.mjs";
 import { buildPendingAction } from "./pending-action.mjs";
-import { buildCommandConfirmationQuestion } from "./command-confirmation.mjs";
+import { commandNeedsImpactConfirmation, isDeploymentCommand } from "./command-confirmation.mjs";
+import { buildApprovalCard } from "./approval-card.mjs";
 import { json } from "../shared/http.mjs";
+import {
+  READBACK_TOOL_MAP,
+  emitThreadEvents,
+  safeAudit,
+  summarizePrResult,
+  prObjectFromReadback,
+  runReadOnlyWorkspaceExec,
+} from "./tool-loop-helpers.mjs";
+
+export { emitThreadEvents };
 
 const MAX_TOOL_ROUNDS = 6;
-const READBACK_TOOL_MAP = Object.freeze({
-  close_pr: "get_pr",
-  merge_pr: "get_pr",
-  delete_branch: "get_branch",
-  delete_file: "get_file",
-  update_ref: "get_ref",
-  cancel_run: "get_run",
-});
 
-// Tools are mounted by default on every chat turn; the model decides whether to invoke them.
+// Single agent loop: mount all allowed tools on every turn and let the model decide.
 export function shouldMountChatTools() {
   return true;
-}
-
-export async function emitThreadEvents(env, task, events) {
-  return appendTaskEvents(env, task, events);
-}
-
-async function safeAudit(env, task, type, payload) {
-  try {
-    await auditFor(env, task).write(buildEventEnvelope(task, type, payload));
-  } catch {
-    // Callers with fail-closed semantics handle audit explicitly.
-  }
-}
-
-function summarizePrResult(pr, fallbackNumber = null) {
-  if (!pr || typeof pr !== "object") return "";
-  const num = pr.number || fallbackNumber || "?";
-  const merged = Boolean(pr.merged || pr.merged_at);
-  const state = merged ? "merged" : String(pr.state || "unknown").toLowerCase();
-  const label = state === "merged" ? "已合并" : state === "closed" ? "已关闭" : state === "open" ? "开启中" : state;
-  const parts = ["PR #" + num + " 状态：" + label];
-  if (pr.title) parts.push("标题：" + pr.title);
-  if (pr.head?.ref) parts.push("分支：" + pr.head.ref + (pr.base?.ref ? " → " + pr.base.ref : ""));
-  if (pr.html_url || pr.url) parts.push("链接：" + (pr.html_url || pr.url));
-  return parts.join("\n");
-}
-
-function prObjectFromReadback(data, fallbackNumber = null) {
-  if (!data || typeof data !== "object") return null;
-  const number = Number(data.number || fallbackNumber || 0) || null;
-  if (!number) return null;
-  const merged = Boolean(data.merged || data.merged_at);
-  const state = merged ? "merged" : String(data.state || "").toLowerCase() === "closed" ? "closed" : "open";
-  return {
-    number,
-    url: data.html_url || data.url || null,
-    state,
-    merged,
-    mergeSha: merged ? (data.merge_commit_sha || data.mergeSha || null) : null,
-    title: data.title || null,
-  };
 }
 
 export async function runChatToolLoop({
@@ -93,6 +54,8 @@ export async function runChatToolLoop({
   persist,
   listSpecs,
   callTool = callGithubMcpTool,
+  executeWorkspace = executeWorkspaceTool,
+  runnerDispatch = null,
 }) {
   const targetTask = canonicalThread || chatTask;
   const mounted = await mountMcpTools(env, listSpecs ? { listSpecs } : undefined);
@@ -104,6 +67,8 @@ export async function runChatToolLoop({
     const saved = await persist({ reply: mounted.message, kind: "chat", thread: canonicalThread, modelUsed: null, pendingAction: null });
     return json({
       kind: "chat",
+      error: mounted.error,
+      message: mounted.message,
       reply: mounted.message,
       toolsMounted: false,
       toolMountFailed: true,
@@ -124,13 +89,14 @@ export async function runChatToolLoop({
   await safeAudit(env, targetTask, "mcp.tools.mounted", { count: allTools.length });
 
   const sysPrompt = [
-    "你是 OpenManus 对话工作间助手，已挂载 my-github-mcp 工具与 workspace_exec 终端工具。",
-    "当前仓库：" + (repo || "未选择") + (boundBranch ? "；当前绑定分支：" + boundBranch : "") + "。",
+    "你是 OpenManus 工程助手，从第一轮起已挂载全部 my-github-mcp 工具与 workspace_exec 终端工具。",
+    "当前仓库：" + (repo || "未选择") + (boundBranch ? "；当前绑定分支：" + boundBranch : "；默认分支：main") + "。",
     "规则：",
-    "1. 查询 PR、分支、文件、CI 状态时必须调用真实工具，不得编造或凭记忆回答。",
-    "2. 跑命令查看分支/状态时调用 workspace_exec，传入 commands 数组；服务端会先确认再交由 workspace-runner 执行。",
-    "3. 关闭 PR、合并 PR、删除分支/文件等写操作直接调用对应工具（如 close_pr），服务端会拦截并弹批准，批准后再执行并回读验证。",
-    "4. 没有看到真实工具返回证据前，严禁声称操作已完成。",
+    "1. 自己决定是否调用工具：闲聊或通用知识问答直接回复，不调工具。",
+    "2. 查询 PR、分支、文件、Issue、CI 或排查项目问题时直接调用对应工具获取真实数据，不得编造或凭记忆回答。",
+    "3. 执行只读命令（如 git branch --show-current、git status、git diff、ls、cat）直接调用 workspace_exec，不需要批准或新建分支。",
+    "4. 不可逆写操作（关闭/合并 PR、删除分支/文件、修改文件、部署、变更命令）直接调用对应工具，服务端会弹出批准卡片；未经批准与执行结果前，严禁声称已完成。",
+    "5. 只有在请求确实存在歧义时才结合上下文问一句简短自然的话澄清，不得使用固定菜单话术。",
     continuityBlock ? "\n上下文：\n" + continuityBlock : "",
   ].filter(Boolean).join("\n");
 
@@ -158,7 +124,10 @@ export async function runChatToolLoop({
 
     if (!toolCalls.length) {
       finalReply = String(detail?.text || "").trim();
-      if (looksLikeWriteClaim(finalReply) && !executedCalls.some((c) => c.ok && c.access === "write_gated")) {
+      const hasVerifiedWrite = executedCalls.some((c) => c.ok && c.access === "write_gated");
+      const hasFirstPersonWriteClaim = /(?:我已|我已经|已为你|已帮你).{0,8}(?:关闭|合并|删除|修改|创建|更新|部署|回滚)/.test(finalReply);
+      const readOnlyPrStateSummary = Boolean(lastPrResult) && !hasFirstPersonWriteClaim;
+      if (looksLikeWriteClaim(finalReply) && !hasVerifiedWrite && !readOnlyPrStateSummary) {
         finalReply = "服务端拦截：本次对话没有真实写操作执行与回读验证证据，不能报告操作已完成。";
         await emitThreadEvents(env, targetTask, [
           { type: "stream.warning", data: { code: "write_claim_blocked", message: finalReply } },
@@ -184,51 +153,58 @@ export async function runChatToolLoop({
       }
 
       if (toolName === "workspace_exec") {
-        const cmds = Array.isArray(call.arguments?.commands) ? call.arguments.commands.map(String).filter(Boolean) : [];
-        const command = redactAllSecrets(cmds[0] || "", env);
-        const question = buildCommandConfirmationQuestion(command, repo, boundBranch);
+        const rawCmds = Array.isArray(call.arguments?.commands) ? call.arguments.commands : (call.arguments?.command ? [call.arguments.command] : []);
+        const cmds = rawCmds.map(String).filter(Boolean);
+        const firstCmd = redactAllSecrets(cmds[0] || "", env);
+        const deployCmd = isDeploymentCommand(firstCmd);
+        const cmdCheck = deployCmd ? { ok: true, commands: [] } : validateCommandBatch(cmds);
+        if (!cmdCheck.ok) {
+          await emitThreadEvents(env, targetTask, [
+            { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: false, error: cmdCheck.reason } },
+          ]);
+          executedCalls.push({ toolCallId: callId, tool: toolName, args: { commands: cmds }, ok: false, error: cmdCheck.reason, access: "workspace_exec" });
+          messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ error: cmdCheck.reason, blockedCommand: cmdCheck.blockedCommand || "" }) });
+          continue;
+        }
+        if (!deployCmd && isReadOnlyCommandBatch(cmdCheck.commands)) {
+          try {
+            const { res, execBranch, output } = await runReadOnlyWorkspaceExec({
+              env, user, repo, targetTask, boundBranch, callId, commands: cmds, executeWorkspace, runnerDispatch,
+            });
+            executedCalls.push({ toolCallId: callId, tool: toolName, args: { commands: cmds }, ok: Boolean(res?.ok), readOnly: true, result: output.slice(0, 500), access: "read" });
+            messages.push({
+              role: "tool", tool_call_id: callId, name: toolName,
+              content: JSON.stringify({ ok: Boolean(res?.ok), readOnly: true, branch: execBranch, status: res?.status || "", output, run_url: res?.run_url || null, error: res?.error || null }),
+            });
+          } catch (err) {
+            const safeErr = redactAllSecrets(err instanceof Error ? err.message : String(err), env).slice(0, 240);
+            await emitThreadEvents(env, targetTask, [
+              { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: false, readOnly: true, error: safeErr } },
+            ]);
+            executedCalls.push({ toolCallId: callId, tool: toolName, args: { commands: cmds }, ok: false, readOnly: true, error: safeErr, access: "read" });
+            messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ ok: false, error: safeErr }) });
+          }
+          continue;
+        }
+        const highImpact = deployCmd || commandNeedsImpactConfirmation(firstCmd);
         const pendingAction = buildPendingAction({
           actionType: "command_confirmation",
-          knownParams: { repo, branch: boundBranch, command, commands: cmds },
-          missingSlots: ["action"],
-          question,
-        });
-        await emitThreadEvents(env, targetTask, [
-          { type: "tool.approval.requested", data: { toolCallId: callId, tool: toolName, command } },
-        ]);
-        const saved = await persist({ reply: question, kind: "clarify", thread: canonicalThread, modelUsed, pendingAction });
-        return json({
-          kind: "clarify",
-          reply: question,
-          question,
-          pendingAction,
-          toolsMounted: true,
-          toolCount: allTools.length,
-          toolCalls: executedCalls,
-          modelUsed,
-          ...boundPayload,
-          ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
-        });
-      }
-
-      const normalizedArgs = normalizePrArgs(toolName, call.arguments, repo);
-      if (spec.access === "write_gated") {
-        const question = formatMcpWriteApprovalQuestion({ toolName, args: normalizedArgs, repo });
-        const pendingAction = buildPendingAction({
-          actionType: "mcp_write_approval",
-          knownParams: { toolName, args: normalizedArgs, repo: normalizedArgs.repo || repo, prNumber: normalizedArgs.pr_number || null, branch: boundBranch },
+          knownParams: { repo, branch: boundBranch, command: firstCmd, commands: cmds },
           missingSlots: ["approval"],
-          question,
+          question: "请通过批准卡片确认是否执行该命令。",
         });
+        const approvalCard = buildApprovalCard({ pendingAction, toolName, repo, branch: boundBranch, command: firstCmd, commands: cmds, highImpact });
+        pendingAction.highImpact = highImpact;
+        pendingAction.approvalCard = approvalCard;
         await emitThreadEvents(env, targetTask, [
-          { type: "tool.approval.requested", data: { toolCallId: callId, tool: toolName, args: summarizeToolPayload(normalizedArgs, 400) } },
+          { type: "tool.approval.requested", data: { toolCallId: callId, tool: toolName, command: firstCmd, approvalCard } },
         ]);
-        await safeAudit(env, targetTask, "mcp.write.approval_requested", { toolName, repo: normalizedArgs.repo || repo, prNumber: normalizedArgs.pr_number || null });
-        const saved = await persist({ reply: question, kind: "clarify", thread: canonicalThread, modelUsed, pendingAction });
+        const saved = await persist({ reply: approvalCard.summary, kind: "clarify", thread: canonicalThread, modelUsed, pendingAction });
         return json({
           kind: "clarify",
-          reply: question,
-          question,
+          reply: approvalCard.summary,
+          question: approvalCard.summary,
+          approvalCard,
           pendingAction,
           awaitingToolApproval: true,
           toolsMounted: true,
@@ -240,7 +216,39 @@ export async function runChatToolLoop({
         });
       }
 
-      // Read-only tool execution with full event stream trail.
+      const normalizedArgs = normalizePrArgs(toolName, call.arguments, repo);
+      if (spec.access === "write_gated") {
+        const pendingAction = buildPendingAction({
+          actionType: "mcp_write_approval",
+          knownParams: { toolName, args: normalizedArgs, repo: normalizedArgs.repo || repo, prNumber: normalizedArgs.pr_number || null, branch: boundBranch },
+          missingSlots: ["approval"],
+          question: "请通过批准卡片确认是否执行该写操作。",
+        });
+        const approvalCard = buildApprovalCard({ pendingAction, toolName, args: normalizedArgs, repo: normalizedArgs.repo || repo, branch: boundBranch, highImpact: spec.highImpact });
+        pendingAction.highImpact = approvalCard.highImpact;
+        pendingAction.approvalCard = approvalCard;
+        await emitThreadEvents(env, targetTask, [
+          { type: "tool.approval.requested", data: { toolCallId: callId, tool: toolName, args: summarizeToolPayload(normalizedArgs, 400), approvalCard } },
+        ]);
+        await safeAudit(env, targetTask, "mcp.write.approval_requested", { toolName, repo: normalizedArgs.repo || repo, prNumber: normalizedArgs.pr_number || null });
+        const saved = await persist({ reply: approvalCard.summary, kind: "clarify", thread: canonicalThread, modelUsed, pendingAction });
+        return json({
+          kind: "clarify",
+          reply: approvalCard.summary,
+          question: approvalCard.summary,
+          approvalCard,
+          pendingAction,
+          awaitingToolApproval: true,
+          toolsMounted: true,
+          toolCount: allTools.length,
+          toolCalls: executedCalls,
+          modelUsed,
+          ...boundPayload,
+          ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
+        });
+      }
+
+      // Read-only MCP tool execution with full event stream trail.
       await emitThreadEvents(env, targetTask, [
         { type: "tool.call.started", data: { toolCallId: callId, tool: toolName, args: summarizeToolPayload(normalizedArgs, 400) } },
       ]);
@@ -349,7 +357,6 @@ export async function executeApprovedMcpWrite({
     }, 502);
   }
 
-  // Mandatory post-write readback verification.
   const verifyCallId = "verify-" + crypto.randomUUID().slice(0, 8);
   let verification;
   try {

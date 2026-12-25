@@ -58,6 +58,10 @@ const COPY = {
     bgTasks: "后台任务", bgTasksCount: "后台任务 {count}", bgTerminal: "终端", bgSteps: "工作步骤",
     bgTerminalEmpty: "暂无输出", bgRuntime: "运行 {time}", bgFinished: "用时 {time}", bgAwaitingApproval: "等待批准 · {time}", bgExit: "退出码 {code}",
     bgStatusChange: "状态 {from} → {to}", bgCi: "自动检查：{status}", bgDeploy: "部署：{status}", bgUntitled: "未命名任务", bgStreamWarning: "实时日志提醒", bgStepFallback: "执行步骤",
+    approvalTitle: "需要批准", approvalBadgeWrite: "写操作", approvalBadgeHigh: "高风险",
+    approvalApprove: "批准执行", approvalApproveHigh: "确认影响并批准", approvalReject: "拒绝",
+    approvalApproving: "执行中…", approvalRejecting: "处理中…",
+    approvalStatusApproved: "已批准", approvalStatusRejected: "已拒绝",
   },
   en: {
     close: "Close", github: "GitHub connection", connected: "Connected", notConnected: "Not connected",
@@ -118,6 +122,10 @@ const COPY = {
     bgTasks: "Background tasks", bgTasksCount: "Tasks {count}", bgTerminal: "Terminal", bgSteps: "Steps",
     bgTerminalEmpty: "No output yet", bgRuntime: "Running {time}", bgFinished: "Took {time}", bgAwaitingApproval: "Awaiting approval · {time}", bgExit: "exit {code}",
     bgStatusChange: "Status {from} → {to}", bgCi: "Checks: {status}", bgDeploy: "Deploy: {status}", bgUntitled: "Untitled task", bgStreamWarning: "Stream warning", bgStepFallback: "Step",
+    approvalTitle: "Approval required", approvalBadgeWrite: "Write", approvalBadgeHigh: "High risk",
+    approvalApprove: "Approve", approvalApproveHigh: "Confirm & approve", approvalReject: "Reject",
+    approvalApproving: "Running…", approvalRejecting: "Rejecting…",
+    approvalStatusApproved: "Approved", approvalStatusRejected: "Rejected",
   }
 };
 const locale = /^zh(?:-|$)/i.test(globalThis.navigator?.language || "") ? "zh" : "en";

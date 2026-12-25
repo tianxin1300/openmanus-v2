@@ -7,7 +7,7 @@ import { getProvider } from "../providers/index.mjs";
 import { buildPendingAction, looksLikeCancelIntent } from "./pending-action.mjs";
 import { buildCommandConfirmationQuestion, commandNeedsImpactConfirmation, isCommandExplainIntent, isCommandExecuteIntent, isExplicitHighImpactConfirmation } from "./command-confirmation.mjs";
 import { executeConfirmedCommand } from "./command-execution.mjs";
-import { inferApprovalDecision, routeRunningMessage } from "./running-semantic-router.mjs";
+import { inferApprovalDecision } from "./running-semantic-router.mjs";
 import { executeApprovedMcpWrite, emitThreadEvents } from "./tool-loop.mjs";
 import { startTask } from "./entry.mjs";
 import { actor } from "./principal.mjs";
@@ -195,7 +195,18 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     return json({ kind: "running_clarify", taskId, status: next.status, task: next, pendingAction, reply: question + "\n\n" + formatProgress(progress), progress });
   }
 
-  const routed = await routeRunningMessage({ message, task, progress, provider });
+  const decision = task.pendingAction?.status === "pending" ? inferApprovalDecision(message) : null;
+  const route = looksLikeCancelIntent(message) ? "cancel" : (decision ? "approval" : "question");
+  const routed = {
+    layer: "deterministic",
+    route,
+    label: route === "cancel" ? "取消" : (route === "approval" ? "批准或拒绝" : "提问"),
+    confidence: 1,
+    margin: 1,
+    decision,
+    needsClarification: false,
+    latencyMs: Math.max(1, Date.now() - routeStartMs),
+  };
   await emitRouterEvent(env, task, routed, routeStartMs);
 
   if (routed.route === "cancel") {
