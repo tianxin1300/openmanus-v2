@@ -238,6 +238,40 @@ test("3-state branch resolution: merged PR resolves to latest main even after an
   assert.equal(child.lastWorkTaskId, "task-merged-1");
 });
 
+test("messages during awaiting approval stay in the same conversation and do not create a new work task", async () => {
+  const env = makeEnv({ GROQ_API_KEY: "fixture-approval-hold" });
+  const now = new Date().toISOString();
+  await createTaskRecord(env, {
+    taskId: "thread-approval-hold", threadType: "chat", userId: USER.userId, repo: REPO,
+    status: "CHAT", version: 1, latestTaskId: "task-approval-hold", rootThreadId: "thread-approval-hold",
+    messages: [{ role: "user", content: "开始修改" }], steps: [], attachments: [], diff: [],
+    createdAt: now, updatedAt: now,
+  });
+  await createTaskRecord(env, {
+    taskId: "task-approval-hold", conversationThreadId: "thread-approval-hold", rootThreadId: "thread-approval-hold",
+    threadType: "work", userId: USER.userId, repo: REPO, status: "AWAITING_APPROVAL", version: 1,
+    headSha: "a".repeat(40), ci: { status: "completed", conclusion: "success", headSha: "a".repeat(40) },
+    pr: { number: 91, url: "https://example.com/pr/91" }, instruction: "修改文件并开 PR",
+    messages: [{ role: "user", content: "开始修改" }], steps: [], attachments: [], diff: [],
+    createdAt: now, updatedAt: now,
+  });
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ choices: [{ message: { content: "当前任务已准备好 PR #91，正在等待你的审批。" } }], model: "fixture-model" });
+  try {
+    const response = await handleChat(new Request("https://v2.example.com/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "你修改了哪些文件？", repo: REPO, threadId: "thread-approval-hold" }),
+    }), env, USER);
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.kind, "chat");
+    assert.equal(body.threadId, "thread-approval-hold");
+    assert.equal(body.task.taskId, "thread-approval-hold");
+    assert.equal(body.task.latestTaskId, "task-approval-hold");
+    assert.equal((await getTaskRecord(env, USER.userId, REPO, "task-approval-hold")).status, "AWAITING_APPROVAL");
+  } finally { globalThis.fetch = origFetch; }
+});
+
 test("5 consecutive follow-up rounds preserve one rootThreadId and continuous parentTaskId chain", async () => {
   const env = makeEnv({ GROQ_API_KEY: "fixture-" + "5r" });
   const origFetch = globalThis.fetch;
