@@ -26,7 +26,7 @@ export function humanizeToolError(rawError, context = {}) {
   if (/model_returned_no_patches_for_step/i.test(msg)) {
     return { machineCode, humanMessage: "模型没有生成可应用的文件修改，任务尚未交付；没有文件被写入。请检查本步骤要求，补充目标文件和具体修改内容后重试。" };
   }
-  if (/task_index_http_5\\d\\d|task_index_response_invalid/i.test(msg)) {
+  if (/task_index_http_5\\d\\d\\d\\d|task_index_response_invalid/i.test(msg)) {
     return { machineCode, humanMessage: "任务历史索引暂时无法读取，任务记录没有被删除或清空。请稍后刷新；如果持续出现，请检查任务索引存储服务。" };
   }
   if (/audit_storage_http_5\d\d/i.test(msg)) {
