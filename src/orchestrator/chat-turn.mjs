@@ -96,11 +96,9 @@ async function runChat(request, env, user, turn) {
   }
   const options = {};
   const chosen = await providerOptions(env, user, body, task);
-  if (!chosen.preferredProvider || Object.hasOwn(PROVIDERS, chosen.preferredProvider)) {
-    if (chosen.preferredModel) body.preferredModel = chosen.preferredModel;
-    try { options.provider = guardProvider(getProvider(env, chosen), turn, chosen.preferredModel); }
-    catch { /* handleChat reports the configuration error */ }
-  }
+  if (chosen.preferredModel) body.preferredModel = chosen.preferredModel;
+  try { options.provider = guardProvider(getProvider(env, chosen), turn, chosen.preferredModel); }
+  catch { /* handleChat reports the configuration error */ }
   options.callTool = (...args) => {
     if (nearLimit(turn)) { turn.stopped = true; const error = new Error("subrequest_budget_near_limit"); error.code = "subrequest_budget_near_limit"; throw error; }
     return callGithubMcpTool(...args);
