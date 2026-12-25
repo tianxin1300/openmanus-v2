@@ -126,8 +126,11 @@ async function mergeGuard(args, context) {
   const filesMatch = Array.isArray(approved) && json(files) === json(approved);
   const blocked = [];
   if (!headMatches) blocked.push("head_mismatch");
+  if (missingWorkflows.length) blocked.push("required_workflows_missing");
+  if (missingRuns.length) blocked.push("required_workflow_runs_missing");
   if (!ciPass) blocked.push("ci_not_all_success");
   if (skippedJobs.length) blocked.push("skipped_jobs_present");
+  if (failedJobs.length) blocked.push("required_jobs_failed_or_incomplete");
   if (!Array.isArray(approved)) blocked.push("approved_files_missing");
   else if (!filesMatch) blocked.push("changed_files_outside_approved_files");
   const checks = { head: { locked: lockedHead, actual: pr.head?.sha || null, passed: headMatches }, ci: { passed: ciPass, runs: ciRuns, required_jobs: requiredJobs, skipped_jobs: skippedJobs }, files: { changed: files, approved: approved || [], passed: filesMatch } };
