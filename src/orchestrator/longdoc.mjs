@@ -376,6 +376,7 @@ export async function executeLongDocWorkStep({
       env, provider, instruction: task.instruction, chapterTitle: chapterName, chapterIndex: idx, totalChapters: chapters.length,
       chapterSummary: ch.summary, priorTail, initialPartial: resumePartial, targetChars: ch.targetChars, minChars: perChapterMin,
       requiredParts: chapters.length === 1 ? spec.requiredParts : [],
+      corrections: taskCorrections(task),
       onGateRejected: async (info) => audit(env, task, "longdoc.gate.rejected", { path: targetPath, ...info }),
       withHeartbeat,
       onHeartbeat: async (info) => {
