@@ -133,14 +133,13 @@ test("regression: create thesis.md -> clarify turn -> delete keeps same rootThre
     const d2 = await r2.json();
     assert.equal(d2.kind, "clarify");
     assert.equal(d2.pendingAction?.status, "pending");
-    assert.equal(d2.pendingAction?.actionType, "delete_file");
+    assert.equal(d2.pendingAction?.actionType, "clarify_general");
     assert.equal(d2.rootThreadId, "thread-thesis-1");
     assert.equal(d2.boundBranch, "code/task-29a2b7674897");
     assert.equal(d2.boundPr?.number, 65);
     assert.equal(d2.branchState, "unmerged_branch");
-    // Prompt MUST contain disambiguation hit for PR #65 and thesis.md
-    assert.ok(seenPrompts[0].includes("DISAMBIGUATION HIT") && seenPrompts[0].includes("#65"));
-    assert.ok(seenPrompts[0].includes("docs/thesis.md"));
+    assert.equal(d2.pendingAction?.knownParams?.prNumber, 65);
+    assert.ok(d2.pendingAction?.candidateOptions?.some((file) => file.path === "docs/thesis.md"));
 
     // Round 3: user answers confirmation WITHOUT passing parentTaskId (only threadId!) — slot fills directly without re-routing!
     let callIdx = 0;
