@@ -453,7 +453,7 @@ export async function requestDeploy(id, url, env, user) {
   if (r.task.status !== "DELIVERED" || !r.task.mergeSha) return json({ error: "task_not_merged" }, 409);
   if (!r.task.needsDeploy) return json({ error: "deploy_not_needed_for_docs" }, 409);
   if (!authorize(user, "audit:append", r.resource).allowed || !authorize(user, "task:advance", r.resource).allowed) {
-    return json({ error: "policy_denied", message: "当前账号没有取消这项任务的权限，任务状态未改变。" }, 403);
+    return json({ error: "policy_denied", message: "当前账号没有申请这项任务生产部署的权限；任务状态未改变，也没有触发部署。" }, 403);
   }
   if (r.task.deployedVersionId) {
     return json({
