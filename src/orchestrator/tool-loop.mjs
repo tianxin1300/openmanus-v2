@@ -359,7 +359,7 @@ export async function runChatToolLoop({
     modelUsed,
     ...boundPayload,
     ...(nextBoundPr ? { boundPr: nextBoundPr } : {}),
-    ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
+    ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, ...(executedCalls.length || toolCache.status !== "hit" ? { hasEvents: true } : {}) } : {}),
   });
 }
 
