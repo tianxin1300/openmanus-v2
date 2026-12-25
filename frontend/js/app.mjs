@@ -475,7 +475,7 @@ if (fixture) {
     if (repository) setRepo(repository);
     else if (userSettings.activeRepo && allowedRepos.includes(userSettings.activeRepo)) setRepo(userSettings.activeRepo);
     else if (!repo() && allowedRepos.length) setRepo(allowedRepos[0]);
-    renderTopbarRepositories();
+    renderTopbarRepositories(); taskPanel.discover();
     if (ghNotice) { showHomeView(); toolsSheet.openRepositorySettings(ghNotice); }
     else if (id && repo()) await loadTaskById(id, repo());
     else if (viewParam === "chat") showChatView();
