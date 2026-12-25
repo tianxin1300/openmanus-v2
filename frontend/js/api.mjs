@@ -1,4 +1,4 @@
-import { forgetConversation, withConversation } from "./conversation.mjs";
+import { withConversation } from "./conversation.mjs";
 
 const ERROR_COPY = {
   repo_required: "请先选择目标仓库，任务尚未创建。",
