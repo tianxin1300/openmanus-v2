@@ -1,5 +1,5 @@
 import { callGithubMcpTool } from "../tools/github.mjs";
-import { updateTaskRecord, scheduleDeployFollowUp } from "../workflow/task-store.mjs";
+import { getTaskRecord, updateTaskRecord, scheduleDeployFollowUp } from "../workflow/task-store.mjs";
 import { auditFor } from "../audit/index.mjs";
 import { githubAppAccess, githubAppAccessForTask } from "./github-app.mjs";
 import { evaluatePolicy } from "../policy/index.mjs";
