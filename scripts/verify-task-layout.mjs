@@ -90,7 +90,7 @@ export async function checkTaskViewports(page) {
     updatedAt: new Date().toISOString(),
     steps: [
       { id: "server-branch", title: "创建工作分支", status: "completed", source: "server" },
-      { id: "apply-file-changes", title: "修改目标文件", status: "failed", source: "model", error: "model_returned_no_patches_for_step:create-branch-with-very-long-unbroken-identifier_007de4ae" },
+      { id: "apply-file-changes", title: "修改目标文件", status: "failed", source: "model", error: "模型没有生成可应用的文件修改，任务尚未交付；请补充明确的修改内容后重试。" },
       { id: "server-verification", title: "服务端验证", status: "pending", source: "server" },
       { id: "server-pr", title: "创建 Pull Request", status: "pending", source: "server" },
       { id: "server-approval", title: "等待审批", status: "pending", source: "server" },
