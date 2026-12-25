@@ -83,8 +83,9 @@ test("P0-1: app and automatic deployment channels share the same serialized prod
   const resMissing = await getRuntimeStatus({ TASKS: {}, AUDIT: {}, ASSETS: {}, MY_GITHUB_MCP: {} }, principal);
   assert.equal((await resMissing.json()).bindings.connectionsDo, false);
   const resPresent = await getRuntimeStatus({ TASKS: {}, CONNECTIONS: {}, AUDIT: {}, ASSETS: {}, MY_GITHUB_MCP: {}, MCP_DISPATCH_TOKEN: "configured" }, principal);
-  assert.equal((await resPresent.json()).bindings.connectionsDo, true);
-  assert.equal((await resPresent.json()).bindings.deployDispatch, true);
+  const presentBody = await resPresent.json();
+  assert.equal(presentBody.bindings.connectionsDo, true);
+  assert.equal(presentBody.bindings.deployDispatch, true);
 });
 
 test("P0-2: 503 audit_partial never masquerades as merge/deploy failure; progress/home show warning state", async () => {
