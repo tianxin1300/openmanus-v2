@@ -40,15 +40,19 @@ export async function executeConfirmedCommand({ env, user, repo, task, command, 
     if (!reply) throw new Error("workspace_branch_clarification_empty");
     return { kind: "clarify", status: 200, reply };
   }
+  const commandPrincipal = {
+    ...principal,
+    capabilitySet: [...new Set([...(Array.isArray(principal.capabilitySet) ? principal.capabilitySet : []), "workspace:exec"])],
+  };
   const resourceScope = { tenantId: user.userId, projectId: repo, resourceId: task.taskId, repo, ref: branch, taskId: task.taskId };
   const executionContext = createExecutionEnvelope({
-    principal, repo, ref: branch, taskId: task.taskId, operation: "workspace.exec",
-    authorization: { capabilitySet: principal.capabilitySet, resourceScope },
+    principal: commandPrincipal, repo, ref: branch, taskId: task.taskId, operation: "workspace.exec",
+    authorization: { capabilitySet: commandPrincipal.capabilitySet, resourceScope },
     control: { deadline: new Date(Date.now() + 300000).toISOString(), budget: {}, idempotencyKey: "cmd-" + crypto.randomUUID() },
     evidence: { traceId: crypto.randomUUID(), eventId: crypto.randomUUID(), evidenceRefs: [] },
   });
   const execution = await executeWorkspaceTool({
-    env, principal, task: { ...task, repo, branch, ref: branch, executionContext },
+    env, principal: commandPrincipal, task: { ...task, repo, branch, ref: branch, executionContext },
     toolName: "workspace_exec", args: { commands: [command] }, agentProvider: "user",
     toolCallId: "cmd-" + crypto.randomUUID(),
   });
