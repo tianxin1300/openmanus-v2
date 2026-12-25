@@ -63,7 +63,8 @@ jobs:
         run: node scripts/check-ci-gates.mjs
       - run: npm ci --prefix integrations/my-github-mcp
       - run: npm run measure:bundle --prefix integrations/my-github-mcp
-      - run: npm test
+      - name: Run L1 test suite with failure details
+        run: node --test --test-reporter=spec tests/l1/*.test.mjs
       - run: node --test integrations/my-github-mcp/tests/*.test.mjs
       - run: npm run check:lines
       - run: npm run scan:secrets
