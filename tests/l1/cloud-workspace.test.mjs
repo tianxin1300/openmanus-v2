@@ -185,6 +185,8 @@ test("command policy blocks dangerous commands and shell injection while permitt
     "git push --force origin main",
     "node -e console.log(1)",
     "cat ../../etc/passwd",
+    "npx playwright test",
+    "npm run deploy",
   ]) {
     assert.equal(validateWorkspaceCommand(bad).ok, false, "must block: " + bad);
   }
@@ -236,6 +238,8 @@ test("workspace_exec runs batched commands via runner, blocks injection, and rec
   assert.deepEqual(okRes.logs, ["PASS 1/1"]);
   assert.equal(dispatched.branch, task.branch);
   assert.equal(dispatched.timeoutSec, 45);
+  assert.deepEqual(dispatched.commands.map((item) => item.command), ["npm test", "git status"]);
+  assert.deepEqual(dispatched.commands[0].args, ["test"]);
   assert.ok(okRes.snapshot_id.startsWith("snap-"));
 
   const events = await readAuditEvents();
