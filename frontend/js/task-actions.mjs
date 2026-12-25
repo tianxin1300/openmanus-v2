@@ -219,7 +219,7 @@ export function notifyTaskTransition({ task, notifiedStates, addMessage, api, on
   });
 }
 
-export async function runTaskCancel({ api, task, pollController, addMessage, paint }) {
+export async function runTaskCancel({ api, task, addMessage, paint }) {
   if (!task) return;
   const btn = document.querySelector("#cancel-task");
   btn.disabled = true;
