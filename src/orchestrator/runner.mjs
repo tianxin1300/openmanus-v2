@@ -22,7 +22,7 @@ import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
 import { persistTerminalAuditOrPartial } from "./evidence.mjs";
 import { parseModelJson } from "../providers/keys.mjs";
 import { githubAppAccessForTask } from "./github-app.mjs";
-import { LONGDOC_SYSTEM_RULES, executeLongDocWorkStep, isLongDocRequest, preservePartialProseOnJsonError } from "./longdoc.mjs";
+import { LONGDOC_SYSTEM_RULES, executeLongDocWorkStep, isLongDocRequest, measureLongDocWriteToVerify, preservePartialProseOnJsonError } from "./longdoc.mjs";
 import { buildContinuityPromptBlock } from "./continuity.mjs";
 import { looksLikeDeleteIntent } from "./pending-action.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
