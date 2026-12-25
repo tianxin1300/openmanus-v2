@@ -9,7 +9,13 @@ const API = "https://api.github.com";
 const API_VERSION = "2022-11-28";
 const STATE_TTL_MS = 10 * 60 * 1000;
 const TOKEN_MARGIN_MS = 60 * 1000;
+const INSTALLATION_ACCESS_TTL_MS = 5 * 60 * 1000;
 const tokenCache = new Map();
+const installationAccessCache = new Map();
+function invalidateInstallationAccessCache(userId, env) {
+  const prefix = String(env?.GITHUB_APP_ID || "").trim() + ":" + String(userId || "") + ":";
+  for (const key of installationAccessCache.keys()) if (key.startsWith(prefix)) installationAccessCache.delete(key);
+}
 function validCallbackUrl(raw) {
   try { const u = new URL(String(raw || "").trim()); return u.protocol === "https:" && u.pathname === "/api/github/app/callback" && !u.search && !u.hash ? u.toString() : ""; } catch { return ""; }
 }
