@@ -10,8 +10,7 @@ const CI_LABELS = { pending: "进行中", queued: "排队中", in_progress: "进
 const locCi = (s) => CI_LABELS[String(s || "").toLowerCase()] || "处理中";
 const isPanelFinished = (status, deployStatus = null) =>
   isTerminalStatus(status) && !isAwaitingApproval(status) && deployStatus !== "pending";
-const RUNNING_PANEL_STATUSES = new Set(["RECEIVED", "CONTEXT_BOUND", "PLANNED", "AUTHORIZED", "ASSIGNED", "EXECUTING", "VERIFYING", "CHAT"]);
-const isPanelRunning = (status) => RUNNING_PANEL_STATUSES.has(status);
+const isPanelRunning = (status) => !isPanelFinished(status) && !isAwaitingApproval(status);
 
 export function createTaskState(summary = {}) {
   const state = {
@@ -167,19 +166,7 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
     const repo = getRepo?.() || states.get(activeId)?.repo || "";
     if (!repo || !api.clearFinishedTasks) return;
     clearBtn.disabled = true;
-    try {
-      const result = await api.clearFinishedTasks(repo);
-      const deletedIds = new Set([...states.values()].filter((s) => s.repo === repo && isPanelFinished(s.status, s.deployStatus)).map((s) => s.taskId));
-      for (const id of deletedIds) { streams.close?.(id); states.delete(id); }
-      if (activeId && !states.has(activeId)) activeId = states.keys().next().value || null;
-      render();
-      onListChanged?.();
-      clearBtn.textContent = t("bgClearedToast", { count: result?.deleted ?? deletedIds.size });
-      setTimeout(() => { clearBtn.textContent = t("bgClearFinishedBtn"); clearBtn.disabled = false; }, 1800);
-    } catch (err) {
-      clearBtn.textContent = t("bgActionFailed", { error: err?.message || "unknown" });
-      clearBtn.disabled = false;
-    }
+    try { const result = await api.clearFinishedTasks(repo); const done = new Set([...states.values()].filter((s) => s.repo === repo && isPanelFinished(s.status, s.deployStatus)).map((s) => s.taskId)); for (const id of done) { streams.close?.(id); states.delete(id); } if (activeId && !states.has(activeId)) activeId = states.keys().next().value || null; render(); onListChanged?.(); clearBtn.textContent = t("bgClearedToast", { count: result?.deleted ?? done.size }); setTimeout(() => { clearBtn.textContent = t("bgClearFinishedBtn"); clearBtn.disabled = false; }, 1800); } catch (err) { clearBtn.textContent = t("bgActionFailed", { error: err?.message || "unknown" }); clearBtn.disabled = false; }
   });
   head.append(el("strong", "", t("bgTasks")), clearBtn, closeBtn);
   const tabs = el("div", "bg-task-tabs");
@@ -303,28 +290,12 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
       btn.addEventListener("click", async () => {
         btn.disabled = true;
         btn.textContent = t("bgActionBusy");
-        try {
-          const result = await api.cancel(state.taskId, state.repo);
-          state.status = result?.status || "CANCELLED";
-          state.finishedAt = new Date().toISOString();
-          pushLines(state.lines, ["■ " + t("bgStoppedToast")]);
-          upsertStep(state, "task:stopped", { kind: "status", title: t("bgStoppedToast"), status: "completed" });
-          streams.close?.(state.taskId);
-          render();
-          onListChanged?.();
-        } catch (err) {
-          state.streamWarning = t("bgActionFailed", { error: err?.message || "unknown" });
-          btn.disabled = false;
-          btn.textContent = t("bgStopBtn");
-          render();
-        }
+        try { const result = await api.cancel(state.taskId, state.repo); state.status = result?.status || "CANCELLED"; state.finishedAt = new Date().toISOString(); pushLines(state.lines, ["■ " + t("bgStoppedToast")]); upsertStep(state, "task:stopped", { kind: "status", title: t("bgStoppedToast"), status: "completed" }); streams.close?.(state.taskId); render(); onListChanged?.(); } catch (err) { state.streamWarning = t("bgActionFailed", { error: err?.message || "unknown" }); btn.disabled = false; btn.textContent = t("bgStopBtn"); render(); }
       });
       return btn;
     };
     const actions = [];
-    if (isPanelRunning(state.status) && api.cancel) {
-      actions.push(makeStopAction());
-    }
+    if (isPanelRunning(state.status) && api.cancel) actions.push(makeStopAction());
     if (isAwaitingApproval(state.status) && api.expireTask) {
       actions.push(makeAction(t("bgExpireBtn"), "expire", () => api.expireTask(state.taskId, state.repo)));
     }

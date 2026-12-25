@@ -74,7 +74,7 @@
       "reason": "Instrument step duration display and task timing summary in task card progress view"
     },
     "frontend/js/task-panel.mjs": {
-      "currentMainSha256": "98098a221ba27173c82eb45935b96c5b2db54cb6e64abb884699787757aebf08",
+      "currentMainSha256": "c117f84ed9f8aa4469cf10ea0d1ee3272bcbe03e336fe22d17b691b9e6faabaa",
       "baselineSha256": "0a648431b1aa8047e4b9dde7083d6ccf8522ce9d70f0776f7ce7198ae8027057",
       "reason": "Approved deviation: running-task stop button wired to cancel API, clear-finished button, and stale-recovered tasks are tracked so their streamWarning remains visible"
     },
