@@ -300,7 +300,7 @@ export function renderFixtureView({
     addMessage("user", "补充：下一章加入失败重试测试，并说明超时后如何切换模型。");
     addMessage("assistant", "后续执行要求已更新为：「下一章加入失败重试测试，并说明超时后如何切换模型」。当前步骤「第 3 章：失败重试设计」不会被改写；执行器会在下一次读取任务要求时应用这条补充。");
     addMessage("user", "取消");
-    addMessage("assistant", "任务已停止。已完成 3 项；停止时正在“第 3 章：失败重试设计”。已完成 2 章，累计约 5000 字。文件改动保留在分支“code/longdoc-intent-flow”：docs/聚合体V2任务调度架构.md；没有自动删除。本次共耗时约 203 秒。下一步可从第 3 章继续，或先检查已保留的论文文件。");
+    addMessage("assistant", "任务已停止。已完成 3 项；停止时正在「第 3 章：失败重试设计」。已完成 2 章，累计约 5000 字。已写入 docs/聚合体V2任务调度架构.md；这些改动保留在分支「code/longdoc-intent-flow」上，没有自动删除。下一步可从第 3 章继续，或先检查已保留的论文文件。当前任务状态为“已取消”。");
     setExpanded(true);
     paint(task);
     return;
