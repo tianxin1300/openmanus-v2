@@ -71,7 +71,7 @@ export async function executeConfirmedCommand({ env, user, repo, task, command, 
   const link = execution.run_url ? "\n\n执行记录：" + execution.run_url : "";
   const reply = execution.ok
     ? "命令已在分支「" + branch + "」执行（" + execution.status + "）。输出：" + (output ? "\n\n" + output : "（Runner 未返回文本输出。）")
-    : "命令未执行成功（" + String(execution.error || execution.status || "unknown") + "）。输出：" + (output || "（无输出）");
+    : "命令未执行成功：" + humanizeToolError(execution.error || execution.status || "unknown_error", { repo }).humanMessage + " 输出：" + (output || "（无输出）");
   return { kind: "chat", status: execution.ok ? 200 : 502, reply: reply + link, execution };
 }
 
