@@ -4,10 +4,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 const als = new AsyncLocalStorage();
 const TOOLS_TTL_MS = 10 * 60 * 1000;
 const modelNames = new Map();
-let toolsCache = new WeakMap();
+let toolsCache = null;
 let originalFetch = null;
 
-export function clearTurnCaches() { toolsCache = new WeakMap(); }
+export function clearTurnCaches() { toolsCache = null; }
 
 export function createTurn(env = {}) {
   const external = Number(env.SUBREQUEST_LIMIT_EXTERNAL) || 50;
@@ -100,7 +100,7 @@ function cachedMcp(turn, binding) {
     async fetch(request) {
       const rpc = await request.clone().json().catch(() => null);
       const isList = rpc?.method === "tools/list";
-      const cached = toolsCache.get(binding);
+      const cached = toolsCache;
       if (isList && cached && cached.expiresAt > Date.now()) {
         turn.toolListCache = { status: "hit", toolCount: cached.result.tools?.length || 0, expiresAt: cached.expiresAt };
         return Response.json({ jsonrpc: "2.0", id: rpc.id, result: cached.result });
@@ -113,7 +113,7 @@ function cachedMcp(turn, binding) {
         const data = await response.clone().json().catch(() => null);
         if (Array.isArray(data?.result?.tools) && data.result.tools.length) {
           const expiresAt = Date.now() + TOOLS_TTL_MS;
-          toolsCache.set(binding, { result: data.result, expiresAt });
+          toolsCache = { result: data.result, expiresAt };
           turn.toolListCache = { status: "miss", toolCount: data.result.tools.length, expiresAt };
         }
       }
