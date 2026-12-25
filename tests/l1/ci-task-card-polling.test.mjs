@@ -45,8 +45,6 @@ test("awaiting approval copy reflects pending, failed and exact-head successful 
 test("task card stream stays open during awaiting-approval CI pending and repaints on stream events", async () => {
   const source = await readFile(new URL("../../frontend/js/app.mjs", import.meta.url), "utf8");
   const progress = await readFile(new URL("../../frontend/js/progress.mjs", import.meta.url), "utf8");
-  const paintIndex = source.indexOf("paint(task, { notify: true })");
-  const ciPendingIndex = source.indexOf('task.ci?.status !== "pending"', paintIndex);
   assert.equal(isTerminalStatus("AWAITING_APPROVAL"), true);
   assert.ok(paintIndex >= 0);
   const stopIndex = ciPendingIndex + 'task.ci?.status !== "pending"'.length;
