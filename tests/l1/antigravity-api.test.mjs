@@ -414,6 +414,7 @@ test("/api/plugins, /api/repo/file, /api/runtime/status, and live /api/tasks/:id
               ],
             });
           }
+          if (name === "dispatch_workflow") return jsonRpc(body.id, { dispatched: true });
           if (name === "get_file") {
             return Response.json({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: "content of " + a.path }] } });
           }
@@ -453,10 +454,13 @@ test("/api/plugins, /api/repo/file, /api/runtime/status, and live /api/tasks/:id
       headers: { "cf-access-jwt-assertion": auth.jwt },
       body: "{}",
     }), env);
-    assert.equal(depRes.status, 200, await depRes.clone().text());
+    assert.equal(depRes.status, 202, await depRes.clone().text());
     const depBody = await depRes.json();
-    assert.equal(depBody.deployed, true);
-    assert.equal(depBody.versionId, "ver-uuid-9999");
+    assert.equal(depBody.deployed, false);
+    assert.equal(depBody.deployRequested, true);
+    assert.equal(depBody.status, "pending");
+    assert.equal(depBody.source, "task-deploy");
+    assert.match(depBody.workflowUrl, /actions\/workflows\/ci\.yml/);
   } finally {
     globalThis.fetch = origFetch;
   }
