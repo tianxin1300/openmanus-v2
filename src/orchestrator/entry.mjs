@@ -1,6 +1,7 @@
 import { PROVIDERS, getProvider } from "../providers/index.mjs";
 import { parseModelJson, redactAllSecrets } from "../providers/keys.mjs";
-import { evaluatePolicy, assertPolicyBinding } from "../policy/index.mjs";
+import { assertPolicyBinding } from "../policy/index.mjs";
+import { actor, authorize } from "./principal.mjs";
 import { bindExecutionContext, deriveCorrelationId, isValidRef } from "../contracts/v1/execution-context.mjs";
 import { createTaskRecord, scheduleTask, getTaskRecord, updateTaskRecord, removeTaskIndexEntry } from "../workflow/task-store.mjs";
 import { auditFor, registerCorrelationTask } from "../audit/index.mjs";
@@ -25,25 +26,6 @@ import { handleRunningTaskMessage } from "./running-message.mjs";
 import { routeIntent, classifyDeterministicIntent } from "./intent-router.mjs";
 import { buildCommandConfirmationQuestion, isCommandExplainIntent } from "./command-confirmation.mjs";
 import { handleConfirmedChatCommand } from "./chat-command-execution.mjs";
-function actor(user) {
-  return {
-    tenantId: user.userId,
-    userId: user.userId,
-    actorId: user.actorId,
-    actorType: user.actorType,
-    authnMethod: user.authnMethod,
-    capabilitySet: [
-      "chat:send", "task:create", "task:read", "task:approve", "task:cancel",
-      "task:advance", "audit:append", "workflow:schedule", "provider:invoke",
-      "github:read", "github:branch:create", "github:file:write", "github:checks:read",
-      "github:pr:create", "github:pr:merge", "workspace:exec",
-    ],
-  };
-}
-function authorize(user, capability, resource) {
-  return evaluatePolicy({ principal: { ...actor(user), resourceScope: resource }, capability, resource });
-}
-
 async function audit(env, task, type, payload) {
   await auditFor(env, task).write(buildEventEnvelope(task, type, payload));
 }
