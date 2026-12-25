@@ -129,7 +129,7 @@ test("tools/list declares 70 tools with strict schemas and includes the expanded
 });
 
 test("get_file_range reads exact lines, reports middle offsets, enforces caps, and rejects out-of-range requests", async () => {
-  const env = makeEnv({ MCP_FILE_RANGE_MAX_LINES: "200" });
+  const env = makeEnv({ MCP_FILE_RANGE_MAX_LINES: "2000" });
   const source = await readFile(new URL("../../integrations/my-github-mcp/worker.js", import.meta.url), "utf8");
   const lines = source.split(/\r?\n/);
   const origFetch = globalThis.fetch;
@@ -183,12 +183,13 @@ test("get_file_range reads exact lines, reports middle offsets, enforces caps, a
         repo: "tianxin1300/openmanus-v2",
         path: "integrations/my-github-mcp/worker.js",
         start_line: 1,
-        end_line: 10,
+        end_line: lines.length + 5,
       },
     }), cappedEnv);
     const cappedBody = await cappedRes.json();
     const cappedText = cappedBody.result.content[0].text;
     assert.match(cappedText, /^end_line: 3$/m);
+    assert.match(cappedText, new RegExp("^total_lines: " + (lines.length - (lines.at(-1) === "" ? 1 : 0)) + "$", "m"));
     assert.match(cappedText, /^truncated: true$/m);
     assert.match(cappedText, /^next_start_line: 4$/m);
     assert.equal(cappedText.split("content:\n")[1].split("\n").length, 3);
@@ -201,13 +202,21 @@ test("get_file_range reads exact lines, reports middle offsets, enforces caps, a
     });
     assert.match(outOfRange.error?.message || "", /start_line_out_of_range: file has \d+ lines/);
 
-    const endOutOfRange = await call({
+    const endBeyondEof = await call({
       repo: "tianxin1300/openmanus-v2",
       path: "integrations/my-github-mcp/worker.js",
       start_line: 1,
       end_line: lines.length + 5,
     });
-    assert.match(endOutOfRange.error?.message || "", /end_line_out_of_range: file has \d+ lines/);
+    assert.equal(endBeyondEof.error, undefined);
+    const endBeyondEofText = endBeyondEof.result.content[0].text;
+    const totalLines = lines.length - (lines.at(-1) === "" ? 1 : 0);
+    assert.match(endBeyondEofText, /^start_line: 1$/m);
+    assert.match(endBeyondEofText, new RegExp("^end_line: " + totalLines + "$", "m"));
+    assert.match(endBeyondEofText, new RegExp("^total_lines: " + totalLines + "$", "m"));
+    assert.match(endBeyondEofText, /^truncated: false$/m);
+    assert.match(endBeyondEofText, /^next_start_line: none$/m);
+    assert.equal(endBeyondEofText.split("content:\n")[1].split("\n").length, totalLines);
   } finally {
     globalThis.fetch = origFetch;
   }
