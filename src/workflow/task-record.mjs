@@ -68,6 +68,14 @@ export class TaskRecord {
 
   async fetch(request) {
     const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname.endsWith("/events")) {
+      const after = Math.max(0, Number(url.searchParams.get("after")) || 0);
+      if (url.searchParams.get("stream") === "1") return this.openStream(after);
+      return Response.json(await readEvents(this.state.storage, after));
+    }
+    if (request.method === "GET" && url.pathname.endsWith("/claim/pointer")) {
+      return Response.json((await this.state.storage.get("claimPointer")) ?? null);
+    }
     if (request.method === "GET" && url.pathname.endsWith("/index/list")) {
       return Response.json({ tasks: (await this.state.storage.get("index")) ?? [] });
     }
