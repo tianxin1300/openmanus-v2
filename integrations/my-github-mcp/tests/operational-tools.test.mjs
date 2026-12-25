@@ -27,7 +27,7 @@ function githubResponse(path, data, status = 200) {
 const originalFetch = globalThis.fetch;
 test.afterEach(() => { globalThis.fetch = originalFetch; });
 
-test("tools/list exposes exactly four operational tools with strict schemas", async () => {
+test("tools/list exposes five operational tools with strict schemas", async () => {
   const response = await worker.fetch(new Request("https://mcp.internal/mcp", { method: "POST", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) }), env());
   const data = await response.json();
   const tools = data.result.tools.filter((tool) => ["merge_guard", "ci_watch", "deploy_verify", "log_search", "git_ops"].includes(tool.name));
