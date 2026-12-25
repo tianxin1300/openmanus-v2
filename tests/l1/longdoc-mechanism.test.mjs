@@ -390,10 +390,10 @@ test("longdoc E2E writes .md via patchFiles, records per-chapter evidence, avoid
     const created = await createRes.json();
     assert.equal(created.kind, "work");
     assert.equal(promptsSeen.some((p) => p.includes("concise engineering assistant")), false);
-    assert.equal(promptsSeen.some((p) => p.includes("必须交付完整成品正文")), true);
 
     const stub = tasksBinding.get("user-ld\u0000" + REPO + "\u0000" + created.taskId);
     await stub.runAlarm();
+    assert.equal(promptsSeen.some((p) => p.includes("必须交付完整成品正文")), true);
 
     const taskRes = await worker.fetch(new Request("https://v2.example/api/tasks/" + created.taskId + "?repo=" + encodeURIComponent(REPO), {
       headers: { "cf-access-jwt-assertion": auth.jwt },
