@@ -139,8 +139,16 @@ export async function handleChat(request, env, user) {
   if (detTurn?.matched) {
     await audit(env, chatTask, "intent.routed", { layer: 1, intent: "pending_action_" + detTurn.decision, confidence: 1, latencyMs: Date.now() - routeStartMs, running: false });
     if (detTurn.decision === "cancel") {
-      const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread: canonicalThread, instruction: message, userPrompt, reply: detTurn.reply, kind: "chat", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction: null } });
-      return json({ kind: "chat", reply: detTurn.reply, pendingAction: null, pendingActionCleared: true, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
+      let reply = detTurn.reply;
+      const cancellable = new Set(["RECEIVED", "CONTEXT_BOUND", "PLANNED", "AUTHORIZED", "ASSIGNED", "EXECUTING", "VERIFYING"]);
+      if (activePendingAction?.actionType === "command_confirmation" && continuity?.ancestorTaskId && cancellable.has(continuity.ancestorStatus)) {
+        const cancelUrl = new URL("https://task.internal/api/tasks/" + encodeURIComponent(continuity.ancestorTaskId) + "?repo=" + encodeURIComponent(repo));
+        const cancelled = await cancelTask(continuity.ancestorTaskId, cancelUrl, env, user);
+        if (!cancelled.ok) return cancelled;
+        reply = "已取消当前运行任务并撤销待确认命令。任务状态为“已取消”；已写入分支的文件改动仍保留，没有自动删除。";
+      }
+      const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread: canonicalThread, instruction: message, userPrompt, reply, kind: "chat", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction: null } });
+      return json({ kind: "chat", reply, pendingAction: null, pendingActionCleared: true, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
     }
     if (detTurn.decision === "clarify") {
       const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread: canonicalThread, instruction: message, userPrompt, reply: detTurn.question, kind: "clarify", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction: detTurn.pendingAction } });
