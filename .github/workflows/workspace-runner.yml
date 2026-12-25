@@ -91,7 +91,6 @@ jobs:
           TIMEOUT_SEC: ${{ inputs.timeout_sec }}
           TASK_ID: ${{ inputs.task_id }}
           TOOL_CALL_ID: ${{ inputs.tool_call_id }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           node --input-type=module -e '
             import { spawnSync } from "node:child_process";
@@ -152,25 +151,52 @@ jobs:
           fi
 
       - name: Commit and push task branch updates
+      - name: Commit task branch updates without credentials
+        id: commit_task_branch
         env:
           TARGET_BRANCH: ${{ inputs.branch }}
           TASK_ID: ${{ inputs.task_id }}
           TOOL_CALL_ID: ${{ inputs.tool_call_id }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_NOSYSTEM: "1"
         run: |
+          set -euo pipefail
           CHANGED_PATHS="$(git status --porcelain | awk '$NF != "workspace-exec-result.json" {print $NF}' | paste -sd, -)"
           rm -f workspace-exec-result.json
+          git reset --mixed HEAD
+          cat > .git/config <<EOF
+          [core]
+            repositoryformatversion = 0
+            filemode = true
+            bare = false
+            logallrefupdates = true
+          [remote "origin"]
+            url = https://github.com/${GITHUB_REPOSITORY}.git
+            fetch = +refs/heads/*:refs/remotes/origin/*
+          [branch "${TARGET_BRANCH}"]
+            remote = origin
+            merge = refs/heads/${TARGET_BRANCH}
+          EOF
           if [ -n "$(git status --porcelain)" ]; then
-            git config user.name "workspace-runner"
-            git config user.email "workspace-runner@users.noreply.github.com"
             git add -A
-            git reset -- .env .env.* 2>/dev/null || true
-            git commit -m "chore(workspace): task ${TASK_ID} tool ${TOOL_CALL_ID}"
-            AUTH_HEADER="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
-            git -c http.extraheader="AUTHORIZATION: basic ${AUTH_HEADER}" push origin "HEAD:refs/heads/${TARGET_BRANCH}"
+            git reset -- .env .env.* .git-credentials .npmrc .ssh .aws id_rsa id_ed25519 secrets.json '*.pem' '*.key' '*.p12' '*.pfx' 2>/dev/null || true
+            git -c core.hooksPath=/dev/null -c user.name="workspace-runner" -c user.email="workspace-runner@users.noreply.github.com" commit -m "chore(workspace): task ${TASK_ID} tool ${TOOL_CALL_ID}"
           fi
+          echo "after_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "changed_paths=${CHANGED_PATHS}" >> "$GITHUB_OUTPUT"
+
+      - name: Push task branch updates with scoped token
+        env:
+          TARGET_BRANCH: ${{ inputs.branch }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_NOSYSTEM: "1"
+        run: |
+          set -euo pipefail
+          AUTH_HEADER="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          git -c core.hooksPath=/dev/null -c credential.helper= -c http.extraheader="AUTHORIZATION: basic ${AUTH_HEADER}" push "https://github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${TARGET_BRANCH}"
           echo "AFTER_SHA=$(git rev-parse HEAD)"
-          echo "CHANGED_PATHS=$CHANGED_PATHS"
+          echo "CHANGED_PATHS=${{ steps.commit_task_branch.outputs.changed_paths }}"
 
       - name: Upload execution log summary
         if: always()
