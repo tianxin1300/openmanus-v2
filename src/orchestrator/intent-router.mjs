@@ -9,8 +9,8 @@ const DEFAULT_EXAMPLES = {
   chat: ["你好", "谢谢", "解释一下 Durable Object 是什么", "随便聊聊", "今天有什么建议", "你能讲讲它的原理吗", "闲聊一下最近的技术趋势", "解释这个报错是什么意思"],
   work: ["修复这个文件里的错误", "更新 README 并补测试", "删除 docs/old.md", "在代码里新增接口", "帮我写一篇论文", "add a small test file", "在 docs 新增测试文档", "在 docs 新增测试文件", "在 docs/guide.md 新增一行说明", "创建分支并在 docs/smoke-acceptance.md 新增验收记录后开 PR", "帮我修这个模块并加上回归测试", "把配置文件更新一下", "新增一个 API 端点"],
   clarify_slot: ["在65", "这个怎么处理", "删掉", "删除这个", "PR 链接", "#65", "就那个文件", "帮我弄一下那个", "PR 号是哪个"],
-  running_question: ["什么意思", "？", "为什么", "现在做到哪一步了", "你在等什么", "已经写了多少字", "能解释一下吗", "目前进展如何", "现在跑到哪儿了", "还要等什么结果"],
-  correction: ["把标题改成中文", "补充失败重试测试", "不要修改首页", "下一步先检查权限", "按这个要求继续", "章节增加风险分析", "再加一节风险评估", "后面章节把安全问题写进去", "下一章把安全问题写进去", "后续章节补上安全风险", "不要碰首页，接着完成"],
+  running_question: ["什么意思", "？", "为什么", "现在做到哪一步了", "你在等什么", "已经写了多少字", "能解释一下吗", "目前进展如何", "现在跑到哪儿了", "还要等什么结果", "现在进度到哪里了"],
+  correction: ["把标题改成中文", "补充失败重试测试", "不要修改首页", "下一步先检查权限", "按这个要求继续", "章节增加风险分析", "再加一节风险评估", "后面章节把安全问题写进去", "下一章把安全问题写进去", "后续章节补上安全风险", "不要碰首页，接着完成", "后面的章节要加上安全分析"],
   command_execution: ["git status", "wrangler deploy", "npm test", "贴回滚命令", "rm -rf build", "解释这条 shell 命令", "请执行 wrangler rollback", "执行 npm run test", "把 git status 跑一下"],
 };
 
@@ -117,7 +117,7 @@ export function classifyDeterministicIntent(message, { running = false } = {}) {
   return null;
 }
 
-function semanticMatch(message, examples, threshold) {
+export function semanticMatch(message, examples, threshold) {
   const query = embedText(message);
   let best = null;
   for (const [intent, rows] of Object.entries(examples)) {
