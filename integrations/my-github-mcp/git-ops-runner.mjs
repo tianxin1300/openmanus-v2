@@ -175,7 +175,7 @@ export async function executeGitOps({ input: rawInput, cwd = process.cwd(), toke
   const updatedPr = await prResponse.json();
   if (updatedPr.state !== "open" || updatedPr.head?.ref !== input.source_branch ||
       String(updatedPr.head?.sha || "").toLowerCase() !== newHead) throw new Error("post_push_pr_head_verification_failed");
-  return { status: "success", request_id: input.request_id, repository: input.repo, operation: input.operation, operation_result: operationResult, source_branch: input.source_branch, target_branch: input.target_branch, old_head: currentHead, target_head: targetSha, new_head: newHead, conflict_files: [], run_id: runId, push_result: "pushed_and_verified", pr_number: input.pr_number };
+  return { status: "success", request_id: input.request_id, repository: input.repo, operation: input.operation, operation_result: operationResult, source_branch: input.source_branch, target_branch: input.target_branch, old_head: currentHead, target_head: targetSha, new_head: newHead, conflict_files: [], resolved_paths: resolvedPaths, run_id: runId, push_result: "pushed_and_verified", pr_number: input.pr_number };
 }
 
 export async function main(env = process.env) {
