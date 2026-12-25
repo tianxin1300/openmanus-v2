@@ -147,6 +147,8 @@ jobs:
           TASK_ID: ${{ inputs.task_id }}
           TOOL_CALL_ID: ${{ inputs.tool_call_id }}
         run: |
+          CHANGED_PATHS="$(git status --porcelain | awk '$NF != "workspace-exec-result.json" {print $NF}' | paste -sd, -)"
+          rm -f workspace-exec-result.json
           if [ -n "$(git status --porcelain)" ]; then
             git config user.name "workspace-runner"
             git config user.email "workspace-runner@users.noreply.github.com"
@@ -156,6 +158,7 @@ jobs:
             git push origin "HEAD:refs/heads/${TARGET_BRANCH}"
           fi
           echo "AFTER_SHA=$(git rev-parse HEAD)"
+          echo "CHANGED_PATHS=$CHANGED_PATHS"
 
       - name: Upload execution log summary
         if: always()
