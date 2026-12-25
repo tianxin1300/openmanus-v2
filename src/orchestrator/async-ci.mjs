@@ -67,10 +67,11 @@ export async function syncPendingDocsCi(env, task, scope) {
   try {
     probe = await checkRunsOnce(env, task.repo, task.headSha, scope);
   } catch {
-    return task;
+    return isPendingCiExpired(task, Date.now()) ? markPendingCiTimedOut(env, task, Date.now()) : task;
   }
 
   if (!probe.done) {
+    if (isPendingCiExpired(task, Date.now())) return markPendingCiTimedOut(env, task, Date.now());
     const changedRun = (probe.runId && probe.runId !== task.ci?.runId) || (probe.runUrl && probe.runUrl !== task.ci?.runUrl);
     if (!changedRun) return task;
     return updateTaskRecord(env, task, null, {
