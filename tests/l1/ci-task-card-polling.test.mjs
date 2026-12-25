@@ -25,4 +25,6 @@ test("task card keeps polling during awaiting-approval CI pending and paints ter
   assert.match(source.slice(paintIndex, stopIndex), /isTerminalStatus\(task.status\)/);
   assert.match(source.slice(paintIndex, stopIndex), /task.deployStatus !== "pending"/);
   assert.ok(source.slice(paintIndex, stopIndex).includes('task.ci?.status !== "pending"'));
+  assert.match(progress, /approve\.disabled = awaiting && !ciReady/);
+  assert.match(progress, /setVisible\(approve, awaiting && !approved && ciReady\)/);
 });
