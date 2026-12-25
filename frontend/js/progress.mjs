@@ -156,7 +156,7 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
   if (badgeEl) {
     badgeEl.hidden = false;
     badgeEl.textContent = deployPending ? "部署排队中" : deployFailed ? "部署失败" : deployComplete ? (task.deployedVersionId ? "生产已部署" : "部署结果未核验")
-      : partial ? t("partialDelivered") : merged ? "已合并" : approved ? "已批准" : awaiting ? awaitingLabel : STATUS_LABELS[status] || status;
+      : partial ? t("partialDelivered") : merged ? "已合并" : approved ? "已批准" : awaiting ? awaitingLabel : STATUS_LABELS[status] || "处理中";
   }
 
   const countEl = panel.querySelector("#progress-count");
