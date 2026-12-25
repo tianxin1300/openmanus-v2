@@ -91,3 +91,20 @@ test("semantic threshold is inclusive at the boundary and local routing stays be
   }).catch((error) => ({ error: error.message }));
   assert.equal(belowBoundary.error, "model_fallback_not_expected");
 });
+
+test("Worker environment can add and remove per-intent semantic examples and tune thresholds", async () => {
+  let called = false;
+  const provider = { async complete() { called = true; return JSON.stringify({ intent: "chat", confidence: 0.9, missingSlots: [] }); } };
+  const env = {
+    INTENT_ROUTER_EXAMPLES_JSON: JSON.stringify({ chat: ["自定义问候"], work: [], clarify_slot: [], command_execution: [] }),
+    INTENT_ROUTER_THRESHOLD: "0.9",
+    INTENT_ROUTER_MODEL_THRESHOLD: "0.7",
+  };
+  const configured = await routeIntent({ message: "自定义问候", provider, env });
+  assert.equal(configured.layer, 2);
+  assert.equal(configured.intent, "chat");
+  assert.equal(called, false);
+  const removed = await routeIntent({ message: "你好", provider, env });
+  assert.equal(removed.layer, 3);
+  assert.equal(called, true);
+});
