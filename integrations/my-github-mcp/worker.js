@@ -6,7 +6,7 @@ const API = "https://api.github.com";
 function configuredDefaultRepo(env) {
   const raw = String(env?.MCP_DEFAULT_REPO || "").trim();
   if (REPO_FULL_NAME_RE.test(raw)) return raw;
-  try { const list = [...allowedRepositories(env)]; return list[0] || ""; } catch { return ""; }
+  try { return [...allowedRepositories(env)].find(value => !value.endsWith("/*")) || ""; } catch { return ""; }
 }
 function allowedRepositories(env, context = null) {
   if (Array.isArray(context?.allowedRepos) && context.allowedRepos.length > 0) {
@@ -14,11 +14,13 @@ function allowedRepositories(env, context = null) {
     if (scoped.length > 0) return new Set(scoped);
   }
   const raw = env?.MCP_ALLOWED_REPOSITORIES;
-  if (typeof raw !== "string" || !raw.trim()) return new Set();
+  if (typeof raw !== "string" || !raw.trim()) throw new Error("repository_allowlist_configuration_invalid");
   let values;
   try { values = JSON.parse(raw); } catch { throw new Error("repository_allowlist_configuration_invalid"); }
+  const validScope = value => typeof value === "string" &&
+    /^[A-Za-z0-9_.-]+\/(?:\*|[A-Za-z0-9_.-]+)$/.test(value);
   if (!Array.isArray(values) || values.length < 1 ||
-      values.some(value => typeof value !== "string" || !REPO_FULL_NAME_RE.test(value)) ||
+      values.some(value => !validScope(value)) ||
       new Set(values).size !== values.length) {
     throw new Error("repository_allowlist_configuration_invalid");
   }
@@ -26,7 +28,11 @@ function allowedRepositories(env, context = null) {
 }
 function repoAllowed(env, repo, context = null) {
   if (typeof repo !== "string" || !REPO_FULL_NAME_RE.test(repo)) return false;
-  try { return allowedRepositories(env, context).has(repo); } catch { return false; }
+  try {
+    const scopes = allowedRepositories(env, context);
+    const owner = repo.slice(0, repo.indexOf("/"));
+    return scopes.has(repo) || scopes.has(owner + "/*");
+  } catch { return false; }
 }
 function requireAllowedRepo(env, repo, context = null) {
   if (!repoAllowed(env, repo, context)) throw new Error("repository_not_allowlisted");
