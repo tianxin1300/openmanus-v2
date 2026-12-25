@@ -25,8 +25,15 @@ export function extractRollbackVersionId(command) {
   return tail.match(/\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/i)?.[0] || null;
 }
 
+export function isDryRunCommand(command) {
+  const text = String(command || "");
+  return /\bwrangler\s+deploy\b/i.test(text) && /(?:^|\s)--dry-run(?:\s|$)/i.test(text);
+}
+
 export function isDeploymentCommand(command) {
-  return /\bwrangler\s+(?:deploy|rollback)\b|\brollback\b/i.test(String(command || ""));
+  const text = String(command || "");
+  if (isDryRunCommand(text)) return false;
+  return /\bwrangler\s+(?:deploy|rollback)\b|\brollback\b/i.test(text);
 }
 
 export function buildCommandConfirmationQuestion(command, repo, branch) {
