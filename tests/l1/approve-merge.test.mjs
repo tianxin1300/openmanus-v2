@@ -74,6 +74,7 @@ function makeHarness({ initialTask, mergeHandler }) {
         const rpc = await request.json();
         const { name, arguments: args } = rpc.params;
         mcpCalls.push({ name, args });
+        if (name === "dispatch_workflow") return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: JSON.stringify({ dispatched: true }) }] } });
         if (name === "merge_pr") {
           const res = await mergeHandler(args);
           if (res?.isError) {
@@ -190,9 +191,12 @@ test("approve merges V2 code PR with needsDeploy=true and keeps separate deploy 
       headers: { "cf-access-jwt-assertion": jwt },
       body: "{}",
     }), harness.env);
-    assert.equal(depRes.status, 200);
+    assert.equal(depRes.status, 202);
     const depBody = await depRes.json();
     assert.equal(depBody.deployRequested, true);
+    assert.equal(depBody.status, "pending");
+    assert.equal(depBody.source, "task-deploy");
+    assert.equal(harness.mcpCalls.some((c) => c.name === "dispatch_workflow"), true);
     assert.equal(harness.auditEvents.some((e) => e.type === "task.deploy.requested"), true);
   } finally {
     globalThis.fetch = origFetch;
