@@ -111,7 +111,7 @@ export async function handleChat(request, env, user) {
   const effectivePr = resolvedPrCtx?.pr || continuity?.boundPr || null;
   const effectivePrNums = [...new Set([...(continuity?.associatedPrNumbers || []), ...(resolvedPrCtx?.resolvedPrs || []).map((p) => p.number)])];
   const turnMeta = {
-    rootThreadId: rootThreadId || canonicalThread?.rootThreadId || canonicalThread?.taskId || null,
+    rootThreadId: rootThreadId || chatTask.taskId,
     parentTaskId: existingThread?.parentTaskId || explicitParentTask?.taskId || continuity?.ancestorTaskId || null,
     lastWorkTaskId: continuity?.ancestorTaskId || null,
     boundBranch: resolvedPrCtx?.branch || continuity?.boundBranch || null,
