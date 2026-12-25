@@ -77,6 +77,24 @@ test("task deployment polling correlates the unique workflow run and records its
   assert.match(updated.deployRunUrl, /actions\/runs\/771/);
 });
 
+test("deployment polling never substitutes the currently active runtime version for missing task run evidence", async () => {
+  const taskId = "task-deploy-no-evidence-0001";
+  const { env } = makeEnv(taskId, "Production smoke PASS; no candidate identifiers.");
+  const task = {
+    taskId, userId: "user-1", repo: "tianxin1300/openmanus-v2", branch: "code/example",
+    status: "DELIVERED", version: 1, createdAt: new Date(Date.now() - 1200000).toISOString(),
+    steps: [], messages: [], deployStatus: "pending", deploySource: "task-deploy",
+    deployRequestedAt: new Date(Date.now() - 16 * 60 * 1000).toISOString(),
+    deployExpectedMergeSha: "older-merge-sha",
+  };
+  await createTaskRecord(env, task);
+  const saved = await getTaskRecord(env, task.userId, task.repo, task.taskId);
+  const updated = await syncPendingDeployment(env, saved);
+  assert.equal(updated.deployStatus, "failed");
+  assert.equal(updated.deployedVersionId, undefined);
+  assert.match(updated.deployError, /不能据此报告部署完成/);
+});
+
 test("deployment alarm only schedules while a task is awaiting production reconciliation", async () => {
   const { alarms } = makeEnv("task-deploy-alarm-0001");
   const state = { storage: { async setAlarm(value) { alarms.push(value); } } };
