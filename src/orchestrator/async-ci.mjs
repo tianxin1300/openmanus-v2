@@ -47,7 +47,7 @@ export async function requestCiFollowUpSchedule(env, task, delayMs = 12000) {
     });
     if (!response.ok) throw new Error("ci_alarm_schedule_http_" + response.status);
     if ((await response.json().catch(() => ({}))).scheduled !== true) throw new Error("ci_alarm_schedule_not_confirmed");
-  } catch (error) { throw error; }
+  } catch (error) { if (String(error?.message || "").startsWith("ci_alarm_")) throw error; throw new Error("ci_alarm_schedule_failed:" + String(error?.message || "unknown")); }
 }
 
 async function markPendingCiTimedOut(env, task, nowMs) {
