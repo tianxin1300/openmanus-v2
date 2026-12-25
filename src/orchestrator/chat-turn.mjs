@@ -2,7 +2,7 @@
 import { handleChat } from "./entry.mjs";
 import { readUserSettings } from "./settings.mjs";
 import { authorize } from "./principal.mjs";
-import { getProvider, PROVIDERS } from "../providers/index.mjs";
+import { getProvider } from "../providers/index.mjs";
 import { callGithubMcpTool } from "../tools/github.mjs";
 import { createTaskRecord, getTaskRecord, updateTaskRecord } from "../workflow/task-store.mjs";
 import { json } from "../shared/http.mjs";
