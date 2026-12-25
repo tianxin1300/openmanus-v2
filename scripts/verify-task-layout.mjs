@@ -120,7 +120,7 @@ export async function checkTaskViewports(page) {
       assert.match(visibleErrorCopy, /任务尚未交付/);
       assert.doesNotMatch(visibleErrorCopy, /model_returned_no_patches|unrecognized_tool_failure|unknown_error|step_timeout/i);
       const visibleStepTitles = await page.locator(".step-title").allInnerTexts();
-      assert.ok(visibleStepTitles.every((title) => /[\\u3400-\\u9fff]/u.test(title)), `non-Chinese progress title at ${vp.width}: ${visibleStepTitles.join(" | ")}`);
+      assert.ok(visibleStepTitles.every((title) => /[\u3400-\u9fff]/u.test(title)), `non-Chinese progress title at ${vp.width}: ${visibleStepTitles.join(" | ")}`);
       assert.equal(await page.locator("#progress-pr").isVisible(), false, `task without PR must NOT show #progress-pr at ${vp.width}`);
       await assertNoTaskHorizontalOverflow(page, "long-tokens-no-pr", vp);
       if (vp.width === 428) {
