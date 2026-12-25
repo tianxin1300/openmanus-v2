@@ -54,6 +54,9 @@ Workbench 子链：created → generated → pending → verifying → verified
 规则：服务端校验迁移；事件只记录事实不替代状态机；子任务独立 task_id 继承 correlation_id；
 取消/超时/撤权传播到子任务与运行中工具；恢复产生新事件不覆盖历史。
 
+### 任务事件流（与状态机同源）
+任务事件只写入该任务自己的 `TaskRecord`（`ev:<seq>`），由状态机迁移、步骤、CI、部署变化和 workspace_exec 逐行输出产生；前端只通过 `GET /api/tasks/:id/events` 的 SSE 读取，断线按 `Last-Event-ID` 补齐，不再轮询。Runner 推送需 Access 服务令牌 + 认领得到的单次令牌（DO 仅存哈希）。
+
 ## 五、执行信封（UEAP 契约，服务端注入，客户端不可覆盖）
 身份 tenantId/userId/actorId/actorType/authnMethod；
 任务 projectId/taskId/parentTaskId/correlationId/agentRunId；
