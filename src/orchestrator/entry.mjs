@@ -71,7 +71,7 @@ export async function handleChat(request, env, user) {
     if (isChatOrClarify(loaded)) existingThread = loaded;
     else requestedWorkTask = loaded;
   }
-  canonicalThread = existingThread || requestedWorkTask; if (canonicalThread?.conversationThreadId && canonicalThread.conversationThreadId !== canonicalThread.taskId) { const root = await getTaskRecord(env, user.userId, repo, canonicalThread.conversationThreadId); if (root?.userId === user.userId && root.repo === repo) canonicalThread = root; } let explicitParentTask = null;
+  canonicalThread = existingThread || requestedWorkTask; if (canonicalThread?.conversationThreadId && canonicalThread.conversationThreadId !== canonicalThread.taskId) { const rootId = canonicalThread.conversationThreadId, scope = { tenantId: user.userId, projectId: repo, resourceId: rootId }; if (!authorize(user, "chat:send", scope).allowed || !authorize(user, "task:read", scope).allowed) return json({ error: "policy_denied" }, 403); const root = await getTaskRecord(env, user.userId, repo, rootId); if (!root || root.userId !== user.userId || root.repo !== repo) return json({ error: "thread_not_found" }, 404); canonicalThread = root; } let explicitParentTask = null;
   const resolvedParentHintId = bodyParentId || canonicalThread?.latestTaskId || requestedWorkTask?.taskId || "";
   if (resolvedParentHintId && env?.TASKS && repo && canPersistChat) {
     const pLoaded = requestedWorkTask && requestedWorkTask.taskId === resolvedParentHintId
