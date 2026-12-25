@@ -1,0 +1,65 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createTurn, instrumentEnv, nearLimit, rotationFor, runTurn, scrubEndpoints } from "../src/shared/turn-budget.mjs";
+import { conversationFor, forgetConversation, startNewConversation, withConversation } from "../frontend/js/conversation.mjs";
+
+test("same conversation id is reused until the plus action starts a new one", () => {
+  const first = conversationFor("o/r").conversationId;
+  assert.equal(conversationFor("o/r").conversationId, first);
+  const otherRepo = conversationFor("o/other").conversationId;
+  startNewConversation("o/r");
+  assert.notEqual(conversationFor("o/r").conversationId, first);
+  assert.equal(conversationFor("o/other").conversationId, otherRepo);
+});
+
+test("installation checks and tool list are fetched once during their cache TTL", async () => {
+  let github = 0, mcp = 0;
+  const env = {
+    GITHUB_APP_FETCH: async () => { github += 1; return Response.json({ id: 1 }); },
+    MY_GITHUB_MCP: { fetch: async () => { mcp += 1; return Response.json({ result: { tools: [{ name: "a" }] } }); } },
+  };
+  for (let i = 0; i < 3; i += 1) {
+    const turn = createTurn(env);
+    const counted = instrumentEnv(turn, env);
+    await counted.GITHUB_APP_FETCH("https://api.github.com/app/installations/1");
+    await counted.MY_GITHUB_MCP.fetch(new Request("https://x/mcp", { method: "POST", body: JSON.stringify({ id: i, method: "tools/list" }) }));
+  }
+  assert.deepEqual([github, mcp], [1, 1]);
+});
+
+test("external calls are counted and model calls stop before the limit", async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({});
+  const turn = createTurn({ SUBREQUEST_LIMIT_EXTERNAL: 12 });
+  const call = () => fetch("https://h/chat/completions", { method: "POST", body: '{"model":"m"}' });
+  await runTurn(turn, async () => {
+    await call(); await call();
+    assert.equal(nearLimit(turn), true);
+    for (let i = 0; i < 7; i += 1) await call();
+    await assert.rejects(call, /subrequest_budget_near_limit/);
+  });
+  assert.equal(turn.external, 9);
+  globalThis.fetch = real;
+});
+
+test("endpoint ids are hidden and rotation says from, to and why", () => {
+  assert.ok(!scrubEndpoints('{"model":"ep-20260101000000-abcde"}').includes("ep-2026"));
+  assert.deepEqual(rotationFor([{ model: "a", outcome: "429" }, { model: "b", outcome: "ok" }]), { from: "a", to: "b", reason: "限流(429)" });
+});
+
+test("a failed send keeps the conversation id for the retry", async () => {
+  const sent = [];
+  const fail = async (options) => { sent.push(options.threadId); throw new Error("Load failed"); };
+  await assert.rejects(withConversation("o/retry", null, {}, fail));
+  await assert.rejects(withConversation("o/retry", null, {}, fail));
+  assert.equal(sent[0], sent[1]);
+});
+
+test("three consecutive sends remain in one conversation", async () => {
+  const sent = [];
+  const send = async (options) => { sent.push(options.conversationId); return { threadId: options.threadId }; };
+  await withConversation("o/three", null, {}, send);
+  await withConversation("o/three", null, {}, send);
+  await withConversation("o/three", null, {}, send);
+  assert.equal(new Set(sent).size, 1);
+});
