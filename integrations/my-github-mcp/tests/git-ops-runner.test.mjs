@@ -101,7 +101,7 @@ test("git_ops rebases a behind open-PR branch and pushes the verified new Head",
   command(f.root, ["--git-dir=" + f.remote, "merge-base", "--is-ancestor", f.targetHead, remoteHead]);
 });
 
-test("git_ops merges the target into the PR head and pushes without force", async (t) => {
+test("git_ops merges the target into the PR head and pushes with the old-head lease", async (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   const result = await executeGitOps({ input: input(f.sourceHead, "merge"), cwd: f.runner, token: "test-token", runId: "904", fetchImpl: f.fetchImpl });
