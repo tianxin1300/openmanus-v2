@@ -423,44 +423,28 @@ test("GitHub App callback is reachable without a Cloudflare Access JWT and still
 });
 
 test("service-token principals cannot create or inspect a human GitHub App connection", async () => {
-  const env = makeEnv(initialRepositories);
-  const service = { userId: "service:runner", actorId: "service:runner", actorType: "service", authnMethod: "cloudflare-access-service-token" };
-  const response = await getGitHubAppStatus(env, service);
-  assert.equal(response.status, 403);
+  const env = makeEnv(initialRepositories); const service = { userId: "service:runner", actorId: "service:runner", actorType: "service", authnMethod: "cloudflare-access-service-token" };
+  assert.equal((await getGitHubAppStatus(env, service)).status, 403);
 });
 
 test("missing App Secrets never reports a user connection", async () => {
-  const env = makeEnv(initialRepositories);
-  env.GITHUB_APP_PRIVATE_KEY = "";
-  env.GITHUB_APP_CLIENT_SECRET = "";
-  const status = await getGitHubAppStatus(env, user);
-  const data = await status.json();
-  assert.equal(data.status, "needs_setup");
-  assert.equal(data.appConfigured, false);
-  assert.ok(data.missingBindings.includes("GITHUB_APP_PRIVATE_KEY"));
-  assert.ok(data.missingBindings.includes("GITHUB_APP_CLIENT_SECRET"));
+  const env = makeEnv(initialRepositories); env.GITHUB_APP_PRIVATE_KEY = ""; env.GITHUB_APP_CLIENT_SECRET = "";
+  const data = await (await getGitHubAppStatus(env, user)).json();
+  assert.equal(data.status, "needs_setup"); assert.equal(data.appConfigured, false);
+  assert.ok(data.missingBindings.includes("GITHUB_APP_PRIVATE_KEY")); assert.ok(data.missingBindings.includes("GITHUB_APP_CLIENT_SECRET"));
 });
 
 test("GitHub App API requests use manual redirects and reject 3xx responses", async () => {
-  const env = makeEnv(initialRepositories);
-  env.GITHUB_APP_PRIVATE_KEY = await makePrivateKey();
-  env.GITHUB_APP_FETCH = env.fetchMock;
-  env.githubRedirectStatus = 302;
-  const response = await verifyGitHubAppCredentials(env, user);
-  const data = await response.json();
-  assert.equal(response.status, 502);
-  assert.match(data.error, /github_api_redirect_rejected_http_302/);
-  assert.equal(env.githubCalls.length, 1);
-  assert.equal(env.githubCalls[0].redirect, "manual");
+  const env = makeEnv(initialRepositories); env.GITHUB_APP_PRIVATE_KEY = await makePrivateKey(); env.GITHUB_APP_FETCH = env.fetchMock; env.githubRedirectStatus = 302;
+  const response = await verifyGitHubAppCredentials(env, user); const data = await response.json();
+  assert.equal(response.status, 502); assert.match(data.error, /github_api_redirect_rejected_http_302/);
+  assert.equal(env.githubCalls.length, 1); assert.equal(env.githubCalls[0].redirect, "manual");
 });
 
 test("connection audit failure blocks GitHub App state creation", async () => {
-  const env = makeEnv(initialRepositories);
-  env.GITHUB_APP_PRIVATE_KEY = await makePrivateKey();
-  env.AUDIT = undefined;
+  const env = makeEnv(initialRepositories); env.GITHUB_APP_PRIVATE_KEY = await makePrivateKey(); env.AUDIT = undefined;
   const result = await startGitHubAppConnection(new Request(origin + "/api/connections/github/app/start", { method: "POST" }), env, user);
-  assert.equal(result.status, 503);
-  assert.equal((await result.json()).error, "github_app_connect_start_failed");
+  assert.equal(result.status, 503); assert.equal((await result.json()).error, "github_app_connect_start_failed");
 });
 
 
