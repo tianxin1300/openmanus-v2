@@ -1,7 +1,9 @@
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { AuditRecord } from "../../src/audit/audit-record.mjs";
+import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { auditFor } from "../../src/audit/index.mjs";
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 import { createExecutionEnvelope } from "../../src/contracts/v1/execution-context.mjs";
@@ -434,4 +436,53 @@ test("secret write API writes CF and GH targets with zero plaintext in response 
   const metaRes = await listSecretBindingsMetadata(env, principal);
   assert.equal(metaRes.status, 200);
   assert.equal((await metaRes.text()).includes(dummyVal), false);
+});
+
+
+test("workspace_exec cancels timed-out runner and records tool_call_id in the evidence ledger", async () => {
+  const { env, principal, task, harness, initialSha, readAuditEvents, readLedger } = await makeWorkspaceEnv();
+  const res = await executeWorkspaceTool({
+    env, principal, task, toolName: "workspace_exec", agentProvider: "gemini-2.5-pro",
+    toolCallId: "tc-timeout-9", args: { commands: ["npm test"], timeout_ms: 10000 },
+    runnerDispatch: async () => ({ status: "timed_out", runId: 987654, afterSha: initialSha, changedPaths: [],
+      logs: [{ command: "npm test", timedOut: true, exitCode: 124, stdout: "", stderr: "timed out" }] }),
+  });
+  assert.equal(res.ok, false); assert.equal(res.status, "timed_out");
+  assert.equal(res.cancelled, true); assert.equal(res.run_id, 987654);
+  const cancel = harness.mcpCalls.find((call) => call.name === "cancel_run");
+  assert.ok(cancel); assert.equal(cancel.args.run_id, 987654); assert.equal(cancel.args.repo, task.repo);
+  const events = await readAuditEvents();
+  const event = events.find((item) => item.type === "workspace.tool.executed");
+  assert.equal(event.payload.cancelled, true); assert.equal(event.payload.run_id, 987654);
+  assert.equal(event.payload.tool_call_id, "tc-timeout-9"); assert.equal(event.payload.agent_provider, "gemini");
+  const ledger = await readLedger();
+  assert.equal(ledger.last_workspace_tool_call_id, "tc-timeout-9");
+  assert.equal(ledger.last_workspace_provider, "gemini");
+});
+
+test("secret binding metadata is isolated per user and never stores plaintext in metadata", async () => {
+  const { env, principal: userA } = await makeWorkspaceEnv({ userId: "u-alpha" });
+  env.TASKS = makeDoNamespace(TaskRecord);
+  const userB = { ...userA, userId: "u-beta", actorId: "actor-server-u-beta" };
+  const secretVal = "sec-userA-only";
+  const fetchFn = async () => Response.json({ success: true });
+  const response = await writeSecretBinding(new Request("https://app.internal/api/settings/secrets", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "USER_A_KEY", value: secretVal, target: "cloudflare", kind: "secret" }),
+  }), env, userA, { fetchFn });
+  assert.equal(response.status, 200);
+  const [listA, listB] = await Promise.all([
+    listSecretBindingsMetadata(env, userA).then((res) => res.json()),
+    listSecretBindingsMetadata(env, userB).then((res) => res.json()),
+  ]);
+  assert.equal(listA.userBindings.length, 1); assert.equal(listA.userBindings[0].keyName, "USER_A_KEY");
+  assert.equal(listA.userBindings[0].valueLength, secretVal.length);
+  assert.equal(JSON.stringify(listA).includes(secretVal), false); assert.equal(listB.userBindings.length, 0);
+});
+
+test("workspace runner enforces command policy parity and writes result summaries to RUNNER_TEMP", () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
+  assert.ok(workflow.includes("allowedGit")); assert.ok(workflow.includes("allowedNpm"));
+  assert.ok(workflow.includes("nodeDeniedFlags")); assert.ok(workflow.includes("RUNNER_TEMP"));
+  assert.ok(workflow.includes("CHANGED_PATHS=")); assert.ok(workflow.includes("STDOUT:"));
 });
