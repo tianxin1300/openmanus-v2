@@ -150,7 +150,7 @@ test("regression: acceptance task with deterministic planner steps runs branch -
       llmCalls += 1;
       let content;
       if (llmCalls === 1) {
-        content = JSON.stringify({ kind: "work" });
+        content = JSON.stringify({ intent: "work", confidence: 0.95, missingSlots: [] });
       } else if (llmCalls === 2) {
         content = JSON.stringify({
           steps: [
