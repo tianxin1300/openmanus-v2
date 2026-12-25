@@ -214,7 +214,7 @@ test("deploy_verify reports unverifiable when source SHA metadata is missing", a
 test("log_search redacts bearer and named credentials and labels returned text untrusted", async () => {
   globalThis.fetch = async () => githubResponse("/logs", { success: true, result: { events: [
     { message: "deploy Bearer " + "credential-value" },
-    { message: "deploy api_key=credential-value" }
+    { message: "deploy api_token=credential-value" }
   ] } });
   const body = await call("log_search", { keyword: "deploy", since: "2026-12-25T00:00:00Z", until: "2026-12-25T01:00:00Z", service_name: "openmanus-v2" });
   const output = body.result.lines.join("\\n");
@@ -259,4 +259,15 @@ test("merge_guard paginates Runs, workflow inventory, job lists, and changed fil
   assert.equal(result.result.checks.files.changed.length, 101);
   assert.equal(result.result.checks.ci.required_jobs.length, 3);
   for (const key of ["workflows-1", "workflows-2", "runs-1", "runs-2", "files-1", "files-2", "jobs-11-1", "jobs-11-2", "jobs-12-1", "jobs-12-2"]) assert.ok(seen.has(key), "pagination not exercised: " + key);
+});
+
+test("deploy_verify reports unverifiable when metadata lookup fails without prior SHA evidence", async () => {
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith("/deployments")) return githubResponse(url.pathname, { success: true, result: { deployments: [{ id: "dep-4", versions: [{ version_id: "v-4", percentage: 100 }] }] } });
+    if (url.pathname.endsWith("/versions/v-4")) return githubResponse(url.pathname, { error: "not found" }, 404);
+    throw new Error("unexpected " + url.pathname);
+  };
+  const body = await call("deploy_verify", { expected_merge_sha: HEAD });
+  assert.match(body.error.message, /deployment_sha_unverifiable:version_metadata_unavailable/);
 });
