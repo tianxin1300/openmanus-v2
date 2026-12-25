@@ -400,11 +400,17 @@ test("frontend renders #thread-binding-bar and forwards rootThreadId", () => {
   const fixture = readFileSync(join(REPO_ROOT, "frontend/js/fixture.mjs"), "utf8");
   assert.ok(html.includes('id="thread-binding-bar"'));
   assert.ok(api.includes("rootThreadId"));
+  assert.ok(api.includes("storedConversationId"));
+  assert.ok(app.includes("storedConversationId(repo())"));
+  assert.ok(app.includes("params.get(\"thread\")"));
   assert.ok(app.includes("syncThreadBindingBar") && app.includes("rootThreadId"));
   assert.ok(app.includes("conversationThreadId = task.conversationThreadId || task.taskId"));
   assert.ok(app.includes("onNewChat: () => { startNewConversation(repo()); clearConversation();"));
   assert.ok(app.includes("function enterRepoThread(text, target) { if (currentTask || activeChatThreadId || activeChatThread)"));
   assert.ok(app.includes("mergeConversationMessages(rootThread.messages, latest.messages)"));
+  assert.ok(app.includes("result.toolCache?.status === \"hit\""));
+  assert.ok(app.includes("toolListCache"));
+  assert.ok(app.includes("instruction: userPrompt.slice(0, 140)"));
   assert.ok(app.includes("const activeRepo = currentTask?.repo || activeChatThread?.repo ||"));
   assert.ok(memory.includes("会话连续性不变量（PR #79）"));
   assert.ok(fixture.includes("【模拟验收画面】") && fixture.includes("不是实时 Runner 执行记录"));

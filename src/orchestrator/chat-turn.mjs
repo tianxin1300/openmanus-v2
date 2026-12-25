@@ -49,7 +49,7 @@ function guardProvider(provider, turn, preferredModel) {
   let rotation = null;
   const signature = () => {
     const used = provider.lastUsed || { provider: provider.provider, model: provider.model };
-    return { provider: used.provider, model: displayModel(used.model), ...(rotation ? { rotation } : {}) };
+    return { provider: used.provider, model: displayModel(turn.lastSuccessfulModel || used.model), ...(rotation ? { rotation } : {}) };
   };
   const completeDetailed = async (messages, options = {}) => {
     const stop = () => ({ text: budgetMessage(turn), tool_calls: [] });
