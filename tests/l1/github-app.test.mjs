@@ -350,11 +350,7 @@ test("repository access denies a repository removed from the live GitHub Install
   }
 });
 
-test("successful GitHub installation authorization is reused for five minutes and invalidated by selection writes", async () => {
-  const env=makeEnv(initialRepositories); env.GITHUB_APP_PRIVATE_KEY=await makePrivateKey(); const originalFetch=globalThis.fetch; globalThis.fetch=env.fetchMock;
-  try { await completeConnection(env,user); const first=await githubAppAccess(env,user,"tianxin1300/openmanus-v2"); const calls=env.githubCalls.length; const second=await githubAppAccess(env,user,"tianxin1300/openmanus-v2"); assert.equal(second.ok,true); assert.equal(second.token,first.token); assert.equal(env.githubCalls.length,calls); const update=await updateGitHubAppRepositories(new Request(origin+"/api/connections/github/app/repositories",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({selectedRepositoryIds:["1465838368","1465838369"]})}),env,user); assert.equal(update.status,200); const after=env.githubCalls.length; assert.equal((await githubAppAccess(env,user,"tianxin1300/openmanus-v2")).ok,true); assert.ok(env.githubCalls.length>after); }
-  finally { globalThis.fetch=originalFetch; }
-});
+test("successful GitHub installation authorization is reused for five minutes and invalidated by selection writes", async () => { const env=makeEnv(initialRepositories); env.GITHUB_APP_PRIVATE_KEY=await makePrivateKey(); const originalFetch=globalThis.fetch; globalThis.fetch=env.fetchMock; try { await completeConnection(env,user); const first=await githubAppAccess(env,user,"tianxin1300/openmanus-v2"), calls=env.githubCalls.length, second=await githubAppAccess(env,user,"tianxin1300/openmanus-v2"); assert.equal(second.ok,true); assert.equal(second.token,first.token); assert.equal(env.githubCalls.length,calls); const update=await updateGitHubAppRepositories(new Request(origin+"/api/connections/github/app/repositories",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({selectedRepositoryIds:["1465838368","1465838369"]})}),env,user); assert.equal(update.status,200); const after=env.githubCalls.length; assert.equal((await githubAppAccess(env,user,"tianxin1300/openmanus-v2")).ok,true); assert.ok(env.githubCalls.length>after); } finally { globalThis.fetch=originalFetch; } });
 
 test("task GitHub authorization resolves only the task owner and never falls back to another user Installation", async () => {
   const env = makeEnv(initialRepositories);
