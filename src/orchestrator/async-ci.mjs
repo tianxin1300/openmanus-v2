@@ -46,7 +46,9 @@ export async function requestCiFollowUpSchedule(env, task, delayMs = 12000) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ delayMs }),
     });
-  } catch {}
+    if (!response.ok) throw new Error("ci_alarm_schedule_http_" + response.status);
+    if ((await response.json().catch(() => ({}))).scheduled !== true) throw new Error("ci_alarm_schedule_not_confirmed");
+  } catch (error) { throw error; }
 }
 
 export async function syncPendingDocsCi(env, task, scope) {
