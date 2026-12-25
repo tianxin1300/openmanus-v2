@@ -1,3 +1,5 @@
+import { deriveAuthoritativePrState } from "../orchestrator/pr-state.mjs";
+
 export function taskObjectKey(userId, repo, taskId) {
   return userId + "\u0000" + repo + "\u0000" + taskId;
 }
@@ -16,14 +18,28 @@ function stubFor(env, userId, repo, taskId) {
 export const taskRecordStub = stubFor;
 
 export async function appendTaskEvents(env, task, events) {
+  if (!events?.length) return { ok: true, appended: 0, lastSeq: null };
+  if (!env?.TASKS || !task?.userId || !task?.repo || !task?.taskId) {
+    const error = "task_event_store_unavailable";
+    console.error("appendTaskEvents_failed", task?.taskId || "", error);
+    return { ok: false, error, message: "事件存储不可用，实时输出未持久化。" };
+  }
   try {
-    if (!env?.TASKS || !task?.userId || !task?.repo || !task?.taskId || !events?.length) return;
-    await stubFor(env, task.userId, task.repo, task.taskId).fetch("https://task.internal/events/append", {
+    const response = await stubFor(env, task.userId, task.repo, task.taskId).fetch("https://task.internal/events/append", {
       method: "POST",
       body: JSON.stringify({ events }),
     });
-  } catch {
-    /* Event log is observability; never fail task execution on it. */
+    if (!response.ok) {
+      const error = "task_event_append_http_" + response.status;
+      console.error("appendTaskEvents_failed", task.taskId, error);
+      return { ok: false, error, message: "事件日志写入失败（HTTP " + response.status + "），请查看最终日志。" };
+    }
+    const data = await response.json().catch(() => ({}));
+    return { ok: true, appended: Number(data?.appended) || events.length, lastSeq: data?.lastSeq ?? null };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    console.error("appendTaskEvents_failed", task.taskId, error);
+    return { ok: false, error, message: "事件日志持久化异常：" + error.slice(0, 120) };
   }
 }
 
@@ -47,10 +63,13 @@ export function summarizeTask(task) {
     enabledPlugins: Array.isArray(task.enabledPlugins) ? task.enabledPlugins : [],
     createdAt: task.createdAt || null,
     updatedAt: task.updatedAt || null,
-    prNumber: task.pr?.number || null,
-    prUrl: task.pr?.url || null,
-    prMerged: Boolean(task.pr?.merged || task.mergeSha),
-    mergeSha: task.mergeSha || null,
+    ...(() => {
+      const auth = deriveAuthoritativePrState(task);
+      return { prNumber: auth.number, prUrl: auth.url, prState: auth.state, prMerged: auth.merged, mergeSha: auth.mergeSha };
+    })(),
+    approvalExpiresAt: task.approvalExpiresAt || null,
+    expiredAt: task.expiredAt || null,
+    streamWarning: task.streamWarning || null,
     needsDeploy: Boolean(task.needsDeploy),
     modelUsed: task.modelUsed || null,
     deployedVersionId: task.deployedVersionId || null,
@@ -60,6 +79,10 @@ export function summarizeTask(task) {
 async function indexUpsert(env, task) {
   try {
     if (!env?.TASKS || !task?.userId || !task?.repo || !task?.taskId) return;
+    if (task.status === "EXPIRED") {
+      await removeTaskIndexEntry(env, task.userId, task.repo, task.taskId);
+      return;
+    }
     const stub = env.TASKS.get(env.TASKS.idFromName(taskIndexObjectKey(task.userId, task.repo)));
     await stub.fetch("https://task.internal/index/upsert", {
       method: "POST",

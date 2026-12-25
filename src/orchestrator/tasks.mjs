@@ -1,30 +1,11 @@
-import {
-  createTaskRecord,
-  deleteTaskRecord,
-  getTaskRecord,
-  listTaskRecords,
-  removeTaskIndexEntry,
-  summarizeTask,
-  updateTaskRecord,
-  upsertTaskRecord,
-} from "../workflow/task-store.mjs";
+import { createTaskRecord, deleteTaskRecord, getTaskRecord, listTaskRecords, removeTaskIndexEntry, summarizeTask, updateTaskRecord, upsertTaskRecord } from "../workflow/task-store.mjs";
 import { evaluatePolicy, assertPolicyBinding } from "../policy/index.mjs";
 import { bindExecutionContext, createExecutionEnvelope, deriveCorrelationId } from "../contracts/v1/execution-context.mjs";
 import { auditFor } from "../audit/index.mjs";
 import { json, readJson } from "../shared/http.mjs";
-import {
-  findOpenPullRequest,
-  getBranch,
-  listMcpTools,
-  listPullRequestFiles,
-  listRepositoryFiles,
-  mergePullRequest,
-  readRepositoryFileContent,
-  readRepositoryFileRange,
-  isFileNotFoundError,
-  describeMissingFile,
-  requiresDeployment,
-} from "../tools/github.mjs";
+import { findOpenPullRequest, getBranch, getPullRequestInfo, listMcpTools, listPullRequestFiles, listRepositoryFiles, mergePullRequest, readRepositoryFileContent, readRepositoryFileRange, isFileNotFoundError, describeMissingFile, requiresDeployment } from "../tools/github.mjs";
+import { deriveAuthoritativePrState, sanitizeTaskPrTruth } from "./pr-state.mjs";
+import { expireTaskIfNeeded, isApprovalExpired } from "./approval-expiry.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
 import { executeTaskDeploy, listWorkerDeployments } from "./deploy.mjs";
 import { persistTerminalAuditOrPartial } from "./evidence.mjs";
@@ -119,11 +100,23 @@ export async function listTasks(url, env, user) {
   let all;
   try { all = (await Promise.all(repos.map((r) => listTaskRecords(env, user.userId, r)))).flat(); }
   catch (error) { return json({ error: "task_index_unavailable", message: humanizeToolError(error, { repo: singleRepo || "已选仓库" }).humanMessage }, 503); }
-  all.sort((a, b) => {
+  const active = [];
+  for (const item of all) {
+    if (item?.status === "EXPIRED") { await removeTaskIndexEntry(env, user.userId, item.repo, item.taskId); continue; }
+    if (isApprovalExpired(item)) {
+      const full = await getTaskRecord(env, user.userId, item.repo, item.taskId).catch(() => null);
+      if (full) await expireTaskIfNeeded(env, full);
+      else await removeTaskIndexEntry(env, user.userId, item.repo, item.taskId);
+      continue;
+    }
+    const auth = deriveAuthoritativePrState(item.pr ? item : { ...item, pr: item.prNumber ? { number: item.prNumber, url: item.prUrl, state: item.prState, merged: item.prMerged } : null });
+    active.push({ ...item, prState: auth.state, prMerged: auth.merged, mergeSha: auth.mergeSha });
+  }
+  active.sort((a, b) => {
     const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
     return pinDiff !== 0 ? pinDiff : String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
   });
-  return json({ repos, tasks: all });
+  return json({ repos, tasks: active });
 }
 
 export async function listRepoFiles(url, env, user) {
@@ -195,10 +188,12 @@ export async function listPlugins(env, user) {
 export async function readTask(id, url, env, user) {
   const r = await owned(id, url, env, user, "task:read", { requireRepositoryAccess: false });
   if (r.error) return r.error;
+  const expired = await expireTaskIfNeeded(env, r.task);
+  if (expired.expired) return json(sanitizeTaskPrTruth(expired.task));
   if (r.task.status === "AWAITING_APPROVAL" && r.task.ci?.status === "pending") {
-    return json(await syncPendingDocsCi(env, r.task, { user }));
+    return json(sanitizeTaskPrTruth(await syncPendingDocsCi(env, r.task, { user })));
   }
-  return json(r.task);
+  return json(sanitizeTaskPrTruth(r.task));
 }
 
 function countDiffLines(before, after) {
@@ -337,10 +332,11 @@ export async function readTaskPlugins(id, url, env, user) {
   if (r.error) return r.error;
   const t = r.task;
   const branchName = t.branch || "main", hasMcp = Boolean(env?.MY_GITHUB_MCP && env?.MCP_DISPATCH_TOKEN);
-  let branchHeadSha = t.headSha || null, branchLiveError = null, prState = t.pr?.number ? (t.mergeSha || t.pr?.merged ? "merged" : t.status === "CANCELLED" ? "closed" : "open") : "none", prUrl = t.pr?.url || null;
-  const [bRes, prRes, dep, mcpRes, connectionResponse] = await Promise.all([
+  let branchHeadSha = t.headSha || null, branchLiveError = null;
+  const [bRes, livePrRes, openPrRes, dep, mcpRes, connectionResponse] = await Promise.all([
     hasMcp ? getBranch(env, r.repo, branchName, { user }).catch((err) => ({ __err: redactAllSecrets(err instanceof Error ? err.message : String(err), env) })) : Promise.resolve(null),
-    t.pr?.number && prState === "open" && t.branch && hasMcp ? findOpenPullRequest(env, r.repo, t.branch, "main", { user }).catch(() => null) : Promise.resolve(null),
+    t.pr?.number && hasMcp ? getPullRequestInfo(env, r.repo, t.pr.number, { user }).catch(() => null) : Promise.resolve(null),
+    t.pr?.number && t.branch && hasMcp ? findOpenPullRequest(env, r.repo, t.branch, "main", { user }).catch(() => null) : Promise.resolve(null),
     listWorkerDeployments(env),
     hasMcp ? listMcpTools(env).then((tools) => ({ service: "my-github-mcp", connected: true, toolCount: tools.length, error: null })).catch((err) => ({ service: "my-github-mcp", connected: false, toolCount: 0, error: redactAllSecrets(err instanceof Error ? err.message : String(err), env) }))
       : Promise.resolve({ service: "my-github-mcp", connected: false, toolCount: 0, error: "mcp_not_configured" }),
@@ -348,20 +344,14 @@ export async function readTaskPlugins(id, url, env, user) {
   ]);
   if (bRes?.__err) branchLiveError = bRes.__err;
   else if (bRes?.commit?.sha) branchHeadSha = bRes.commit.sha;
-  if (prRes?.html_url) prUrl = prRes.html_url;
-  else if (t.pr?.number && prState === "open" && t.branch && hasMcp && !prRes && t.status === "DELIVERED") prState = "closed";
-  const prStatusLabel = prState === "merged" ? "已合并" : prState === "open" ? "待审批 / 开启" : prState === "closed" ? "已关闭" : "未创建";
+  const prAuth = deriveAuthoritativePrState(t, livePrRes || openPrRes);
   const connection = await connectionResponse.json();
   const allowedRepos = connection.status === "connected" ? connection.repositories.filter((repo) => repo.selected).map((repo) => repo.fullName) : [];
   return json({
     taskId: id, repo: r.repo,
     repository: {
       name: r.repo, branch: branchName, isDefaultBranch: !t.branch, branchHeadSha, branchLiveError,
-      pr: {
-        number: t.pr?.number || null, url: prUrl, state: prState,
-        statusLabel: t.pr?.number ? ("PR #" + t.pr.number + " · " + prStatusLabel) : prStatusLabel,
-        merged: Boolean(t.mergeSha || t.pr?.merged), mergeSha: t.mergeSha || null,
-      },
+      pr: { number: prAuth.number, url: prAuth.url, state: prAuth.state, statusLabel: prAuth.statusLabel, merged: prAuth.merged, mergeSha: prAuth.mergeSha },
     },
     deployment: {
       target: dep.workerName, latestVersionId: dep.versionId, latestDeployedAt: dep.deployedAt, source: dep.source, apiError: dep.apiError,
@@ -374,6 +364,8 @@ export async function readTaskPlugins(id, url, env, user) {
 export async function approveTask(id, url, env, user) {
   const r = await owned(id, url, env, user, "task:approve");
   if (r.error) return r.error;
+  const expired = await expireTaskIfNeeded(env, r.task);
+  if (expired.expired) return json({ error: "approval_expired", message: "等待审批已超过 24 小时，审批已过期并从待办列表移除；Diff、PR 与审计证据仍保留可查。", status: "EXPIRED" }, 410);
   if (r.task.status !== "AWAITING_APPROVAL") return json({ error: "task_not_awaiting_approval" }, 409);
   const ci = r.task.ci || {};
   if (ci.status !== "completed" || ci.conclusion !== "success" || !r.task.headSha || ci.headSha !== r.task.headSha) {
@@ -468,8 +460,9 @@ export async function requestDeploy(id, url, env, user) {
 export async function cancelTask(id, url, env, user) {
   const r = await owned(id, url, env, user, "task:cancel");
   if (r.error) return r.error;
-  if (["AWAITING_APPROVAL", "DELIVERED", "PARTIALLY_DELIVERED", "BLOCKED", "FAILED", "CANCELLED", "TIMED_OUT"].includes(r.task.status)) {
-    return json({ error: "task_not_cancellable", message: "当前任务状态为「" + r.task.status + "」，已不能取消；已有文件改动仍保留在分支中。" }, 409);
+  if (["AWAITING_APPROVAL", "DELIVERED", "PARTIALLY_DELIVERED", "BLOCKED", "FAILED", "CANCELLED", "TIMED_OUT", "EXPIRED"].includes(r.task.status)) {
+    const zh = { AWAITING_APPROVAL: "等待审批", DELIVERED: "已完成", PARTIALLY_DELIVERED: "部分交付", BLOCKED: "已阻塞", FAILED: "已失败", CANCELLED: "已取消", TIMED_OUT: "已超时", EXPIRED: "已过期" };
+    return json({ error: "task_not_cancellable", message: "当前任务状态为「" + (zh[r.task.status] || "终态") + "」，已不能取消；已有文件改动仍保留在分支中。" }, 409);
   }
   if (!authorize(user, "audit:append", r.resource).allowed || !authorize(user, "task:advance", r.resource).allowed) {
     return json({ error: "policy_denied" }, 403);

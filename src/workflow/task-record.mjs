@@ -14,6 +14,7 @@ const ALARM_SKIP_STATUSES = new Set([
   "BLOCKED",
   "TIMED_OUT",
   "PARTIALLY_DELIVERED",
+  "EXPIRED",
 ]);
 
 export class TaskRecord {
@@ -219,8 +220,27 @@ export class TaskRecord {
         updatedAt: nowIso,
       };
       if (next.status !== current.status) next.statusChangedAt = nowIso;
+      if (next.status === "AWAITING_APPROVAL" && !next.approvalExpiresAt) {
+        const { computeApprovalExpiresAt } = await import("../orchestrator/approval-expiry.mjs");
+        next.approvalExpiresAt = computeApprovalExpiresAt(Date.parse(nowIso));
+      }
       await this.state.storage.put("task", next);
-      await this.publish(taskChangeEvents(current, next));
+      if (next.status === "AWAITING_APPROVAL" && next.ci?.status !== "pending" && next.deployStatus !== "pending") {
+        const { scheduleApprovalExpiryAlarm } = await import("../orchestrator/approval-expiry.mjs");
+        await scheduleApprovalExpiryAlarm(this.state, next, Date.parse(nowIso));
+      }
+      const changeEvents = taskChangeEvents(current, next);
+      if (changeEvents.length) {
+        try {
+          await this.publish(changeEvents);
+        } catch (err) {
+          console.error("task_update_event_persist_failed", next.taskId, err instanceof Error ? err.message : String(err));
+          if (!next.streamWarning) {
+            next.streamWarning = "事件日志持久化失败，已保留任务快照状态。";
+            await this.state.storage.put("task", next);
+          }
+        }
+      }
       return Response.json(next);
     }
     return Response.json({ error: "not_found" }, { status: 404 });
@@ -238,7 +258,27 @@ export class TaskRecord {
     if (task.status === "AWAITING_APPROVAL" && task.ci?.status === "pending") {
       const { syncPendingDocsCi, scheduleCiFollowUpAlarm } = await import("../orchestrator/async-ci.mjs");
       const updated = await syncPendingDocsCi(this.env, task, { task });
-      await scheduleCiFollowUpAlarm(this.state, updated || task);
+      const active = updated || task;
+      if (active.status === "AWAITING_APPROVAL" && active.ci?.status === "pending") {
+        await scheduleCiFollowUpAlarm(this.state, active);
+      } else if (active.status === "AWAITING_APPROVAL") {
+        const { scheduleApprovalExpiryAlarm } = await import("../orchestrator/approval-expiry.mjs");
+        await scheduleApprovalExpiryAlarm(this.state, active);
+      }
+      return;
+    }
+    if (task.status === "AWAITING_APPROVAL") {
+      const { expireTaskIfNeeded, scheduleApprovalExpiryAlarm } = await import("../orchestrator/approval-expiry.mjs");
+      const result = await expireTaskIfNeeded(this.env, task, {
+        persistDirect: async (status, patch) => {
+          const nowIso = new Date().toISOString();
+          const next = { ...task, ...patch, status, statusChangedAt: nowIso, version: (task.version || 0) + 1, updatedAt: nowIso };
+          await this.state.storage.put("task", next);
+          await this.publish(taskChangeEvents(task, next));
+          return next;
+        },
+      });
+      if (!result.expired) await scheduleApprovalExpiryAlarm(this.state, result.task || task);
       return;
     }
     if (ALARM_SKIP_STATUSES.has(task.status)) return;

@@ -1,21 +1,25 @@
 import { t } from "./i18n.mjs";
-import { isTerminalStatus, formatStepDuration } from "./progress.mjs";
+import { isTerminalStatus, formatStepDuration, localizeStatusLabel } from "./progress.mjs";
 import { createTaskStreams } from "./task-stream.mjs";
 
 const MAX_LINES = 2000;
 const REFRESH_TYPES = new Set(["status", "step", "ci", "deploy", "exec.finished"]);
 const isAwaitingApproval = (status) => status === "AWAITING_APPROVAL";
+const KIND_LABELS = { exec: "命令执行", command: "命令输出", status: "状态变更", step: "执行步骤", ci: "自动检查", deploy: "生产部署", warning: "实时日志提醒" };
+const CI_LABELS = { pending: "进行中", queued: "排队中", in_progress: "进行中", completed: "已完成", success: "已通过", failure: "未通过", cancelled: "已取消", timed_out: "已超时", skipped: "已跳过", failed: "失败", unconfirmed: "未确认" };
+const locCi = (s) => CI_LABELS[String(s || "").toLowerCase()] || "处理中";
 const isPanelFinished = (status, deployStatus = null) =>
   isTerminalStatus(status) && !isAwaitingApproval(status) && deployStatus !== "pending";
 
 export function createTaskState(summary = {}) {
-  return {
+  const state = {
     taskId: summary.taskId, repo: summary.repo,
     title: summary.customTitle || summary.instruction || "",
     status: summary.status || "", deployStatus: summary.deployStatus || null,
     createdAt: summary.createdAt || null, finishedAt: null,
-    lastSeq: 0, steps: [], lines: [],
+    lastSeq: 0, steps: [], lines: [], streamWarning: null,
   };
+  return summary.streamWarning ? applyTaskSummary(state, { streamWarning: summary.streamWarning }) : state;
 }
 
 function pushLines(target, lines) {
@@ -49,12 +53,17 @@ export function reduceTaskEvent(state, event) {
     upsertStep(state, "cmd:" + call + ":" + data.index, { kind: "command", status: data.exitCode === 0 && !data.timedOut ? "completed" : "failed", durationMs: data.durationMs ?? null, exitCode: data.exitCode });
   } else if (event.type === "exec.finished") {
     upsertStep(state, "exec:" + call, { kind: "exec", status: data.status === "completed" ? "completed" : "failed", durationMs: data.durationMs ?? null });
+  } else if (event.type === "stream.warning") {
+    const msg = data.message || "实时日志推送异常，已回退为最终日志尾部兜底。";
+    state.streamWarning = msg;
+    pushLines(state.lines, ["⚠ " + msg]);
+    upsertStep(state, "warn:" + (data.code || event.seq), { kind: "warning", title: msg, status: "failed" });
   } else if (event.type === "status") {
     state.status = data.to || state.status;
     state.finishedAt = isPanelFinished(state.status, state.deployStatus) ? (event.at || new Date().toISOString()) : null;
-    upsertStep(state, "status:" + event.seq, { kind: "status", title: t("bgStatusChange", { from: data.from || "-", to: data.to || "-" }), status: "completed", durationMs: data.durationMs ?? null });
+    upsertStep(state, "status:" + event.seq, { kind: "status", title: t("bgStatusChange", { from: data.from ? localizeStatusLabel(data.from) : "初始", to: data.to ? localizeStatusLabel(data.to) : "处理中" }), status: "completed", durationMs: data.durationMs ?? null });
   } else if (event.type === "step") {
-    upsertStep(state, "step:" + data.id, { kind: "step", title: data.title || data.id, status: data.status || "pending", durationMs: data.durationMs ?? null });
+    upsertStep(state, "step:" + data.id, { kind: "step", title: data.title || t("bgStepFallback"), status: data.status || "pending", durationMs: data.durationMs ?? null });
   } else if (event.type === "ci" || event.type === "deploy") {
     const done = data.status === "completed" && (data.conclusion || "success") === "success";
     if (event.type === "deploy") {
@@ -62,7 +71,7 @@ export function reduceTaskEvent(state, event) {
       if (state.deployStatus === "pending") state.finishedAt = null;
       else if (isPanelFinished(state.status, state.deployStatus)) state.finishedAt = event.at || state.finishedAt || new Date().toISOString();
     }
-    upsertStep(state, event.type, { kind: event.type, title: t(event.type === "ci" ? "bgCi" : "bgDeploy", { status: data.conclusion || data.status }), status: data.status === "pending" ? "in_progress" : done ? "completed" : "failed", url: data.runUrl || null });
+    upsertStep(state, event.type, { kind: event.type, title: t(event.type === "ci" ? "bgCi" : "bgDeploy", { status: locCi(data.conclusion || data.status) }), status: data.status === "pending" ? "in_progress" : done ? "completed" : "failed", url: data.runUrl || null });
   }
   return state;
 }
@@ -73,12 +82,21 @@ export function applyTaskSummary(state, summary = {}) {
   if (Object.hasOwn(summary, "deployStatus")) state.deployStatus = summary.deployStatus || null;
   if (summary.customTitle || summary.instruction) state.title = summary.customTitle || summary.instruction;
   if (summary.createdAt && !state.createdAt) state.createdAt = summary.createdAt;
+  if (summary.streamWarning && state.streamWarning !== summary.streamWarning) {
+    state.streamWarning = summary.streamWarning;
+    pushLines(state.lines, ["⚠ " + summary.streamWarning]);
+    upsertStep(state, "warn:snapshot", { kind: "warning", title: summary.streamWarning, status: "failed" });
+  }
   if (isPanelFinished(state.status, state.deployStatus)) {
     state.finishedAt = state.finishedAt || summary.updatedAt || new Date().toISOString();
   } else {
     state.finishedAt = null;
   }
   return state;
+}
+
+export function formatTaskStepMeta(step = {}) {
+  return [step.exitCode !== undefined && step.exitCode !== 0 ? t("bgExit", { code: step.exitCode }) : "", Number.isFinite(step.durationMs) && step.durationMs > 0 ? formatStepDuration(step.durationMs) : ""].filter(Boolean).join(" · ");
 }
 
 export function runtimeLabel(state, nowMs = Date.now()) {
@@ -165,7 +183,8 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
     try {
       const data = await api.tasks(getRepo());
       const items = Array.isArray(data) ? data : data?.tasks || [];
-      items.filter((item) => item?.threadType !== "chat" && !isPanelFinished(item.status, item.deployStatus)).slice(0, 4).forEach((item) => track(item));
+      items.filter((item) => item?.threadType !== "chat" && states.has(item.taskId)).forEach((item) => refresh(item));
+      items.filter((item) => item?.threadType !== "chat" && !states.has(item.taskId) && !isPanelFinished(item.status, item.deployStatus)).slice(0, 4).forEach((item) => track(item));
     } catch { /* Signed-out or offline: the panel stays hidden. */ }
   }
   function renderStep(step) {
@@ -173,8 +192,8 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
     details.dataset.state = step.status;
     details.open = step.status === "in_progress" || step.status === "failed";
     const summary = el("summary", "bg-step-head");
-    summary.append(el("span", "bg-step-dot"), el("span", "bg-step-title", step.title || step.kind));
-    const meta = [step.exitCode !== undefined && step.exitCode !== 0 ? t("bgExit", { code: step.exitCode }) : "", Number.isFinite(step.durationMs) ? formatStepDuration(step.durationMs) : ""].filter(Boolean).join(" · ");
+    summary.append(el("span", "bg-step-dot"), el("span", "bg-step-title", step.title || KIND_LABELS[step.kind] || t("bgStepFallback")));
+    const meta = formatTaskStepMeta(step);
     if (meta) summary.append(el("small", "bg-step-meta", meta));
     details.append(summary);
     if (step.lines.length) details.append(el("pre", "bg-term bg-step-term", step.lines.join("\n")));
@@ -202,10 +221,11 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
     }));
     const state = states.get(activeId);
     if (!state) { body.replaceChildren(); return; }
+    const warn = state.streamWarning ? el("p", "bg-stream-warning", "实时日志提醒：" + state.streamWarning) : null;
     const term = el("pre", "bg-term", state.lines.length ? state.lines.join("\n") : t("bgTerminalEmpty"));
     const steps = el("div", "bg-steps");
     steps.append(...state.steps.map(renderStep));
-    body.replaceChildren(el("h4", "bg-section", t("bgTerminal")), term, el("h4", "bg-section", t("bgSteps")), steps);
+    body.replaceChildren(...(warn ? [warn] : []), el("h4", "bg-section", t("bgTerminal")), term, el("h4", "bg-section", t("bgSteps")), steps);
     term.scrollTop = term.scrollHeight;
   }
 

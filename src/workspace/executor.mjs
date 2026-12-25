@@ -13,7 +13,7 @@ import { validateCommandBatch } from "./command-policy.mjs";
 import { applyWorkspaceChanges, sliceFileLineRange } from "./file-ops.mjs";
 import { normalizeProviderName, WORKSPACE_TOOL_NAMES } from "./tools.mjs";
 import { registerRunnerClaim, closeRunnerClaim } from "./runner-stream.mjs";
-import { appendTaskEvents } from "../workflow/task-store.mjs";
+import { appendTaskEvents, updateTaskRecord } from "../workflow/task-store.mjs";
 
 const ALLOWED_TOOL_SET = new Set(WORKSPACE_TOOL_NAMES);
 const WORKSPACE_RUNNER_WORKFLOW = "workspace-runner.yml";
@@ -400,40 +400,62 @@ export async function executeWorkspaceTool({
       try { const parsed = JSON.parse(changedText); changedPaths = Array.isArray(parsed) ? parsed : changedText.split(",").filter(Boolean); }
       catch { changedPaths = changedText.split(",").filter(Boolean); }
     }
+    const claimReason = logText.match(/STREAM_CLAIM_REASON=([^\r\n]+)/)?.[1]?.trim() || null;
+    const streamWarn = logText.match(/STREAM_WARNING=([^\r\n]+)/)?.[1]?.trim() || null;
     return {
       status: run.conclusion === "success" && job?.conclusion === "success" ? "completed" : "failed",
       afterSha, changedPaths, logs: logText ? [logText.slice(-16000)] : [],
-      runId: run.id, runUrl: run.html_url || null,
+      runId: run.id, runUrl: run.html_url || null, claimReason, streamWarning: streamWarn,
     };
   });
   const execStartedMs = Date.now();
+  const warnings = [];
   const claim = await registerRunnerClaim(env, task, callId);
-  await appendTaskEvents(env, task, [{ type: "exec.started", data: { toolCallId: callId, branch, commands: cmdCheck.commands.map((c) => c.command) } }]);
+  if (!claim?.ok) warnings.push({ code: claim?.reason || "claim_failed", message: claim?.message || "Runner 认领失败，实时输出不可用，已回退为最终日志尾部兜底。" });
+  const startEvents = [
+    ...(warnings.length ? [{ type: "stream.warning", data: { toolCallId: callId, code: warnings[0].code, message: warnings[0].message } }] : []),
+    { type: "exec.started", data: { toolCallId: callId, branch, commands: cmdCheck.commands.map((c) => c.command) } },
+  ];
+  const startPersist = await appendTaskEvents(env, task, startEvents);
+  if (startPersist && startPersist.ok === false) warnings.push({ code: startPersist.error || "event_persist_failed", message: startPersist.message || "事件日志持久化失败。" });
   const execResult = await dispatch({
     repo, branch, taskId: task.taskId, toolCallId: callId,
-    claimId: claim?.claimId || "", tenantKey: claim?.tenantKey || "",
+    claimId: claim?.ok ? claim.claimId : "", tenantKey: claim?.ok ? claim.tenantKey : "",
     commands: cmdCheck.commands, timeoutMs, timeoutSec, snapshotSha: beforeSha,
   });
   let cancelled = false;
   if (execResult?.status === "timed_out" && execResult?.runId) {
-    try {
-      await callGithubMcpTool(env, "cancel_run", { repo, run_id: Number(execResult.runId) }, scope);
-      cancelled = true;
-    } catch {
-      cancelled = false;
-    }
+    try { await callGithubMcpTool(env, "cancel_run", { repo, run_id: Number(execResult.runId) }, scope); cancelled = true; }
+    catch { cancelled = false; }
   }
   const afterSha = execResult?.afterSha || (await adapter.getBranchHead()) || beforeSha;
   const changedPaths = Array.isArray(execResult?.changedPaths) ? execResult.changedPaths : [];
   const execStatus = execResult?.status || "completed";
   const streamed = await closeRunnerClaim(env, task, callId);
+  if (execResult?.claimReason && !warnings.some((w) => w.code === execResult.claimReason)) {
+    const isMissingToken = /missing_access|missing_claim|token_missing/.test(execResult.claimReason);
+    warnings.push({ code: execResult.claimReason, message: isMissingToken ? "推送令牌缺失或认领凭据未配置（" + execResult.claimReason + "），已保留最终日志尾部兜底。" : "Runner 认领失败（" + execResult.claimReason + "），已保留最终日志尾部兜底。" });
+  }
+  if (execResult?.streamWarning) warnings.push({ code: "stream_warning", message: execResult.streamWarning });
+  if (streamed.tokenExpired) warnings.push({ code: "stream_token_expired", message: "实时推送令牌已过期，已补齐最终日志尾部。" });
+  else if (streamed.degraded) warnings.push({ code: "stream_delivery_degraded", message: "实时推送中断或降级，已补齐最终日志尾部。" });
+  else if (!streamed.received && !warnings.length) warnings.push({ code: "stream_token_missing_or_no_events", message: "未收到实时推送输出（可能推送令牌缺失），已回退为最终日志尾部兜底。" });
   const streamIncomplete = !streamed.received || streamed.tokenExpired || streamed.degraded || !streamed.streamComplete || execStatus === "timed_out";
   const fallbackLines = streamIncomplete ? (Array.isArray(execResult?.logs) ? execResult.logs : [])
     .flatMap((item) => (typeof item === "string" ? item : JSON.stringify(item)).split(/\r?\n/)).slice(-200) : [];
-  await appendTaskEvents(env, task, [
+  const endPersist = await appendTaskEvents(env, task, [
+    ...warnings.map((w) => ({ type: "stream.warning", data: { toolCallId: callId, code: w.code, message: w.message } })),
     ...(fallbackLines.length ? [{ type: "output", data: { toolCallId: callId, stream: "log", tail: true, partialRecovery: streamed.received > 0, lines: fallbackLines } }] : []),
     { type: "exec.finished", data: { toolCallId: callId, status: execStatus, durationMs: Date.now() - execStartedMs, afterSha, changedPaths, runUrl: execResult?.runUrl || null } },
   ]);
+  if (endPersist && endPersist.ok === false) warnings.push({ code: endPersist.error || "event_persist_failed", message: endPersist.message || "事件日志持久化失败。" });
+  const streamWarningText = warnings.length ? [...new Set(warnings.map((w) => w.message))].join("；") : null;
+  if (streamWarningText) {
+    task.streamWarning = streamWarningText;
+    await updateTaskRecord(env, task, null, { streamWarning: streamWarningText }).catch((err) => {
+      console.error("stream_warning_snapshot_persist_failed", task?.taskId || "", err instanceof Error ? err.message : String(err));
+    });
+  }
   await auditFor(env, task).writeBound("workspace.tool.executed", {
     actor_id: actorId,
     agent_provider: providerName,
@@ -463,5 +485,6 @@ export async function executeWorkspaceTool({
     ...(cancelled ? { cancelled: true } : {}),
     run_url: execResult?.runUrl || null,
     logs: Array.isArray(execResult?.logs) ? execResult.logs : [],
+    ...(streamWarningText ? { stream_warning: streamWarningText, stream_warnings: warnings } : {}),
   };
 }

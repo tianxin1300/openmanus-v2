@@ -39,8 +39,30 @@ function normalizeStepId(value) {
     .replace(/[._-]+$/g, "");
 }
 
-function humanizeStepTitle(title, id) {
-  const value = String(title || "").trim().slice(0, 120);
+const TERM_ZH = [
+  [/pull\s*requests?/gi, "合并请求"],
+  [/\bPRs?\b/gi, "合并请求"],
+  [/\bCI\/CD\b/gi, "持续集成流程"],
+  [/\bCI\b/gi, "自动检查"],
+  [/\bAPIs?\b/gi, "接口"],
+  [/\bUI\b/gi, "界面"],
+  [/\bUX\b/gi, "交互体验"],
+  [/\bREADME\b/gi, "说明文档"],
+  [/\bdocs?\b/gi, "文档"],
+  [/\btests?\b/gi, "测试"],
+  [/\bbranch\b/gi, "分支"],
+  [/\bdeploy(ment)?\b/gi, "部署"],
+  [/\bmerge\b/gi, "合并"],
+  [/\bdiff\b/gi, "差异"],
+  [/\bconfig\b/gi, "配置"],
+  [/\bSSE\b/gi, "事件流"],
+  [/\bJSON\b/gi, "数据结构"],
+];
+
+export function normalizePureChineseTitle(title, id = "") {
+  let value = String(title || "").trim().slice(0, 120);
+  for (const [re, zh] of TERM_ZH) value = value.replace(re, zh);
+  value = value.replace(/[A-Za-z_][A-Za-z0-9_./:-]*/g, " ").replace(/\s+/g, " ").replace(/^[·:：\-—\s]+|[·:：\-—\s]+$/g, "").trim();
   if (/[\u3400-\u9fff]/u.test(value)) return value;
   if (/(test|spec|check)/i.test(id)) return "补充并运行测试";
   if (/(doc|readme|guide)/i.test(id)) return "更新项目文档";
@@ -49,6 +71,10 @@ function humanizeStepTitle(title, id) {
   if (/(config|workflow|yaml|toml)/i.test(id)) return "更新项目配置";
   if (/(security|auth|policy|permission)/i.test(id)) return "完善权限与安全检查";
   return "完成当前代码改动";
+}
+
+function humanizeStepTitle(title, id) {
+  return normalizePureChineseTitle(title, id);
 }
 
 function summarizeRawPlan(raw) {
@@ -98,12 +124,12 @@ export function sanitizePlan(raw) {
 }
 
 export function serverSteps(modelSteps) {
-  const steps = modelSteps.map((s) => ({ ...s, status: "pending", source: "model" }));
+  const steps = modelSteps.map((s) => ({ ...s, title: normalizePureChineseTitle(s.title, s.id), status: "pending", source: "model" }));
   return [
     { id: "server-branch", title: "创建工作分支", status: "pending", source: "server" },
     ...steps,
     { id: "server-verification", title: "服务端验证", status: "pending", source: "server" },
-    { id: "server-pr", title: "创建 Pull Request", status: "pending", source: "server" },
+    { id: "server-pr", title: "创建合并请求", status: "pending", source: "server" },
     { id: "server-approval", title: "等待审批", status: "pending", source: "server" },
   ];
 }

@@ -268,7 +268,7 @@ test("alarm resumes from 3 interrupts without redoing completed nodes and create
     await executeCodeTask(env4, await doState.storage.get("task"), makeProvider(4));
     const snap4 = await doState.storage.get("task");
     assert.equal(snap4.status, "AWAITING_APPROVAL");
-    assert.deepEqual(snap4.pr, { number: 77, url: "https://github.com/" + REPO + "/pull/77" });
+    assert.deepEqual(snap4.pr, { number: 77, url: "https://github.com/" + REPO + "/pull/77", state: "open", merged: false, mergeSha: null });
     assert.equal(snap4.steps.find((s) => s.id === "server-pr").status, "completed");
     assert.equal(snap4.steps.find((s) => s.id === "server-approval").status, "in_progress");
 
@@ -353,6 +353,6 @@ test("TaskRecord.alarm() directly resumes from VERIFYING checkpoint and reuses e
   await new TaskRecord(doState, env).alarm();
   const after = await doState.storage.get("task");
   assert.equal(after.status, "AWAITING_APPROVAL");
-  assert.deepEqual(after.pr, { number: 88, url: "https://github.com/" + REPO + "/pull/88" });
+  assert.deepEqual(after.pr, { number: 88, url: "https://github.com/" + REPO + "/pull/88", state: "open", merged: false, mergeSha: null });
   assert.deepEqual(calls, ["list_prs"]);
 });

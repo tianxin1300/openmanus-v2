@@ -2,7 +2,7 @@
 export const EVENT_RETENTION = 5000;
 export const CLAIM_WINDOW_MS = 30 * 60 * 1000;
 export const STREAM_TOKEN_TTL_MS = 15 * 60 * 1000;
-const EVENT_TYPES = new Set(["status", "step", "ci", "deploy", "exec.started", "exec.finished", "command.started", "output", "command.finished"]);
+const EVENT_TYPES = new Set(["status", "step", "ci", "deploy", "exec.started", "exec.finished", "command.started", "output", "command.finished", "stream.warning"]);
 const MAX_LINE = 2000;
 const MAX_LINES = 200;
 const META_KEY = "evMeta";
@@ -77,7 +77,7 @@ export function taskChangeEvents(current, next, nowMs = Date.now()) {
   (Array.isArray(next.steps) ? next.steps : []).forEach((step, i) => {
     const before = prevSteps.get(stepKey(step, i));
     if (before?.status === step?.status) return;
-    events.push({ type: "step", data: { id: stepKey(step, i), title: step?.title || step?.id || "", status: step?.status || "pending", durationMs: Number.isFinite(step?.durationMs) ? step.durationMs : null } });
+    events.push({ type: "step", data: { id: stepKey(step, i), title: step?.title || "", status: step?.status || "pending", durationMs: Number.isFinite(step?.durationMs) ? step.durationMs : null } });
   });
   const ci0 = current.ci || {}, ci1 = next.ci || {};
   if (ci1.status && (ci0.status !== ci1.status || ci0.conclusion !== ci1.conclusion)) {
@@ -89,7 +89,7 @@ export function taskChangeEvents(current, next, nowMs = Date.now()) {
   return events;
 }
 
-const TERMINAL = new Set(["AWAITING_APPROVAL", "CANCELLED", "FAILED", "DELIVERED", "BLOCKED", "TIMED_OUT", "PARTIALLY_DELIVERED", "CHAT"]);
+const TERMINAL = new Set(["AWAITING_APPROVAL", "CANCELLED", "FAILED", "DELIVERED", "BLOCKED", "TIMED_OUT", "PARTIALLY_DELIVERED", "EXPIRED", "CHAT"]);
 export function streamFinished(task) {
   return !task || (TERMINAL.has(task.status) && task.deployStatus !== "pending" && task.ci?.status !== "pending");
 }

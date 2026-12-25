@@ -8,7 +8,7 @@ test("entry planning and runner file discovery both persist shared step heartbea
     readFile(new URL("../../src/orchestrator/entry.mjs", import.meta.url), "utf8"),
     readFile(new URL("../../src/orchestrator/runner.mjs", import.meta.url), "utf8"),
   ]);
-  assert.match(entry, /withStepHeartbeat\(/);
+  assert.match(entry, /completeWithStepHeartbeat\(/);
   assert.match(entry, /updateTaskRecord\(env, task, null, patch\)/);
   assert.match(entry, /getTaskRecord\(env, user\.userId, repo, id\)/);
   assert.match(runner, /completeWithStepHeartbeat\(/);

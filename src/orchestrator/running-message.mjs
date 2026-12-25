@@ -14,7 +14,7 @@ import { redactAllSecrets } from "../providers/keys.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
 import { json } from "../shared/http.mjs";
 
-const STOP_STATES = new Set(["AWAITING_APPROVAL", "DELIVERED", "FAILED", "CANCELLED", "TIMED_OUT", "PARTIALLY_DELIVERED", "BLOCKED"]);
+const STOP_STATES = new Set(["AWAITING_APPROVAL", "DELIVERED", "FAILED", "CANCELLED", "TIMED_OUT", "PARTIALLY_DELIVERED", "EXPIRED", "BLOCKED"]);
 
 function allowed(user, capability, resource) {
   const principal = {
@@ -34,7 +34,8 @@ function progressFor(task) {
   const longDoc = task.longDocState;
   const writtenChars = (longDoc?.chaptersEvidence || []).reduce((sum, item) => sum + (Number(item.actualChars) || 0), 0);
   const currentStepNumber = steps.length ? Math.min(done + (active ? 1 : 0), steps.length) : 0;
-  const waitingFor = task.status === "CANCELLED" ? "任务已停止"
+  const waitingFor = task.status === "EXPIRED" ? "等待审批已过期，已保留 Diff、PR 与审计证据"
+    : task.status === "CANCELLED" ? "任务已停止"
     : task.status === "AWAITING_APPROVAL" ? "等待你审批代码变更"
       : task.deployStatus === "pending" ? "生产部署流水线返回结果"
         : task.status === "VERIFYING" ? "自动化验证结果"

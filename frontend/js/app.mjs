@@ -121,11 +121,13 @@ function syncThreadBindingBar() {
   const pr = boundPr || currentTask?.pr || currentTask?.inheritPr || null;
   if (!br && !pr?.number) { bar.hidden = true; bar.replaceChildren(); return; }
   bar.hidden = false; bar.replaceChildren();
-  const stateLabel = (boundBranchState === "merged_main" || pr?.merged || currentTask?.mergeSha) ? "已合并" : (pr?.number ? "待审批" : "进行中");
+  const prOpen = Boolean(pr?.number && (pr.state === "open" || pr.merged === false || currentTask?.status === "AWAITING_APPROVAL"));
+  const isPrMerged = !prOpen && Boolean(pr?.state === "merged" || pr?.merged || (currentTask?.status === "DELIVERED" && currentTask?.mergeSha) || (!pr?.number && boundBranchState === "merged_main"));
+  const stateLabel = isPrMerged ? "已合并" : pr?.state === "closed" ? "已关闭" : (pr?.number ? "等待审批" : "进行中");
   if (br) { const b = document.createElement("span"); b.className = "thread-binding-chip"; b.textContent = br; bar.append(b); }
   if (pr?.number) {
     const a = document.createElement(pr.url ? "a" : "span");
-    a.className = "thread-binding-chip thread-binding-pr" + ((pr.merged || currentTask?.mergeSha) ? " merged" : "");
+    a.className = "thread-binding-chip thread-binding-pr" + (isPrMerged ? " merged" : "");
     a.textContent = "PR #" + pr.number + " · " + stateLabel;
     if (pr.url) { a.href = pr.url; a.target = "_blank"; a.rel = "noopener noreferrer"; }
     bar.append(a);
@@ -163,7 +165,7 @@ function addMessage(role, text, meta = {}) {
     },
     knownRepos: allowedRepos,
     repo: repo(),
-    prStatuses: currentTask?.pr?.number ? { [currentTask.pr.number]: currentTask.mergeSha || currentTask.pr?.merged ? "merged" : currentTask.status === "CANCELLED" ? "closed" : "awaiting" } : {},
+    prStatuses: currentTask?.pr?.number ? { [currentTask.pr.number]: (currentTask.pr.state === "open" || currentTask.pr.merged === false || currentTask.status === "AWAITING_APPROVAL") ? "awaiting" : (currentTask.status === "DELIVERED" && (currentTask.mergeSha || currentTask.pr.merged)) ? "merged" : (currentTask.pr.state === "closed" || currentTask.status === "CANCELLED") ? "closed" : "awaiting" } : {},
   });
   conv.append(el);
   conv.scrollTop = conv.scrollHeight;

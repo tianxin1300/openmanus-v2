@@ -87,7 +87,23 @@ function parseRequiredParts(text) {
   return parts.slice(0, 12);
 }
 
-export function extractTargetFilename(text) {
+export function resolveUniqueLongDocPath(candidatePath, existingPaths = [], taskId = "") {
+  const existing = new Set((Array.isArray(existingPaths) ? existingPaths : []).map((p) => String(p || "").trim()));
+  const basePath = String(candidatePath || "").trim() || "docs/新论文.md";
+  if (!existing.has(basePath)) return basePath;
+  const dot = basePath.lastIndexOf(".");
+  const stem = dot > basePath.lastIndexOf("/") ? basePath.slice(0, dot) : basePath;
+  const ext = dot > basePath.lastIndexOf("/") ? basePath.slice(dot) : ".md";
+  const shortId = String(taskId || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 6);
+  if (shortId && !existing.has(stem + "-" + shortId + ext)) return stem + "-" + shortId + ext;
+  for (let i = 2; i <= 99; i++) {
+    const next = stem + "-" + i + ext;
+    if (!existing.has(next)) return next;
+  }
+  return stem + "-" + Date.now() + ext;
+}
+
+export function extractTargetFilename(text, taskId = "") {
   const source = String(text || "").trim();
   const explicit = /\b([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*\.md)\b/i.exec(source);
   if (explicit) {
@@ -113,7 +129,8 @@ export function extractTargetFilename(text) {
     .replace(/-+/g, "-")
     .slice(0, 72)
     .replace(/^[.-]+|[.-]+$/g, "");
-  return "docs/" + (slug || "新论文") + ".md";
+  const shortId = String(taskId || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 6);
+  return "docs/" + (slug || (shortId ? "新论文-" + shortId : "新论文")) + ".md";
 }
 
 export function extractLongDocSpec(instruction, attachments = [], taskId = "") {
@@ -122,7 +139,7 @@ export function extractLongDocSpec(instruction, attachments = [], taskId = "") {
   const targetTotalChars = parseRequestedCharCount(text);
   const minTotalChars = targetTotalChars > 0 ? Math.ceil(targetTotalChars * 0.9) : 0;
   const requiredParts = parseRequiredParts(text);
-  const targetPath = extractTargetFilename(text);
+  const targetPath = extractTargetFilename(text, taskId);
   return {
     enabled,
     targetTotalChars,
