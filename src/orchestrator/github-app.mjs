@@ -489,13 +489,7 @@ export async function githubAppAccess(env, user, repositoryFullName) {
   } catch (error) {
     const status = error.status || 503, detail = safeError(error, env);
     await writeAudit(env, user, "github.app.installation.validation_failed", { status, reason: detail }).catch(() => {});
-    const reason = /github_app_config_missing|private_key_missing|app_id_missing/i.test(detail) ? "GitHub App 的应用编号或私钥配置不完整，请检查部署环境配置。"
-      : /resource not accessible|integration.*permission|insufficient.*permission/i.test(detail) ? "GitHub App 安装令牌缺少目标仓库权限，请补齐内容读取权限并重新授权。"
-        : /inactive_or_account_mismatch|suspended/i.test(detail) ? "GitHub App 安装已暂停或账号不匹配，请重新连接正确的安装。"
-          : status === 401 ? "GitHub App 身份或安装令牌已失效；系统已尝试刷新，请重新连接后重试。"
-            : status === 403 ? "GitHub App 安装无权访问该仓库，请检查安装账号、仓库选择和 App 权限。"
-              : status === 404 ? "找不到 GitHub App 安装或目标仓库，请确认安装仍存在且仓库名称正确。"
-                : "暂时无法验证 GitHub App 安装状态（HTTP " + status + "）；底层原因已记录在审计中。";
+    const reason = /github_app_config_missing|private_key_missing|app_id_missing/i.test(detail) ? "GitHub App 的应用编号或私钥配置不完整，请检查部署环境配置。" : /resource not accessible|integration.*permission|insufficient.*permission/i.test(detail) ? "GitHub App 安装令牌缺少目标仓库权限，请补齐内容读取权限并重新授权。" : /inactive_or_account_mismatch|suspended/i.test(detail) ? "GitHub App 安装已暂停或账号不匹配，请重新连接正确的安装。" : status === 401 ? "GitHub App 身份或安装令牌已失效；系统已尝试刷新，请重新连接后重试。" : status === 403 ? "GitHub App 安装无权访问该仓库，请检查安装账号、仓库选择和 App 权限。" : status === 404 ? "找不到 GitHub App 安装或目标仓库，请确认安装仍存在且仓库名称正确。" : "暂时无法验证 GitHub App 安装状态（HTTP " + status + "）；底层原因已记录在审计中。";
     return { ok: false, status, reason: "github_installation_validation_failed", message: reason };
   }
 }
