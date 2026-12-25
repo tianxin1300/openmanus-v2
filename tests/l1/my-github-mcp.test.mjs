@@ -211,14 +211,15 @@ test("get_file_range reads exact lines, reports middle offsets, enforces caps, a
       end_line: lines.length + 5,
     });
     assert.equal(endBeyondEof.error, undefined);
-    const endBeyondEofText = endBeyondEof.result.content[0].text;
+    const endBeyondEofData = endBeyondEof.result.structuredContent;
     const totalLines = lines.length - (lines.at(-1) === "" ? 1 : 0);
-    assert.match(endBeyondEofText, /^start_line: 1$/m);
-    assert.match(endBeyondEofText, new RegExp("^end_line: " + totalLines + "$", "m"));
-    assert.match(endBeyondEofText, new RegExp("^total_lines: " + totalLines + "$", "m"));
-    assert.match(endBeyondEofText, /^truncated: false$/m);
-    assert.match(endBeyondEofText, /^next_start_line: none$/m);
-    assert.equal(endBeyondEofText.split("content:\n")[1].split("\n").length, totalLines);
+    assert.equal(endBeyondEofData.start_line, 1);
+    assert.equal(endBeyondEofData.end_line, totalLines);
+    assert.equal(endBeyondEofData.total_lines, totalLines);
+    assert.equal(endBeyondEofData.truncated, false);
+    assert.equal(endBeyondEofData.next_start_line, null);
+    assert.equal(endBeyondEofData.content.split("\n").length, totalLines);
+    assert.deepEqual(JSON.parse(endBeyondEof.result.content[0].text), endBeyondEofData);
   } finally {
     globalThis.fetch = origFetch;
   }
