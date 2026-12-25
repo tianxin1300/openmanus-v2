@@ -360,7 +360,7 @@ async function gitOps(args, context, dispatch) {
     fetch(API + "/repos/" + repo + "/branches/" + source.split("/").map(encodeURIComponent).join("/") + "/protection", {
       headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "my-github-mcp" }
     }),
-    github("/repos/" + repo + "/branches/" + target, token)
+    github("/repos/" + repo + "/branches/" + target.split("/").map(encodeURIComponent).join("/"), token)
   ]);
   if (protection.status !== 404) throw new Error(protection.ok ? "protected_source_branch_git_ops_denied" : "source_branch_protection_check_failed_http_" + protection.status);
   if (!targetBranch?.commit?.sha) throw new Error("target_branch_head_unavailable");
