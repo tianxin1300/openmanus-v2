@@ -110,7 +110,7 @@ test("regression: create thesis.md -> clarify turn -> delete keeps same rootThre
 
   const origFetch = globalThis.fetch;
   const seenPrompts = [];
-  let replyPayload = JSON.stringify({ kind: "clarify", question: "请问你要删除 PR #65 上的 docs/thesis.md 吗？" });
+  let replyPayload = JSON.stringify({ intent: "clarify_slot", confidence: 0.95, missingSlots: ["confirmation"] });
   globalThis.fetch = async (_url, init) => {
     const body = JSON.parse(init.body);
     seenPrompts.push(JSON.stringify(body.messages));
@@ -148,7 +148,7 @@ test("regression: create thesis.md -> clarify turn -> delete keeps same rootThre
       callIdx++;
       const body = JSON.parse(init.body);
       seenPrompts.push(JSON.stringify(body.messages));
-      return Response.json({ choices: [{ message: { content: JSON.stringify({ kind: "work" }) } }], model: "openai/gpt-oss-120b" });
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ intent: "work", confidence: 0.95, missingSlots: [] }) } }], model: "openai/gpt-oss-120b" });
     };
     const r3 = await handleChat(new Request("https://v2.example.com/api/chat", {
       method: "POST",
