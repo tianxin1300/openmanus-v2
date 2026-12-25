@@ -365,7 +365,7 @@ test("owner-wide bearer scope rejects repositories owned by other accounts", asy
 });
 
 test("owner-wide bearer scope fails closed for malformed or invalid configuration formats", async () => {
-  for (const invalidScope of ["not-json", JSON.stringify(["tianxin1300/**"]), JSON.stringify(["tianxin1300"])]) {
+  for (const invalidScope of ["not-json", JSON.stringify(["tianxin1300/**"]), JSON.stringify(["tianxin1300"]), JSON.stringify([]), JSON.stringify(["tianxin1300/*", "tianxin1300/*"])]) {
     const denied = await mcpWorker.fetch(rpc("tools/call", {
       name: "get_file",
       arguments: { repo: "tianxin1300/another-private-repo", path: "README.md" },
