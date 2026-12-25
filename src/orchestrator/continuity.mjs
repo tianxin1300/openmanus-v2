@@ -113,7 +113,7 @@ export async function resolveAncestorContext(env, userId, repo, startTask, { max
     if (id) visited.add(id);
     chain.push(cur);
     hops++;
-    const nextId = cur.parentTaskId || cur.lastWorkTaskId || cur.upgradedFromThreadId || null;
+    const nextId = cur.latestTaskId || cur.parentTaskId || cur.lastWorkTaskId || cur.upgradedFromThreadId || null;
     if (!nextId || !env?.TASKS || !userId || !repo || visited.has(nextId)) break;
     try {
       cur = await getTaskRecord(env, userId, repo, nextId);
