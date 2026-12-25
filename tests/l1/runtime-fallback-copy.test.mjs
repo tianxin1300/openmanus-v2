@@ -39,6 +39,18 @@ test("unknown and GitHub errors explain impact and recovery without showing mach
   assert.doesNotMatch(unknown.humanMessage, /workspace_runner_internal_failure/);
 });
 
+test("command failures, deployment denials and unknown task states stay human-readable", async () => {
+  const command = await readFile(new URL("../../src/orchestrator/command-execution.mjs", import.meta.url), "utf8");
+  const progress = await readFile(new URL("../../frontend/js/progress.mjs", import.meta.url), "utf8");
+  const tasks = await readFile(new URL("../../src/orchestrator/tasks.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(command, /Actions Run/);
+  assert.match(command, /humanizeToolError\\(execution\\.error/);
+  assert.match(progress, /STATUS_LABELS\\[status\\] \\|\\| "处理中"/);
+  assert.doesNotMatch(progress, /STATUS_LABELS\\[status\\] \\|\\| status/);
+  assert.match(tasks, /没有申请这项任务生产部署的权限/);
+  assert.doesNotMatch(tasks, /没有取消这项任务的权限/);
+});
+
 test("browser API converts machine-only and mixed backend errors into Chinese guidance", async () => {
   const originalFetch = globalThis.fetch;
   try {
