@@ -1,0 +1,174 @@
+import { spawnSync } from "node:child_process";
+
+const SHA_RE = /^[0-9a-f]{40}$/;
+const BRANCH_RE = /^[A-Za-z0-9._/-]{1,160}$/;
+const OPERATIONS = new Set(["rebase", "merge", "continue"]);
+
+function branch(value, field) {
+  if (typeof value !== "string" || !BRANCH_RE.test(value) || value.startsWith("-") ||
+      value.split("/").some(part => !part || part === "." || part === "..") || value.includes("//")) {
+    throw new Error("invalid_" + field);
+  }
+  return value;
+}
+
+function git(cwd, args, extraEnv = {}) {
+  const result = spawnSync("git", args, {
+    cwd, encoding: "utf8", maxBuffer: 2 * 1024 * 1024,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", ...extraEnv }
+  });
+  return { code: result.status ?? 1, stdout: String(result.stdout || "").trim(), stderr: String(result.stderr || "").trim() };
+}
+
+function requireGit(cwd, args, code) {
+  const result = git(cwd, args);
+  if (result.code !== 0) throw new Error(code + ":" + result.stderr.slice(0, 240));
+  return result.stdout;
+}
+
+function conflicts(cwd) {
+  const result = git(cwd, ["diff", "--name-only", "--diff-filter=U"]);
+  if (result.code !== 0) throw new Error("conflict_file_discovery_failed");
+  return result.stdout ? result.stdout.split("\n").filter(Boolean).sort() : [];
+}
+
+function validateInput(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("git_ops_input_invalid");
+  const required = ["repo", "source_branch", "target_branch", "pr_number", "operation", "expected_head_sha", "request_id"];
+  if (Object.keys(input).some(key => ![...required, "resolutions"].includes(key)) || required.some(key => input[key] === undefined)) {
+    throw new Error("git_ops_input_schema_invalid");
+  }
+  if (input.repo !== "tianxin1300/openmanus-v2") throw new Error("git_ops_repository_denied");
+  const source = branch(input.source_branch, "source_branch");
+  const target = branch(input.target_branch, "target_branch");
+  if (["main", "master"].includes(source.toLowerCase())) throw new Error("main_source_branch_forbidden");
+  if (source === target) throw new Error("source_and_target_must_differ");
+  if (!OPERATIONS.has(input.operation)) throw new Error("git_ops_operation_not_allowlisted");
+  if (!Number.isSafeInteger(input.pr_number) || input.pr_number < 1) throw new Error("invalid_pr_number");
+  if (!SHA_RE.test(String(input.expected_head_sha || ""))) throw new Error("invalid_expected_head_sha");
+  if (!/^mcp-[0-9a-f]{48}$/.test(String(input.request_id || ""))) throw new Error("invalid_request_id");
+  const resolutions = input.resolutions ?? [];
+  if (!Array.isArray(resolutions) || resolutions.length > 50) throw new Error("git_ops_resolutions_invalid");
+  const seen = new Set();
+  for (const item of resolutions) {
+    if (!item || typeof item !== "object" || Object.keys(item).sort().join(",") !== "path,strategy" ||
+        typeof item.path !== "string" || !item.path || item.path.startsWith("/") ||
+        item.path.split("/").some(part => !part || part === "." || part === "..") ||
+        item.path.split("/").includes(".git") || !["ours", "theirs"].includes(item.strategy) || seen.has(item.path)) {
+      throw new Error("git_ops_resolution_invalid");
+    }
+    seen.add(item.path);
+  }
+  if (input.operation !== "continue" && resolutions.length) throw new Error("resolutions_only_allowed_for_continue");
+  return { ...input, source_branch: source, target_branch: target, resolutions };
+}
+
+async function verifyPullRequest(input, token, fetchImpl) {
+  if (!token) throw new Error("github_token_unavailable");
+  const response = await fetchImpl("https://api.github.com/repos/" + input.repo + "/pulls/" + input.pr_number, {
+    headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "openmanus-v2-git-ops-runner" }
+  });
+  if (!response.ok) throw new Error("pull_request_lookup_failed_http_" + response.status);
+  const pr = await response.json();
+  if (pr.state !== "open" || pr.merged_at) throw new Error("source_pull_request_not_open");
+  if (pr.head?.ref !== input.source_branch || pr.base?.ref !== input.target_branch ||
+      pr.head?.repo?.full_name !== input.repo || pr.base?.repo?.full_name !== input.repo) {
+    throw new Error("source_branch_not_matching_open_same_repo_pr");
+  }
+  if (String(pr.head?.sha || "").toLowerCase() !== input.expected_head_sha) throw new Error("source_head_sha_changed");
+  return pr;
+}
+
+function abortOperation(cwd, operation) {
+  if (operation === "continue" || operation === "rebase") git(cwd, ["rebase", "--abort"]);
+  else git(cwd, ["merge", "--abort"]);
+}
+
+function applyExplicitResolutions(cwd, files, resolutions) {
+  const byPath = new Map(resolutions.map(item => [item.path, item.strategy]));
+  if (files.some(path => !byPath.has(path)) || [...byPath.keys()].some(path => !files.includes(path))) return false;
+  for (const path of files) {
+    const result = git(cwd, ["checkout", "--" + byPath.get(path), "--", path]);
+    if (result.code !== 0) throw new Error("explicit_conflict_resolution_failed:" + path);
+    const staged = git(cwd, ["add", "--", path]);
+    if (staged.code !== 0) throw new Error("conflict_stage_failed:" + path);
+  }
+  return true;
+}
+
+export async function executeGitOps({ input: rawInput, cwd = process.cwd(), token, runId = null, fetchImpl = fetch }) {
+  const input = validateInput(rawInput);
+  await verifyPullRequest(input, token, fetchImpl);
+  const currentBranch = requireGit(cwd, ["branch", "--show-current"], "source_branch_read_failed");
+  if (currentBranch !== input.source_branch) throw new Error("checked_out_source_branch_mismatch");
+  const currentHead = requireGit(cwd, ["rev-parse", "HEAD"], "source_head_read_failed");
+  if (currentHead !== input.expected_head_sha) throw new Error("source_head_sha_changed_before_execution");
+  requireGit(cwd, ["fetch", "--no-tags", "origin", input.target_branch], "target_branch_fetch_failed");
+  const targetRef = "FETCH_HEAD";
+  const targetSha = requireGit(cwd, ["rev-parse", targetRef], "target_head_read_failed");
+  let operationResult;
+  if (input.operation === "merge") {
+    const result = git(cwd, ["merge", "--no-edit", targetRef]);
+    if (result.code !== 0) {
+      const files = conflicts(cwd);
+      abortOperation(cwd, "merge");
+      if (files.length) return { status: "conflict_aborted", repository: input.repo, operation: input.operation, source_branch: input.source_branch, target_branch: input.target_branch, old_head: currentHead, target_head: targetSha, new_head: currentHead, conflict_files: files, run_id: runId, push_result: "not_attempted" };
+      throw new Error("git_merge_failed:" + result.stderr.slice(0, 240));
+    }
+    operationResult = "merged";
+  } else {
+    const result = git(cwd, ["rebase", targetRef]);
+    let iterations = 0;
+    while (result.code !== 0 || git(cwd, ["rev-parse", "--verify", "REBASE_HEAD"]).code === 0) {
+      const files = conflicts(cwd);
+      if (!files.length) {
+        abortOperation(cwd, "rebase");
+        throw new Error("git_rebase_failed_without_conflict_files");
+      }
+      if (input.operation !== "continue" || iterations >= 20 || !applyExplicitResolutions(cwd, files, input.resolutions)) {
+        abortOperation(cwd, "rebase");
+        return { status: "conflict_aborted", repository: input.repo, operation: input.operation, source_branch: input.source_branch, target_branch: input.target_branch, old_head: currentHead, target_head: targetSha, new_head: currentHead, conflict_files: files, run_id: runId, push_result: "not_attempted" };
+      }
+      const continued = git(cwd, ["-c", "core.editor=true", "rebase", "--continue"]);
+      iterations += 1;
+      if (continued.code !== 0 && !conflicts(cwd).length) {
+        abortOperation(cwd, "rebase");
+        throw new Error("git_rebase_continue_failed:" + continued.stderr.slice(0, 240));
+      }
+      if (continued.code === 0 && git(cwd, ["rev-parse", "--verify", "REBASE_HEAD"]).code !== 0) break;
+    }
+    operationResult = input.operation === "continue" ? "rebased_with_explicit_resolutions" : "rebased";
+  }
+  const newHead = requireGit(cwd, ["rev-parse", "HEAD"], "new_head_read_failed");
+  const auth = Buffer.from("x-access-token:" + token).toString("base64");
+  const push = git(cwd, ["-c", "http.extraheader=AUTHORIZATION: basic " + auth,
+    "push", "--force-with-lease=refs/heads/" + input.source_branch + ":" + input.expected_head_sha,
+    "origin", "HEAD:refs/heads/" + input.source_branch]);
+  if (push.code !== 0) throw new Error("source_branch_push_failed:" + push.stderr.slice(0, 240));
+  const remoteHead = requireGit(cwd, ["ls-remote", "origin", "refs/heads/" + input.source_branch], "pushed_head_verification_failed").split(/\s+/)[0];
+  if (remoteHead !== newHead) throw new Error("pushed_head_mismatch");
+  const prResponse = await fetchImpl("https://api.github.com/repos/" + input.repo + "/pulls/" + input.pr_number, {
+    headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "openmanus-v2-git-ops-runner" }
+  });
+  if (!prResponse.ok) throw new Error("post_push_pr_verification_failed_http_" + prResponse.status);
+  const updatedPr = await prResponse.json();
+  if (updatedPr.state !== "open" || updatedPr.head?.ref !== input.source_branch ||
+      String(updatedPr.head?.sha || "").toLowerCase() !== newHead) throw new Error("post_push_pr_head_verification_failed");
+  return { status: "success", repository: input.repo, operation: input.operation, operation_result: operationResult, source_branch: input.source_branch, target_branch: input.target_branch, old_head: currentHead, target_head: targetSha, new_head: newHead, conflict_files: [], run_id: runId, push_result: "pushed_and_verified", pr_number: input.pr_number };
+}
+
+export async function main(env = process.env) {
+  const input = JSON.parse(env.GIT_OPS_INPUT || "null");
+  const result = await executeGitOps({ input, cwd: process.cwd(), token: env.GITHUB_TOKEN, runId: env.GITHUB_RUN_ID || null });
+  console.log("GIT_OPS_RESULT_JSON=" + JSON.stringify(result));
+  if (result.new_head) console.log("HEAD_SHA=" + result.new_head);
+  console.log("PUSH_RESULT=" + result.push_result);
+  return result;
+}
+
+if (process.argv[1] && import.meta.url === new URL("file://" + process.argv[1]).href) {
+  main().catch(error => {
+    console.error("GIT_OPS_ERROR=" + String(error?.message || "git_ops_failed").slice(0, 300));
+    process.exitCode = 1;
+  });
+}
