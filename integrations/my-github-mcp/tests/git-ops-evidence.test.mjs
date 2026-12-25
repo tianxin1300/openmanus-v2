@@ -9,7 +9,7 @@ const TARGET_HEAD = "c".repeat(40);
 const requestId = "mcp-" + "d".repeat(48);
 const inputs = { operation: "merge", source_branch: "feature/git-ops", target_branch: "main", pr_number: 17, expected_head_sha: HEAD };
 const artifact = () => ({ request_id: requestId, repository: "tianxin1300/openmanus-v2", operation: "merge", source_branch: inputs.source_branch, target_branch: inputs.target_branch, pr_number: 17, old_head: HEAD, target_head: TARGET_HEAD, new_head: NEW_HEAD, conflict_files: [], resolved_paths: [], run_id: 502, push_result: "pushed_and_verified", status: "success" });
-const valid = value => validateGitOpsArtifact({ artifact: value, requestId, repo: "tianxin1300/openmanus-v2", inputs, targetRunId: 502 });
+const valid = value => validateGitOpsArtifact({ artifact: value, requestId, repo: "tianxin1300/openmanus-v2", inputs, targetRunId: 502, remoteHead: NEW_HEAD, prHead: NEW_HEAD, prState: "open", prHeadRef: inputs.source_branch, prBaseRef: inputs.target_branch });
 
 test("git ops evidence accepts only a matching completed Run and operation envelope", () => { assert.equal(valid(artifact()), true); });
 test("git ops evidence rejects a forged Run ID", () => { assert.equal(valid({ ...artifact(), run_id: 999 }), false); });
