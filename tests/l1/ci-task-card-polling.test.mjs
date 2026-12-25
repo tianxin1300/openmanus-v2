@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { isTerminalStatus } from "../../frontend/js/progress.mjs";
 import { buildStatusSummaryText } from "../../frontend/js/task-actions.mjs";
-import { buildPendingCiTimeoutUpdate, isPendingCiExpired } from "../../src/orchestrator/async-ci.mjs";
+import { buildPendingCiTimeoutUpdate, isPendingCiExpired, requestCiFollowUpSchedule, scheduleCiFollowUpAlarm } from "../../src/orchestrator/async-ci.mjs";
 
 test("pending CI becomes a terminal timeout with a user-facing explanation after 15 minutes", () => {
   const startedAt = "2026-12-25T06:00:00.000Z";
