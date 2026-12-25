@@ -83,7 +83,7 @@ export async function checkTaskViewports(page) {
     pr: null,
     messages: [
       { role: "user", content: "检查 src/orchestrator/very/deeply/nested/module/runner-checkpoint-handler.mjs 的提交 0ecba198a787cc10292ada6043c027e670863a48" },
-      { role: "assistant", content: "报错：`model_returned_no_patches_for_step:create-branch-with-very-long-unbroken-identifier_007de4ae`，文件 `src/orchestrator/very/deeply/nested/module/runner-checkpoint-handler.mjs`，SHA `0ecba198a787cc10292ada6043c027e670863a48`。" },
+      { role: "assistant", content: "创建分支时，GitHub 没有确认目标分支创建成功；本次任务没有继续修改文件。请检查仓库授权和分支名称后重试。目标文件：`src/orchestrator/very/deeply/nested/module/runner-checkpoint-handler.mjs`，当前基线 SHA：`0ecba198a787cc10292ada6043c027e670863a48`。" },
     ],
     diff: [{ path: "src/orchestrator/very/deeply/nested/module/runner-checkpoint-handler.mjs", status: "modified", before: "a", after: "b", additions: 1, deletions: 1 }],
     createdAt: new Date(Date.now() - 60000).toISOString(),
