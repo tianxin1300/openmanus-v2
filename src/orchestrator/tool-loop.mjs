@@ -3,7 +3,6 @@ import {
   assertWriteCompletionEvidence,
   buildTerminalToolSpec,
   classifyMcpTool,
-  looksLikeWriteClaim,
   mountMcpTools,
   normalizePrArgs,
   parseMcpToolObject,
@@ -24,11 +23,14 @@ import { json } from "../shared/http.mjs";
 import {
   READBACK_TOOL_MAP,
   emitThreadEvents,
+  extractReadOutcome,
+  extractTargetMeta,
   safeAudit,
   summarizePrResult,
   prObjectFromReadback,
   runReadOnlyWorkspaceExec,
 } from "./tool-loop-helpers.mjs";
+import { getLatestEventSeq, enforceExecutionEvidence } from "./evidence-gate.mjs";
 
 export { emitThreadEvents };
 
@@ -106,10 +108,12 @@ export async function runChatToolLoop({
     { role: "user", content: message },
   ];
 
+  const turnStartSeq = await getLatestEventSeq(env, targetTask);
   const executedCalls = [];
   let finalReply = "";
   let modelUsed = null;
   let lastPrResult = null;
+  let evidenceMeta = null;
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
     let detail;
@@ -123,16 +127,10 @@ export async function runChatToolLoop({
     const toolCalls = Array.isArray(detail?.tool_calls) ? detail.tool_calls : [];
 
     if (!toolCalls.length) {
-      finalReply = String(detail?.text || "").trim();
-      const hasVerifiedWrite = executedCalls.some((c) => c.ok && c.access === "write_gated");
-      const hasFirstPersonWriteClaim = /(?:我已|我已经|已为你|已帮你).{0,8}(?:关闭|合并|删除|修改|创建|更新|部署|回滚)/.test(finalReply);
-      const readOnlyPrStateSummary = Boolean(lastPrResult) && !hasFirstPersonWriteClaim;
-      if (looksLikeWriteClaim(finalReply) && !hasVerifiedWrite && !readOnlyPrStateSummary) {
-        finalReply = "服务端拦截：本次对话没有真实写操作执行与回读验证证据，不能报告操作已完成。";
-        await emitThreadEvents(env, targetTask, [
-          { type: "stream.warning", data: { code: "write_claim_blocked", message: finalReply } },
-        ]);
-      }
+      const candidateReply = String(detail?.text || "").trim();
+      const gated = await enforceExecutionEvidence({ env, task: targetTask, reply: candidateReply, afterSeq: turnStartSeq });
+      finalReply = gated.reply;
+      evidenceMeta = { blocked: gated.blocked, reason: gated.reason, evidence: gated.evidence };
       break;
     }
 
@@ -258,17 +256,23 @@ export async function runChatToolLoop({
         if (!authorize(user, cap, resScope).allowed) throw new Error("policy_denied:" + cap);
         const raw = await callTool(env, toolName, normalizedArgs, { user });
         const parsed = parseMcpToolObject(raw);
+        if (raw?.isError || (parsed && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.error === "string" && parsed.error)) {
+          throw new Error(typeof parsed?.error === "string" && parsed.error ? parsed.error : summarizeToolPayload(parsed, 200) || "mcp_tool_error");
+        }
         if (toolName === "get_pr") lastPrResult = parsed;
         const preview = summarizeToolPayload(parsed, 500);
+        const readTarget = extractTargetMeta(normalizedArgs, repo);
+        const readOutcome = extractReadOutcome(toolName, parsed, readTarget.pr_number);
         await emitThreadEvents(env, targetTask, [
-          { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: true, result: preview } },
+          { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: true, target: readTarget, ...(readOutcome ? { outcome: readOutcome } : {}), result: preview } },
         ]);
         executedCalls.push({ toolCallId: callId, tool: toolName, args: normalizedArgs, ok: true, result: preview, access: "read" });
         messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify(parsed) });
       } catch (err) {
         const safeErr = redactAllSecrets(err instanceof Error ? err.message : String(err), env).slice(0, 240);
+        const readTarget = extractTargetMeta(normalizedArgs, repo);
         await emitThreadEvents(env, targetTask, [
-          { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: false, error: safeErr } },
+          { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: false, target: readTarget, error: safeErr } },
         ]);
         executedCalls.push({ toolCallId: callId, tool: toolName, args: normalizedArgs, ok: false, error: safeErr, access: "read" });
         messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ error: safeErr }) });
@@ -297,6 +301,7 @@ export async function runChatToolLoop({
     toolsMounted: true,
     toolCount: allTools.length,
     toolCalls: executedCalls,
+    ...(evidenceMeta?.blocked ? { evidenceBlocked: true, evidenceReason: evidenceMeta.reason } : {}),
     modelUsed,
     ...boundPayload,
     ...(nextBoundPr ? { boundPr: nextBoundPr } : {}),
@@ -332,9 +337,10 @@ export async function executeApprovedMcpWrite({
   }
 
   const execCallId = "write-" + crypto.randomUUID().slice(0, 8);
+  const writeTarget = extractTargetMeta(args, targetRepo);
   await emitThreadEvents(env, targetTask, [
-    { type: "tool.approval.approved", data: { toolCallId: execCallId, tool: toolName, args: summarizeToolPayload(args, 400) } },
-    { type: "tool.call.started", data: { toolCallId: execCallId, tool: toolName, args: summarizeToolPayload(args, 400) } },
+    { type: "tool.approval.approved", data: { toolCallId: execCallId, tool: toolName, target: writeTarget, args: summarizeToolPayload(args, 400) } },
+    { type: "tool.call.started", data: { toolCallId: execCallId, tool: toolName, target: writeTarget, args: summarizeToolPayload(args, 400) } },
   ]);
 
   let execResult;
@@ -342,12 +348,12 @@ export async function executeApprovedMcpWrite({
     execResult = await callTool(env, toolName, args, { user });
     const parsedExec = parseMcpToolObject(execResult);
     await emitThreadEvents(env, targetTask, [
-      { type: "tool.call.finished", data: { toolCallId: execCallId, tool: toolName, ok: true, result: summarizeToolPayload(parsedExec, 500) } },
+      { type: "tool.call.finished", data: { toolCallId: execCallId, tool: toolName, ok: true, target: writeTarget, result: summarizeToolPayload(parsedExec, 500) } },
     ]);
   } catch (err) {
     const safeErr = redactAllSecrets(err instanceof Error ? err.message : String(err), env).slice(0, 240);
     await emitThreadEvents(env, targetTask, [
-      { type: "tool.call.finished", data: { toolCallId: execCallId, tool: toolName, ok: false, error: safeErr } },
+      { type: "tool.call.finished", data: { toolCallId: execCallId, tool: toolName, ok: false, target: writeTarget, error: safeErr } },
     ]);
     const failReply = "写操作「" + toolName + "」执行失败，未完成：" + safeErr;
     const saved = await persist({ reply: failReply, kind: "chat", thread: targetTask, modelUsed: null, pendingAction: null });
@@ -363,20 +369,21 @@ export async function executeApprovedMcpWrite({
     const expectedVerifyTool = READBACK_TOOL_MAP[toolName] || null;
     if (expectedVerifyTool) {
       await emitThreadEvents(env, targetTask, [
-        { type: "tool.call.started", data: { toolCallId: verifyCallId, tool: expectedVerifyTool, args: summarizeToolPayload(args, 400) } },
+        { type: "tool.call.started", data: { toolCallId: verifyCallId, parentToolCallId: execCallId, tool: expectedVerifyTool, target: writeTarget, args: summarizeToolPayload(args, 400) } },
       ]);
     }
     verification = await verifyMcpWriteReadback({ env, toolName, args, scope: { user }, callTool });
     if (verification.verifyTool) {
+      const readOutcome = extractReadOutcome(verification.verifyTool, verification.data, writeTarget.pr_number);
       await emitThreadEvents(env, targetTask, [
-        { type: "tool.call.finished", data: { toolCallId: verifyCallId, tool: verification.verifyTool, ok: verification.verified, result: summarizeToolPayload(verification.data, 500) } },
+        { type: "tool.call.finished", data: { toolCallId: verifyCallId, parentToolCallId: execCallId, tool: verification.verifyTool, ok: verification.verified, target: writeTarget, ...(readOutcome ? { outcome: readOutcome } : {}), result: summarizeToolPayload(verification.data, 500) } },
       ]);
     }
   } catch (err) {
     const safeErr = redactAllSecrets(err instanceof Error ? err.message : String(err), env).slice(0, 240);
     verification = { verified: false, verifyTool: "readback", data: null, summary: "回读验证异常：" + safeErr };
     await emitThreadEvents(env, targetTask, [
-      { type: "tool.call.finished", data: { toolCallId: verifyCallId, tool: "readback", ok: false, error: safeErr } },
+      { type: "tool.call.finished", data: { toolCallId: verifyCallId, parentToolCallId: execCallId, tool: "readback", ok: false, target: writeTarget, error: safeErr } },
     ]);
   }
 

@@ -22,8 +22,8 @@ async function audit(env, task, type, payload) {
   await auditFor(env, task).write(buildEventEnvelope(task, type, payload));
 }
 
-async function continueTask(body, env, user, attachments) {
-  return handleRunningTaskMessage(body, env, user, attachments);
+async function continueTask(body, env, user, attachments, options = {}) {
+  return handleRunningTaskMessage(body, env, user, attachments, options);
 }
 
 export async function handleChat(request, env, user, options = {}) {
@@ -33,7 +33,7 @@ export async function handleChat(request, env, user, options = {}) {
   const parsedAtt = normalizeAttachments(body.attachments);
   if (!parsedAtt.ok) return json({ error: parsedAtt.error }, 400);
   const message = body.message.trim(), repo = typeof body.repo === "string" ? body.repo : "";
-  if (body.taskId) return continueTask({ ...body, repo, message }, env, user, parsedAtt.items);
+  if (body.taskId) return continueTask({ ...body, repo, message }, env, user, parsedAtt.items, options);
 
   const requestedThreadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
   const bodyParentId = typeof body.parentTaskId === "string" ? body.parentTaskId.trim() : (typeof body.parent_task_id === "string" ? body.parent_task_id.trim() : "");

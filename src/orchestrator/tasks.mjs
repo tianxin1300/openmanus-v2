@@ -365,7 +365,7 @@ export async function approveTask(id, url, env, user) {
   const r = await owned(id, url, env, user, "task:approve");
   if (r.error) return r.error;
   const expired = await expireTaskIfNeeded(env, r.task);
-  if (expired.expired) return json({ error: "approval_expired", message: "等待审批已超过 24 小时，审批已过期并从待办列表移除；Diff、PR 与审计证据仍保留可查。", status: "EXPIRED" }, 410);
+  if (expired.expired) return json({ error: "approval_expired", message: "等待审批已超过 6 小时，审批已过期并从待办列表移除；Diff、PR 与审计证据仍保留可查。", status: "EXPIRED" }, 410);
   if (r.task.status !== "AWAITING_APPROVAL") return json({ error: "task_not_awaiting_approval" }, 409);
   const ci = r.task.ci || {};
   if (ci.status !== "completed" || ci.conclusion !== "success" || !r.task.headSha || ci.headSha !== r.task.headSha) {
