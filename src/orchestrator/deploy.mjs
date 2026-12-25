@@ -297,6 +297,7 @@ export async function rollbackRuntimeManual(request, env, user) {
 export async function deployRuntimeManual(request, env, user) {
   const body = await readJson(request).catch(() => ({}));
   const repo = typeof body?.repo === "string" ? body.repo.trim() : "";
+  const taskId = typeof body?.taskId === "string" ? body.taskId.trim() : "";
   if (!repo) return json({ error: "repo_required", message: "请先选择要部署的仓库。" }, 400);
   const access = await githubAppAccess(env, user, repo);
   if (!access.ok) return json({ message: access.message || "GitHub App 仓库授权校验未通过；底层原因已记录在审计中。" }, access.status || 403);
