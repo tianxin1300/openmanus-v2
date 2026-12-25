@@ -230,7 +230,7 @@ function redactLogLine(value) {
     .replace(/(\bBearer\s+)[A-Za-z0-9._~+\/-]+=*/gi, "$1[REDACTED]")
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "[REDACTED_GITHUB_TOKEN]")
     .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[REDACTED_JWT]")
-    .replace(/(\b(?:api[_-]?key|api[_-]?token|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret|authorization)\b\s*[:=]\s*)["']?[^\s,"'}]+/gi, "$1[REDACTED]")
+    .replace(/["']?\b(?:api[_-]?key|api[_-]?token|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret|authorization)\b["']?\s*[:=]\s*["']?([^\s,"'}]+)/gi, "[REDACTED]")
     .replace(/<\/?(script|iframe|object|embed)(?:\s[^>]*)?>/gi, "[$1_TAG_REDACTED]")
     .replace(/\u0060/g, "ˋ");
 }
