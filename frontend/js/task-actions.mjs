@@ -30,7 +30,8 @@ export function buildStatusSummaryText(task) {
     const done = (task.steps || []).filter((step) => step.status === "completed").length;
     const active = (task.steps || []).find((step) => step.status === "in_progress");
     const files = [...new Set([...(task.diff || []).map((item) => item?.path), ...(task.longDocState?.writtenToBranch && task.longDocState.path ? [task.longDocState.path] : [])].filter(Boolean))];
-    const elapsed = Number.isFinite(Date.parse(task.createdAt || "")) ? Math.max(1, Math.floor((Date.now() - Date.parse(task.createdAt)) / 1000)) : null;
+    const startedAt = Date.parse(task.createdAt || ""), endedAt = Date.parse(task.updatedAt || "");
+    const elapsed = Number.isFinite(startedAt) ? Math.max(1, Math.floor(((Number.isFinite(endedAt) ? endedAt : Date.now()) - startedAt) / 1000)) : null;
     const chapters = task.longDocState ? "已完成 " + (task.longDocState.completedChapters || []).length + " 章，累计约 " + (task.longDocState.chaptersEvidence || []).reduce((sum, item) => sum + (Number(item.actualChars) || 0), 0) + " 字。" : "";
     const fileState = files.length
       ? "文件改动保留在分支「" + (task.branch || "当前分支") + "」：" + files.join("、") + "；没有自动删除。"
