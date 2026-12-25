@@ -72,6 +72,28 @@ jobs:
             exit 1
           fi
 
+      - name: Claim task stream token
+        continue-on-error: true
+        env:
+          CF_ACCESS_CLIENT_ID: ${{ secrets.RUNNER_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.RUNNER_ACCESS_CLIENT_SECRET }}
+          WORKER_URL: https://openmanus-v2.tianxinyuan881.workers.dev
+          INPUT_REPO: ${{ inputs.repo }}
+          TASK_ID: ${{ inputs.task_id }}
+          TOOL_CALL_ID: ${{ inputs.tool_call_id }}
+        run: |
+          set -euo pipefail
+          umask 077
+          STREAM_DIR="$RUNNER_TEMP/task-stream"
+          mkdir -p "$STREAM_DIR"
+          if [ -z "$CF_ACCESS_CLIENT_ID" ] || [ -z "$CF_ACCESS_CLIENT_SECRET" ]; then echo "::warning::Runner Access credentials missing; live task stream disabled."; exit 0; fi
+          BODY="$(jq -cn --arg repo "$INPUT_REPO" --arg task "$TASK_ID" --arg call "$TOOL_CALL_ID" --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '{repo:$repo,task_id:$task,tool_call_id:$call,run_id:$run,run_attempt:$attempt}')"
+          RESPONSE="$(curl -sS -m 20 -X POST "$WORKER_URL/api/runner/claim" -H "content-type: application/json" -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" --data "$BODY" || true)"
+          TOKEN="$(printf '%s' "$RESPONSE" | jq -r '.token // empty' 2>/dev/null || true)"
+          if [ -z "$TOKEN" ]; then echo "::warning::Task stream claim rejected: $(printf '%s' "$RESPONSE" | jq -r '.error // "no_response"' 2>/dev/null | head -c 80 || true)"; exit 0; fi
+          echo "::add-mask::$TOKEN"
+          printf '%s' "$TOKEN" > "$STREAM_DIR/token"
+
       - name: Checkout task branch
         uses: actions/checkout@v4
         with:
