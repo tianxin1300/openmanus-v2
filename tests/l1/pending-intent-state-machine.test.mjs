@@ -293,6 +293,9 @@ test("2. pasted rollback command, explanation, multi-file selection and deletion
     assert.equal(d3a.threadId, d2.threadId, "selection must stay on the original thread id");
     assert.deepEqual(d3a.pendingAction?.knownParams?.targetPaths, ["notes.md", "thesis.md"]);
     assert.deepEqual(d3a.pendingAction?.missingSlots, ["confirmation"]);
+    const selectedRoot = await getTaskRecord(env, USER.userId, REPO, d3a.threadId);
+    assert.deepEqual(selectedRoot.pendingAction.selectionIndexes, [1, 2]);
+    assert.deepEqual(selectedRoot.pendingAction.knownParams.targetPaths, ["notes.md", "thesis.md"]);
 
     const r3b = await handleChat(new Request("https://v2.example.com/api/chat", {
       method: "POST", headers: { "content-type": "application/json" },
