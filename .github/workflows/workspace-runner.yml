@@ -206,7 +206,7 @@ jobs:
             const allowedNpm = new Set(["test", "run", "ci", "ls", "audit", "--version"]);
             const allowedNpmScripts = new Set(["test", "build", "lint", "typecheck", "check"]);
             const nodeDeniedFlags = new Set(["-e", "--eval", "-p", "--print"]);
-            const deniedRe = /(?:\b(?:curl|wget|fetch|nc|ncat|netcat|telnet|ssh|scp|sftp|rsync|sudo|su|doas|chmod|chown|chgrp|mount|umount|chroot|mkfs|fdisk|dd|shutdown|reboot|halt|poweroff|killall|pkill|eval|exec|source|printenv|env|export|set)\b|\brm\b|\bgit\s+push\b|\bgit\s+reset\s+--hard\b|\bterraform\s+destroy\b|\bkubectl\s+delete\b|(?:^|[\s/])(?:\.env|\.ssh|\.aws|\.npmrc|\.git-credentials|id_rsa|id_ed25519|secrets?\.json)(?:$|[\s/])|\.\.(?:/|$)|[;&|\x60<>]|\$\(|\$\{)/i;
+            const deniedRe = /(?:\b(?:curl|wget|fetch|nc|ncat|netcat|telnet|ssh|scp|sftp|rsync|sudo|su|doas|chmod|chown|chgrp|mount|umount|chroot|mkfs|fdisk|dd|shutdown|reboot|halt|poweroff|killall|pkill|eval|exec|source|printenv|env|export|set)\b|\brm\b|\bgit\s+push\b|\bgit\s+reset\s+--hard\b|\bterraform\s+destroy\b|\bkubectl\s+delete\b|(?:^|[\s/])(?:\.env|\.ssh|\.aws|\.npmrc|\.git-credentials|id_rsa|id_ed25519|secrets?\.json)(?:$|[\s/])|\.\.(?:\/|$)|[;&|\x60<>]|\$\(|\$\{)/i;
             const timeoutMs = Number(process.env.TIMEOUT_SEC || "120") * 1000;
             const results = [];
             for (const item of commands) {
