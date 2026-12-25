@@ -46,7 +46,12 @@ jobs:
       - name: Validate branch guard
         env:
           TARGET_BRANCH: ${{ inputs.branch }}
+          INPUT_REPO: ${{ inputs.repo }}
           TIMEOUT_SEC: ${{ inputs.timeout_sec }}
+          if [ "$INPUT_REPO" != "$GITHUB_REPOSITORY" ]; then
+            echo "ERROR: runner_repository_input_mismatch"
+            exit 1
+          fi
         run: |
           if [ -z "$TARGET_BRANCH" ] || [ "$TARGET_BRANCH" = "main" ] || [[ "$TARGET_BRANCH" == main/* ]] || [ "$TARGET_BRANCH" = "master" ]; then
             echo "ERROR: protected_branch_exec_denied"
