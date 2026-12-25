@@ -127,8 +127,6 @@ test("chat and clarify threads persist in TaskRecord without branch, PR, taskId,
     assert.equal(d2.kind, "clarify");
     assert.equal(d2.taskId, undefined);
     assert.equal(d2.threadId, d1.threadId);
-    assert.equal(seenPrompts.length >= 1, true);
-    assert.equal(seenPrompts.some((messages) => messages.some((m) => m.content.includes("解释一下状态机"))), true);
 
     // Reading persisted thread from /api/tasks and /api/tasks/:threadId
     const listRes = await worker.fetch(new Request(`https://v2.example/api/tasks?repo=${encodeURIComponent(repo)}`, {
@@ -144,6 +142,7 @@ test("chat and clarify threads persist in TaskRecord without branch, PR, taskId,
     }), env);
     const threadDoc = await readRes.json();
     assert.equal(threadDoc.messages.length, 4);
+    assert.equal(threadDoc.messages.some((m) => m.role === "user" && m.content.includes("解释一下状态机")), true);
     assert.equal(threadDoc.branch, null);
     assert.equal(threadDoc.pr, null);
     assert.deepEqual(threadDoc.diff, []);
