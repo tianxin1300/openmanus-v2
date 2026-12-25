@@ -63,7 +63,7 @@
       "reason": "Wire copy-path notice banner and selectable fallback input into file viewer"
     },
     "frontend/index.html": {
-      "currentMainSha256": "17b1fdee851857d2abf8e1f34e7f4c25e52a158ef58dba0bbd41db700d3ae1b8",
+      "currentMainSha256": "931ef42256fff74e3e48ab5cd3f02bdfb9f6695a17b924539884b88060b0f076",
       "baselineSha256": "a570c671e60553339629e57ca392f393dcd0e3f4e9aa04c29af38b91d6f27d4c",
       "reason": "Add compact single-line #thread-binding-bar below chat topbar to display bound branch and PR"
     },
