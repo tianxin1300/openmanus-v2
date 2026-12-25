@@ -4,7 +4,7 @@
 
 1. The authenticated server-side GitHub MCP adapter receives `dispatch_workflow`.
 2. The adapter verifies the relay workflow and the selected target workflow on `main`, then dispatches only `.github/workflows/controlled-workflow-dispatch-relay.yml` on `main`.
-3. The Relay accepts `workflow_dispatch` only. It rejects issue-comment triggers and rejects callers other than `openmanus-gateway-app[bot]`.
+3. The Relay accepts `workflow_dispatch` only and authorizes only the fixed repository owner (`github.actor == github.repository_owner`). The MCP adapter still performs repository allowlist and signed-context authorization before dispatch; the Relay additionally pins the repository to `tianxin1300/openmanus-v2`. The same owner check is applied to Git Ops Runner. This matches the actual GitHub API dispatch identity: `tianxin1300`, rather than the GitHub App bot login.
 4. The Relay validates the request and dispatches the selected target workflow on `main`. Workspace commands select the task branch through the validated `branch` input; they do not select the workflow definition ref.
 5. The target workflow run name includes the Gateway-generated `request_id`. The MCP adapter correlates the Relay run and target run with that ID. Both `workspace-runner.yml` and `ci.yml` declare the injected `request_id` input and include it in their run names; the runner also validates its `mcp-` format before executing.
 
@@ -15,6 +15,15 @@
 - `ci.yml`: exact deployment workflow input schema; only `smoke-only`, `deploy-manual`, and `rollback-manual` modes are admitted. Production jobs retain their own production Environment protection and server-side approval checks.
 
 No arbitrary workflow filename, URL, repository, branch ref, or extra target input is accepted.
+
+## Incident evidence: Relay Run 51834853506
+
+- Run: https://github.com/tianxin1300/openmanus-v2/actions/runs/51834853506
+- Job: https://github.com/tianxin1300/openmanus-v2/actions/runs/51834853506/job/160251868325
+- GitHub run metadata reports `event=workflow_dispatch`, `actor.login=tianxin1300`, and `triggering_actor.login=tianxin1300`.
+- The sole `dispatch` job concluded `skipped` and has `steps: []`; GitHub does not produce step logs for a job skipped by its job-level `if` condition. The run/job metadata plus the checked-in condition are the authoritative skip evidence.
+- The previous Relay condition required `openmanus-gateway-app[bot]`, which did not match `tianxin1300`. The target workflow name `git-ops-runner.yml` was active and matched the Relay allowlist; the Runner was therefore never dispatched.
+- The fix authorizes only `github.repository_owner` for `workflow_dispatch`, keeps the fixed repository check and exact workflow/input allowlists, and applies the same condition to the Git Ops Runner. No arbitrary collaborator or issue-comment dispatch is enabled.
 
 ## Token scope
 
@@ -27,7 +36,7 @@ The Relay token has no `contents: write`, no Cloudflare permissions, and is neve
 
 ## Abuse and replay controls
 
-- Only the exact GitHub App actor may trigger the Relay.
+- Only the fixed repository owner may trigger the Relay and Git Ops Runner. The Relay also verifies `actor == repository owner` in its inline validator after enforcing the exact repository name.
 - Repository and target workflow are fixed/allowlisted; target workflow ref is fixed to `main`.
 - Relay request IDs must match `mcp-[0-9a-f]{48}` and must match the request ID injected into the target input.
 - The Relay rejects duplicate request IDs already present in target workflow run names.
