@@ -14,6 +14,7 @@ test("awaiting approval copy reflects pending, failed and exact-head successful 
 
 test("task card keeps polling during awaiting-approval CI pending and paints terminal CI state", async () => {
   const source = await readFile(new URL("../../frontend/js/app.mjs", import.meta.url), "utf8");
+  const progress = await readFile(new URL("../../frontend/js/progress.mjs", import.meta.url), "utf8");
   const paintIndex = source.indexOf("paint(task, { notify: true })");
   const ciPendingIndex = source.indexOf('task.ci?.status !== "pending"', paintIndex);
   assert.equal(isTerminalStatus("AWAITING_APPROVAL"), true);
