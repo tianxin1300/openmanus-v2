@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "../worker.js";
+import { handleOperationalTool } from "../operational-tools.js";
 
 const TOKEN = "dispatch-test-token";
 const GH_TOKEN = "github-test-token";
