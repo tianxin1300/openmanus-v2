@@ -93,6 +93,7 @@ export function createFixtureTask(fixture) {
       prUrl: "https://github.com/tianxin1300/openmanus-v2/pull/25",
       pr: { number: 25, url: "https://github.com/tianxin1300/openmanus-v2/pull/25" },
       headSha: "7e57607477f79b316403163a381a2a12e05184b1",
+      ci: awaiting ? { status: "completed", conclusion: "success", headSha: "7e57607477f79b316403163a381a2a12e05184b1", runId: 25, runIds: [25] } : { status: "pending", conclusion: "pending", headSha: "7e57607477f79b316403163a381a2a12e05184b1" },
       branch: "code/task-fixture",
       diff: SAMPLE_DIFF,
       modelUsed: { provider: "groq", model: "openai/gpt-oss-120b" },
