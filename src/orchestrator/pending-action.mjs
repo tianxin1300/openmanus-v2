@@ -196,9 +196,7 @@ export function buildClarifyForResult({ message, question, repo, continuity, res
   const prNumber = resolvedPrCtx?.pr?.number || continuity?.boundPr?.number || null;
   const prUrl = resolvedPrCtx?.pr?.url || continuity?.boundPr?.url || null;
   const branch = resolvedPrCtx?.branch || continuity?.boundBranch || null;
-  let actionType = inferActionType(message, "");
-  if (!actionType) actionType = inferActionType(question, "clarify_general");
-  if (actionType === "clarify_general" && explicitPaths.length) actionType = "modify_file";
+  const actionType = inferActionType(message, "clarify_general");
   const missingSlots = [];
   if (!explicitPaths.length && actionType !== "clarify_general") missingSlots.push("targetPath");
   else if (explicitPaths.length && /吗[？?]?$|确认/.test(question)) missingSlots.push("confirmation");
@@ -248,13 +246,15 @@ export function resolveDirectDeleteBeforeClassifier({ message, repo, continuity,
   }
   if (candidates.length === 1) {
     const targetPaths = [candidates[0].path];
-    const resolvedAction = { actionType: "delete_file", targetPaths, prNumber: candidates[0].prNumber || prNumber, branch: candidates[0].branch || branch };
-    return {
-      kind: "work",
-      instruction: buildActionInstruction("delete_file", targetPaths, message),
-      resolvedAction,
-      skipReplayHistory: true,
-    };
+    const question = `确认删除 PR #${prNumber || candidates[0].prNumber || ""} 中的 ${targetPaths[0]} 吗？回复“确认删除”才会执行。`;
+    const pendingAction = buildPendingAction({
+      actionType: "delete_file",
+      knownParams: { repo, prNumber, prUrl, branch, targetPaths },
+      missingSlots: ["confirmation"],
+      candidateOptions: candidates,
+      question,
+    });
+    return { kind: "clarify", question, pendingAction };
   }
   if (candidates.length > 1) {
     const question = buildNumberedDeleteQuestion(candidates, prNumber);
@@ -341,7 +341,8 @@ export function resolvePendingActionTurn({ pendingAction, message, repo, continu
       };
     }
     if (candidates.length === 1) {
-      const actionType = pendingAction.actionType === "clarify_general" ? "delete_file" : pendingAction.actionType;
+      const actionType = pendingAction.actionType === "clarify_general" ? inferActionType(trimmed, "clarify_general") : pendingAction.actionType;
+      if (actionType === "clarify_general") return { matched: true, decision: "clarify", clearPendingAction: false, pendingAction, question: "请明确要查看、解释、修改还是删除这个文件；未确认前不会改动仓库。" };
       const targetPaths = [candidates[0].path];
       return {
         matched: true,
