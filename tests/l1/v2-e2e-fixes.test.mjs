@@ -21,8 +21,8 @@ test("sanitizePlan normalizes uppercase and spaced step IDs to lowercase slugs, 
     ]
   });
   assert.deepEqual(steps, [
-    { id: "step-1-create-docs", title: "Create smoke note", status: "pending", source: "model" },
-    { id: "update_readme", title: "Update README note", status: "pending", source: "model" }
+    { id: "step-1-create-docs", title: "更新项目文档", status: "pending", source: "model" },
+    { id: "update_readme", title: "更新项目文档", status: "pending", source: "model" }
   ]);
   const badPlan = { steps: [{ id: "  ", title: "blank" }, { id: "Approval", title: "reserved" }] };
   assert.throws(
