@@ -162,6 +162,7 @@ export async function syncPendingDeployment(env, task) {
 
     let versionId = "";
     let deploymentId = "";
+    let trafficPercent = null;
     try {
       const jobsData = toolPayload(await callGithubMcpTool(env, "list_run_jobs", {
         repo: task.repo, run_id: run.id, filter: "latest", per_page: 100, page: 1,
