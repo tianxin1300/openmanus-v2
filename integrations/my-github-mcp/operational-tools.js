@@ -385,6 +385,7 @@ async function gitOps(args, context, dispatch) {
 
 export async function handleOperationalTool(name, args, context, env, dispatch) {
   if (!OPERATIONAL_TOOL_NAMES.has(name)) throw new Error("operational_tool_not_supported");
+  if (name === "git_ops") return gitOps(args, context, dispatch);
   if (name === "merge_guard") return mergeGuard(args, context);
   if (name === "ci_watch") return ciWatch(args, context, env);
   if (name === "deploy_verify") return deployVerify(args, env);
