@@ -106,7 +106,16 @@ jobs:
           ACTIONS_RESULTS_URL: ""
           ACTIONS_CACHE_URL: ""
         run: |
-          node --input-type=module -e '
+          set -euo pipefail
+          RUNNER_USER="$(id -un)"
+          RUNNER_GROUP="$(id -gn)"
+          SANDBOX_HOME="$(mktemp -d /tmp/workspace-exec.XXXXXX)"
+          SAFE_PATH="$PATH"
+          sudo chown -R -h nobody:nogroup "$GITHUB_WORKSPACE"
+          sudo chmod -R u+rwX "$GITHUB_WORKSPACE"
+          sudo chown nobody:nogroup "$SANDBOX_HOME"
+          set +e
+          sudo -u nobody -- /usr/bin/env HOME="$SANDBOX_HOME" PATH="$SAFE_PATH" CI=true NODE_ENV=test TIMEOUT_SEC="$TIMEOUT_SEC" COMMANDS_JSON="$COMMANDS_JSON" TASK_ID="$TASK_ID" TOOL_CALL_ID="$TOOL_CALL_ID" node --input-type=module -e '
             import { spawnSync } from "node:child_process";
             import { writeFileSync } from "node:fs";
             const commands = JSON.parse(process.env.COMMANDS_JSON || "[]");
@@ -147,6 +156,12 @@ jobs:
             writeFileSync("workspace-exec-result.json", JSON.stringify({ taskId: process.env.TASK_ID, toolCallId: process.env.TOOL_CALL_ID, ok: !failed, results }, null, 2));
             if (failed) process.exit(1);
           '
+          EXEC_STATUS=$?
+          set -e
+          sudo chown -R -h "$RUNNER_USER:$RUNNER_GROUP" "$GITHUB_WORKSPACE"
+          sudo chmod -R u+rwX "$GITHUB_WORKSPACE"
+          sudo rm -rf "$SANDBOX_HOME"
+          exit "$EXEC_STATUS"
 
       - name: Emit command output to runner logs
         if: always()
