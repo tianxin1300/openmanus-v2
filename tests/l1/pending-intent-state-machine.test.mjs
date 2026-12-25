@@ -167,7 +167,8 @@ test("chat command confirmation handler uses workspace_exec and the production d
   const entry = await readFile(new URL("../../src/orchestrator/entry.mjs", import.meta.url), "utf8");
   const execution = await readFile(new URL("../../src/orchestrator/command-execution.mjs", import.meta.url), "utf8");
   const principal = await readFile(new URL("../../src/orchestrator/principal.mjs", import.meta.url), "utf8");
-  assert.match(principal, /workspace:exec/);
+  assert.doesNotMatch(principal, /workspace:exec/);
+  assert.match(execution, /"workspace:exec"/);
   assert.match(entry, /handleConfirmedChatCommand/);
   assert.match(execution, /executeWorkspaceTool\(/);
   assert.match(execution, /deployRuntimeManual\(/);
