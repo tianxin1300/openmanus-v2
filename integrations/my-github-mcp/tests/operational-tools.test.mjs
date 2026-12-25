@@ -31,7 +31,7 @@ test("tools/list exposes exactly four operational tools with strict schemas", as
 test("merge_guard parses the real multiline APPROVED_FILES markers and requires workflows", async () => {
   globalThis.fetch = async (input, init = {}) => {
     const url = new URL(typeof input === "string" ? input : input.url);
-    if (url.pathname.endsWith("/pulls/7")) return githubResponse(url.pathname, { body: "## Change\\n<!-- APPROVED_FILES_START -->\\n- src/a.js\\n- tests/a.test.mjs\\n<!-- APPROVED_FILES_END -->", head: { sha: HEAD } });
+    if (url.pathname.endsWith("/pulls/7")) return githubResponse(url.pathname, { body: "## Change\n<!-- APPROVED_FILES_START -->\n- src/a.js\n- tests/a.test.mjs\n<!-- APPROVED_FILES_END -->", head: { sha: HEAD } });
     if (url.pathname.endsWith("/actions/workflows")) return githubResponse(url.pathname, { workflows: [{ id: 1, path: ".github/workflows/ci.yml", state: "active" }, { id: 2, path: ".github/workflows/deploy-mcp-worker.yml", state: "active" }] });
     if (url.pathname.endsWith("/actions/runs")) return githubResponse(url.pathname, { workflow_runs: [{ id: 11, workflow_id: 1, status: "completed", conclusion: "success", head_sha: HEAD }, { id: 12, workflow_id: 2, status: "completed", conclusion: "success", head_sha: HEAD }] });
     if (url.pathname.endsWith("/jobs")) return githubResponse(url.pathname, { jobs: [{ id: 12, name: "validate", status: "completed", conclusion: "success" }] });
@@ -50,6 +50,7 @@ test("merge_guard blocks missing required workflow and SKIPPED jobs", async () =
     const url = new URL(typeof input === "string" ? input : input.url);
     if (url.pathname.endsWith("/pulls/9")) return githubResponse(url.pathname, { body: "no markers", head: { sha: HEAD } });
     if (url.pathname.endsWith("/actions/workflows")) return githubResponse(url.pathname, { workflows: [{ id: 1, path: ".github/workflows/ci.yml", state: "active" }] });
+    if (url.pathname.endsWith("/actions/workflows")) return githubResponse(url.pathname, { workflows: [{ id: 1, path: ".github/workflows/ci.yml", state: "active" }, { id: 2, path: ".github/workflows/deploy-mcp-worker.yml", state: "active" }] });
     if (url.pathname.endsWith("/actions/runs")) return githubResponse(url.pathname, { workflow_runs: [{ id: 91, workflow_id: 1, status: "completed", conclusion: "success", head_sha: HEAD }] });
     if (url.pathname.endsWith("/jobs")) return githubResponse(url.pathname, { jobs: [{ id: 92, name: "optional", status: "completed", conclusion: "skipped" }] });
     if (url.pathname.endsWith("/pulls/9/files")) return githubResponse(url.pathname, []);
@@ -66,6 +67,7 @@ test("merge_guard failure reports head and CI blockers", async () => {
   globalThis.fetch = async (input) => {
     const url = new URL(typeof input === "string" ? input : input.url);
     if (url.pathname.endsWith(`/pulls/8`)) return githubResponse(url.pathname, { body: "APPROVED_FILES: []", head: { sha: "b".repeat(40) } });
+    if (url.pathname.endsWith("/actions/workflows")) return githubResponse(url.pathname, { workflows: [{ id: 1, path: ".github/workflows/ci.yml", state: "active" }, { id: 2, path: ".github/workflows/deploy-mcp-worker.yml", state: "active" }] });
     if (url.pathname.endsWith("/actions/runs")) return githubResponse(url.pathname, { workflow_runs: [] });
     if (url.pathname.endsWith("/pulls/8/files")) return githubResponse(url.pathname, []);
     if (url.pathname.endsWith("/jobs")) return githubResponse(url.pathname, { jobs: [] });
@@ -81,7 +83,7 @@ test("merge_guard boundary separates SKIPPED and blocks missing APPROVED_FILES",
   globalThis.fetch = async (input) => {
     const url = new URL(typeof input === "string" ? input : input.url);
     if (url.pathname.endsWith(`/pulls/9`)) return githubResponse(url.pathname, { body: "no approval manifest", head: { sha: HEAD } });
-    if (url.pathname.endsWith("/actions/runs")) return githubResponse(url.pathname, { workflow_runs: [{ id: 91, status: "completed", conclusion: "success", head_sha: HEAD }] });
+    if (url.pathname.endsWith("/actions/runs")) return githubResponse(url.pathname, { workflow_runs: [{ id: 91, workflow_id: 1, status: "completed", conclusion: "success", head_sha: HEAD }] });
     if (url.pathname.endsWith("/jobs")) return githubResponse(url.pathname, { jobs: [{ id: 92, name: "optional", status: "completed", conclusion: "skipped" }] });
     if (url.pathname.endsWith("/pulls/9/files")) return githubResponse(url.pathname, []);
     throw new Error(`unexpected ${url.pathname}`);
