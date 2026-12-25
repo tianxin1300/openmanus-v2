@@ -12,8 +12,10 @@ test("same conversation id is reused until the plus action starts a new one", ()
   assert.equal(conversationFor("o/other").conversationId, otherRepo);
 });
 
-test("installation checks and tool list are fetched once during their cache TTL", async () => {
+test("tool list is cached and custom GitHub fetches are counted per turn", async () => {
+  clearTurnCaches();
   let github = 0, mcp = 0;
+  const counts = [];
   const env = {
     GITHUB_APP_FETCH: async () => { github += 1; return Response.json({ id: 1 }); },
     MY_GITHUB_MCP: { fetch: async () => { mcp += 1; return Response.json({ result: { tools: [{ name: "a" }] } }); } },
