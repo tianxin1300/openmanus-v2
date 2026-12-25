@@ -390,17 +390,20 @@ export async function executeCodeTask(env, task, provider) {
     } else {
       const verifyStartIso = new Date().toISOString();
       if (task.longDoc?.enabled && !task.longDocState?.verificationStartedAt && task.longDocState?.finalWrittenAt) {
-        const writtenAt = Date.parse(task.longDocState.finalWrittenAt);
-        const writeToVerifyMs = Number.isFinite(writtenAt) ? Math.max(1, Date.now() - writtenAt) : null;
-        if (writeToVerifyMs !== null && writeToVerifyMs > 30000) {
-          throw new Error("长文文件落盘后超过 30 秒仍未进入验证，任务停在验证入口；请检查执行器是否被其他步骤阻塞。");
+        const measured = measureLongDocWriteToVerify(task.longDocState.finalWrittenAt, verifyStartIso);
+        if (measured) {
+          task.longDocState = { ...task.longDocState, ...measured };
+          await audit(env, task, measured.exceeded ? "longdoc.verification.sla_breached" : "longdoc.verification.started", {
+            path: task.longDocState.path, finalWrittenAt: measured.finalWrittenAt,
+            verificationStartedAt: measured.verificationStartedAt, writeToVerifyMs: measured.writeToVerifyMs,
+            thresholdMs: 30000, exceeded: measured.exceeded,
+          });
+          await save(env, task, "VERIFYING", {
+            longDocState: task.longDocState,
+            timings: { ...(task.timings || {}), longDocToVerifyMs: measured.writeToVerifyMs },
+          });
+          if (measured.exceeded) throw new Error("长文文件落盘后超过 30 秒才进入验证（实际等待 " + measured.writeToVerifyMs + " 毫秒）；任务已记录超时并停止，请检查执行器阻塞。");
         }
-        task.longDocState = { ...task.longDocState, verificationStartedAt: verifyStartIso, writeToVerifyMs };
-        await audit(env, task, "longdoc.verification.started", { path: task.longDocState.path, writeToVerifyMs });
-        await save(env, task, "VERIFYING", {
-          longDocState: task.longDocState,
-          timings: { ...(task.timings || {}), ...(writeToVerifyMs !== null ? { longDocToVerifyMs: writeToVerifyMs } : {}) },
-        });
       }
       if (task.status !== "VERIFYING" || verifyNode?.status !== "in_progress") {
         await audit(env, task, "task.verification.started", { headSha: task.headSha, async: docsOnly });
