@@ -117,7 +117,7 @@ export async function executeGitOps({ input: rawInput, cwd = process.cwd(), toke
     if (result.code !== 0) {
       const files = conflicts(cwd);
       abortOperation(cwd, "merge");
-      if (files.length) return { status: "conflict_aborted", request_id: input.request_id, repository: input.repo, operation: input.operation, source_branch: input.source_branch, target_branch: input.target_branch, old_head: currentHead, target_head: targetSha, new_head: currentHead, conflict_files: files, run_id: runId, push_result: "not_attempted" };
+      if (files.length) return { status: "conflict_aborted", request_id: input.request_id, repository: input.repo, operation: input.operation, source_branch: input.source_branch, target_branch: input.target_branch, pr_number: input.pr_number, old_head: currentHead, target_head: targetSha, new_head: currentHead, conflict_files: files, run_id: runId, push_result: "not_attempted" };
       throw new Error("git_merge_failed:" + result.stderr.slice(0, 240));
     }
     operationResult = "merged";
