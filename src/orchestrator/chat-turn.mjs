@@ -20,6 +20,10 @@ async function ensureConversation(env, user, repo, id, message) {
   const existing = await getTaskRecord(env, user.userId, repo, id);
   if (existing) return existing.userId === user.userId && existing.repo === repo && existing.taskId === id;
   const now = new Date().toISOString();
+  await auditFor(env, { userId: user.userId, repo, taskId: id }).write({
+    eventId: crypto.randomUUID(), type: "chat.conversation.created", occurredAt: now, tenantId: user.userId,
+    taskId: id, correlationId: crypto.randomUUID(), schemaVersion: "v1", payload: { threadType: "chat" },
+  });
   try {
     await createTaskRecord(env, {
       taskId: id, parentTaskId: null, threadType: "chat", userId: user.userId, repo, ref: "main",
