@@ -164,7 +164,7 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
       args: { commands: [command] }, agentProvider: "user", toolCallId: "cmd-" + crypto.randomUUID(),
     });
     const next = await updateTaskRecord(env, task, null, { pendingAction: null, workspaceSnapshots: task.workspaceSnapshots || [] });
-    const commandOutput = (execution.logs || []).join("\n").trim();
+    const commandOutput = (execution.logs || []).map((line) => redactAllSecrets(String(line), env)).join("\n").trim();
     const runLink = execution.run_url ? "\n\nActions Run: " + execution.run_url : "";
     const reply = execution.ok
       ? "命令已在任务分支工作区执行（" + execution.status + "）。退出日志如下：" + (commandOutput ? "\n\n" + commandOutput : "（Runner 未返回文本输出。）")
