@@ -31,14 +31,6 @@ export async function withConversation(repo, taskId, options, send) {
   saveConversations({ ...loadConversations(), [conversationStorageKey(repo)]: result.threadId || conversation.threadId });
   return result;
 }
-if (typeof document !== "undefined") {
-  document.addEventListener("click", (event) => {
-    if (event.target?.closest?.(".home-group-add")) {
-      startNewConversation(document.querySelector("#repo")?.value?.trim() || "");
-    }
-  }, true);
-}
-
 const ERROR_COPY = {
   repo_required: "请先选择目标仓库，任务尚未创建。",
   invalid_repository: "仓库名称格式不正确，请使用 owner/repo 格式后重试。",
