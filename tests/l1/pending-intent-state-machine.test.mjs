@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { handleChat, startTask } from "../../src/orchestrator/entry.mjs";
 import { executeCodeTask } from "../../src/orchestrator/runner.mjs";
 import { humanizeToolError } from "../../src/orchestrator/humanize-error.mjs";
@@ -8,6 +9,7 @@ import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { createTaskRecord, getTaskRecord } from "../../src/workflow/task-store.mjs";
 import { auditFor } from "../../src/audit/index.mjs";
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
+import { buildPendingAction, evaluateDeterministicTurn } from "../../src/orchestrator/pending-action.mjs";
 
 const USER = { userId: "user-1", actorId: "user-1", actorType: "user", authnMethod: "cloudflare-access", email: "owner@example.com" };
 const REPO = "org-a/repo-a";
@@ -121,6 +123,51 @@ function createFakeRepoMcp({ files = {}, prFiles = {} } = {}) {
     },
   };
 }
+
+
+test("chat command confirmations resolve to workspace_exec and require a second explicit high-impact confirmation", () => {
+  const ordinary = buildPendingAction({
+    actionType: "command_confirmation",
+    knownParams: { repo: REPO, branch: "code/task-1", command: "npm test" },
+    missingSlots: ["action"], question: "执行这条命令吗？",
+  });
+  const ordinaryResult = evaluateDeterministicTurn({ activePendingAction: ordinary, message: "执行", repo: REPO });
+  assert.equal(ordinaryResult.decision, "execute");
+  assert.equal(ordinaryResult.resolvedAction.actionType, "workspace_exec");
+
+  const dangerous = buildPendingAction({
+    actionType: "command_confirmation",
+    knownParams: { repo: REPO, branch: "code/task-1", command: "mv build build.old" },
+    missingSlots: ["action"], question: "执行这条命令吗？",
+  });
+  const first = evaluateDeterministicTurn({ activePendingAction: dangerous, message: "执行", repo: REPO });
+  assert.equal(first.decision, "clarify");
+  assert.equal(first.pendingAction.impactConfirmed, true);
+  assert.match(first.question, /确认影响并执行/);
+  const second = evaluateDeterministicTurn({ activePendingAction: first.pendingAction, message: "确认影响并执行", repo: REPO });
+  assert.equal(second.decision, "execute");
+  assert.equal(second.resolvedAction.actionType, "workspace_exec");
+});
+
+test("chat deployment confirmations resolve to the deployment channel, not workspace_exec", () => {
+  const pending = buildPendingAction({
+    actionType: "command_confirmation",
+    knownParams: { repo: REPO, branch: "code/task-1", command: "wrangler rollback 31a54608-aad7-4c62-b391-6bd5a1f5c63e" },
+    missingSlots: ["action"], question: "确认回滚吗？", impactConfirmed: true,
+  });
+  const result = evaluateDeterministicTurn({ activePendingAction: pending, message: "确认影响并执行", repo: REPO });
+  assert.equal(result.decision, "execute");
+  assert.equal(result.resolvedAction.actionType, "deployment_command");
+});
+
+test("chat command confirmation handler uses workspace_exec and the production deployment adapters", async () => {
+  const source = await readFile(new URL("../../src/orchestrator/entry.mjs", import.meta.url), "utf8");
+  assert.match(source, /runConfirmedChatCommand/);
+  assert.match(source, /executeWorkspaceTool\(/);
+  assert.match(source, /deployRuntimeManual\(/);
+  assert.match(source, /rollbackRuntimeManual\(/);
+  assert.match(source, /execution\.logs/);
+});
 
 test("1. full repro E2E: delete from a merged PR requires explicit confirmation and never replays round 1", async () => {
   const mcp = createFakeRepoMcp({ files: { "thesis.md": "# Academic Paper\\nLong content...\\n", "README.md": "# Repo\\n" } });
