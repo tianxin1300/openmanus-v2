@@ -240,7 +240,9 @@ export async function executeTaskDeploy(task, resource, env, user) {
       deployRequestedAt: requestedAt, deployStatus: "pending", deploySource: dispatched.source,
       deployWorkflowUrl: dispatched.workflowUrl, deployExpectedMergeSha: task.mergeSha || null,
     });
-    await scheduleDeployFollowUp(env, updated).catch(() => {});
+    let trackingWarning = "";
+    try { await scheduleDeployFollowUp(env, updated); }
+    catch (error) { trackingWarning = "部署请求已提交，但未能安排状态回查，请人工核验本次流水线。"; await updateTaskRecord(env, updated, null, { deployTrackingError: redactAllSecrets(error instanceof Error ? error.message : String(error), env) }); }
     return json({
       taskId: task.taskId, deployed: false, deployRequested: true, status: "pending",
       source: dispatched.source, workflowUrl: dispatched.workflowUrl,
