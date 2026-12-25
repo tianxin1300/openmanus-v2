@@ -80,7 +80,7 @@ test("Relay signs the exact Git Ops request envelope with a short-lived HMAC", a
   for (const field of ["request_id", "pr_number", "source_branch", "target_branch", "expected_head_sha", "expires_at"]) {
     assert.ok(relay.includes('"' + field + '"'));
   }
-  assert.ok(relay.includes("time.time() + 600"));
+  assert.ok(relay.includes("int(time.time()) + 600"));
 });
 
 test("Runner verifies Relay HMAC before checkout and every Git command", async () => {
