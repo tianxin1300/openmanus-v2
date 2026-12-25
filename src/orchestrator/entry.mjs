@@ -55,7 +55,7 @@ async function continueTask(body, env, user, attachments) {
 
 async function runConfirmedChatCommand({ env, user, repo, task, command, branch, provider }) {
   if (isDeploymentCommand(command)) {
-    if (/\\bwrangler\\s+deploy\\b/i.test(command)) {
+    if (/\bwrangler\s+deploy\b/i.test(command)) {
       const response = await deployRuntimeManual(new Request("https://app.internal/api/runtime/deploy", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo }),
       }), env, user);
@@ -98,10 +98,10 @@ async function runConfirmedChatCommand({ env, user, repo, task, command, branch,
     env, principal, task: commandTask, toolName: "workspace_exec",
     args: { commands: [command] }, agentProvider: "user", toolCallId: "cmd-" + crypto.randomUUID(),
   });
-  const output = (execution.logs || []).join("\\n").trim();
-  const runLink = execution.run_url ? "\\n\\nActions Run: " + execution.run_url : "";
+  const output = (execution.logs || []).join("\n").trim();
+  const runLink = execution.run_url ? "\n\nActions Run: " + execution.run_url : "";
   const reply = execution.ok
-    ? "命令已在分支「" + branch + "」执行（" + execution.status + "）。输出：" + (output ? "\\n\\n" + output : "（Runner 未返回文本输出。）")
+    ? "命令已在分支「" + branch + "」执行（" + execution.status + "）。输出：" + (output ? "\n\n" + output : "（Runner 未返回文本输出。）")
     : "命令未执行成功（" + String(execution.error || execution.status || "unknown") + "）。输出：" + (output || "（无输出）");
   return { kind: "chat", status: execution.ok ? 200 : 502, reply: reply + runLink, execution };
 }
