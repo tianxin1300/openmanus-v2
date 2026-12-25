@@ -195,7 +195,7 @@ function main() {
   }));
   if (isPr) {
     errors.push(...checkPrFileList({ changedFiles, prBody }));
-    errors.push(...checkFrontendChurn(numstatRows));
+    errors.push(...checkFrontendChurn(numstatRows, addedFiles));
   }
   errors.push(...checkSrcHardcodes({ repoRoot, allowlist }));
 
