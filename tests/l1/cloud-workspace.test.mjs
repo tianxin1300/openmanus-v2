@@ -203,6 +203,7 @@ test("Workspace Runner consumes structured argv and isolates write credentials f
   assert.match(commandStep, /spawnSync\(binary, args/);
   assert.equal(commandStep.includes("secrets.GITHUB_TOKEN"), false);
   assert.match(commandStep, /GITHUB_TOKEN: ""/);
+  assert.match(commandStep, /ACTIONS_RUNTIME_TOKEN: ""/);
   assert.match(commandStep, /sudo -u nobody/);
   assert.doesNotMatch(commandStep, /split\(\/\\s\+\//);
   assert.match(workflow, /persist-credentials: false/);
