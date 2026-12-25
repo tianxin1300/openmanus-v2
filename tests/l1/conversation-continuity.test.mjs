@@ -83,6 +83,22 @@ test("extractPrNumberHint disambiguates '在65' as PR #65 when conversation has 
   assert.equal(extractPrNumberHint("在65删掉", []), 65);
 });
 
+test("first-turn GitHub validation failure keeps the pre-created conversation and failed message", async () => {
+  const env = makeEnv();
+  env.GITHUB_APP_FETCH = async () => Response.json({ message: "Installation unavailable" }, { status: 503 });
+  const conversationId = "chat-00000000-0000-4000-8000-000000000123";
+  const response = await handleChatTurn(new Request("https://v2.example.com/api/chat", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ message: "首条消息", repo: REPO, conversationId, threadId: conversationId }),
+  }), env, USER);
+  assert.equal(response.status, 503);
+  const record = await getTaskRecord(env, USER.userId, REPO, conversationId);
+  assert.ok(record, "conversation record must exist before installation validation");
+  assert.deepEqual(record.messages.map((item) => item.role), ["user", "assistant"]);
+  assert.equal(record.messages[0].content, "首条消息");
+});
+
 test("regression: create thesis.md -> clarify turn -> delete keeps same rootThreadId and inherits parent branch", async () => {
   const env = makeEnv({ GROQ_API_KEY: "fixture-" + "cont" });
   const now = new Date().toISOString();
