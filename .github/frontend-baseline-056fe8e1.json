@@ -30,7 +30,7 @@
     "frontend/js/api.mjs": {
       "currentMainSha256": "a00b5d44bc5caf5f7b2fb5914a9c799457e249befd7e766b7bc0896b09a1fbd4",
       "baselineSha256": "9270c7c7d64695e1cc7fffe275182cab71fa398486d43b914bde9dc921d0e0a6",
-      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling; Forward parentTaskId and ref in api.chat for same-conversation follow-up branch inheritance; Forward rootThreadId in api.chat to keep follow-ups in one continuous conversation"
+      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling; Forward parentTaskId and ref in api.chat for same-conversation follow-up branch inheritance; Forward rootThreadId in api.chat to keep follow-ups in one continuous conversation; Background task panel: SSE task event stream replaces polling"
     },
     "frontend/js/app.mjs": {
       "currentMainSha256": "d4befb35124e15d17733c4eb90998c394fd0863a06be1c068381ed8a2596e63f",
