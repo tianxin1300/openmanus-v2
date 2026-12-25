@@ -35,7 +35,7 @@
     "frontend/js/app.mjs": {
       "currentMainSha256": "4ee50bf88c0c1e4d577b78ffaa29d4d4371aea743ed81172b67cdc9e04373188",
       "baselineSha256": "2a82d4a7a39a5042e2f0165749abd98ac648889e61359f031017680623a0250a",
-      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling; Pass parentTaskId and ref on follow-up chat messages to inherit prior task branch and file state (compact formatting <= 500 lines); Preserve rootThreadId/lastWorkTaskId/boundBranch/boundPr across follow-ups and render #thread-binding-bar"
+      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling; Pass parentTaskId and ref on follow-up chat messages to inherit prior task branch and file state (compact formatting <= 500 lines); Preserve rootThreadId/lastWorkTaskId/boundBranch/boundPr across follow-ups and render #thread-binding-bar; Background task panel: SSE task event stream replaces polling"
     },
     "frontend/js/tools-sheet.mjs": {
       "currentMainSha256": "489d537eae1ddc93f143c69cfacdc104f2a2fa636e8293222d6ee385d579600c",
