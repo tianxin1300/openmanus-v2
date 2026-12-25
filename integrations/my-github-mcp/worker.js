@@ -199,7 +199,7 @@ function gitOpsRunnerContractValid(workflow, runnerScript) {
   const source = String(workflow || "");
   const script = String(runnerScript || "");
   const workflowChecks = [
-    "name: Git Operations Runner", "run-name: Git Ops", "source_branch:", "target_branch:",
+    "name: Git Operations Runner", "run-name: Git Ops", "if: github.event_name == 'workflow_dispatch' && github.actor == 'openmanus-gateway-app[bot]'", "source_branch:", "target_branch:",
     "pr_number:", "expected_head_sha:", "resolutions_json:", "request_id:", "options: [rebase, merge, continue]",
     "contents: write", "pull-requests: read", "Checkout trusted Runner source on main", "persist-credentials: false", "test \"$GITHUB_REF\" = \"refs/heads/main\"", "git worktree add -b",
     "node \"$GITHUB_WORKSPACE/integrations/my-github-mcp/git-ops-runner.mjs\"", "integrations/my-github-mcp/git-ops-runner.mjs", "git-ops-result-"
