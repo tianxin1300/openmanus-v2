@@ -1,4 +1,5 @@
 import { sealSecret } from "./sealed-box.js";
+import { OPERATIONAL_TOOL_NAMES, OPERATIONAL_TOOLS, handleOperationalTool } from "./operational-tools.js";
 
 const REPO_FULL_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const RELAY = "controlled-workflow-dispatch-relay.yml";
@@ -260,7 +261,7 @@ async function prepareDirectBearerContext(env, name, args) {
     context.expected_head_sha = String(branchResult.data.commit.sha);
     context.expected_blob_sha = fileResult.response.ok ? String(fileResult.data.sha) : "";
   } else if (GENERIC_TOOL_NAMES.has(name)) {
-    const accountTools=["list_repos","search_repos","get_rate_limit","codespaces_list"],repo=(args.repo||configuredDefaultRepo(env));
+    const accountTools=["list_repos","search_repos","get_rate_limit","codespaces_list","deploy_verify","log_search"],repo=(args.repo||configuredDefaultRepo(env));
     if(!accountTools.includes(name))requireAllowedRepo(env,repo);
     context.repo=repo;context.operation=name;
   } else { throw new Error("direct_bearer_tool_not_supported"); }
@@ -726,7 +727,7 @@ async function fetchBranchProtection(token, repo, branch) {
 }
 
 
-const GENERIC_TOOL_NAMES=new Set("get_repo list_repos search_code search_code_context search_repos list_branches get_branch get_branch_protection create_branch delete_branch list_commits list_file_commits get_commit get_ref get_tree create_blob create_tree create_commit update_ref update_file compare_commits get_pr_diff get_check_status batch_patch move_file patch_file create_file delete_file list_directory list_prs get_pr create_pr update_pr close_pr merge_pr list_pr_files list_pr_reviews create_pr_review add_pr_comment list_issues get_issue create_issue update_issue close_issue add_issue_comment list_workflows list_runs get_run list_run_jobs get_job_logs cancel_run rerun_run rerun_failed_jobs list_releases get_release create_release list_tags create_tag list_secret_names set_secret list_variable_names set_variable download_artifact get_rate_limit get_token_permissions codespaces_list get_file_range".split(" "));
+const GENERIC_TOOL_NAMES=new Set("get_repo list_repos search_code search_code_context search_repos list_branches get_branch get_branch_protection create_branch delete_branch list_commits list_file_commits get_commit get_ref get_tree create_blob create_tree create_commit update_ref update_file compare_commits get_pr_diff get_check_status batch_patch move_file patch_file create_file delete_file list_directory list_prs get_pr create_pr update_pr close_pr merge_pr list_pr_files list_pr_reviews create_pr_review add_pr_comment list_issues get_issue create_issue update_issue close_issue add_issue_comment list_workflows list_runs get_run list_run_jobs get_job_logs cancel_run rerun_run rerun_failed_jobs list_releases get_release create_release list_tags create_tag list_secret_names set_secret list_variable_names set_variable download_artifact get_rate_limit get_token_permissions codespaces_list get_file_range merge_guard ci_watch deploy_verify log_search".split(" "));
 const validOwnedRepo=v=>typeof v==="string"&&REPO_FULL_NAME_RE.test(v),ep=v=>encodeURIComponent(String(v));
 const qp=(path,values)=>{const q=new URLSearchParams();for(const[k,v]of Object.entries(values||{}))if(v!==undefined&&v!==null&&v!=="")q.set(k,String(v));return q.size?path+"?"+q.toString():path;};
 const positiveId=(v,k)=>{const n=Number(v);if(!Number.isSafeInteger(n)||n<1)throw new Error("invalid_"+k);return n;};
@@ -1194,10 +1195,11 @@ async function callTool(name, args, context, env) {
     }
     return { content: [{ type: "text", text: "Update pending: " + result.request_id + (result.evidence_error ? " (evidence incomplete: " + result.evidence_error + ")" : "") + " (Relay Run " + String(result.run_id || "pending") + "; target Run " + String(result.target_run_id || "pending") + ")" }, { type: "text", text: "Run evidence: " + JSON.stringify({ relay_run_id: result.relay_run_id, target_run_id: result.target_run_id, head_sha: result.head_sha, commit_sha: result.commit_sha, jobs_available: result.jobs_available, jobs: result.jobs || [], jobs_error: result.jobs_error || "", evidence_error: result.evidence_error || "" }) }, ...(result.artifact_log ? [{ type: "text", text: "Run logs (tail):\\n" + result.artifact_log }] : [])] };
   }
+  if(OPERATIONAL_TOOL_NAMES.has(name)){if(name === "deploy_verify" || name === "log_search") return { content: [{ type: "text", text: JSON.stringify(await handleOperationalTool(name,args,context,env)) }] };return { content: [{ type: "text", text: JSON.stringify(await handleOperationalTool(name,args,context,env)) }] };}
   if(GENERIC_TOOL_NAMES.has(name)){if(context?.direct_bearer!==true)throw new Error("direct_gateway_github_token_context_required");if(name==="get_file_range"){const data=await genericGitHubTool(name,args,context,env);return{content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data};}return{content:[{type:"text",text:JSON.stringify(await genericGitHubTool(name,args,context,env))}]};}
   throw new Error("tool_not_allowlisted");
 }
-const TOOLS = [
+const TOOLS = [...OPERATIONAL_TOOLS,
 {name:"dispatch_workflow",description:"Dispatch via the controlled Relay.",inputSchema:{type:"object",properties:{target_workflow:{type:"string"},target_ref:{type:"string"},target_inputs:{type:"object"}},required:["target_workflow","target_ref","target_inputs"],additionalProperties:false}},
 {name:"get_task_status",description:"Read persisted Runner status.",inputSchema:{type:"object",properties:{task_id:{type:"string",pattern:"^task-[A-Za-z0-9][A-Za-z0-9._:-]{7,100}$"}},required:["task_id"],additionalProperties:false}},
 {name:"get_file",description:"Read a file from a configured allowlisted repository.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},path:{type:"string"},branch:{type:"string"}},required:["repo","path"],additionalProperties:false}},
