@@ -17,7 +17,54 @@ const ALARM_SKIP_STATUSES = new Set([
 ]);
 
 export class TaskRecord {
-  constructor(state, env) { this.state = state; this.env = env; }
+  constructor(state, env) { this.state = state; this.env = env; this.subscribers = new Set(); this.heartbeat = null; }
+
+  async publish(events) {
+    const stored = await appendEvents(this.state.storage, events);
+    if (!this.subscribers.size) return stored;
+    const task = await this.state.storage.get("task");
+    for (const sub of this.subscribers) {
+      if (!sub.ready) { sub.dirty = true; continue; }
+      for (const event of stored) if (event.seq > sub.lastSeq) { this.send(sub, sseFrame(event)); sub.lastSeq = event.seq; }
+      if (streamFinished(task)) this.endStream(sub);
+    }
+    return stored;
+  }
+
+  send(sub, text) {
+    sub.writer.write(new TextEncoder().encode(text)).catch(() => this.dropStream(sub));
+  }
+
+  dropStream(sub) {
+    this.subscribers.delete(sub);
+    if (!this.subscribers.size && this.heartbeat) { clearInterval(this.heartbeat); this.heartbeat = null; }
+  }
+
+  endStream(sub) {
+    this.send(sub, "event: end\ndata: {}\n\n");
+    sub.writer.close().catch(() => {});
+    this.dropStream(sub);
+  }
+
+  openStream(after) {
+    const { readable, writable } = new TransformStream();
+    const sub = { writer: writable.getWriter(), lastSeq: after, ready: false, dirty: false };
+    this.subscribers.add(sub);
+    this.heartbeat ||= setInterval(() => { for (const s of this.subscribers) this.send(s, ": ping\n\n"); }, 15000);
+    this.heartbeat.unref?.();
+    this.send(sub, "retry: 3000\n\n");
+    (async () => {
+      for (;;) {
+        sub.dirty = false;
+        const page = await readEvents(this.state.storage, sub.lastSeq);
+        for (const event of page.events) { this.send(sub, sseFrame(event)); sub.lastSeq = event.seq; }
+        if (!page.events.length && !sub.dirty) break;
+      }
+      sub.ready = true;
+      if (streamFinished(await this.state.storage.get("task"))) this.endStream(sub);
+    })().catch(() => this.dropStream(sub));
+    return new Response(readable, { headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no" } });
+  }
 
   async fetch(request) {
     const url = new URL(request.url);
