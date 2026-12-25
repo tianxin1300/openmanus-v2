@@ -79,8 +79,7 @@ export async function handleChat(request, env, user) {
       : await getTaskRecord(env, user.userId, repo, resolvedParentHintId).catch(() => null);
     if (pLoaded && pLoaded.userId === user.userId && pLoaded.repo === repo) explicitParentTask = pLoaded;
   }
-  const continuitySeed = explicitParentTask || existingThread || requestedWorkTask || null;
-  const continuity = continuitySeed ? await resolveAncestorContext(env, user.userId, repo, continuitySeed) : null;
+  const continuitySeed = explicitParentTask || existingThread || requestedWorkTask || null; const continuity = continuitySeed ? await resolveAncestorContext(env, user.userId, repo, continuitySeed) : null;
   const rootThreadId = canonicalThread?.taskId || bodyRootThreadId || continuity?.rootThreadId || null;
   const chatId = canonicalThread?.correlationId || continuity?.correlationId || crypto.randomUUID();
   const chatTask = { taskId: canonicalThread?.taskId || ("chat-" + crypto.randomUUID()), userId: user.userId, repo: repo || "chat", correlationId: chatId };
