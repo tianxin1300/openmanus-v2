@@ -373,7 +373,7 @@ export async function executeWorkspaceTool({
         repo: payload.repo, event: "workflow_dispatch", branch: "main", per_page: 100, page: 1,
       }, scope));
       const runs = Array.isArray(listing) ? listing : listing?.workflow_runs || listing?.runs || [];
-      run = runs.find((item) => item.display_title === runName && item.path?.includes(WORKSPACE_RUNNER_WORKFLOW));
+      run = runs.find((item) => String(item.display_title || "").includes(runName) && item.path?.includes(WORKSPACE_RUNNER_WORKFLOW));
       if (run?.status === "completed") break;
       await new Promise((resolve) => setTimeout(resolve, 1500));
     }
