@@ -157,13 +157,15 @@ test("patchFiles still enforces 500-line limit on code files and fails closed on
   );
 });
 
-test("long-document routing rules exist in entry.mjs and runner.mjs prompts", async () => {
-  const [entry, runner] = await Promise.all([
+test("long-document requests use the dedicated chapter pipeline instead of generic model steps", async () => {
+  const [entry, runner, gate] = await Promise.all([
     readFile(new URL("../../src/orchestrator/entry.mjs", import.meta.url), "utf8"),
     readFile(new URL("../../src/orchestrator/runner.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../../src/orchestrator/longdoc-gate.mjs", import.meta.url), "utf8"),
   ]);
-  assert.match(entry, /long-form document\/article\/novel\/paper\/report/);
-  assert.match(entry, /write it as \.md file\(s\) on the task branch/);
-  assert.match(runner, /Long-form prose \(novels, papers, essays, long reports\) must be written in full as \.md file\(s\)/);
-  assert.match(runner, /never truncate or paste the full document into chat/);
+  assert.match(gate, /long-form document\\/article\\/novel\\/paper\\/report/);
+  assert.match(entry, /isLongDocRequest/);
+  assert.match(entry, /longDocIntent/);
+  assert.match(runner, /task\\.longDoc\\?\\.enabled/);
+  assert.match(runner, /executeLongDocWorkStep/);
 });
