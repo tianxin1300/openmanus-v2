@@ -22,6 +22,10 @@ test("pending CI becomes a terminal timeout with a user-facing explanation after
 
 test("CI alarm scheduling errors are surfaced to the caller", async () => {
   await assert.rejects(() => scheduleCiFollowUpAlarm({ storage: {} }, { status: "AWAITING_APPROVAL", ci: { status: "pending" } }), /ci_alarm_storage_unavailable/);
+  const alarms = [], expiredAt = Date.now() - 16 * 60 * 1000;
+  await scheduleCiFollowUpAlarm({ storage: { setAlarm: async (at) => alarms.push(at) } }, { status: "AWAITING_APPROVAL", ci: { status: "pending", startedAt: new Date(expiredAt).toISOString() } });
+  assert.equal(alarms.length, 1);
+  assert.ok(alarms[0] <= Date.now() + 500);
   await assert.rejects(() => requestCiFollowUpSchedule({}, { userId: "u", repo: "o/r", taskId: "t" }), /ci_alarm_task_binding_unavailable/);
   const env = { TASKS: { idFromName: (key) => key, get: () => ({ fetch: async () => new Response("no", { status: 503 }) }) } };
   await assert.rejects(() => requestCiFollowUpSchedule(env, { userId: "u", repo: "o/r", taskId: "t" }), /ci_alarm_schedule_http_503/);
