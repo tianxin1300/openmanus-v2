@@ -117,26 +117,26 @@ async function workflowSource(token, repo, filename) {
 }
 function relaySourceContractValid(source) {
   const checks = [
-    /^name:\\s*controlled-workflow-dispatch-relay\\s*$/m,
-    /^run-name:.*inputs\\.request_id/m,
-    /on:\\s*\\n\\s+workflow_dispatch:/,
+    /^name:\s*controlled-workflow-dispatch-relay\s*$/m,
+    /^run-name:.*inputs\.request_id/m,
+    /on:\s*\n\s+workflow_dispatch:/,
     /target_workflow:/, /target_ref:/, /target_inputs:/, /request_id:/,
-    /permissions:\\s*\\n\\s+actions:\\s*write\\s*\\n\\s+contents:\\s*read/,
-    /github\\.actor\\s*==\\s*['"]openmanus-gateway-app\\[bot\\]['"]/,
+    /permissions:\s*\n\s+actions:\s*write\s*\n\s+contents:\s*read/,
+    /github\.actor\s*==\s*['"]openmanus-gateway-app\[bot\]['"]/,
     /relay_repository_scope_denied/,
     /relay_actor_not_authorized/,
-    /mcp-\\[0-9a-f\\]\\{48\\}/,
-    /workspace-runner\\.yml/, /ci\\.yml/,
-    /relay_workspace_input_schema_invalid|relay_workspace_runner_input_schema_invalid/,
+    /mcp-\[0-9a-f\]\{48\}/,
+    /workspace-runner\.yml/, /ci\.yml/,
+    /relay_workspace_runner_input_schema_invalid/,
     /relay_workspace_branch_scope_denied/,
     /relay_ci_input_schema_invalid/,
     /relay_duplicate_request_id/,
-    /actions\\/workflows\\//,
+    /actions\/workflows\//,
     /target_dispatch_accepted=true/
   ];
   return checks.every(pattern => pattern.test(String(source || ""))) &&
-    !/^\\s+contents:\\s*write\\s*$/m.test(String(source || "")) &&
-    !/^\\s+issue_comment:/m.test(String(source || ""));
+    !/^\s+contents:\s*write\s*$/m.test(String(source || "")) &&
+    !/^\s+issue_comment:/m.test(String(source || ""));
 }
 function workbenchSourceContractValid(source, validator, runnerScript) {
   const workflowChecks = [
