@@ -305,6 +305,7 @@ test("2. clarify persists pendingAction, slot-fill skips classifier & clears pen
     assert.equal(d3.pendingActionCleared, true);
     assert.deepEqual(d3.resolvedAction?.targetPaths, ["notes.md", "thesis.md"]);
     const task3 = await getTaskRecord(env, USER.userId, REPO, d3.taskId);
+    assert.equal(task3.conversationThreadId, d3.threadId);
     assert.equal(task3.skipReplayHistory, true);
     assert.equal(task3.instruction, "删除目标文件：notes.md、thesis.md");
     assert.ok(task3.turnMessageStartIndex >= 1);
