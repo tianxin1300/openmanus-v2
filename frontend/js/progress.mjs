@@ -162,7 +162,7 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
   const countEl = panel.querySelector("#progress-count");
   if (countEl) {
     countEl.textContent = deployPending ? "等待生产流水线" : deployFailed ? "部署未完成" : deployComplete
-      ? "生产版本 " + (task.deployedVersionId || "已确认") : totalChapters > 0 ? completedChapters + "/" + totalChapters + "章完成" : done + "/" + steps.length;
+      ? (task.deployedVersionId ? "生产版本 " + task.deployedVersionId : "版本编号未确认") : totalChapters > 0 ? completedChapters + "/" + totalChapters + "章完成" : done + "/" + steps.length;
   }
 
   const details = panel.querySelector("#progress-details");
