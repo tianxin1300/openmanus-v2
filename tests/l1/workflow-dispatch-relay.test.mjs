@@ -66,6 +66,28 @@ test("target workflows expose request_id correlation required by the controlled 
   assert.match(executor, /String\(item\.display_title \|\| ""\)\.includes\(runName\)/);
 });
 
+
+test("Git Ops Runner executes trusted main code in an isolated PR worktree", async () => {
+  const [workflow, runnerScript, worker] = await Promise.all([
+    read("../../.github/workflows/git-ops-runner.yml"),
+    read("../../integrations/my-github-mcp/git-ops-runner.mjs"),
+    read("../../integrations/my-github-mcp/worker.js")
+  ]);
+  assert.ok(workflow.includes("request_id:"));
+  assert.ok(workflow.includes("run-name: Git Ops"));
+  assert.ok(workflow.includes('test "$GITHUB_REF" = "refs/heads/main"'));
+  assert.ok(workflow.includes("Checkout trusted Runner source on main"));
+  assert.ok(workflow.includes("git worktree add -b"));
+  assert.ok(workflow.includes("persist-credentials: false"));
+  assert.ok(workflow.includes("git-ops-result-"));
+  assert.ok(runnerScript.includes('new Set(["rebase", "merge", "continue"])'));
+  assert.ok(runnerScript.includes("source_pull_request_not_open"));
+  assert.ok(runnerScript.includes('git(cwd, ["rebase", "--abort"])'));
+  assert.ok(runnerScript.includes("--force-with-lease=refs/heads/"));
+  assert.ok(worker.includes("function gitOpsRunnerContractValid"));
+  assert.ok(worker.includes("downloadGitOpsArtifact"));
+});
+
 test("Workspace Runner writes stdout, stderr, and execution evidence outside the checkout", async () => {
   const runner = await read("../../.github/workflows/workspace-runner.yml");
   assert.match(runner, /RUNNER_TEMP\/workspace-exec-result/);
