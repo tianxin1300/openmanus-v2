@@ -396,7 +396,7 @@ async function submitPrompt(text, explicitRepo) {
   } finally { sending = false; sendBtn.disabled = false; if (homeSendBtn) homeSendBtn.disabled = false; syncComposerMode(); }
 }
 bindComposerInputs({ form: $("#composer"), textarea: input, openContextBtn: $("#open-context"), onOpenContext: (t) => contextSheet.open(t), onSubmitText: (t) => submitPrompt(t) });
-function enterRepoThread(text, target) { clearConversation(); setRepo(target); showChatView(); submitPrompt(text, target); }
+function enterRepoThread(text, target) { if (currentTask || activeChatThreadId || activeChatThread) { showChatView(); submitPrompt(text, target); return; } clearConversation(); setRepo(target); showChatView(); submitPrompt(text, target); }
 bindComposerInputs({
   form: $("#home-composer"),
   textarea: homeInput,
