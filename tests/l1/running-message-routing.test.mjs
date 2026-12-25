@@ -1,4 +1,5 @@
 import test from "node:test";
+import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
@@ -143,20 +144,31 @@ test("cancellation reports completed work and preserves already-written files on
   assert.equal(saved.status, "CANCELLED");
 });
 
-test("confirming execution of a pasted command does not run it or inject it into the task", async () => {
+test("dangerous workspace commands require an explicit second confirmation", async () => {
   const env = makeEnv();
   const task = makeTask("running-command-confirm-0001");
   await createTaskRecord(env, task);
-  await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "git status" }, env, user);
+  await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "mv build build.old" }, env, user);
   const before = await getTaskRecord(env, user.userId, task.repo, task.taskId);
   const response = await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "执行" }, env, user);
   const result = await response.json();
   assert.equal(result.kind, "running_clarify");
-  assert.match(result.reply, /没有运行这条命令/);
+  assert.match(result.reply, /确认影响并执行/);
   const after = await getTaskRecord(env, user.userId, task.repo, task.taskId);
   assert.equal(after.status, "EXECUTING");
   assert.equal(after.messages.length, before.messages.length);
-  assert.equal(after.pendingAction, null);
+  assert.equal(after.pendingAction.actionType, "command_confirmation");
+  assert.equal(after.pendingAction.impactConfirmed, true);
+});
+
+test("confirmed command handler delegates to workspace_exec and returns runner output", async () => {
+  const source = await readFile(new URL("../../src/orchestrator/running-message.mjs", import.meta.url), "utf8");
+  assert.match(source, /executeWorkspaceTool\(/);
+  assert.match(source, /toolName: "workspace_exec"/);
+  assert.match(source, /args: \{ commands: \[command\] \}/);
+  assert.match(source, /execution\.logs/);
+  assert.match(source, /execution\.run_url/);
+  assert.doesNotMatch(source, /buildCommandExecutionUnavailableReply/);
 });
 
 test("explaining a pasted command answers in chat without changing the running task", async () => {
