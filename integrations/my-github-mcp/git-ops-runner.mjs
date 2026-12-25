@@ -157,10 +157,8 @@ export async function executeGitOps({ input: rawInput, cwd = process.cwd(), toke
   const newHead = requireGit(cwd, ["rev-parse", "HEAD"], "new_head_read_failed");
   await verifyPullRequest(input, token, fetchImpl);
   const auth = Buffer.from("x-access-token:" + token).toString("base64");
-  const pushArgs = input.operation === "merge"
-    ? ["push", "origin", "HEAD:refs/heads/" + input.source_branch]
-    : ["push", "--force-with-lease=refs/heads/" + input.source_branch + ":" + input.expected_head_sha,
-       "origin", "HEAD:refs/heads/" + input.source_branch];
+  const pushArgs = ["push", "--force-with-lease=refs/heads/" + input.source_branch + ":" + input.expected_head_sha,
+    "origin", "HEAD:refs/heads/" + input.source_branch];
   const push = git(cwd, pushArgs, {
     GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.extraheader",
     GIT_CONFIG_VALUE_0: "AUTHORIZATION: basic " + auth
