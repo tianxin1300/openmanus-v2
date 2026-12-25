@@ -514,6 +514,7 @@ test("expired GitHub Installation tokens are refreshed once and validation error
       return original(input, init);
     };
     globalThis.fetch = env.fetchMock;
+    clearGithubAppAccessCache(user.userId, env);
     const denied = await githubAppAccess(env, user, "tianxin1300/openmanus-v2");
     assert.equal(denied.ok, false);
     assert.equal(denied.reason, "github_installation_validation_failed");
