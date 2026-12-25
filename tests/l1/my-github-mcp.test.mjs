@@ -129,7 +129,7 @@ test("tools/list declares 70 tools with strict schemas and includes the expanded
 });
 
 test("get_file_range reads exact lines, reports middle offsets, enforces caps, and rejects out-of-range requests", async () => {
-  const env = makeEnv({ MCP_FILE_RANGE_MAX_LINES: "200" });
+  const env = makeEnv({ MCP_FILE_RANGE_MAX_LINES: "2000" });
   const source = await readFile(new URL("../../integrations/my-github-mcp/worker.js", import.meta.url), "utf8");
   const lines = source.split(/\r?\n/);
   const origFetch = globalThis.fetch;
