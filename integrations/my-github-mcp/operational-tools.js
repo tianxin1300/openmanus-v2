@@ -211,7 +211,7 @@ async function deployVerify(args, env) {
   let metadataLookupFailed = false;
   if (expected) {
     try {
-      details = await cloudflare(\`/workers/scripts/\${encodeURIComponent(script)}/versions/\${encodeURIComponent(version.version_id)}\`, token, account);
+      details = await cloudflare(`/workers/scripts/${encodeURIComponent(script)}/versions/${encodeURIComponent(version.version_id)}`, token, account);
     } catch {
       metadataLookupFailed = true;
     }
