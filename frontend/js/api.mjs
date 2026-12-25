@@ -66,6 +66,7 @@ export const api = {
   },
   tasks: (repo = "") =>
     request("/api/tasks" + (repo ? "?repo=" + encodeURIComponent(repo) : "")),
+  taskEventsUrl: (id, repo) => "/api/tasks/" + encodeURIComponent(id) + "/events?repo=" + encodeURIComponent(repo),
   chat: (message, repo, taskId, options = {}) =>
     request("/api/chat", {
       method: "POST",

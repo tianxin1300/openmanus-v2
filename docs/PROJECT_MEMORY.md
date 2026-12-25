@@ -674,7 +674,16 @@ npx --yes wrangler@4 rollback 5d5853b0-e2ea-4aa5-90b4-18242a56baa6 --name openma
 - Version 64 三项生产冒烟均 PASS，详见 6.3。Version 62 没有单独补测；其后 PR #72 对 main 的部署完成了当前 Version 64 的正式部署与冒烟。未发生回滚。
 - 本 PR 对 `.github/workflows/ci.yml` 的 push 事件增加 MCP-only 路径忽略，避免 MCP 迁移合并意外触发 V2 Worker 生产部署；PR 事件仍运行原有完整 CI。
 
-## 7. 本次文档 PR 验收边界
+### 6.9 后台任务事件流与后台任务面板（code/background-task-panel）
+
+- 前置：PR #86 门禁豁免新增前端文件；用户建 GitHub Secret `RUNNER_ACCESS_CLIENT_ID` / `RUNNER_ACCESS_CLIENT_SECRET`（Access 服务令牌 `openmanus-runner` + Service Auth 策略），Wrangler 变量 `RUNNER_ACCESS_SERVICE_NAME = "openmanus-runner"`（部署使用 `--keep-vars`）。
+- 唯一事件源：任务自身 `TaskRecord`（`userId\0repo\0taskId`）存 `ev:<seq>` 事件（上限 5000 条），类型 `status`/`step`/`ci`/`deploy`/`exec.started`/`command.started`/`output`/`command.finished`/`exec.finished`。状态、步骤、CI、部署变化在 `TaskRecord /update` 统一生成事件。
+- SSE：`GET /api/tasks/:id/events?repo=`，先做任务归属校验，按 `Last-Event-ID`（或 `?after=`）补齐后实时推送，15s 心跳，任务终态且无待定 CI/部署时发 `end`。
+- Runner 认领：派发前执行器在任务 `TaskRecord` 写 `claim:<toolCallId>`，并在 `TASKS` 中放 `__runner_claim__\0repo\0taskId\0toolCallId` 指针实例（无新 DO 类、无 migration）。Runner 首步用 Access 服务令牌 `POST /api/runner/claim`（带 run_id），Worker 经 `get_run` 核对 workspace-runner.yml、workflow_dispatch、main、进行中、首次运行、标题含 tool_call_id 且创建于派发之后，才在响应里发单次令牌；DO 只存 SHA-256。认领窗口 30 分钟（自派发），令牌有效期 15 分钟（自认领成功），执行结束即作废。令牌不经派发参数。
+- 逐行推送：用户命令仍以 `nobody` 执行（`env -i`），按行输出 NDJSON；runner 用户的推送进程每 500ms/50 条批量 `POST /api/runner/events`，Worker 按批次 seq 去重。推送失败不影响执行；若本次调用未收到任何推送，执行器把最终日志尾部写入事件流兜底。
+- 前端：删除 2.5s `poll()`；任务卡、标签页由 SSE 事件驱动，列表在可见性恢复、状态事件和流结束时刷新一次。新增 `task-stream.mjs`、`task-panel.mjs`、`task-panel.css`；V37 菜单（`home.mjs`、`menus.mjs`）未改。
+- 附带修复：workspace-runner.yml 内联命令策略正则 `\.\.(?:/|$)` 未转义 `/`，在 Node 中是语法错误，导致 Runner 批处理脚本无法启动；改为 `\.\.(?:\/|$)`，并新增 L1 用例实际执行该脚本。
+
 
 - 允许改动：仅 `docs/PROJECT_MEMORY.md`（更新）和 `docs/PROJECT-MEMORY.md`（删除）。
 - 禁止改动：上述两项以外的任何文件，包括代码、测试、CI、配置和截图。

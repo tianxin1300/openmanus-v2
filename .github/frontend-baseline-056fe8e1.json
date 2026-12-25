@@ -28,14 +28,14 @@
   },
   "allowlist": {
     "frontend/js/api.mjs": {
-      "currentMainSha256": "50265f5dc082ab6d98d7d9acfc1f8a94f7ce4e0cd4efbb07299b33932b1efbbd",
+      "currentMainSha256": "a00b5d44bc5caf5f7b2fb5914a9c799457e249befd7e766b7bc0896b09a1fbd4",
       "baselineSha256": "9270c7c7d64695e1cc7fffe275182cab71fa398486d43b914bde9dc921d0e0a6",
-      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling; Forward parentTaskId and ref in api.chat for same-conversation follow-up branch inheritance; Forward rootThreadId in api.chat to keep follow-ups in one continuous conversation"
+      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling; Forward parentTaskId and ref in api.chat for same-conversation follow-up branch inheritance; Forward rootThreadId in api.chat to keep follow-ups in one continuous conversation; Background task panel: SSE task event stream replaces polling"
     },
     "frontend/js/app.mjs": {
-      "currentMainSha256": "d4befb35124e15d17733c4eb90998c394fd0863a06be1c068381ed8a2596e63f",
+      "currentMainSha256": "17813542dc4122212cbabfaba28dda7e67237b41277a1018174f5d95fe441308",
       "baselineSha256": "2a82d4a7a39a5042e2f0165749abd98ac648889e61359f031017680623a0250a",
-      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling; Pass parentTaskId and ref on follow-up chat messages to inherit prior task branch and file state (compact formatting <= 500 lines); Preserve rootThreadId/lastWorkTaskId/boundBranch/boundPr across follow-ups and render #thread-binding-bar"
+      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling; Pass parentTaskId and ref on follow-up chat messages to inherit prior task branch and file state (compact formatting <= 500 lines); Preserve rootThreadId/lastWorkTaskId/boundBranch/boundPr across follow-ups and render #thread-binding-bar; Background task panel: SSE task event stream replaces polling"
     },
     "frontend/js/tools-sheet.mjs": {
       "currentMainSha256": "489d537eae1ddc93f143c69cfacdc104f2a2fa636e8293222d6ee385d579600c",
@@ -43,9 +43,9 @@
       "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling"
     },
     "frontend/js/i18n.mjs": {
-      "currentMainSha256": "e4fe4101db5d13c26de8ee198060c554239ea11c360e21cbf0257458f9fe3ff2",
+      "currentMainSha256": "27d64248e3a0641272d54e8d3bc46179e2b2204d17380e01edc8ab106e833f73",
       "baselineSha256": null,
-      "reason": "Added after 056fe8e1 for bilingual GitHub connection and repository settings copy; Add bilingual i18n keys for file viewer menu actions and copy-path success/fallback notices"
+      "reason": "Added after 056fe8e1 for bilingual GitHub connection and repository settings copy; Add bilingual i18n keys for file viewer menu actions and copy-path success/fallback notices; Background task panel: SSE task event stream replaces polling"
     },
     "frontend/styles/app.css": {
       "currentMainSha256": "43887869609474a88a10a7e03d2c603bfbf77baf08f44663cb9d2dd5e9d6f164",
@@ -63,9 +63,9 @@
       "reason": "Wire copy-path notice banner and selectable fallback input into file viewer"
     },
     "frontend/index.html": {
-      "currentMainSha256": "17b1fdee851857d2abf8e1f34e7f4c25e52a158ef58dba0bbd41db700d3ae1b8",
+      "currentMainSha256": "931ef42256fff74e3e48ab5cd3f02bdfb9f6695a17b924539884b88060b0f076",
       "baselineSha256": "a570c671e60553339629e57ca392f393dcd0e3f4e9aa04c29af38b91d6f27d4c",
-      "reason": "Add compact single-line #thread-binding-bar below chat topbar to display bound branch and PR"
+      "reason": "Add compact single-line #thread-binding-bar below chat topbar to display bound branch and PR; Background task panel: SSE task event stream replaces polling"
     },
     "frontend/js/fixture.mjs": {
       "currentMainSha256": null,
@@ -73,14 +73,29 @@
       "reason": "Approved test-only intent-flow fixture for real end-to-end progress, correction, cancellation and long-document screenshots"
     },
     "frontend/js/task-actions.mjs": {
-      "currentMainSha256": null,
+      "currentMainSha256": "f091a0b4cf8626939fe7becce12bef7f373eb65fc63853b0efb7e8e877c4bed4",
       "baselineSha256": "cba9194a3677b16889c02b4a7dc6d9263f562b3f36886cfd6e81e8e729da3305",
-      "reason": "Approved dynamic cancellation and restored-file status copy; derive visible status from actual task progress and branch file state"
+      "reason": "Approved dynamic cancellation and restored-file status copy; derive visible status from actual task progress and branch file state; Background task panel: SSE task event stream replaces polling"
     },
     "frontend/js/progress.mjs": {
       "currentMainSha256": "27b8e8bc70eee0828178957fe7884b7368baeb82",
       "baselineSha256": "85182cab4ff99f5d6f8ea092578ff6f060b461841c3ed1f003ecee8d0993de9a",
       "reason": "Instrument step duration display and task timing summary in task card progress view"
+    },
+    "frontend/js/task-panel.mjs": {
+      "currentMainSha256": "9b6f3487aa85a554abf3dd14e2353d6acdde44a9902b2a411e32a4497cb75d8f",
+      "baselineSha256": null,
+      "reason": "Added for Background task panel: SSE task event stream replaces polling"
+    },
+    "frontend/js/task-stream.mjs": {
+      "currentMainSha256": "4b6bfb53f88359a52a0ee60ba26f3bd29317b26796a6e43c81a6f766b26f6488",
+      "baselineSha256": null,
+      "reason": "Added for Background task panel: SSE task event stream replaces polling"
+    },
+    "frontend/styles/task-panel.css": {
+      "currentMainSha256": "58a8ce7f1fb0a6207aa420ab2cbef5566ed09de6752d59fe59f22344ec1f1aac",
+      "baselineSha256": null,
+      "reason": "Added for Background task panel: SSE task event stream replaces polling"
     }
   }
 }

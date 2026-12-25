@@ -1,5 +1,9 @@
 import { assertTransition } from "./state-machine.mjs";
 import { assertImmutableTaskPatch, deriveCorrelationId } from "../contracts/v1/execution-context.mjs";
+import {
+  appendEvents, readEvents, clearEvents, taskChangeEvents, streamFinished, sseFrame,
+  registerClaim, acceptClaim, verifyClaimBatch, closeClaim, RUNNER_EVENT_TYPES,
+} from "./task-events.mjs";
 
 const ALARM_SKIP_STATUSES = new Set([
   "CHAT",
@@ -13,10 +17,65 @@ const ALARM_SKIP_STATUSES = new Set([
 ]);
 
 export class TaskRecord {
-  constructor(state, env) { this.state = state; this.env = env; }
+  constructor(state, env) { this.state = state; this.env = env; this.subscribers = new Set(); this.heartbeat = null; }
+
+  async publish(events) {
+    const stored = await appendEvents(this.state.storage, events);
+    if (!this.subscribers.size) return stored;
+    const task = await this.state.storage.get("task");
+    for (const sub of this.subscribers) {
+      if (!sub.ready) { sub.dirty = true; continue; }
+      for (const event of stored) if (event.seq > sub.lastSeq) { this.send(sub, sseFrame(event)); sub.lastSeq = event.seq; }
+      if (streamFinished(task)) this.endStream(sub);
+    }
+    return stored;
+  }
+
+  send(sub, text) {
+    sub.writer.write(new TextEncoder().encode(text)).catch(() => this.dropStream(sub));
+  }
+
+  dropStream(sub) {
+    this.subscribers.delete(sub);
+    if (!this.subscribers.size && this.heartbeat) { clearInterval(this.heartbeat); this.heartbeat = null; }
+  }
+
+  endStream(sub) {
+    this.send(sub, "event: end\ndata: {}\n\n");
+    sub.writer.close().catch(() => {});
+    this.dropStream(sub);
+  }
+
+  openStream(after) {
+    const { readable, writable } = new TransformStream();
+    const sub = { writer: writable.getWriter(), lastSeq: after, ready: false, dirty: false };
+    this.subscribers.add(sub);
+    this.heartbeat ||= setInterval(() => { for (const s of this.subscribers) this.send(s, ": ping\n\n"); }, 15000);
+    this.heartbeat.unref?.();
+    this.send(sub, "retry: 3000\n\n");
+    (async () => {
+      for (;;) {
+        sub.dirty = false;
+        const page = await readEvents(this.state.storage, sub.lastSeq);
+        for (const event of page.events) { this.send(sub, sseFrame(event)); sub.lastSeq = event.seq; }
+        if (!page.events.length && !sub.dirty) break;
+      }
+      sub.ready = true;
+      if (streamFinished(await this.state.storage.get("task"))) this.endStream(sub);
+    })().catch(() => this.dropStream(sub));
+    return new Response(readable, { headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no" } });
+  }
 
   async fetch(request) {
     const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname.endsWith("/events")) {
+      const after = Math.max(0, Number(url.searchParams.get("after")) || 0);
+      if (url.searchParams.get("stream") === "1") return this.openStream(after);
+      return Response.json(await readEvents(this.state.storage, after));
+    }
+    if (request.method === "GET" && url.pathname.endsWith("/claim/pointer")) {
+      return Response.json((await this.state.storage.get("claimPointer")) ?? null);
+    }
     if (request.method === "GET" && url.pathname.endsWith("/index/list")) {
       return Response.json({ tasks: (await this.state.storage.get("index")) ?? [] });
     }
@@ -35,6 +94,42 @@ export class TaskRecord {
       });
     }
     if (request.method !== "POST") return Response.json({ error: "method_not_allowed" }, { status: 405 });
+    if (url.pathname.endsWith("/events/append")) {
+      const body = await request.json().catch(() => ({}));
+      const stored = await this.publish(Array.isArray(body?.events) ? body.events : []);
+      return Response.json({ appended: stored.length, lastSeq: stored.at(-1)?.seq ?? null });
+    }
+    if (url.pathname.endsWith("/claim/pointer")) {
+      const body = await request.json().catch(() => ({}));
+      if (!body?.userId || !body?.tenantKey || !body?.claimId || !body?.repo || !body?.taskId || !body?.toolCallId) {
+        return Response.json({ error: "invalid_claim_pointer" }, { status: 400 });
+      }
+      const existing = await this.state.storage.get("claimPointer");
+      const conflict = existing && Date.now() < existing.claimDeadline
+        && (existing.userId !== body.userId || existing.tenantKey !== body.tenantKey || existing.claimId !== body.claimId
+          || existing.repo !== body.repo || existing.taskId !== body.taskId || existing.toolCallId !== body.toolCallId);
+      if (conflict) return Response.json({ error: "claim_pointer_conflict" }, { status: 409 });
+      await this.state.storage.put("claimPointer", body);
+      return Response.json({ ok: true });
+    }
+    if (url.pathname.endsWith("/claim/register")) return Response.json(await registerClaim(this.state.storage, await request.json()));
+    if (url.pathname.endsWith("/claim/close")) return Response.json(await closeClaim(this.state.storage, (await request.json())?.toolCallId));
+    if (url.pathname.endsWith("/claim/accept")) {
+      const result = await acceptClaim(this.state.storage, await request.json());
+      return Response.json(result, { status: result.status });
+    }
+    if (url.pathname.endsWith("/claim/ingest")) {
+      const body = await request.json().catch(() => ({}));
+      const check = await verifyClaimBatch(this.state.storage, body);
+      if (check.status !== 200 || check.duplicate) return Response.json({ ok: check.status === 200, duplicate: Boolean(check.duplicate), error: check.error }, { status: check.status });
+      const events = (Array.isArray(body.events) ? body.events : []).slice(0, 100).filter((event) => RUNNER_EVENT_TYPES.has(event?.type))
+        .map((event) => ({ ...event, data: { ...(event.data || {}), toolCallId: body.toolCallId } }));
+      const stored = await this.publish(events);
+      const degraded = Boolean(check.claim.degraded || body.degraded);
+      const streamComplete = Boolean(check.claim.streamComplete || (body.final === true && !degraded));
+      await this.state.storage.put("claim:" + body.toolCallId, { ...check.claim, degraded, streamComplete, received: (check.claim.received || 0) + stored.length });
+      return Response.json({ ok: true, appended: stored.length });
+    }
     if (url.pathname.endsWith("/settings/write")) {
       const next = await request.json();
       if (!next || typeof next !== "object" || Array.isArray(next)) {
@@ -91,6 +186,7 @@ export class TaskRecord {
       const current = await this.state.storage.get("task");
       if (!current || current.taskId !== body?.taskId) return Response.json({ error: "task_not_found" }, { status: 404 });
       await this.state.storage.deleteAlarm?.();
+      await clearEvents(this.state.storage);
       await this.state.storage.delete("task");
       return Response.json({ deleted: true, taskId: body.taskId });
     }
@@ -114,14 +210,17 @@ export class TaskRecord {
         return Response.json({ error: "immutable_context_field", field: immutableCheck.field, reason: immutableCheck.reason }, { status: 409 });
       }
       if (update.status && update.status !== current.status) assertTransition(current.status, update.status);
+      const nowIso = new Date().toISOString();
       const next = {
         ...current,
         ...update.patch,
         status: update.status ?? current.status,
         version: current.version + 1,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso,
       };
+      if (next.status !== current.status) next.statusChangedAt = nowIso;
       await this.state.storage.put("task", next);
+      await this.publish(taskChangeEvents(current, next));
       return Response.json(next);
     }
     return Response.json({ error: "not_found" }, { status: 404 });

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { isTerminalStatus } from "../../frontend/js/progress.mjs";
 import { buildStatusSummaryText } from "../../frontend/js/task-actions.mjs";
+import { streamFinished } from "../../src/workflow/task-events.mjs";
 import { buildPendingCiTimeoutUpdate, isPendingCiExpired, requestCiFollowUpSchedule, scheduleCiFollowUpAlarm } from "../../src/orchestrator/async-ci.mjs";
 
 test("pending CI becomes a terminal timeout with a user-facing explanation after 15 minutes", () => {
@@ -41,19 +42,15 @@ test("awaiting approval copy reflects pending, failed and exact-head successful 
   assert.match(buildStatusSummaryText({ ...base, ci: { status: "completed", conclusion: "success", headSha: base.headSha } }), /CI 已通过当前提交的全部必需检查/);
 });
 
-test("task card keeps polling during awaiting-approval CI pending and paints terminal CI state", async () => {
+test("task card stream stays open during awaiting-approval CI pending and repaints on stream events", async () => {
   const source = await readFile(new URL("../../frontend/js/app.mjs", import.meta.url), "utf8");
   const progress = await readFile(new URL("../../frontend/js/progress.mjs", import.meta.url), "utf8");
-  const paintIndex = source.indexOf("paint(task, { notify: true })");
-  const ciPendingIndex = source.indexOf('task.ci?.status !== "pending"', paintIndex);
   assert.equal(isTerminalStatus("AWAITING_APPROVAL"), true);
-  assert.ok(paintIndex >= 0);
-  const stopIndex = ciPendingIndex + 'task.ci?.status !== "pending"'.length;
-  assert.ok(ciPendingIndex > paintIndex, "CI pending participates in the poll stop condition");
-  assert.ok(stopIndex > paintIndex, "the card is refreshed before terminal-state polling is stopped");
-  assert.match(source.slice(paintIndex, stopIndex), /isTerminalStatus\(task.status\)/);
-  assert.match(source.slice(paintIndex, stopIndex), /task.deployStatus !== "pending"/);
-  assert.ok(source.slice(paintIndex, stopIndex).includes('task.ci?.status !== "pending"'));
+  assert.equal(streamFinished({ status: "AWAITING_APPROVAL", ci: { status: "pending" } }), false);
+  assert.equal(streamFinished({ status: "DELIVERED", deployStatus: "pending" }), false);
+  assert.equal(streamFinished({ status: "AWAITING_APPROVAL", ci: { status: "completed", conclusion: "success" } }), true);
+  assert.doesNotMatch(source, /setTimeout\(resolve, 2500\)|async function poll\(/);
+  assert.match(source, /onTaskEvent: \(taskId, taskRepo\) => \{ if \(currentTask\?\.taskId === taskId\) api\.task\(taskId, taskRepo\)\.then\(\(task\) => \{ if \(currentTask\?\.taskId === taskId\) paint\(task, \{ notify: true \}\)/);
   assert.match(progress, /approve\.disabled = awaiting && !ciReady/);
   assert.match(progress, /setVisible\(approve, awaiting && !approved && ciReady\)/);
 });

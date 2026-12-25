@@ -1,0 +1,285 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createTaskStreams } from "../../frontend/js/task-stream.mjs";
+import { createTaskState, reduceTaskEvent, runtimeLabel, applyTaskSummary } from "../../frontend/js/task-panel.mjs";
+import { runTaskApprove, runTaskDeploy } from "../../frontend/js/task-actions.mjs";
+
+class FakeEventSource {
+  static all = [];
+  constructor(url) { this.url = url; this.listeners = {}; this.closed = false; FakeEventSource.all.push(this); }
+  addEventListener(type, fn) { this.listeners[type] = fn; }
+  emit(type, data) { this.listeners[type]?.({ data: JSON.stringify(data) }); }
+  close() { this.closed = true; }
+}
+
+test("task streams deduplicate replayed events, close on end and cap open connections", () => {
+  FakeEventSource.all = [];
+  const seen = [], ended = [];
+  const streams = createTaskStreams({ urlFor: (id, repo) => "/api/tasks/" + id + "/events?repo=" + repo, onEvent: (id, ev) => seen.push(id + ":" + ev.seq), onEnd: (id) => ended.push(id), max: 2, EventSourceImpl: FakeEventSource });
+  assert.equal(streams.open("a", "o/r"), true);
+  assert.equal(FakeEventSource.all[0].url, "/api/tasks/a/events?repo=o/r");
+  const source = FakeEventSource.all[0];
+  source.emit("task", { seq: 1 }); source.emit("task", { seq: 2 }); source.emit("task", { seq: 1 });
+  assert.deepEqual(seen, ["a:1", "a:2"]);
+  streams.open("b", "o/r"); streams.open("c", "o/r");
+  assert.equal(source.closed, true);
+  assert.equal(streams.size(), 2);
+  FakeEventSource.all[2].emit("end", {});
+  assert.deepEqual(ended, ["c"]);
+  assert.equal(streams.has("c"), false);
+});
+
+test("panel reducer groups command output into collapsible steps and tracks status/CI/deploy", () => {
+  const state = createTaskState({ taskId: "t1", repo: "o/r", instruction: "run tests", status: "EXECUTING", createdAt: "2026-01-01T00:00:00.000Z" });
+  const events = [
+    { seq: 1, type: "exec.started", data: { toolCallId: "tc", commands: ["npm test"] } },
+    { seq: 2, type: "command.started", data: { toolCallId: "tc", index: 0, command: "npm test" } },
+    { seq: 3, type: "output", data: { toolCallId: "tc", index: 0, stream: "stdout", lines: ["ok 1", "ok 2"] } },
+    { seq: 4, type: "command.finished", data: { toolCallId: "tc", index: 0, exitCode: 0, durationMs: 1200 } },
+    { seq: 5, type: "ci", data: { status: "pending" } },
+    { seq: 6, type: "deploy", data: { status: "completed" } },
+    { seq: 7, type: "status", at: "2026-01-01T00:01:05.000Z", data: { from: "EXECUTING", to: "DELIVERED", durationMs: 65000 } },
+  ];
+  for (const ev of [...events, events[2]]) reduceTaskEvent(state, ev);
+  const cmd = state.steps.find((s) => s.key === "cmd:tc:0");
+  assert.deepEqual(cmd.lines, ["ok 1", "ok 2"]);
+  assert.equal(cmd.status, "completed");
+  assert.equal(cmd.durationMs, 1200);
+  assert.deepEqual(state.lines, ["$ npm test", "ok 1", "ok 2"]);
+  assert.equal(state.steps.find((s) => s.key === "ci").status, "in_progress");
+  assert.equal(state.steps.find((s) => s.key === "deploy").status, "completed");
+  assert.equal(state.status, "DELIVERED");
+  assert.match(runtimeLabel(state), /1m05s/);
+});
+
+function extractRunnerScripts() {
+  const yml = readFileSync(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
+  const sStart = yml.indexOf("\n", yml.indexOf("<<'STREAMER'")) + 1, sEnd = yml.indexOf("\n          STREAMER\n");
+  const streamer = yml.slice(sStart, sEnd).split("\n").map((line) => line.slice(10)).join("\n");
+  const nStart = yml.indexOf("node --input-type=module -e '", yml.indexOf("sudo -u nobody")) + "node --input-type=module -e '".length;
+  const command = yml.slice(nStart, yml.indexOf("' | STREAM_DIR", nStart));
+  return { streamer, command };
+}
+
+test("workspace runner emits command output line by line and the streamer forwards batches with the claimed token", async () => {
+  const { streamer, command } = extractRunnerScripts();
+  const dir = mkdtempSync(join(tmpdir(), "runner-stream-"));
+  writeFileSync(join(dir, "streamer.mjs"), streamer);
+  writeFileSync(join(dir, "token"), "t".repeat(43));
+  const batches = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => { batches.push({ headers: req.headers, url: req.url, body: JSON.parse(body) }); res.end("{}"); });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const env = { PATH: process.env.PATH, TIMEOUT_SEC: "30", TASK_ID: "task-1", TOOL_CALL_ID: "tc-1", RUNNER_TEMP: dir,
+      COMMANDS_JSON: JSON.stringify([{ command: "echo first", binary: "echo", args: ["first"] }, { command: "ls missing-dir", binary: "ls", args: ["missing-dir-xyz"] }]) };
+    const exec = spawn(process.execPath, ["--input-type=module", "-e", command], { env, stdio: ["ignore", "pipe", "inherit"] });
+    const pipe = spawn(process.execPath, [join(dir, "streamer.mjs")], {
+      env: { PATH: process.env.PATH, STREAM_DIR: dir, WORKER_URL: "http://127.0.0.1:" + server.address().port, INPUT_REPO: "o/r", TASK_ID: "task-1", TOOL_CALL_ID: "tc-1", CLAIM_ID: "c".repeat(32), TENANT_KEY: "a".repeat(64), CF_ACCESS_CLIENT_ID: "id", CF_ACCESS_CLIENT_SECRET: "secret" },
+      stdio: ["pipe", "ignore", "inherit"] });
+    exec.stdout.pipe(pipe.stdin);
+    const [execCode] = await Promise.all([new Promise((r) => exec.on("close", r)), new Promise((r) => pipe.on("close", r))]);
+    assert.equal(execCode, 1);
+    const events = batches.flatMap((b) => b.body.events);
+    assert.ok(batches.every((b) => b.url === "/api/runner/events" && b.headers.authorization === "Bearer " + "t".repeat(43) && b.headers["cf-access-client-id"] === "id"));
+    assert.deepEqual(batches.map((b) => b.body.seq), batches.map((_, i) => i + 1));
+    assert.equal(batches.at(-1).body.final, true);
+    assert.equal(batches.at(-1).body.degraded, false);
+    assert.equal(batches[0].body.tool_call_id, "tc-1");
+    assert.deepEqual(events.filter((e) => e.type === "command.started").map((e) => e.data.command), ["echo first", "ls missing-dir"]);
+    assert.ok(events.some((e) => e.type === "output" && e.data.lines.includes("first")));
+    const finished = events.filter((e) => e.type === "command.finished");
+    assert.equal(finished[0].data.exitCode, 0);
+    assert.notEqual(finished[1].data.exitCode, 0);
+    const result = JSON.parse(readFileSync(join(dir, "workspace-exec-result.json"), "utf8"));
+    assert.equal(result.results[0].stdout.trim(), "first");
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("AWAITING_APPROVAL displays waiting-for-approval state instead of finished", () => {
+  const state = createTaskState({ taskId: "t-await", repo: "o/r", status: "EXECUTING", createdAt: "2026-01-01T00:00:00.000Z" });
+  reduceTaskEvent(state, { seq: 1, type: "status", at: "2026-01-01T00:00:45.000Z", data: { from: "EXECUTING", to: "AWAITING_APPROVAL" } });
+  assert.equal(state.status, "AWAITING_APPROVAL");
+  assert.equal(state.finishedAt, null);
+  const label = runtimeLabel(state, Date.parse("2026-01-01T00:01:00.000Z"));
+  assert.match(label, /Awaiting approval|等待批准/);
+  assert.doesNotMatch(label, /Took|用时/);
+  // Transition to DELIVERED marks finished
+  applyTaskSummary(state, { status: "DELIVERED", updatedAt: "2026-01-01T00:02:00.000Z" });
+  assert.equal(state.finishedAt, "2026-01-01T00:02:00.000Z");
+  assert.match(runtimeLabel(state), /Took|用时/);
+});
+
+test("runTaskApprove refreshes terminal state and runTaskDeploy triggers SSE resubscribe and replay", async () => {
+  FakeEventSource.all = [];
+  const eventsSeen = [];
+  const streams = createTaskStreams({
+    urlFor: (id, repo) => "/api/tasks/" + id + "/events?repo=" + repo,
+    onEvent: (id, ev) => eventsSeen.push(ev.seq),
+    EventSourceImpl: FakeEventSource,
+  });
+  streams.open("t-dep", "o/r");
+  FakeEventSource.all[0].emit("task", { seq: 1 });
+  FakeEventSource.all[0].emit("end", {});
+  assert.equal(streams.has("t-dep"), false);
+
+  const updates = [];
+  const api = {
+    approve: async () => ({ status: "DELIVERED", prNumber: 88, mergeSha: "abc123", needsDeploy: true }),
+    deploy: async () => ({ status: "pending", message: "deploy queued" }),
+    task: async (id) => ({ taskId: id, repo: "o/r", status: "DELIVERED", deployStatus: "pending", updatedAt: "2026-01-01T00:03:00.000Z" }),
+  };
+  await runTaskApprove({
+    api, task: { taskId: "t-dep", repo: "o/r", pr: { number: 88 } },
+    approveBtn: { disabled: false }, approveCancelBtn: { hidden: false },
+    resetApproveArm: () => {}, notifiedStates: new Set(), addMessage: () => {}, paint: () => {},
+    onTaskUpdated: (latest, opts) => updates.push({ phase: opts.reason, status: latest.status, resubscribe: opts.resubscribe }),
+  });
+  await runTaskDeploy({
+    api, task: { taskId: "t-dep", repo: "o/r" },
+    deployBtn: { disabled: false, textContent: "申请部署" },
+    addMessage: () => {}, paint: () => {},
+    onTaskUpdated: (latest, opts) => {
+      updates.push({ phase: opts.reason, deployStatus: latest.deployStatus, resubscribe: opts.resubscribe });
+      if (opts.resubscribe) streams.open(latest.taskId, latest.repo, { restart: true });
+    },
+  });
+  assert.deepEqual(updates, [
+    { phase: "approve", status: "DELIVERED", resubscribe: false },
+    { phase: "deploy", deployStatus: "pending", resubscribe: true },
+  ]);
+  assert.equal(FakeEventSource.all.length, 2);
+  const panelState = createTaskState({ taskId: "t-dep", repo: "o/r", status: "DELIVERED", createdAt: "2026-01-01T00:00:00.000Z" });
+  reduceTaskEvent(panelState, { seq: 1, type: "status", at: "2026-01-01T00:01:00.000Z", data: { from: "AWAITING_APPROVAL", to: "DELIVERED" } });
+  const beforeReplay = panelState.steps.length;
+  FakeEventSource.all[1].emit("task", { seq: 1, type: "status", at: "2026-01-01T00:01:00.000Z", data: { from: "AWAITING_APPROVAL", to: "DELIVERED" } });
+  reduceTaskEvent(panelState, { seq: 1, type: "status", at: "2026-01-01T00:01:00.000Z", data: { from: "AWAITING_APPROVAL", to: "DELIVERED" } });
+  assert.equal(panelState.steps.length, beforeReplay);
+  const deployEv = { seq: 2, type: "deploy", at: "2026-01-01T00:03:01.000Z", data: { status: "pending" } };
+  FakeEventSource.all[1].emit("task", deployEv);
+  reduceTaskEvent(panelState, deployEv);
+  assert.equal(panelState.deployStatus, "pending");
+  assert.equal(panelState.finishedAt, null);
+  assert.equal(panelState.steps.find((s) => s.key === "deploy").status, "in_progress");
+  assert.deepEqual(eventsSeen, [1, 1, 2]);
+});
+
+test("workspace-runner workflow preserves traversal regex fix", () => {
+  const yml = readFileSync(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
+  assert.ok(yml.includes(String.raw`\.\.(?:\/|$)`));
+});
+
+test("workspace-runner build_sandbox_env deduplicates keys (last wins), omits empty values, blocks inherited env and excludes secrets", () => {
+  const yml = readFileSync(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
+  const start = yml.indexOf("# SANDBOX_ENV_BUILDER_START");
+  const end = yml.indexOf("# SANDBOX_ENV_BUILDER_END");
+  assert.ok(start !== -1 && end > start, "builder markers must exist");
+  const builderFn = yml.slice(start, end).split("\n").map((line) => line.replace(/^ {10}/, "")).join("\n");
+  const script = [
+    "set -euo pipefail",
+    builderFn,
+    "build_sandbox_env \"$@\"",
+    "exec /usr/bin/env -i \"${SANDBOX_ENV_ARGS[@]}\" /usr/bin/env -0",
+  ].join("\n");
+  const args = [
+    "FOO=first",
+    "FOO=second",
+    "PATH=/old/bin",
+    "PATH=/new/bin",
+    "EMPTY=",
+    "LAST_EMPTY=present",
+    "LAST_EMPTY=",
+    'COMMANDS_JSON=[{"command":"echo a=b"}]',
+    "HOME=/tmp/sbx",
+    "CI=true",
+    "NODE_ENV=test",
+    "TIMEOUT_SEC=60",
+    "TASK_ID=task-1",
+    "TOOL_CALL_ID=tc-1",
+    "RUNNER_TEMP=/tmp/res",
+    "RUNNER_ACCESS_CLIENT_ID=v1",
+    "RUNNER_ACCESS_CLIENT_SECRET=v1",
+    "CF_ACCESS_CLIENT_ID=v1",
+    "CF_ACCESS_CLIENT_SECRET=v1",
+    "GITHUB_TOKEN=v1",
+    "CUSTOM_SECRET=v1",
+    "MY_API_KEY=v1",
+    "lowercase_secret=v1",
+    "OTHER_ACCESS_KEY=v1",
+    "MY_CREDENTIAL=v1",
+    "NOT_A_PAIR",
+    "BAD-KEY=nope",
+  ];
+  const proc = spawnSync("bash", ["-c", script, "test", ...args], {
+    encoding: "utf8",
+    env: {
+      PATH: process.env.PATH,
+      INHERITED_LEAK: "must-not-appear",
+      RUNNER_ACCESS_CLIENT_ID: "v2",
+      RUNNER_ACCESS_CLIENT_SECRET: "v2",
+      CF_ACCESS_CLIENT_ID: "v2",
+      CF_ACCESS_CLIENT_SECRET: "v2",
+    },
+  });
+  assert.equal(proc.status, 0, proc.stderr);
+  const rawEntries = proc.stdout.split("\0").filter(Boolean);
+  const counts = new Map();
+  const map = new Map();
+  for (const entry of rawEntries) {
+    const eq = entry.indexOf("=");
+    assert.ok(eq > 0, "entry must contain key=value: " + entry);
+    const k = entry.slice(0, eq), v = entry.slice(eq + 1);
+    counts.set(k, (counts.get(k) || 0) + 1);
+    map.set(k, v);
+  }
+  // Duplicate keys appear once and retain last value
+  assert.equal(counts.get("FOO"), 1);
+  assert.equal(map.get("FOO"), "second");
+  assert.equal(counts.get("PATH"), 1);
+  assert.equal(map.get("PATH"), "/new/bin");
+  // Empty values policy: omitted from final env (including last-write empty overwrite)
+  assert.equal(map.has("EMPTY"), false);
+  assert.equal(map.has("LAST_EMPTY"), false);
+  // Inherited env does not leak
+  assert.equal(map.has("INHERITED_LEAK"), false);
+  // Access credentials and any secret keys are excluded
+  for (const forbidden of [
+    "RUNNER_ACCESS_CLIENT_ID", "RUNNER_ACCESS_CLIENT_SECRET",
+    "CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET",
+    "GITHUB_TOKEN", "CUSTOM_SECRET", "MY_API_KEY",
+    "lowercase_secret", "OTHER_ACCESS_KEY", "MY_CREDENTIAL",
+  ]) {
+    assert.equal(map.has(forbidden), false, "forbidden key leaked: " + forbidden);
+  }
+  // Valid sandbox keys including '=' inside values survive intact
+  assert.equal(map.get("COMMANDS_JSON"), '[{"command":"echo a=b"}]');
+  assert.equal(map.get("HOME"), "/tmp/sbx");
+  assert.equal(map.get("CI"), "true");
+  assert.equal(map.get("NODE_ENV"), "test");
+  assert.equal(map.get("TIMEOUT_SEC"), "60");
+  assert.equal(map.get("TASK_ID"), "task-1");
+  assert.equal(map.get("TOOL_CALL_ID"), "tc-1");
+  assert.equal(map.get("RUNNER_TEMP"), "/tmp/res");
+  assert.equal(rawEntries.length, map.size);
+  // Edge case: only empty/excluded inputs yield empty environment without bash error
+  const emptyScript = [
+    "set -euo pipefail",
+    builderFn,
+    "build_sandbox_env \"EMPTY=\" \"RUNNER_ACCESS_CLIENT_SECRET=x\"",
+    "exec /usr/bin/env -i \"${SANDBOX_ENV_ARGS[@]}\" /usr/bin/env -0",
+  ].join("\n");
+  const emptyProc = spawnSync("bash", ["-c", emptyScript], { encoding: "utf8" });
+  assert.equal(emptyProc.status, 0, emptyProc.stderr);
+  assert.equal(emptyProc.stdout, "");
+});

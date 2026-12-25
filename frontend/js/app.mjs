@@ -12,6 +12,7 @@ import { createWelcomeElement, createMessageElement } from "./messages.mjs";
 import { createMenuControllers, createApprovalMenus, normalizeMode } from "./menus.mjs";
 import { createFileViewer } from "./file-viewer.mjs";
 import { renderFixtureView } from "./fixture.mjs";
+import { createTaskPanel } from "./task-panel.mjs";
 function mergeConversationMessages(rootMessages, taskMessages) { const merged = new Map(); for (const message of [...(Array.isArray(rootMessages) ? rootMessages : []), ...(Array.isArray(taskMessages) ? taskMessages : [])]) if (message && typeof message.content === "string") merged.set([message.role, message.content, message.at || ""].join("\\u0000"), message); return [...merged.values()].sort((a, b) => (Date.parse(a.at || "") || 0) - (Date.parse(b.at || "") || 0)); }
 import { isChatThread, syncThreadUrl, restoreTaskThread, notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove, runTaskDeploy, runAuditRecover, showToast } from "./task-actions.mjs";
 const $ = (s) => document.querySelector(s);
@@ -38,7 +39,6 @@ let activeChatThreadId = null;
 let activeChatThread = null, rootThreadId = null, lastWorkTaskId = null, boundBranch = "", boundPr = null, boundBranchState = "none";
 const getActiveThread = () => currentTask || activeChatThread;
 let lastDiffData = null;
-let pollController = null;
 let sending = false;
 let expanded = false;
 let loadSeq = 0;
@@ -194,7 +194,6 @@ function paint(task, { notify = false } = {}) {
   if (notify) notifyTransition(task);
 }
 function clearConversation() {
-  pollController?.abort();
   currentTask = null;
   activeChatThreadId = null; activeChatThread = null; rootThreadId = null; lastWorkTaskId = null; boundBranch = ""; boundPr = null; boundBranchState = "none"; lastDiffData = null;
   expanded = false;
@@ -205,20 +204,7 @@ function clearConversation() {
   renderIdleProgress(panel);
   syncComposerMode(); syncTopbar(); syncThreadBindingBar(); syncThreadUrl(repo(), "");
 }
-async function poll(taskId, targetRepo) {
-  pollController?.abort();
-  const ctrl = new AbortController();
-  pollController = ctrl;
-  while (!ctrl.signal.aborted) {
-    try {
-      const task = await api.task(taskId, targetRepo);
-      if (ctrl.signal.aborted) return;
-      paint(task, { notify: true });
-      if (isTerminalStatus(task.status) && task.deployStatus !== "pending" && task.ci?.status !== "pending") return;
-    } catch {}
-    await new Promise((resolve) => setTimeout(resolve, 2500));
-  }
-}
+function followTask(task, targetRepo) { taskPanel.track({ ...task, repo: targetRepo }, { focus: true }); }
 async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
   const seq = ++loadSeq;
   showChatView();
@@ -248,7 +234,6 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
     await api.updateTask(id, targetRepo, { unread: false }).catch(() => {});
   }
   if (seq !== loadSeq) return;
-  pollController?.abort();
   currentTask = null;
   activeChatThread = null;
   lastDiffData = null;
@@ -267,11 +252,11 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
   paint(task, { notify: false });
   restoreTaskThread({ task, notifiedStates, addMessage, api, onDiffReady: (d) => { lastDiffData = d; } });
   syncThreadUrl(targetRepo, activeChatThreadId || conversationThreadId);
-  if (!isTerminalStatus(task.status)) poll(task.taskId, targetRepo);
+  followTask(task, targetRepo);
 }
-const handleCancel = () => runTaskCancel({ api, task: currentTask, pollController, addMessage, paint });
+const handleCancel = () => runTaskCancel({ api, task: currentTask, addMessage, paint });
 const handleShowDiff = () => runShowDiff({ api, task: currentTask, addMessage, fileViewer });
-const executeApprove = () => runTaskApprove({ api, task: currentTask, approveBtn, approveCancelBtn, resetApproveArm, notifiedStates, addMessage, paint });
+const executeApprove = () => runTaskApprove({ api, task: currentTask, approveBtn, approveCancelBtn, resetApproveArm, notifiedStates, addMessage, paint, onTaskUpdated: (latest, opts) => taskPanel.refresh(latest, opts) });
 const contextSheet = createContextSheet({
   api,
   getRepo: repo,
@@ -346,6 +331,7 @@ const settingsSheet = createSettingsSheet({
   onChangeRepo: (next) => { setRepo(next); renderTopbarRepositories(); },
   onRefreshHome: () => homeView.renderGroups(),
 });
+const taskPanel = createTaskPanel({ api, getRepo: repo, onListChanged: () => homeView.refresh(), onTaskEvent: (taskId, taskRepo) => { if (currentTask?.taskId === taskId) api.task(taskId, taskRepo).then((task) => { if (currentTask?.taskId === taskId) paint(task, { notify: true }); }).catch(() => {}); } });
 $("#chat-more-btn")?.addEventListener("click", () => {
   const thread = getActiveThread();
   if (thread) itemSheet.open(thread);
@@ -396,7 +382,7 @@ async function submitPrompt(text, explicitRepo) {
       activeChatThreadId = result.threadId || result.rootThreadId || result.taskId; if (result.rootThreadId) rootThreadId = result.rootThreadId; lastWorkTaskId = result.taskId; if (result.boundBranch) boundBranch = result.boundBranch; if (result.boundPr) boundPr = result.boundPr; if (result.branchState) boundBranchState = result.branchState; expanded = false;
       paint({ taskId: result.taskId, rootThreadId, repo: targetRepo, status: result.status, instruction: text, steps: result.steps, modelUsed: result.modelUsed, branch: result.ref && result.ref !== "main" ? result.ref : null, boundBranch: result.boundBranch || null, boundPr: result.boundPr || null, branchState: result.branchState || "none", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
       syncThreadUrl(targetRepo, activeChatThreadId || result.taskId);
-      poll(result.taskId, targetRepo);
+      followTask({ taskId: result.taskId, status: result.status, instruction: text, createdAt: new Date().toISOString() }, targetRepo);
     } else {
       if (typeof result.reply === "string" && result.reply.trim()) addMessage("assistant", result.reply);
       if (currentTask?.taskId && currentTask?.repo) {
@@ -439,7 +425,7 @@ approveBtn.addEventListener("click", async () => {
   }
   await executeApprove();
 });
-deployBtn?.addEventListener("click", () => runTaskDeploy({ api, task: currentTask, deployBtn, addMessage, paint }));
+deployBtn?.addEventListener("click", () => runTaskDeploy({ api, task: currentTask, deployBtn, addMessage, paint, onTaskUpdated: (latest, opts) => taskPanel.refresh(latest, opts) }));
 const approvalMenus = createApprovalMenus({
   getMode: () => userSettings.approvalMode,
   getArmed: () => confirmApproveArmed,
@@ -489,7 +475,7 @@ if (fixture) {
     if (repository) setRepo(repository);
     else if (userSettings.activeRepo && allowedRepos.includes(userSettings.activeRepo)) setRepo(userSettings.activeRepo);
     else if (!repo() && allowedRepos.length) setRepo(allowedRepos[0]);
-    renderTopbarRepositories();
+    renderTopbarRepositories(); taskPanel.discover();
     if (ghNotice) { showHomeView(); toolsSheet.openRepositorySettings(ghNotice); }
     else if (id && repo()) await loadTaskById(id, repo());
     else if (viewParam === "chat") showChatView();

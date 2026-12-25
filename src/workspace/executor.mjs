@@ -12,6 +12,8 @@ import {
 import { validateCommandBatch } from "./command-policy.mjs";
 import { applyWorkspaceChanges, sliceFileLineRange } from "./file-ops.mjs";
 import { normalizeProviderName, WORKSPACE_TOOL_NAMES } from "./tools.mjs";
+import { registerRunnerClaim, closeRunnerClaim } from "./runner-stream.mjs";
+import { appendTaskEvents } from "../workflow/task-store.mjs";
 
 const ALLOWED_TOOL_SET = new Set(WORKSPACE_TOOL_NAMES);
 const WORKSPACE_RUNNER_WORKFLOW = "workspace-runner.yml";
@@ -359,6 +361,7 @@ export async function executeWorkspaceTool({
         repo: payload.repo, branch: payload.branch, task_id: payload.taskId,
         tool_call_id: payload.toolCallId, commands_json: JSON.stringify(payload.commands),
         timeout_sec: String(payload.timeoutSec), snapshot_sha: payload.snapshotSha,
+        ...(payload.claimId && payload.tenantKey ? { claim_id: payload.claimId, tenant_key: payload.tenantKey } : {}),
       },
     }, scope);
     const parseResult = (result) => {
@@ -403,15 +406,13 @@ export async function executeWorkspaceTool({
       runId: run.id, runUrl: run.html_url || null,
     };
   });
+  const execStartedMs = Date.now();
+  const claim = await registerRunnerClaim(env, task, callId);
+  await appendTaskEvents(env, task, [{ type: "exec.started", data: { toolCallId: callId, branch, commands: cmdCheck.commands.map((c) => c.command) } }]);
   const execResult = await dispatch({
-    repo,
-    branch,
-    taskId: task.taskId,
-    toolCallId: callId,
-    commands: cmdCheck.commands,
-    timeoutMs,
-    timeoutSec,
-    snapshotSha: beforeSha,
+    repo, branch, taskId: task.taskId, toolCallId: callId,
+    claimId: claim?.claimId || "", tenantKey: claim?.tenantKey || "",
+    commands: cmdCheck.commands, timeoutMs, timeoutSec, snapshotSha: beforeSha,
   });
   let cancelled = false;
   if (execResult?.status === "timed_out" && execResult?.runId) {
@@ -425,6 +426,14 @@ export async function executeWorkspaceTool({
   const afterSha = execResult?.afterSha || (await adapter.getBranchHead()) || beforeSha;
   const changedPaths = Array.isArray(execResult?.changedPaths) ? execResult.changedPaths : [];
   const execStatus = execResult?.status || "completed";
+  const streamed = await closeRunnerClaim(env, task, callId);
+  const streamIncomplete = !streamed.received || streamed.tokenExpired || streamed.degraded || !streamed.streamComplete || execStatus === "timed_out";
+  const fallbackLines = streamIncomplete ? (Array.isArray(execResult?.logs) ? execResult.logs : [])
+    .flatMap((item) => (typeof item === "string" ? item : JSON.stringify(item)).split(/\r?\n/)).slice(-200) : [];
+  await appendTaskEvents(env, task, [
+    ...(fallbackLines.length ? [{ type: "output", data: { toolCallId: callId, stream: "log", tail: true, partialRecovery: streamed.received > 0, lines: fallbackLines } }] : []),
+    { type: "exec.finished", data: { toolCallId: callId, status: execStatus, durationMs: Date.now() - execStartedMs, afterSha, changedPaths, runUrl: execResult?.runUrl || null } },
+  ]);
   await auditFor(env, task).writeBound("workspace.tool.executed", {
     actor_id: actorId,
     agent_provider: providerName,

@@ -70,7 +70,7 @@ function authorize(user, capability, resource) {
   });
 }
 
-async function owned(id, url, env, user, capability, { requireRepositoryAccess = true, localOnly = false } = {}) {
+export async function owned(id, url, env, user, capability, { requireRepositoryAccess = true, localOnly = false } = {}) {
   const repo = url.searchParams.get("repo") || "";
   if (!repo) return { error: json({ error: "repo_required" }, 400) };
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return { error: json({ error: "invalid_repository" }, 403) };

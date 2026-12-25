@@ -219,13 +219,12 @@ export function notifyTaskTransition({ task, notifiedStates, addMessage, api, on
   });
 }
 
-export async function runTaskCancel({ api, task, pollController, addMessage, paint }) {
+export async function runTaskCancel({ api, task, addMessage, paint }) {
   if (!task) return;
   const btn = document.querySelector("#cancel-task");
   btn.disabled = true;
   try {
     await api.cancel(task.taskId, task.repo);
-    pollController?.abort();
     const latest = await api.task(task.taskId, task.repo);
     const summary = buildStatusSummaryText(latest);
     if (summary) addMessage("assistant", summary);
@@ -248,7 +247,7 @@ export async function runShowDiff({ api, task, addMessage, fileViewer }) {
   }
 }
 
-export async function runTaskApprove({ api, task, approveBtn, approveCancelBtn, resetApproveArm, notifiedStates, addMessage, paint }) {
+export async function runTaskApprove({ api, task, approveBtn, approveCancelBtn, resetApproveArm, notifiedStates, addMessage, paint, onTaskUpdated }) {
   if (!task) return;
   approveBtn.disabled = true;
   approveCancelBtn.hidden = true;
@@ -264,14 +263,18 @@ export async function runTaskApprove({ api, task, approveBtn, approveCancelBtn, 
     ];
     notifiedStates.add(task.taskId + ":" + result.status);
     addMessage("assistant", lines.join("\n"), { modelUsed: task.modelUsed });
-    paint(await api.task(task.taskId, task.repo));
+    const latest = await api.task(task.taskId, task.repo);
+    paint(latest);
+    onTaskUpdated?.(latest, { reason: "approve", resubscribe: false });
   } catch (error) {
     resetApproveArm();
     const isPartial = error?.status === 503 && (error?.code === "audit_partial" || error?.data?.status === "PARTIALLY_DELIVERED");
     const latest = await api.task(task.taskId, task.repo).catch(() => task);
     if (isPartial) {
       const merged = error.data?.mergeSha || latest.mergeSha;
-      paint({ ...latest, status: "PARTIALLY_DELIVERED", auditState: "partial", auditRecovery: error.data?.auditRecovery || latest.auditRecovery, ...(merged ? { mergeSha: merged } : {}), error: "" });
+      const partialTask = { ...latest, status: "PARTIALLY_DELIVERED", auditState: "partial", auditRecovery: error.data?.auditRecovery || latest.auditRecovery, ...(merged ? { mergeSha: merged } : {}), error: "" };
+      paint(partialTask);
+      onTaskUpdated?.(partialTask, { reason: "approve", resubscribe: false });
       addMessage("assistant", t("partialMergeNotice", { message: error.data?.message || error.message }), { modelUsed: task.modelUsed });
     } else if (error?.code === "ci_not_green") {
       paint({ ...latest, error: "" });
@@ -285,7 +288,7 @@ export async function runTaskApprove({ api, task, approveBtn, approveCancelBtn, 
   }
 }
 
-export async function runTaskDeploy({ api, task, deployBtn, addMessage, paint }) {
+export async function runTaskDeploy({ api, task, deployBtn, addMessage, paint, onTaskUpdated }) {
   if (!task || !deployBtn) return;
   deployBtn.disabled = true;
   const prev = deployBtn.textContent;
@@ -293,12 +296,16 @@ export async function runTaskDeploy({ api, task, deployBtn, addMessage, paint })
   try {
     const result = await api.deploy(task.taskId, task.repo);
     addMessage("assistant", result.message || (result.versionId ? "已部署：" + result.versionId : "已触发部署。"));
-    paint(await api.task(task.taskId, task.repo));
+    const latest = await api.task(task.taskId, task.repo);
+    paint(latest);
+    onTaskUpdated?.(latest, { reason: "deploy", resubscribe: true });
   } catch (error) {
     const isPartial = error?.status === 503 && (error?.code === "audit_partial" || error?.data?.status === "PARTIALLY_DELIVERED");
     if (isPartial) {
       const latest = await api.task(task.taskId, task.repo).catch(() => task);
-      paint({ ...latest, status: "PARTIALLY_DELIVERED", auditState: "partial", auditRecovery: error.data?.auditRecovery || latest.auditRecovery, error: "" });
+      const partialTask = { ...latest, status: "PARTIALLY_DELIVERED", auditState: "partial", auditRecovery: error.data?.auditRecovery || latest.auditRecovery, error: "" };
+      paint(partialTask);
+      onTaskUpdated?.(partialTask, { reason: "deploy", resubscribe: true });
       addMessage("assistant", t("partialDeployNotice", { message: error.data?.message || error.message }));
     } else {
       addMessage("assistant", "部署失败：" + error.message);

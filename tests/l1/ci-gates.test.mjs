@@ -199,8 +199,11 @@ test("repository governance baseline and hardcode allowlist match approved contr
     "frontend/js/i18n.mjs",
     "frontend/js/progress.mjs",
     "frontend/js/task-actions.mjs",
+    "frontend/js/task-panel.mjs",
+    "frontend/js/task-stream.mjs",
     "frontend/js/tools-sheet.mjs",
     "frontend/styles/app.css",
+    "frontend/styles/task-panel.css",
   ]);
 
   const allowlist = JSON.parse(readFileSync(join(REPO_ROOT, ".github/src-hardcode-allowlist.json"), "utf8"));

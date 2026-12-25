@@ -203,7 +203,7 @@ test("Workspace Runner consumes structured argv and isolates write credentials f
   const commitStart = workflow.indexOf("Commit task branch updates without credentials");
   const commandStep = workflow.slice(commandStart, commitStart);
   assert.ok(commandStart >= 0 && commitStart > commandStart);
-  assert.match(commandStep, /spawnSync\(binary, args/);
+  assert.match(commandStep, /spawn\(binary, args/);
   assert.equal(commandStep.includes("secrets.GITHUB_TOKEN"), false);
   assert.match(commandStep, /GITHUB_TOKEN: ""/);
   assert.match(commandStep, /ACTIONS_RUNTIME_TOKEN: ""/);

@@ -38,6 +38,16 @@ on:
         description: Gateway-generated relay correlation and idempotency key
         required: true
         type: string
+      claim_id:
+        description: Task-bound opaque random claim identifier
+        required: false
+        default: ""
+        type: string
+      tenant_key:
+        description: Opaque tenant dimension key for claim pointer isolation
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -72,6 +82,31 @@ jobs:
             exit 1
           fi
 
+      - name: Claim task stream token
+        continue-on-error: true
+        env:
+          CF_ACCESS_CLIENT_ID: ${{ secrets.RUNNER_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.RUNNER_ACCESS_CLIENT_SECRET }}
+          WORKER_URL: https://openmanus-v2.tianxinyuan881.workers.dev
+          INPUT_REPO: ${{ inputs.repo }}
+          TASK_ID: ${{ inputs.task_id }}
+          TOOL_CALL_ID: ${{ inputs.tool_call_id }}
+          CLAIM_ID: ${{ inputs.claim_id }}
+          TENANT_KEY: ${{ inputs.tenant_key }}
+        run: |
+          set -euo pipefail
+          umask 077
+          STREAM_DIR="$RUNNER_TEMP/task-stream"
+          mkdir -p "$STREAM_DIR"
+          if [ -z "$CF_ACCESS_CLIENT_ID" ] || [ -z "$CF_ACCESS_CLIENT_SECRET" ]; then echo "::warning::Runner Access credentials missing; live task stream disabled."; exit 0; fi
+          if [ -z "$CLAIM_ID" ] || [ -z "$TENANT_KEY" ]; then echo "::warning::Runner claim identity missing; live task stream disabled."; exit 0; fi
+          BODY="$(jq -cn --arg repo "$INPUT_REPO" --arg task "$TASK_ID" --arg call "$TOOL_CALL_ID" --arg claim "$CLAIM_ID" --arg tenant "$TENANT_KEY" --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '{repo:$repo,task_id:$task,tool_call_id:$call,claim_id:$claim,tenant_key:$tenant,run_id:$run,run_attempt:$attempt}')"
+          RESPONSE="$(curl -sS -m 20 -X POST "$WORKER_URL/api/runner/claim" -H "content-type: application/json" -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" --data "$BODY" || true)"
+          TOKEN="$(printf '%s' "$RESPONSE" | jq -r '.token // empty' 2>/dev/null || true)"
+          if [ -z "$TOKEN" ]; then echo "::warning::Task stream claim rejected: $(printf '%s' "$RESPONSE" | jq -r '.error // "no_response"' 2>/dev/null | head -c 80 || true)"; exit 0; fi
+          echo "::add-mask::$TOKEN"
+          printf '%s' "$TOKEN" > "$STREAM_DIR/token"
+
       - name: Checkout task branch
         uses: actions/checkout@v4
         with:
@@ -102,6 +137,12 @@ jobs:
           TIMEOUT_SEC: ${{ inputs.timeout_sec }}
           TASK_ID: ${{ inputs.task_id }}
           TOOL_CALL_ID: ${{ inputs.tool_call_id }}
+          CLAIM_ID: ${{ inputs.claim_id }}
+          TENANT_KEY: ${{ inputs.tenant_key }}
+          INPUT_REPO: ${{ inputs.repo }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.RUNNER_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.RUNNER_ACCESS_CLIENT_SECRET }}
+          WORKER_URL: https://openmanus-v2.tianxinyuan881.workers.dev
           GITHUB_ENV: /dev/null
           GITHUB_PATH: /dev/null
           GITHUB_OUTPUT: /dev/null
@@ -124,9 +165,101 @@ jobs:
           sudo chown -R -h nobody:nogroup "$GITHUB_WORKSPACE"
           sudo chmod -R u+rwX "$GITHUB_WORKSPACE"
           sudo chown nobody:nogroup "$SANDBOX_HOME"
+          STREAM_DIR="$RUNNER_TEMP/task-stream"
+          mkdir -p "$STREAM_DIR"
+          chmod 700 "$STREAM_DIR"
+          cat > "$STREAM_DIR/streamer.mjs" <<'STREAMER'
+          import { readFileSync } from "node:fs";
+          import { createInterface } from "node:readline";
+          let token = "";
+          try { token = readFileSync(process.env.STREAM_DIR + "/token", "utf8").trim(); } catch {}
+          const endpoint = process.env.WORKER_URL + "/api/runner/events";
+          const identity = { repo: process.env.INPUT_REPO, task_id: process.env.TASK_ID, tool_call_id: process.env.TOOL_CALL_ID, claim_id: process.env.CLAIM_ID, tenant_key: process.env.TENANT_KEY };
+          const headers = { "content-type": "application/json", authorization: "Bearer " + token, "CF-Access-Client-Id": process.env.CF_ACCESS_CLIENT_ID || "", "CF-Access-Client-Secret": process.env.CF_ACCESS_CLIENT_SECRET || "" };
+          let queue = [], seq = 0, failures = 0, sending = Promise.resolve();
+          const flush = () => {
+            if (!token || failures >= 5) { queue = []; return sending; }
+            if (!queue.length) return sending;
+            const events = queue.splice(0, 100), batchSeq = ++seq;
+            sending = sending.then(async () => {
+              for (let attempt = 0; attempt < 3; attempt++) {
+                try {
+                  const res = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify({ ...identity, seq: batchSeq, events }), signal: AbortSignal.timeout(10000) });
+                  if (res.ok) return;
+                  if (res.status < 500) { failures = 5; return; }
+                } catch {}
+              }
+              failures += 1;
+            });
+            return sending;
+          };
+          const timer = setInterval(flush, 500);
+          const lines = createInterface({ input: process.stdin });
+          lines.on("line", (line) => {
+            try { const event = JSON.parse(line); if (event && typeof event.type === "string") queue.push({ ...event, at: new Date().toISOString() }); } catch { return; }
+            if (queue.length >= 50) flush();
+          });
+          lines.on("close", async () => {
+            clearInterval(timer);
+            while (queue.length && token && failures < 5) await flush();
+            await sending;
+            if (token && failures < 5) {
+              try {
+                const finalRes = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify({ ...identity, seq: ++seq, events: [], final: true, degraded: failures > 0 }), signal: AbortSignal.timeout(10000) });
+                if (!finalRes.ok) failures += 1;
+              } catch { failures += 1; }
+            }
+            console.log("Task stream batches sent: " + seq + (failures ? " (delivery degraded)" : ""));
+          });
+          STREAMER
+          # SANDBOX_ENV_BUILDER_START
+          # Build a unique-key environment array for the unprivileged nobody command.
+          # Policy:
+          #   - Duplicate keys: last write wins (bash associative array assignment).
+          #   - Empty values: omitted (keys with empty values are NOT passed).
+          #   - Credentials & secrets: explicitly excluded by name and pattern.
+          build_sandbox_env() {
+            declare -A _env_map=()
+            local _pair _k _v _ku
+            for _pair in "$@"; do
+              [[ "$_pair" == *=* ]] || continue
+              _k="${_pair%%=*}"
+              _v="${_pair#*=}"
+              [[ "$_k" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+              _ku="${_k^^}"
+              case "$_ku" in
+                RUNNER_ACCESS_CLIENT_ID|RUNNER_ACCESS_CLIENT_SECRET|CF_ACCESS_CLIENT_ID|CF_ACCESS_CLIENT_SECRET|GITHUB_TOKEN|ACTIONS_RUNTIME_TOKEN|ACTIONS_RESULTS_URL|ACTIONS_CACHE_URL|GATEWAY_GITHUB_TOKEN|CLOUDFLARE_API_TOKEN|*SECRET*|*TOKEN*|*PASSWORD*|*API_KEY*|*PRIVATE_KEY*|*CLIENT_ID*|*ACCESS_KEY*|*CREDENTIAL*)
+                  unset "_env_map[$_k]"
+                  continue
+                  ;;
+              esac
+              if [ -z "$_v" ]; then
+                unset "_env_map[$_k]"
+                continue
+              fi
+              _env_map["$_k"]="$_v"
+            done
+            SANDBOX_ENV_ARGS=()
+            if [ "${#_env_map[@]}" -gt 0 ]; then
+              for _k in "${!_env_map[@]}"; do
+                SANDBOX_ENV_ARGS+=("${_k}=${_env_map[$_k]}")
+              done
+            fi
+          }
+          # SANDBOX_ENV_BUILDER_END
+          build_sandbox_env \
+            "HOME=$SANDBOX_HOME" \
+            "PATH=$SAFE_PATH" \
+            "CI=true" \
+            "NODE_ENV=test" \
+            "TIMEOUT_SEC=$TIMEOUT_SEC" \
+            "COMMANDS_JSON=$COMMANDS_JSON" \
+            "TASK_ID=$TASK_ID" \
+            "TOOL_CALL_ID=$TOOL_CALL_ID" \
+            "RUNNER_TEMP=$RESULT_DIR"
           set +e
-          sudo -u nobody -- /usr/bin/env HOME="$SANDBOX_HOME" PATH="$SAFE_PATH" CI=true NODE_ENV=test TIMEOUT_SEC="$TIMEOUT_SEC" COMMANDS_JSON="$COMMANDS_JSON" TASK_ID="$TASK_ID" TOOL_CALL_ID="$TOOL_CALL_ID" RUNNER_TEMP="$RESULT_DIR" node --input-type=module -e '
-            import { spawnSync } from "node:child_process";
+          sudo -u nobody -- /usr/bin/env -i "${SANDBOX_ENV_ARGS[@]}" node --input-type=module -e '
+            import { spawn, spawnSync } from "node:child_process";
             import { writeFileSync } from "node:fs";
             import { join } from "node:path";
             const commands = JSON.parse(process.env.COMMANDS_JSON || "[]");
@@ -139,10 +272,32 @@ jobs:
             const allowedNpm = new Set(["test", "run", "ci", "ls", "audit", "--version"]);
             const allowedNpmScripts = new Set(["test", "build", "lint", "typecheck", "check"]);
             const nodeDeniedFlags = new Set(["-e", "--eval", "-p", "--print"]);
-            const deniedRe = /(?:\b(?:curl|wget|fetch|nc|ncat|netcat|telnet|ssh|scp|sftp|rsync|sudo|su|doas|chmod|chown|chgrp|mount|umount|chroot|mkfs|fdisk|dd|shutdown|reboot|halt|poweroff|killall|pkill|eval|exec|source|printenv|env|export|set)\b|\brm\b|\bgit\s+push\b|\bgit\s+reset\s+--hard\b|\bterraform\s+destroy\b|\bkubectl\s+delete\b|(?:^|[\s/])(?:\.env|\.ssh|\.aws|\.npmrc|\.git-credentials|id_rsa|id_ed25519|secrets?\.json)(?:$|[\s/])|\.\.(?:/|$)|[;&|\x60<>]|\$\(|\$\{)/i;
+            const deniedRe = /(?:\b(?:curl|wget|fetch|nc|ncat|netcat|telnet|ssh|scp|sftp|rsync|sudo|su|doas|chmod|chown|chgrp|mount|umount|chroot|mkfs|fdisk|dd|shutdown|reboot|halt|poweroff|killall|pkill|eval|exec|source|printenv|env|export|set)\b|\brm\b|\bgit\s+push\b|\bgit\s+reset\s+--hard\b|\bterraform\s+destroy\b|\bkubectl\s+delete\b|(?:^|[\s/])(?:\.env|\.ssh|\.aws|\.npmrc|\.git-credentials|id_rsa|id_ed25519|secrets?\.json)(?:$|[\s/])|\.\.(?:\/|$)|[;&|\x60<>]|\$\(|\$\{)/i;
             const timeoutMs = Number(process.env.TIMEOUT_SEC || "120") * 1000;
             const results = [];
-            for (const item of commands) {
+            const emit = (type, data) => process.stdout.write(JSON.stringify({ type, data }) + "\n");
+            const runCommand = (binary, args, index) => new Promise((resolve) => {
+              const startedAt = Date.now();
+              const child = spawn(binary, args, { timeout: timeoutMs, stdio: ["ignore", "pipe", "pipe"] });
+              const pending = { stdout: "", stderr: "" }, tail = { stdout: "", stderr: "" };
+              const onData = (stream, limit) => (chunk) => {
+                const text = String(chunk);
+                tail[stream] = (tail[stream] + text).slice(-limit);
+                const parts = (pending[stream] + text).split("\n");
+                pending[stream] = parts.pop();
+                if (parts.length) emit("output", { index, stream, lines: parts });
+              };
+              child.stdout.on("data", onData("stdout", 8000));
+              child.stderr.on("data", onData("stderr", 4000));
+              let spawnError = null;
+              child.on("error", (error) => { spawnError = error; });
+              child.on("close", (code, signal) => {
+                for (const stream of ["stdout", "stderr"]) if (pending[stream]) emit("output", { index, stream, lines: [pending[stream]] });
+                const durationMs = Date.now() - startedAt;
+                resolve({ exitCode: code ?? 1, timedOut: Boolean(signal) && durationMs >= timeoutMs - 100, error: spawnError, durationMs, stdout: tail.stdout, stderr: tail.stderr });
+              });
+            });
+            for (const [index, item] of commands.entries()) {
               const cmd = typeof item?.command === "string" ? item.command : "";
               const binary = typeof item?.binary === "string" ? item.binary : "";
               const args = Array.isArray(item?.args) ? item.args : null;
@@ -154,22 +309,18 @@ jobs:
                 throw new Error("npm_subcommand_not_allowlisted:" + String(args[0] || "none") + ":" + String(args[1] || ""));
               }
               if (binary === "node" && args.some((arg) => nodeDeniedFlags.has(arg))) throw new Error("node_inline_eval_blocked");
-              const res = spawnSync(binary, args, { encoding: "utf8", timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 });
-              results.push({
-                command: cmd,
-                exitCode: res.status ?? 1,
-                timedOut: res.error?.code === "ETIMEDOUT",
-                stdout: String(res.stdout || "").slice(-8000),
-                stderr: String(res.stderr || "").slice(-4000),
-              });
-              if (res.status !== 0 || res.error) break;
+              emit("command.started", { index, command: cmd });
+              const res = await runCommand(binary, args, index);
+              emit("command.finished", { index, command: cmd, exitCode: res.exitCode, timedOut: res.timedOut, durationMs: res.durationMs });
+              results.push({ command: cmd, exitCode: res.exitCode, timedOut: res.timedOut, stdout: res.stdout, stderr: res.stderr });
+              if (res.exitCode !== 0 || res.error) break;
             }
             const failed = results.some((r) => r.exitCode !== 0 || r.timedOut);
             const resultPath = join(process.env.RUNNER_TEMP || ".", "workspace-exec-result.json");
             writeFileSync(resultPath, JSON.stringify({ taskId: process.env.TASK_ID, toolCallId: process.env.TOOL_CALL_ID, beforeSha, afterSha: beforeSha, changedPaths: [], ok: !failed, results }, null, 2));
             if (failed) process.exit(1);
-          '
-          EXEC_STATUS=$?
+          ' | STREAM_DIR="$STREAM_DIR" node "$STREAM_DIR/streamer.mjs"
+          EXEC_STATUS=${PIPESTATUS[0]}
           set -e
           sudo chown -R -h "$RUNNER_USER:$RUNNER_GROUP" "$GITHUB_WORKSPACE"
           sudo chmod -R u+rwX "$GITHUB_WORKSPACE"
@@ -249,8 +400,6 @@ jobs:
         env:
           TARGET_BRANCH: ${{ inputs.branch }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GIT_CONFIG_GLOBAL: /dev/null
-          GIT_CONFIG_NOSYSTEM: "1"
           PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
           HOME: /home/runner
           BASH_ENV: /dev/null
