@@ -403,7 +403,7 @@ export async function executeWorkspaceTool({
     branch,
     taskId: task.taskId,
     toolCallId: callId,
-    commands: cmdCheck.commands.map((c) => c.command),
+    commands: cmdCheck.commands,
     timeoutMs,
     timeoutSec,
     snapshotSha: beforeSha,
