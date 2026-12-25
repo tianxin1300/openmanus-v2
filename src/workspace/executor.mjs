@@ -415,9 +415,13 @@ export async function executeWorkspaceTool({
   ];
   const startPersist = await appendTaskEvents(env, task, startEvents);
   if (startPersist && startPersist.ok === false) warnings.push({ code: startPersist.error || "event_persist_failed", message: startPersist.message || "事件日志持久化失败。" });
-  // Only an explicitly supplied mcp- id binds; internal UUID correlation ids do not.
-  const suppliedRequestId = String(task?.request_id || task?.requestId || "").trim();
-  const boundRequestId = suppliedRequestId.startsWith("mcp-") ? suppliedRequestId : "";
+  // Only explicitly supplied request ids bind to dispatch; internal UUID correlation ids do not.
+  const explicitRequestId = typeof task?.request_id === "string" ? task.request_id.trim() : "";
+  const explicitRequestIdCamel = typeof task?.requestId === "string" ? task.requestId.trim() : "";
+  if (explicitRequestId && explicitRequestIdCamel && explicitRequestId !== explicitRequestIdCamel) {
+    return { ok: false, status: "failed", error: "request_id_mismatch", branch: execBranch, run_url: null, logs: ["request_id_mismatch"], ...(warnings.length ? { warnings } : {}) };
+  }
+  const boundRequestId = explicitRequestId || explicitRequestIdCamel;
   if (boundRequestId && !/^mcp-[0-9a-f]{48}$/.test(boundRequestId)) {
     return { ok: false, status: "failed", error: "invalid_request_id", request_id: boundRequestId, branch: execBranch, run_url: null, logs: ["invalid_request_id"], ...(warnings.length ? { warnings } : {}) };
   }
