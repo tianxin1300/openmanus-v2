@@ -201,13 +201,21 @@ test("get_file_range reads exact lines, reports middle offsets, enforces caps, a
     });
     assert.match(outOfRange.error?.message || "", /start_line_out_of_range: file has \d+ lines/);
 
-    const endOutOfRange = await call({
+    const endBeyondEof = await call({
       repo: "tianxin1300/openmanus-v2",
       path: "integrations/my-github-mcp/worker.js",
       start_line: 1,
       end_line: lines.length + 5,
     });
-    assert.match(endOutOfRange.error?.message || "", /end_line_out_of_range: file has \d+ lines/);
+    assert.equal(endBeyondEof.error, undefined);
+    const endBeyondEofText = endBeyondEof.result.content[0].text;
+    const totalLines = lines.length - (lines.at(-1) === "" ? 1 : 0);
+    assert.match(endBeyondEofText, /^start_line: 1$/m);
+    assert.match(endBeyondEofText, new RegExp("^end_line: " + totalLines + "$", "m"));
+    assert.match(endBeyondEofText, new RegExp("^total_lines: " + totalLines + "$", "m"));
+    assert.match(endBeyondEofText, /^truncated: false$/m);
+    assert.match(endBeyondEofText, /^next_start_line: none$/m);
+    assert.equal(endBeyondEofText.split("content:\n")[1].split("\n").length, totalLines);
   } finally {
     globalThis.fetch = origFetch;
   }
