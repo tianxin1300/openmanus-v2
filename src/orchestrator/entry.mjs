@@ -62,10 +62,8 @@ export async function handleChat(request, env, user) {
   const requestedThreadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
   const bodyParentId = typeof body.parentTaskId === "string" ? body.parentTaskId.trim() : (typeof body.parent_task_id === "string" ? body.parent_task_id.trim() : "");
   const bodyRootThreadId = typeof body.rootThreadId === "string" ? body.rootThreadId.trim() : "";
-  const [userSettings, repoAccess] = await Promise.all([
-    readUserSettings(env, user.userId),
-    repo ? githubAppAccess(env, user, repo) : Promise.resolve(null),
-  ]);
+  const userSettings = await readUserSettings(env, user.userId);
+  let repoAccess = null;
   const preferredProvider = typeof body.preferredProvider === "string" && body.preferredProvider.trim()
     ? body.preferredProvider.trim().toLowerCase()
     : (userSettings.defaultProvider || "");
@@ -78,7 +76,7 @@ export async function handleChat(request, env, user) {
   const approvalMode = normalizeApprovalMode(body.approvalMode || userSettings.approvalMode || "confirm_each");
   const providerOrder = Array.isArray(userSettings.providerOrder) ? userSettings.providerOrder : undefined;
   const rotateKeysOn429 = typeof userSettings.rotateKeysOn429 === "boolean" ? userSettings.rotateKeysOn429 : true;
-  const canPersistChat = Boolean(env?.TASKS && repo && repoAccess?.ok);
+  const canPersistChat = Boolean(env?.TASKS && repo);
   let existingThread = null, requestedWorkTask = null;
   if (requestedThreadId) {
     if (!canPersistChat) return json({ error: "repository_not_allowlisted" }, 403);
@@ -115,8 +113,8 @@ export async function handleChat(request, env, user) {
   const prSearchNumbers = prRefs.prNumbers.length
     ? prRefs.prNumbers
     : (continuity?.boundPr?.number && !(continuity?.inheritDiff?.length) ? [continuity.boundPr.number] : []);
-  const resolvedPrCtx = repo && repoAccess?.ok && prSearchNumbers.length
-    ? await resolvePrTargetContext({ env, repo, prNumbers: prSearchNumbers, scope: { user }, continuity })
+  const resolvedPrCtx = repo && prSearchNumbers.length
+    ? (repoAccess = await githubAppAccess(env, user, repo), repoAccess?.ok ? await resolvePrTargetContext({ env, repo, prNumbers: prSearchNumbers, scope: { user }, continuity }) : null)
     : null;
 
   const provider = getProvider(env, {
