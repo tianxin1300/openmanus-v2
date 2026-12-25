@@ -141,13 +141,16 @@ test("regression: create thesis.md -> clarify turn -> delete keeps same rootThre
     assert.equal(d2.pendingAction?.knownParams?.prNumber, 65);
     assert.ok(d2.pendingAction?.candidateOptions?.some((file) => file.path === "docs/thesis.md"));
 
-    // Round 3: user answers confirmation WITHOUT passing parentTaskId (only threadId!) — slot fills directly without re-routing!
+    // Round 3: user confirms the pending action while the PR is awaiting approval; keep it in chat and do not create a child task.
     let callIdx = 0;
     globalThis.fetch = async (_url, init) => {
       callIdx++;
       const body = JSON.parse(init.body);
       seenPrompts.push(JSON.stringify(body.messages));
-      return Response.json({ choices: [{ message: { content: "当前 PR #65 仍在等待审批；这条消息留在原对话，没有启动新工作任务。" } }], model: "openai/gpt-oss-120b" });
+      const content = callIdx === 1
+        ? JSON.stringify({ intent: "work", confidence: 0.95, missingSlots: [] })
+        : "当前 PR #65 仍在等待审批；这条消息留在原对话，没有启动新工作任务。";
+      return Response.json({ choices: [{ message: { content } }], model: "openai/gpt-oss-120b" });
     };
     const r3 = await handleChat(new Request("https://v2.example.com/api/chat", {
       method: "POST",
