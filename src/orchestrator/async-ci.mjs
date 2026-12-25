@@ -51,12 +51,18 @@ export async function requestCiFollowUpSchedule(env, task, delayMs = 12000) {
   } catch (error) { throw error; }
 }
 
+async function markPendingCiTimedOut(env, task, nowMs) {
+  const result = buildPendingCiTimeoutUpdate(task, nowMs);
+  await auditFor(env, task).write(buildEventEnvelope(task, "task.verification.timed_out", { headSha: task.headSha, runIds: task.ci?.runIds || [], runUrl: task.ci?.runUrl || null, timeoutMs: MAX_PENDING_CI_AGE_MS }));
+  return updateTaskRecord(env, task, result.status, result.patch);
+}
+
 export async function syncPendingDocsCi(env, task, scope) {
-  if (!task || task.status !== "AWAITING_APPROVAL" || task.ci?.status !== "pending" || !task.headSha || !env?.MY_GITHUB_MCP) {
-    return task;
-  }
+  if (!task || task.status !== "AWAITING_APPROVAL" || task.ci?.status !== "pending") return task;
   const nowMs = Date.now();
   const checkedAt = new Date(nowMs).toISOString();
+  if (isPendingCiExpired(task, nowMs)) return markPendingCiTimedOut(env, task, nowMs);
+  if (!task.headSha || !env?.MY_GITHUB_MCP) return task;
   let probe;
   try {
     probe = await checkRunsOnce(env, task.repo, task.headSha, scope);
