@@ -318,7 +318,7 @@ export async function deployRuntimeManual(request, env, user) {
   let trackingWarning = "";
   if (linkedTask) {
     try {
-      const pending = await updateTaskRecord(env, linkedTask, null, { deployStatus: "pending", deploySource: "app-manual", deployRequestedAt: new Date().toISOString(), deployExpectedMergeSha: linkedTask.mergeSha, deployRunUrl: dispatched.workflowUrl, deployError: null });
+      const pending = await updateTaskRecord(env, linkedTask, null, { deployStatus: "pending", deploySource: "app-manual", deployRequestedAt: new Date().toISOString(), deployExpectedMergeSha: linkedTask.mergeSha, deployRunUrl: dispatched.workflowUrl, deployWorkflowUrl: dispatched.workflowUrl, deployError: null });
       await scheduleDeployFollowUp(env, pending);
     } catch (error) {
       trackingWarning = "部署请求已提交，但任务卡状态回写或状态回查调度失败，请人工核验本次流水线；系统没有把它标记为部署完成。";
