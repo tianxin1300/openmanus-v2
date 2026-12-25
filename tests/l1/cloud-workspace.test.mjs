@@ -188,6 +188,7 @@ test("command policy blocks dangerous commands and shell injection while permitt
     "cat ../../etc/passwd",
     "npx playwright test",
     "npm run deploy",
+    "git checkout main",
   ]) {
     assert.equal(validateWorkspaceCommand(bad).ok, false, "must block: " + bad);
   }
