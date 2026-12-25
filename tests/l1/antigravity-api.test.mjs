@@ -240,7 +240,7 @@ test("/api/chat validates bounded attachments and /api/tasks returns per-user in
       }),
       env
     );
-    assert.equal(created.status, 202);
+    assert.equal(created.status, 202, await created.clone().text());
     const createdBody = await created.json();
 
     const listRes = await worker.fetch(
@@ -453,7 +453,7 @@ test("/api/plugins, /api/repo/file, /api/runtime/status, and live /api/tasks/:id
       headers: { "cf-access-jwt-assertion": auth.jwt },
       body: "{}",
     }), env);
-    assert.equal(depRes.status, 200);
+    assert.equal(depRes.status, 200, await depRes.clone().text());
     const depBody = await depRes.json();
     assert.equal(depBody.deployed, true);
     assert.equal(depBody.versionId, "ver-uuid-9999");
@@ -487,7 +487,7 @@ test("/api/chat falls back to a full chat completion when classifier omits reply
       headers: { "cf-access-jwt-assertion": auth.jwt, "content-type": "application/json" },
       body: JSON.stringify({ message: "什么是指数退避", repo: "tianxin1300/openmanus-v2" }),
     }), env);
-    assert.equal(res.status, 200);
+    assert.equal(res.status, 200, await res.clone().text());
     const body = await res.json();
     assert.equal(body.kind, "chat");
     assert.match(body.reply, /const delay = ms/);
