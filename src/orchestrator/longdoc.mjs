@@ -274,7 +274,7 @@ export async function preservePartialProseOnJsonError({ env, task, branch, rawTe
 
 export function getLongDocCorrections(task) {
   const start = Number.isInteger(task?.turnMessageStartIndex) ? task.turnMessageStartIndex + 1 : 1;
-  return (task?.messages || []).slice(start).map((message) => String(message?.content || "").trim()).filter(Boolean).join("\n");
+  return (task?.messages || []).slice(start).filter((message) => message?.role === "user").map((message) => String(message?.content || "").trim()).filter(Boolean).join("\n");
 }
 
 export async function executeLongDocWorkStep({
