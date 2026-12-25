@@ -200,7 +200,7 @@ function gitOpsRunnerContractValid(workflow, runnerScript) {
   const workflowChecks = [
     "name: Git Operations Runner", "run-name: Git Ops", "source_branch:", "target_branch:",
     "pr_number:", "expected_head_sha:", "resolutions_json:", "request_id:", "options: [rebase, merge, continue]",
-    "contents: write", "pull-requests: read", "Checkout verified PR source branch",
+    "contents: write", "pull-requests: read", "Checkout trusted Runner source on main", "git worktree add -b",
     "integrations/my-github-mcp/git-ops-runner.mjs", "git-ops-result-"
   ];
   const scriptChecks = [
