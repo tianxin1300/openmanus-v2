@@ -169,7 +169,7 @@ function gitDiffData(repoRoot, baseRef) {
       const binary = addStr === "-" || delStr === "-";
       return { additions: binary ? 0 : Number(addStr), deletions: binary ? 0 : Number(delStr), binary, file: rest.join("\t") };
     });
-  return { changedFiles, numstatRows, baseResolved: target };
+  return { changedFiles, addedFiles, numstatRows, baseResolved: target };
 }
 
 function main() {
