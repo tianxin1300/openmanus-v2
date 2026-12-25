@@ -182,7 +182,7 @@ export async function syncPendingDeployment(env, task) {
       if (Number.isFinite(requestedMs) && Date.now() - requestedMs > 15 * 60 * 1000) {
         return await updateTaskRecord(env, task, null, {
           ...runPatch, deployStatus: "failed",
-          deployError: "部署流水线已成功结束，但无法读取生产 Worker Version 编号；不能据此报告部署完成。",
+          deployError: "部署流水线已成功结束，但无法从本次运行记录确认 Version、Deployment ID 和实际流量；不能据此报告部署完成。",
         });
       }
       return await updateTaskRecord(env, task, null, runPatch);
