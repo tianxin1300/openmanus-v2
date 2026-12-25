@@ -253,6 +253,45 @@ export async function executeTaskDeploy(task, resource, env, user) {
   }
 }
 
+export async function rollbackRuntimeManual(request, env, user) {
+  const body = await readJson(request).catch(() => ({}));
+  const repo = typeof body?.repo === "string" ? body.repo.trim() : "";
+  const targetVersionId = typeof body?.targetVersionId === "string" ? body.targetVersionId.trim() : "";
+  if (!repo) return json({ error: "repo_required", message: "请先选择要回滚的仓库。" }, 400);
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(targetVersionId)) {
+    return json({ error: "rollback_version_required", message: "必须提供有效的 Cloudflare Worker Version ID；未触发回滚。" }, 400);
+  }
+  const access = await githubAppAccess(env, user, repo);
+  if (!access.ok) return json({ message: access.message || "GitHub App 仓库授权校验未通过；没有触发回滚。" }, access.status || 403);
+  const resource = { tenantId: user.userId, projectId: repo, resourceId: "runtime:rollback" };
+  if (!authorize(user, "task:approve", resource).allowed) return json({ error: "policy_denied", message: "当前账号没有触发生产回滚的权限；本次没有触发回滚。" }, 403);
+  const deployment = await listWorkerDeployments(env);
+  if (deployment.apiError || !deployment.deployments.length) {
+    return json({ error: "rollback_history_unavailable", message: "无法读取生产 Worker Version 历史；未触发回滚。请先恢复只读部署历史访问。" }, 503);
+  }
+  if (!deployment.deployments.some((item) => item.versionId === targetVersionId)) {
+    return json({ error: "rollback_version_not_found", message: "目标 Version 不在最近可核验的生产部署历史中；未触发回滚。" }, 404);
+  }
+  const auditTask = { userId: user.userId, repo, taskId: String(body?.taskId || "manual-rollback-" + crypto.randomUUID()) };
+  try {
+    await auditFor(env, auditTask).write(buildEventEnvelope(auditTask, "runtime.rollback.requested", {
+      source: "app-manual", targetVersionId, currentVersionId: deployment.versionId || null,
+    }));
+    const dispatched = await dispatchProductionWorkflow(env, repo, {
+      source: "app-manual-rollback", taskId: auditTask.taskId, mode: "rollback-manual", targetVersionId,
+    });
+    return json({
+      rollbackRequested: true, status: "pending", targetVersionId,
+      source: dispatched.source, workflowUrl: dispatched.workflowUrl,
+      message: "已将回滚请求交给生产部署流水线。目标 Version 已先在 Cloudflare 部署历史中核验；流水线会串行执行回滚、确认 100% 流量并运行生产冒烟。查看：[回滚流水线](" + dispatched.workflowUrl + ")。",
+    }, 202);
+  } catch (error) {
+    const detail = redactAllSecrets(error instanceof Error ? error.message : String(error), env);
+    await auditFor(env, auditTask).write(buildEventEnvelope(auditTask, "runtime.rollback.dispatch_failed", { targetVersionId, reason: detail })).catch(() => {});
+    return json({ message: "无法提交生产回滚请求；生产环境没有被本次请求修改。底层原因已记录在审计中。" }, 502);
+  }
+}
+
 export async function deployRuntimeManual(request, env, user) {
   const body = await readJson(request).catch(() => ({}));
   const repo = typeof body?.repo === "string" ? body.repo.trim() : "";
