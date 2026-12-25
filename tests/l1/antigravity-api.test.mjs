@@ -232,7 +232,7 @@ test("/api/chat validates bounded attachments and /api/tasks returns per-user in
         method: "POST",
         headers: { "cf-access-jwt-assertion": auth.jwt, "content-type": "application/json" },
         body: JSON.stringify({
-          message: "在 docs 新增测试文档",
+          message: "在 docs/attachment-note.md 新增测试文档",
           repo: "tianxin1300/openmanus-v2",
           approvalMode: "direct_approve",
           attachments: [{ kind: "file", name: "note.txt", content: "hello context" }],
@@ -313,7 +313,7 @@ test("task meta mutations (rename, pin, unread, archive, plugins), duplicate, an
     const createdRes = await worker.fetch(new Request("https://app.example/api/chat", {
       method: "POST",
       headers: { "cf-access-jwt-assertion": auth.jwt, "content-type": "application/json" },
-      body: JSON.stringify({ message: "在 docs 新增测试文件", repo: "tianxin1300/openmanus-v2" }),
+      body: JSON.stringify({ message: "在 docs/meta-note.md 新增测试文件", repo: "tianxin1300/openmanus-v2" }),
     }), env);
     assert.equal(createdRes.status, 202);
     const { taskId } = await createdRes.json();
@@ -484,6 +484,7 @@ test("/api/chat falls back to a full chat completion when classifier omits reply
       CF_ACCESS_TEAM_DOMAIN: auth.issuer,
       CF_ACCESS_AUD: auth.aud,
       GROQ_KEYS: "k-groq",
+      INTENT_ROUTER_THRESHOLD: "1.01",
       AUDIT: makeMemoryAuditBinding(),
     };
     const res = await worker.fetch(new Request("https://app.example/api/chat", {
