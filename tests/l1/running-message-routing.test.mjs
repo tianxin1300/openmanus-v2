@@ -42,6 +42,19 @@ function makeEnv() {
   return envRef.env;
 }
 
+async function withMockProviderReply(reply, fn) {
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    choices: [{ message: { content: reply }, finish_reason: "stop" }],
+    usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+  }), { status: 200, headers: { "content-type": "application/json" } });
+  try {
+    return await fn();
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+}
+
 function makeTask(taskId) {
   return {
     taskId, userId: "user-1", repo: "tianxin1300/openmanus-v2",
@@ -105,15 +118,18 @@ test("explicit correction is injected into the next execution context, not ackno
 });
 
 test("an underspecified delete asks for a target instead of entering the task", async () => {
-  const env = makeEnv();
-  const task = makeTask("running-delete-0001");
-  await createTaskRecord(env, task);
-  const response = await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "删掉" }, env, user);
-  const result = await response.json();
-  assert.equal(result.kind, "running_clarify");
-  const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
-  assert.equal(saved.messages.length, 1);
-  assert.equal(saved.status, "EXECUTING");
+  await withMockProviderReply("请提供要删除的仓库相对路径，我会先确认目标再继续。", async () => {
+    const env = makeEnv();
+    const task = makeTask("running-delete-0001");
+    await createTaskRecord(env, task);
+    const response = await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "删掉" }, env, user);
+    const result = await response.json();
+    assert.equal(result.kind, "running_clarify");
+    assert.match(result.reply, /仓库相对路径/);
+    const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
+    assert.equal(saved.messages.length, 1);
+    assert.equal(saved.status, "EXECUTING");
+  });
 });
 
 test("pasted commands ask what to do and do not alter the running task", async () => {
@@ -208,13 +224,16 @@ test("a concrete single-file deletion is injected without asking the user to rep
 });
 
 test("a short repository or PR reference asks for context without changing the task", async () => {
-  const env = makeEnv();
-  const task = makeTask("running-pr-ref-0001");
-  await createTaskRecord(env, task);
-  const response = await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "在65" }, env, user);
-  const result = await response.json();
-  assert.equal(result.kind, "running_clarify");
-  const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
-  assert.equal(saved.messages.length, 1);
-  assert.equal(saved.status, "EXECUTING");
+  await withMockProviderReply("你指的是当前任务关联的 PR，还是另一个 PR？请提供编号或链接。", async () => {
+    const env = makeEnv();
+    const task = makeTask("running-pr-ref-0001");
+    await createTaskRecord(env, task);
+    const response = await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "在65" }, env, user);
+    const result = await response.json();
+    assert.equal(result.kind, "running_clarify");
+    assert.match(result.reply, /当前任务关联的 PR/);
+    const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
+    assert.equal(saved.messages.length, 1);
+    assert.equal(saved.status, "EXECUTING");
+  });
 });
