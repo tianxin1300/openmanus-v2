@@ -502,7 +502,15 @@ export async function githubAppAccess(env, user, repositoryFullName) {
       return { ok: false, status: 403, reason: "repository_not_selected", message: "该仓库尚未在插件面板中选中，请先启用仓库访问。" };
     }
     await writeInstallationStage(env, user.userId, stage, { installationId: record.installationId, repositoryFullName, repositoryInAuthorizedList: true, repositorySelected: true, repositoryCount: live.repositories.length });
-    return { ok: true, token: live.token, installationId: live.record.installationId, repository: repo };
+    const value = { ok: true, token: live.token, installationId: live.record.installationId, repository: repo };
+    const tokenEntry = tokenCache.get(config.appId + ":" + record.installationId);
+    const tokenExpiresAt = Number(tokenEntry?.expiresAt || 0);
+    const expiresAt = Math.min(Date.now() + INSTALLATION_ACCESS_TTL_MS, tokenExpiresAt - TOKEN_MARGIN_MS);
+    if (expiresAt > Date.now()) {
+      installationAccessCache.set(cacheKey, { value, expiresAt, tokenExpiresAt });
+      if (installationAccessCache.size > 1000) installationAccessCache.delete(installationAccessCache.keys().next().value);
+    }
+    return value;
   } catch (error) {
     const status = error.status || 503, detail = safeError(error, env);
     await writeInstallationStage(env, user.userId, stage, { outcome: "failure", error, installationId: record?.installationId, repositoryFullName }).catch(() => {});
