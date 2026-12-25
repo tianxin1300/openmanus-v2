@@ -63,7 +63,7 @@ function makeStore() {
 test("setup_action=update redirects to /?github_app=updated without state or DO access", async () => {
   const { env, counts, auditEvents } = makeStore();
   const res = await handleGitHubAppCallback(
-    new Request(origin + "/api/github/app/callback?installation_id=193439823&setup_action=update&next=https://evil.example"),
+    new Request(origin + "/api/github/app/callback?code=d56b971ecc4e1e6af460&installation_id=193439823&setup_action=update&state=" + "a".repeat(64) + "&next=https://evil.example"),
     env,
   );
   assert.equal(res.status, 302);
