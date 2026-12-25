@@ -196,9 +196,6 @@ test("/api/chat validates bounded attachments and /api/tasks returns per-user in
         return Response.json({ keys: [{ ...auth.pubJwk, kid: "kid-1", kty: "RSA" }] });
       }
       call += 1;
-      if (call === 1) {
-        return Response.json({ choices: [{ message: { content: JSON.stringify({ intent: "work", confidence: 0.95, missingSlots: [] }) } }] });
-      }
       return Response.json({
         choices: [{ message: { content: JSON.stringify({ steps: [{ id: "add-doc", title: "新增文档" }] }) } }],
       });
@@ -297,7 +294,7 @@ test("task meta mutations (rename, pin, unread, archive, plugins), duplicate, an
       }
       call += 1;
       return Response.json({
-        choices: [{ message: { content: JSON.stringify(call === 1 ? { intent: "work", confidence: 0.95, missingSlots: [] } : { steps: [{ id: "step-1", title: "Step 1" }] }) } }],
+        choices: [{ message: { content: JSON.stringify({ steps: [{ id: "step-1", title: "Step 1" }] }) } }],
       });
     };
     const env = {
