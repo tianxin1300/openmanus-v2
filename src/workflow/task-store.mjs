@@ -70,9 +70,10 @@ export async function listTaskRecords(env, userId, repo) {
   if (!env?.TASKS || !userId || !repo) return [];
   const stub = env.TASKS.get(env.TASKS.idFromName(taskIndexObjectKey(userId, repo)));
   const response = await stub.fetch("https://task.internal/index/list");
-  if (!response.ok) return [];
+  if (!response.ok) throw new Error("task_index_http_" + response.status);
   const data = await response.json().catch(() => ({}));
-  return Array.isArray(data?.tasks) ? data.tasks : [];
+  if (!Array.isArray(data?.tasks)) throw new Error("task_index_response_invalid");
+  return data.tasks;
 }
 
 export async function createTaskRecord(env, task) {
