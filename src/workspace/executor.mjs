@@ -430,6 +430,8 @@ export async function executeWorkspaceTool({
     after_sha: afterSha,
     changed_paths: changedPaths,
     status: execResult?.status || "completed",
+    run_id: execResult?.runId || null,
+    run_url: execResult?.runUrl || null,
     logs: Array.isArray(execResult?.logs) ? execResult.logs : [],
   };
 }
