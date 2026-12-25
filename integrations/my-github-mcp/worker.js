@@ -608,15 +608,31 @@ async function dispatchThroughRelay(context, targetWorkflow, targetRef, targetIn
     artifactLog.includes("RESULT_REQUEST_ID=" + context.request_id);
   const targetJobsValid = targetJobs.available && targetJobs.jobs.length > 0 &&
     targetJobs.jobs.every(job => job.status === "completed" && job.conclusion === "success");
+  const gitOpsArtifactValid = !!gitOpsResult &&
+    gitOpsResult.request_id === context.request_id &&
+    gitOpsResult.repository === repo &&
+    gitOpsResult.operation === expectedOperation &&
+    gitOpsResult.source_branch === inputs.source_branch &&
+    gitOpsResult.target_branch === inputs.target_branch &&
+    gitOpsResult.old_head === inputs.expected_head_sha &&
+    gitOpsResult.run_id === targetRun?.id &&
+    ((gitOpsResult.status === "success" && /^[0-9a-f]{40}$/.test(String(gitOpsResult.new_head || "")) &&
+      gitOpsResult.push_result === "pushed_and_verified" && Array.isArray(gitOpsResult.conflict_files) && gitOpsResult.conflict_files.length === 0) ||
+     (gitOpsResult.status === "conflict_aborted" && gitOpsResult.new_head === inputs.expected_head_sha &&
+      gitOpsResult.push_result === "not_attempted" && Array.isArray(gitOpsResult.conflict_files) && gitOpsResult.conflict_files.length > 0));
   const evidenceValid = targetWorkflow === "workbench-github-write.yml"
     ? (!(targetRun && targetRun.status === "completed" && targetRun.conclusion === "success") || (artifactValid && targetJobsValid))
-    : !!targetRun;
+    : targetWorkflow === "git-ops-runner.yml"
+      ? (!!targetRun && targetRun.status === "completed" && targetRun.conclusion === "success" && gitOpsArtifactValid && targetJobsValid)
+      : !!targetRun;
   const evidenceError = evidenceValid ? "" : targetWorkflow === "workbench-github-write.yml"
     ? [
         !artifactValid ? "artifact_result_or_log_mismatch" : "",
         !targetJobsValid ? (targetJobs.error || "target_jobs_missing_or_not_successful") : ""
       ].filter(Boolean).join(";")
-    : "target_run_not_correlated";
+    : targetWorkflow === "git-ops-runner.yml"
+      ? [!gitOpsArtifactValid ? "git_ops_result_artifact_invalid_or_missing" : "", !targetJobsValid ? (targetJobs.error || "target_jobs_missing_or_not_successful") : ""].filter(Boolean).join(";")
+      : "target_run_not_correlated";
   let status = targetRun?.status || "running";
   let conclusion = targetRun?.conclusion || null;
   if (!targetRun && relayRun?.status === "completed" && relayRun.conclusion && relayRun.conclusion !== "success") {
