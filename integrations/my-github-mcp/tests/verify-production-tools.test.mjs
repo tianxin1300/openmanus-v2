@@ -49,5 +49,5 @@ test("live verifier requests tools/list with a bearer token and validates the ex
   assert.equal(request.init.method, "POST");
   assert.equal(request.init.headers.Authorization, "Bearer fixture-token-never-logged");
   assert.equal(JSON.parse(request.init.body).method, "tools/list");
-  assert.equal(result.production_count, 74);
+  assert.equal(result.production_count, 75);
 });
