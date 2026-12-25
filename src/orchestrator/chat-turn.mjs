@@ -120,7 +120,7 @@ async function runChat(request, env, user, turn) {
     const reply = turn.stopped ? budgetMessage(turn) : "请求失败：服务处理本轮时出错，消息已保留在本对话中。";
     const saved = threadId && repo ? await keepFailedTurn(env, user, repo, threadId, message, reply).catch(() => null) : null;
     if (!turn.stopped) throw error;
-    return json({ kind: "chat", error: "subrequest_budget_near_limit", reply, ...(saved ? { threadId: saved.taskId, task: saved } : {}) }, 503);
+    return json({ kind: "chat", error: "subrequest_budget_near_limit", reply, ...(saved ? { threadId: saved.taskId, task: saved } : {}) });
   }
 }
 
