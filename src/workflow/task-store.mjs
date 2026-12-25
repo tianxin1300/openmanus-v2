@@ -130,15 +130,36 @@ export async function deleteTaskRecord(env, userId, repo, taskId) {
   return data;
 }
 
+function messageKey(message) {
+  return [message?.role || "", message?.content || "", message?.at || "", message?.metaType || ""].join("\\u0000");
+}
+
+function mergeAppendOnlyMessages(baseMessages, incomingMessages, currentMessages) {
+  if (!Array.isArray(baseMessages) || !Array.isArray(incomingMessages) || !Array.isArray(currentMessages) || incomingMessages.length < baseMessages.length) return null;
+  if (!baseMessages.every((message, index) => messageKey(message) === messageKey(incomingMessages[index]))) return null;
+  const merged = [...currentMessages];
+  const seen = new Set(merged.map(messageKey));
+  for (const message of incomingMessages.slice(baseMessages.length)) {
+    const key = messageKey(message);
+    if (!seen.has(key)) { merged.push(message); seen.add(key); }
+  }
+  return merged;
+}
+
 export async function updateTaskRecord(env, task, status = null, patch = {}) {
   const stub = stubFor(env, task.userId, task.repo, task.taskId);
   for (let attempt = 0; attempt < 5; attempt++) {
     const current = await (await stub.fetch("https://task.internal/read")).json();
     if (!current) throw new Error("task_not_found");
     if (current.status === "CANCELLED" && status !== "CANCELLED" && status !== null) throw new Error("task_cancelled");
+    const nextPatch = { ...patch };
+    if (Object.hasOwn(nextPatch, "messages")) {
+      const mergedMessages = mergeAppendOnlyMessages(task.messages, nextPatch.messages, current.messages);
+      if (mergedMessages) nextPatch.messages = mergedMessages;
+    }
     const response = await stub.fetch("https://task.internal/update", {
       method: "POST",
-      body: JSON.stringify({ taskId: task.taskId, expectedVersion: current.version, status, patch }),
+      body: JSON.stringify({ taskId: task.taskId, expectedVersion: current.version, status, patch: nextPatch }),
     });
     if (response.ok) {
       const next = await response.json();
