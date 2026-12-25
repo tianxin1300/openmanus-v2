@@ -110,7 +110,7 @@ test("regression: create thesis.md -> clarify turn -> delete keeps same rootThre
 
   const origFetch = globalThis.fetch;
   const seenPrompts = [];
-  let replyPayload = JSON.stringify({ intent: "clarify_slot", confidence: 0.95, missingSlots: ["confirmation"] });
+  let replyPayload = JSON.stringify({ intent: "clarify_slot", confidence: 0.95, missingSlots: ["intent"] });
   globalThis.fetch = async (_url, init) => {
     const body = JSON.parse(init.body);
     seenPrompts.push(JSON.stringify(body.messages));
