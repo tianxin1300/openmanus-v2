@@ -259,6 +259,7 @@ test("2. pasted rollback command, explanation, multi-file selection and deletion
     assert.equal(d1.kind, "clarify");
     assert.equal(d1.pendingAction?.actionType, "command_confirmation");
     assert.equal(d1.threadId, "task-multi-1");
+    assert.equal((await getTaskRecord(env, USER.userId, REPO, d1.threadId)).pendingAction.actionType, "command_confirmation");
 
     const rExplain = await handleChat(new Request("https://v2.example.com/api/chat", {
       method: "POST", headers: { "content-type": "application/json" },
