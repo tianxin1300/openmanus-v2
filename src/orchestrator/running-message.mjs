@@ -126,8 +126,7 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
       } catch (error) {
         explanation = humanizeToolError(error, { repo }).humanMessage;
       }
-      const next = await updateTaskRecord(env, task, null, { pendingAction: null });
-      return json({ kind: "running_chat", taskId, status: next.status, task: next, progress, reply: String(explanation || "").trim() + "\n\n" + formatProgress(progress) });
+      return json({ kind: "running_chat", taskId, status: task.status, task, progress, pendingAction: task.pendingAction, reply: String(explanation || "").trim() + "\n\n" + formatProgress(progress) });
     }
     if (commandNeedsImpactConfirmation(command) && (!task.pendingAction.impactConfirmed || !isExplicitHighImpactConfirmation(message))) {
       const pendingAction = { ...task.pendingAction, impactConfirmed: true };
