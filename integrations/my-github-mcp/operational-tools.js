@@ -94,18 +94,34 @@ async function mergeGuard(args, context) {
   const token = context.installation_token;
   const pr = await github(`/repos/${repo}/pulls/${prNumber}`, token);
   const headMatches = String(pr.head?.sha || "").toLowerCase() === lockedHead;
-  const runs = await latestRuns(repo, lockedHead, token);
+  const [workflowData, runs] = await Promise.all([
+    fetchAllPages(`/repos/${repo}/actions/workflows`, token, ["workflows"]),
+    latestRuns(repo, lockedHead, token),
+  ]);
+  const workflowsByPath = new Map(workflowData.map((workflow) => [workflow.path, workflow]));
+  const missingWorkflows = REQUIRED_WORKFLOW_PATHS.filter((path) => !workflowsByPath.has(path) || workflowsByPath.get(path).state !== "active");
+  const requiredWorkflowIds = new Map(REQUIRED_WORKFLOW_PATHS.filter((path) => workflowsByPath.has(path)).map((path) => [String(workflowsByPath.get(path).id), path]));
+  const latestRequiredRuns = new Map();
+  for (const run of runs) if (requiredWorkflowIds.has(String(run.workflow_id))) latestRequiredRuns.set(String(run.workflow_id), run);
+  const missingRuns = [...requiredWorkflowIds].filter(([id]) => !latestRequiredRuns.has(id)).map(([, path]) => path);
   const ciRuns = [];
   const requiredJobs = [];
   const skippedJobs = [];
-  for (const run of runs) {
+  const failedJobs = [];
+  for (const [workflowId, path] of requiredWorkflowIds) {
+    const run = latestRequiredRuns.get(workflowId);
+    if (!run) continue;
     const report = await jobReport(repo, run.id, token);
-    ciRuns.push({ id: run.id, name: run.name || run.path || null, status: run.status, conclusion: run.conclusion, head_sha: run.head_sha, url: run.html_url || null });
+    ciRuns.push({ id: run.id, workflow_id: run.workflow_id, workflow_path: path, name: run.name || run.path || null, status: run.status, conclusion: run.conclusion, head_sha: run.head_sha, url: run.html_url || null });
     requiredJobs.push(...report.required);
     skippedJobs.push(...report.skipped);
+    failedJobs.push(...report.failed);
   }
-  const ciPass = ciRuns.length > 0 && ciRuns.every((run) => run.status === "completed" && run.conclusion === "success") && requiredJobs.length > 0 && requiredJobs.every((job) => job.status === "completed" && job.conclusion === "success");
-  const files = (await github(`/repos/${repo}/pulls/${prNumber}/files?per_page=100`, token)).map((file) => String(file.filename || file.path || "")).filter(Boolean).sort();
+  const ciPass = missingWorkflows.length === 0 && missingRuns.length === 0 && ciRuns.length === REQUIRED_WORKFLOW_PATHS.length &&
+    ciRuns.every((run) => run.status === "completed" && run.conclusion === "success") &&
+    requiredJobs.length > 0 && requiredJobs.every((job) => job.status === "completed" && job.conclusion === "success") &&
+    skippedJobs.length === 0 && failedJobs.length === 0;
+  const files = (await fetchAllPages(`/repos/${repo}/pulls/${prNumber}/files`, token, ["files"])).map((file) => String(file.filename || file.path || "")).filter(Boolean).sort();
   const approved = approvedFiles(pr.body);
   const filesMatch = Array.isArray(approved) && json(files) === json(approved);
   const blocked = [];
