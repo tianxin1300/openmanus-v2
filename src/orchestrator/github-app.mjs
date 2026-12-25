@@ -476,13 +476,8 @@ export async function githubAppAccess(env, user, repositoryFullName) {
     }
     await writeInstallationStage(env, user.userId, stage, { installationId: record.installationId, repositoryFullName, repositoryInAuthorizedList: true, repositorySelected: true, repositoryCount: live.repositories.length });
     const value = { ok: true, token: live.token, installationId: live.record.installationId, repository: repo };
-    const tokenEntry = tokenCache.get(config.appId + ":" + record.installationId);
-    const tokenExpiresAt = Number(tokenEntry?.expiresAt || 0);
-    const expiresAt = Math.min(Date.now() + INSTALLATION_ACCESS_TTL_MS, tokenExpiresAt - TOKEN_MARGIN_MS);
-    if (expiresAt > Date.now()) {
-      cache?.set(cacheKey, { value, expiresAt, tokenExpiresAt });
-      if (cache && cache.size > 1000) cache.delete(cache.keys().next().value);
-    }
+    const tokenExpiresAt = getInstallationTokenExpiresAt(config.appId, record.installationId);
+    setCachedGithubAppAccess(env, cacheKey, value, tokenExpiresAt, INSTALLATION_ACCESS_TTL_MS, TOKEN_MARGIN_MS);
     return value;
   } catch (error) {
     const status = error.status || 503, detail = safeError(error, env);
