@@ -124,6 +124,10 @@ jobs:
           TIMEOUT_SEC: ${{ inputs.timeout_sec }}
           TASK_ID: ${{ inputs.task_id }}
           TOOL_CALL_ID: ${{ inputs.tool_call_id }}
+          INPUT_REPO: ${{ inputs.repo }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.RUNNER_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.RUNNER_ACCESS_CLIENT_SECRET }}
+          WORKER_URL: https://openmanus-v2.tianxinyuan881.workers.dev
           GITHUB_ENV: /dev/null
           GITHUB_PATH: /dev/null
           GITHUB_OUTPUT: /dev/null
