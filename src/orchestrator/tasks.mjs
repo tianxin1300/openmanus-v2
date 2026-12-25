@@ -117,12 +117,8 @@ export async function listTasks(url, env, user) {
     if (!authorize(user, "task:read", { tenantId: user.userId, projectId: r, resourceId: "__index__" }).allowed) return json({ error: "policy_denied", message: "当前账号没有查看任务列表的权限。" }, 403);
   }
   let all;
-  try {
-    all = (await Promise.all(repos.map((r) => listTaskRecords(env, user.userId, r)))).flat();
-  } catch (error) {
-    const { humanMessage } = humanizeToolError(error, { repo: singleRepo || "已选仓库" });
-    return json({ error: "task_index_unavailable", message: humanMessage }, 503);
-  }
+  try { all = (await Promise.all(repos.map((r) => listTaskRecords(env, user.userId, r)))).flat(); }
+  catch (error) { return json({ error: "task_index_unavailable", message: humanizeToolError(error, { repo: singleRepo || "已选仓库" }).humanMessage }, 503); }
   all.sort((a, b) => {
     const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
     return pinDiff !== 0 ? pinDiff : String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
