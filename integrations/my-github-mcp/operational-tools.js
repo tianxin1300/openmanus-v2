@@ -208,16 +208,17 @@ async function deployVerify(args, env) {
   if (!active || !version?.version_id) throw new Error("active_production_version_unavailable");
   const expected = args.expected_merge_sha ? sha(args.expected_merge_sha, "expected_merge_sha") : null;
   let details = {};
+  let metadataLookupFailed = false;
   if (expected) {
     try {
-      details = await cloudflare(`/workers/scripts/${encodeURIComponent(script)}/versions/${encodeURIComponent(version.version_id)}`, token, account);
+      details = await cloudflare(\`/workers/scripts/\${encodeURIComponent(script)}/versions/\${encodeURIComponent(version.version_id)}\`, token, account);
     } catch {
-      throw new Error("deployment_sha_unverifiable:version_metadata_unavailable");
+      metadataLookupFailed = true;
     }
   }
   const metadata = { ...(version.metadata || {}), ...(details?.metadata || {}), ...(details?.annotations || {}) };
   const candidates = [metadata.git_commit_sha, metadata.commit_sha, metadata.source_sha, metadata.commit_hash, active.source?.sha].filter(Boolean).map(String);
-  if (expected && candidates.length === 0) throw new Error("deployment_sha_unverifiable:source_sha_missing");
+  if (expected && candidates.length === 0) throw new Error(metadataLookupFailed ? "deployment_sha_unverifiable:version_metadata_unavailable" : "deployment_sha_unverifiable:source_sha_missing");
   const matched = expected ? candidates.some((value) => value.toLowerCase() === expected) : null;
   return { account_id: account, script_name: script, deployment_id: active.id, version_id: version.version_id, traffic_percent: Number(version.percentage), deployed_at: active.created_on || active.modified_on || null, expected_merge_sha: expected, matched, sha_verification: expected ? (matched ? "matched" : "mismatched") : "not_requested", source_sha_candidates: candidates };
 }
@@ -227,7 +228,7 @@ function redactLogLine(value) {
     .replace(/(\bBearer\s+)[A-Za-z0-9._~+\/-]+=*/gi, "$1[REDACTED]")
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "[REDACTED_GITHUB_TOKEN]")
     .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[REDACTED_JWT]")
-    .replace(/(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret|authorization)\b\s*[:=]\s*)["']?[^\s,"'}]+/gi, "$1[REDACTED]")
+    .replace(/(\b(?:api[_-]?key|api[_-]?token|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret|authorization)\b\s*[:=]\s*)["']?[^\s,"'}]+/gi, "$1[REDACTED]")
     .replace(/<\/?(script|iframe|object|embed)(?:\s[^>]*)?>/gi, "[$1_TAG_REDACTED]")
     .replace(/\u0060/g, "ˋ");
 }
