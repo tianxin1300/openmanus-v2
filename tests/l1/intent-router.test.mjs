@@ -23,7 +23,7 @@ test("local hashed text embeddings are normalized and cosine similarity has stab
   const a = embedText("什么意思");
   const same = embedText("什么意思");
   const other = embedText("wrangler deploy");
-  assert.equal(a.length, 256);
+  assert.equal(a.length, 1024);
   assert.ok(Math.abs(cosineSimilarity(a, same) - 1) < 1e-9);
   assert.ok(cosineSimilarity(a, other) < 0.5);
   assert.equal(cosineSimilarity([], []), 0);
