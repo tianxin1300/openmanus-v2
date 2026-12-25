@@ -1,4 +1,4 @@
-import { api } from "./api.mjs";
+import { api, startNewConversation } from "./api.mjs";
 import { t } from "./i18n.mjs";
 import { showDiff } from "./diff.mjs";
 import { isTerminalStatus, renderIdleProgress, renderProgress } from "./progress.mjs";
@@ -143,11 +143,13 @@ function syncComposerMode() {
 function resetApproveArm() { confirmApproveArmed = false; approveBtn.textContent = userSettings.approvalMode === "pr_only" ? "批准并合并" : "批准此 PR"; approveBtn.classList.remove("armed"); approveCancelBtn.hidden = true; }
 const fileViewer = createFileViewer({ api, getRepo: repo, getTask: () => currentTask });
 const menus = createMenuControllers({ getAllowedRepos: () => allowedRepos, getRepo: repo, onSelectRepo: (next) => setRepo(next), onSelectModel: (m) => { selectedModel = m; }, onOpenHistory: () => contextSheet.open("history"), onClearChat: clearConversation });
+const safeModelLabel = (value) => /^ep-/i.test(String(value || "").trim()) ? "火山模型（接口未返回名称）" : String(value || "").trim().split("/").filter(Boolean).pop();
+const safeMessageMeta = (meta) => { if (!meta?.modelUsed?.model) return meta; const used = meta.modelUsed, label = safeModelLabel, model = used.rotation ? label(used.rotation.from) + " → " + label(used.rotation.to) + " · " + String(used.rotation.reason || "上游不可用") : label(used.model); return { ...meta, modelUsed: { ...used, model } }; };
 function addMessage(role, text, meta = {}) {
   const conv = $("#conversation");
   $("#welcome")?.remove();
   if (role === "user") lastUserPrompt = String(text ?? "");
-  const el = createMessageElement({ role, text, meta, fallbackPrompt: lastUserPrompt,
+  const el = createMessageElement({ role, text, meta: safeMessageMeta(meta), fallbackPrompt: lastUserPrompt,
     onRetry: (promptText) => {
       if (sending) return;
       if (currentTask && (isTerminalStatus(currentTask.status) || currentTask.status === "AWAITING_APPROVAL")) {
@@ -321,7 +323,7 @@ const homeView = createHomeView({
   api,
   getAllowedRepos: () => allowedRepos,
   getShowArchived: () => Boolean(userSettings.showArchived),
-  onNewChat: () => { clearConversation(); showChatView(); input.focus(); },
+  onNewChat: () => { startNewConversation(repo()); clearConversation(); showChatView(); input.focus(); },
   onEnterRepo: (nextRepo) => { setRepo(nextRepo); renderTopbarRepositories(); },
   onOpenTask: (item) => loadTaskById(item.taskId, item.repo, { markRead: true }),
   onOpenItemMenu: (item) => itemSheet.open(item),

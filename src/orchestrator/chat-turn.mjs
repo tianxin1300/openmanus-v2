@@ -1,0 +1,138 @@
+// One chat turn: stable conversation record, subrequest budget, honest model signature.
+import { handleChat } from "./entry.mjs";
+import { readUserSettings } from "./settings.mjs";
+import { authorize } from "./principal.mjs";
+import { getProvider } from "../providers/index.mjs";
+import { callGithubMcpTool } from "../tools/github.mjs";
+import { createTaskRecord, getTaskRecord, updateTaskRecord } from "../workflow/task-store.mjs";
+import { json } from "../shared/http.mjs";
+import { auditFor } from "../audit/index.mjs";
+import {
+  budgetMessage, createTurn, displayModel, instrumentEnv, nearLimit,
+  resolveEndpoint, rotationFor, runTurn, scrubResponse,
+} from "../shared/turn-budget.mjs";
+
+const CONVERSATION_ID = /^chat-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+async function ensureConversation(env, user, repo, id, message) {
+  const scope = { tenantId: user.userId, projectId: repo, resourceId: id };
+  if (!authorize(user, "chat:send", scope).allowed || !authorize(user, "task:read", scope).allowed) return false;
+  const existing = await getTaskRecord(env, user.userId, repo, id);
+  if (existing) return existing.userId === user.userId && existing.repo === repo && existing.taskId === id;
+  const now = new Date().toISOString();
+  await auditFor(env, { userId: user.userId, repo, taskId: id }).write({
+    eventId: crypto.randomUUID(), type: "chat.conversation.created", occurredAt: now, tenantId: user.userId,
+    taskId: id, correlationId: crypto.randomUUID(), schemaVersion: "v1", payload: { threadType: "chat" },
+  });
+  try {
+    await createTaskRecord(env, {
+      taskId: id, parentTaskId: null, threadType: "chat", userId: user.userId, repo, ref: "main",
+      correlationId: crypto.randomUUID(), rootThreadId: id, status: "CHAT", version: 1, instruction: message.slice(0, 140),
+      messages: [], attachments: [], steps: [], diff: [], branch: null, pr: null, error: null, createdAt: now, updatedAt: now,
+    });
+  } catch (error) {
+    const raced = await getTaskRecord(env, user.userId, repo, id);
+    if (!raced || raced.userId !== user.userId || raced.repo !== repo || raced.taskId !== id) throw error;
+  }
+  return true;
+}
+
+async function keepFailedTurn(env, user, repo, id, message, reply) {
+  const record = await getTaskRecord(env, user.userId, repo, id);
+  if (!record || record.userId !== user.userId || record.repo !== repo) return null;
+  const at = new Date().toISOString();
+  const turns = [{ role: "user", content: message, at }, { role: "assistant", content: reply, kind: "chat", at }];
+  return updateTaskRecord(env, record, null, { messages: [...(record.messages || []), ...turns], updatedAt: at });
+}
+
+function guardProvider(provider, turn, preferredModel) {
+  let rotation = null;
+  const signature = () => {
+    const used = provider.lastUsed || { provider: provider.provider, model: provider.model };
+    return { provider: used.provider, model: displayModel(used.model), ...(rotation ? { rotation } : {}) };
+  };
+  const completeDetailed = async (messages, options = {}) => {
+    const stop = () => ({ text: budgetMessage(turn), tool_calls: [] });
+    if (nearLimit(turn)) { turn.stopped = true; return stop(); }
+    const start = turn.attempts.length;
+    rotation = null;
+    try {
+      const detail = await provider.completeDetailed(messages, options);
+      rotation = rotationFor(turn.attempts.slice(start), preferredModel);
+      return detail;
+    } catch (error) {
+      if (turn.stopped) return stop();
+      throw error;
+    }
+  };
+  return {
+    completeDetailed,
+    complete: async (messages, options = {}) => {
+      const detail = await completeDetailed(messages, options);
+      return options.detailed ? detail : detail.text;
+    },
+    get provider() { return provider.provider; },
+    get model() { return displayModel(provider.model); },
+    get lastUsed() { return signature(); },
+  };
+}
+
+async function providerOptions(env, user, body, task = null) {
+  const settings = await readUserSettings(env, user.userId);
+  const preferredProvider = String(body.preferredProvider || task?.preferredProvider || settings.defaultProvider || "").trim().toLowerCase();
+  const preferredModel = resolveEndpoint(env, String(body.preferredModel || task?.preferredModel || settings.defaultModel || "").trim().slice(0, 120));
+  return {
+    preferredProvider, preferredModel,
+    ...(Array.isArray(task?.providerOrder) ? { providerOrder: task.providerOrder } : Array.isArray(settings.providerOrder) ? { providerOrder: settings.providerOrder } : {}),
+    rotateKeysOn429: (task?.rotateKeysOn429 ?? settings.rotateKeysOn429) !== false,
+  };
+}
+
+async function runChat(request, env, user, turn) {
+  const body = await request.clone().json().catch(() => null);
+  if (!body || typeof body.message !== "string" || !body.message.trim()) return handleChat(request, env, user);
+  const message = body.message.trim(), repo = typeof body.repo === "string" ? body.repo : "";
+  const taskId = typeof body.taskId === "string" ? body.taskId.trim() : "";
+  const task = taskId && repo ? await getTaskRecord(env, user.userId, repo, taskId).catch(() => null) : null;
+  const suppliedId = body.conversationId || body.threadId || "";
+  const conversationId = CONVERSATION_ID.test(suppliedId) ? suppliedId : "";
+  if (!taskId && conversationId && repo && env.TASKS && (!body.threadId || body.threadId === conversationId)) {
+    if (await ensureConversation(env, user, repo, conversationId, message)) body.threadId = conversationId;
+  }
+  const options = {};
+  const chosen = await providerOptions(env, user, body, task);
+  if (chosen.preferredModel) body.preferredModel = chosen.preferredModel;
+  try { options.provider = guardProvider(getProvider(env, chosen), turn, chosen.preferredModel); }
+  catch { /* handleChat reports the configuration error */ }
+  options.callTool = (...args) => {
+    if (nearLimit(turn)) { turn.stopped = true; const error = new Error("subrequest_budget_near_limit"); error.code = "subrequest_budget_near_limit"; throw error; }
+    return callGithubMcpTool(...args);
+  };
+  const headers = new Headers(request.headers);
+  headers.delete("content-length");
+  const forwarded = new Request(request.url, { method: "POST", headers, body: JSON.stringify(body) });
+  const threadId = taskId || (typeof body.threadId === "string" ? body.threadId : conversationId);
+  try {
+    const response = await handleChat(forwarded, env, user, options);
+    if (response.status >= 400 && threadId && repo) {
+      const data = await response.clone().json().catch(() => ({}));
+      if (!data.threadId) await keepFailedTurn(env, user, repo, threadId, message, "请求失败：" + (data.message || data.error || response.status)).catch(() => {});
+    }
+    return response;
+  } catch (error) {
+    const reply = turn.stopped ? budgetMessage(turn) : "请求失败：服务处理本轮时出错，消息已保留在本对话中。";
+    const saved = threadId && repo ? await keepFailedTurn(env, user, repo, threadId, message, reply).catch(() => null) : null;
+    if (!turn.stopped) throw error;
+    return json({ kind: "chat", error: "subrequest_budget_near_limit", reply, ...(saved ? { threadId: saved.taskId, task: saved } : {}) });
+  }
+}
+
+export async function handleChatTurn(request, env, user) {
+  const turn = createTurn(env);
+  const counted = instrumentEnv(turn, env);
+  try {
+    return await runTurn(turn, async () => scrubResponse(await runChat(request, counted, user, turn)));
+  } finally {
+    console.log("turn_subrequests", JSON.stringify({ external: turn.external, internal: turn.internal, externalByKind: turn.externalByKind, internalByKind: turn.internalByKind, limits: turn.limits, modelAttempts: turn.attempts.length, stoppedEarly: turn.stopped }));
+  }
+}

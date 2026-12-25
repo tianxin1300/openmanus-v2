@@ -1,3 +1,36 @@
+const CONVERSATION_KEY = "v2_conversations";
+let conversationMemory = {};
+function loadConversations() {
+  try { conversationMemory = JSON.parse(localStorage.getItem(CONVERSATION_KEY)) || {}; } catch {}
+  return conversationMemory;
+}
+function saveConversations(next) {
+  conversationMemory = next;
+  try { localStorage.setItem(CONVERSATION_KEY, JSON.stringify(next)); } catch {}
+}
+const conversationStorageKey = (repo) => repo || "__no_repo__";
+export function conversationFor(repo, threadId) {
+  const key = conversationStorageKey(repo), map = loadConversations();
+  if (threadId) {
+    saveConversations({ ...map, [key]: threadId });
+    return { threadId, conversationId: threadId };
+  }
+  const id = map[key] || "chat-" + crypto.randomUUID();
+  saveConversations({ ...map, [key]: id });
+  return { threadId: id, conversationId: id };
+}
+export function startNewConversation(repo = "") {
+  const key = conversationStorageKey(repo), id = "chat-" + crypto.randomUUID();
+  saveConversations({ ...loadConversations(), [key]: id });
+  return id;
+}
+export async function withConversation(repo, taskId, options, send) {
+  if (taskId) return send(options);
+  const conversation = conversationFor(repo, options.threadId);
+  const result = await send({ ...options, ...conversation });
+  saveConversations({ ...loadConversations(), [conversationStorageKey(repo)]: result.threadId || conversation.threadId });
+  return result;
+}
 const ERROR_COPY = {
   repo_required: "请先选择目标仓库，任务尚未创建。",
   invalid_repository: "仓库名称格式不正确，请使用 owner/repo 格式后重试。",
@@ -67,7 +100,7 @@ export const api = {
   tasks: (repo = "") =>
     request("/api/tasks" + (repo ? "?repo=" + encodeURIComponent(repo) : "")),
   taskEventsUrl: (id, repo) => "/api/tasks/" + encodeURIComponent(id) + "/events?repo=" + encodeURIComponent(repo),
-  chat: (message, repo, taskId, options = {}) =>
+  chat: (message, repo, taskId, options = {}) => withConversation(repo, taskId, options, (options) =>
     request("/api/chat", {
       method: "POST",
       body: JSON.stringify({
@@ -75,6 +108,7 @@ export const api = {
         repo,
         ...(taskId ? { taskId } : {}),
         ...(options.threadId ? { threadId: options.threadId } : {}),
+        ...(options.conversationId ? { conversationId: options.conversationId } : {}),
         ...(options.rootThreadId ? { rootThreadId: options.rootThreadId } : {}),
         ...(options.parentTaskId ? { parentTaskId: options.parentTaskId } : {}),
         ...(options.ref ? { ref: options.ref } : {}),
@@ -83,7 +117,7 @@ export const api = {
         ...(options.approvalMode ? { approvalMode: options.approvalMode } : {}),
         ...(Array.isArray(options.attachments) && options.attachments.length ? { attachments: options.attachments } : {}),
       }),
-    }),
+    })),
   task: (id, repo) =>
     request("/api/tasks/" + encodeURIComponent(id) + "?repo=" + encodeURIComponent(repo)),
   taskPlugins: (id, repo) =>

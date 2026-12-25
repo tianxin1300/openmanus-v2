@@ -1,7 +1,8 @@
 import { authenticate } from "./identity/access.mjs";
 import { handleRunnerClaim, handleRunnerEvents } from "./workspace/runner-stream.mjs";
 import { streamTaskEvents } from "./orchestrator/task-stream.mjs";
-import { handleChat } from "./orchestrator/entry.mjs";
+import { handleChatTurn } from "./orchestrator/chat-turn.mjs";
+import { aliasEndpoint, clearTurnCaches, scrubResponse } from "./shared/turn-budget.mjs";
 import {
   listTasks,
   listRepoFiles,
@@ -48,7 +49,7 @@ export default {
     if (request.method === "GET" && url.pathname === "/api/login") {
       return Response.redirect(new URL("/cdn-cgi/access/login", url.origin), 302);
     }
-    if (request.method === "GET" && url.pathname === "/api/github/app/callback") return await handleGitHubAppCallback(request, env);
+    if (request.method === "GET" && url.pathname === "/api/github/app/callback") { clearTurnCaches(); return await handleGitHubAppCallback(request, env); }
     try {
       const principal = await authenticate(request, env);
       if (!principal) return json({ error: "unauthorized" }, 401);
@@ -70,18 +71,24 @@ export default {
           : principal.actorType === "user"
             ? String(env.AUTH_ALLOWED_REPOS || "").split(",").map((repo) => repo.trim()).filter((repo) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo))
             : [];
-        return json({
+        const configured = listConfiguredProviders(env, {
+          providerOrder: settings.providerOrder,
+          preferredProvider: settings.defaultProvider || undefined,
+          preferredModel: settings.defaultModel || undefined,
+        });
+        const alias = (id) => aliasEndpoint(env, id);
+        return await scrubResponse(json({
           authenticated: true,
           user: { id: principal.userId, email: principal.email },
           allowedRepos,
           githubApp: appData,
           settings,
-          configuredProviders: listConfiguredProviders(env, {
-            providerOrder: settings.providerOrder,
-            preferredProvider: settings.defaultProvider || undefined,
-            preferredModel: settings.defaultModel || undefined,
-          }),
-        });
+          configuredProviders: {
+            ...configured,
+            defaultModel: alias(configured.defaultModel),
+            providers: configured.providers.map((p) => ({ ...p, models: p.models.map(alias) })),
+          },
+        }));
       }
       if (request.method === "GET" && url.pathname === "/api/connections/github/app/self-check") return await verifyGitHubAppCredentials(env, principal);
       if (request.method === "GET" && url.pathname === "/api/connections/github/app") return await getGitHubAppStatus(env, principal);
@@ -97,13 +104,13 @@ export default {
       if (request.method === "POST" && url.pathname === "/api/runtime/deploy") return await deployRuntimeManual(request, env, principal);
       if (request.method === "GET" && url.pathname === "/api/repo/files") return await listRepoFiles(url, env, principal);
       if (request.method === "GET" && url.pathname === "/api/repo/file") return await readRepoFile(url, env, principal);
-      if (request.method === "POST" && url.pathname === "/api/chat") return await handleChat(request, env, principal);
+      if (request.method === "POST" && url.pathname === "/api/chat") return await handleChatTurn(request, env, principal);
 
       if (request.method === "GET" && url.pathname === "/api/evidence") return await queryEvidence(url, env, principal);
 
       const parts = url.pathname.split("/").filter(Boolean);
       if (parts[0] === "api" && parts[1] === "tasks" && parts.length === 2 && request.method === "GET") {
-        return await listTasks(url, env, principal);
+        return await scrubResponse(await listTasks(url, env, principal));
       }
       if (parts[0] === "api" && parts[1] === "tasks" && parts[2] === "clear-finished" && parts.length === 3 && request.method === "POST") {
         return await clearFinishedTasks(url, env, principal);
@@ -113,7 +120,7 @@ export default {
       }
       if (parts[0] === "api" && parts[1] === "tasks" && parts[2] && parts.length <= 4) {
         const [id, action] = parts.slice(2);
-        if (request.method === "GET" && !action) return await readTask(id, url, env, principal);
+        if (request.method === "GET" && !action) return await scrubResponse(await readTask(id, url, env, principal));
         if (request.method === "PATCH" && !action) return await updateTaskMeta(id, request, url, env, principal);
         if (request.method === "DELETE" && !action) return await deleteTask(id, url, env, principal);
         if (request.method === "GET" && action === "diff") return await readDiff(id, url, env, principal);

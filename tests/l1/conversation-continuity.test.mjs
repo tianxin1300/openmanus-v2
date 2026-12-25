@@ -9,6 +9,7 @@ import {
   buildContinuityPromptBlock,
 } from "../../src/orchestrator/continuity.mjs";
 import { handleChat, startTask } from "../../src/orchestrator/entry.mjs";
+import { handleChatTurn } from "../../src/orchestrator/chat-turn.mjs";
 import { locateFileAcrossCandidates } from "../../src/tools/github.mjs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { createTaskRecord, getTaskRecord, listTaskRecords } from "../../src/workflow/task-store.mjs";
@@ -80,6 +81,22 @@ test("extractPrNumberHint disambiguates '在65' as PR #65 when conversation has 
   assert.equal(extractPrNumberHint("修改第 65 行", [65]), 65);
   assert.equal(extractPrNumberHint("删掉第65行", []), null);
   assert.equal(extractPrNumberHint("在65删掉", []), 65);
+});
+
+test("first-turn GitHub validation failure keeps the pre-created conversation and failed message", async () => {
+  const env = makeEnv();
+  env.GITHUB_APP_FETCH = async () => Response.json({ message: "Installation unavailable" }, { status: 503 });
+  const conversationId = "chat-00000000-0000-4000-8000-000000000123";
+  const response = await handleChatTurn(new Request("https://v2.example.com/api/chat", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ message: "首条消息", repo: REPO, conversationId, threadId: conversationId }),
+  }), env, USER);
+  assert.equal(response.status, 503);
+  const record = await getTaskRecord(env, USER.userId, REPO, conversationId);
+  assert.ok(record, "conversation record must exist before installation validation");
+  assert.deepEqual(record.messages.map((item) => item.role), ["user", "assistant"]);
+  assert.equal(record.messages[0].content, "首条消息");
 });
 
 test("regression: create thesis.md -> clarify turn -> delete keeps same rootThreadId and inherits parent branch", async () => {
@@ -385,7 +402,7 @@ test("frontend renders #thread-binding-bar and forwards rootThreadId", () => {
   assert.ok(api.includes("rootThreadId"));
   assert.ok(app.includes("syncThreadBindingBar") && app.includes("rootThreadId"));
   assert.ok(app.includes("conversationThreadId = task.conversationThreadId || task.taskId"));
-  assert.ok(app.includes("onNewChat: () => { clearConversation();"));
+  assert.ok(app.includes("onNewChat: () => { startNewConversation(repo()); clearConversation();"));
   assert.ok(app.includes("function enterRepoThread(text, target) { if (currentTask || activeChatThreadId || activeChatThread)"));
   assert.ok(app.includes("mergeConversationMessages(rootThread.messages, latest.messages)"));
   assert.ok(app.includes("const activeRepo = currentTask?.repo || activeChatThread?.repo ||"));

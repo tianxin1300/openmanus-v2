@@ -5,11 +5,13 @@ import { json, readJson } from "../shared/http.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
 import { logInstallationValidationFailed, writeInstallationStage } from "./github-app-audit.mjs";
 import { privateKeyBytes } from "./github-app-crypto.mjs";
+import { getInstallationToken as getCachedInstallationToken, getInstallationTokenExpiresAt, invalidateInstallationToken, getCachedGithubAppAccess, setCachedGithubAppAccess, clearGithubAppAccessCache, invalidateGithubAppAccessCache } from "./github-app-cache.mjs";
+export { clearGithubAppAccessCache };
 const API = "https://api.github.com";
 const API_VERSION = "2022-11-28";
 const STATE_TTL_MS = 10 * 60 * 1000;
 const TOKEN_MARGIN_MS = 60 * 1000;
-const tokenCache = new Map();
+const INSTALLATION_ACCESS_TTL_MS = 5 * 60 * 1000;
 function validCallbackUrl(raw) {
   try { const u = new URL(String(raw || "").trim()); return u.protocol === "https:" && u.pathname === "/api/github/app/callback" && !u.search && !u.hash ? u.toString() : ""; } catch { return ""; }
 }
@@ -112,10 +114,12 @@ async function writeConnection(env, userId, record) {
     method: "POST", body: JSON.stringify(record),
   });
   if (!response.ok) throw new Error("github_app_connection_storage_failed");
+  invalidateGithubAppAccessCache(userId, env, appConfig(env).appId);
 }
 async function deleteConnection(env, userId) {
   const response = await connectionStub(env, userId).fetch("https://connection.internal/connection/delete", { method: "DELETE" });
   if (!response.ok) throw new Error("github_app_connection_storage_failed");
+  invalidateGithubAppAccessCache(userId, env, appConfig(env).appId);
 }
 function permitted(user, capability, resourceId) {
   if (user?.actorType !== "user" || user?.authnMethod !== "cloudflare-access") return false;
@@ -133,29 +137,7 @@ async function writeAudit(env, user, type, payload = {}) {
   const task = { userId: user.userId, repo: "__connections__", taskId: "github-app-installation" };
   await auditFor(env, task).write({ eventId: crypto.randomUUID(), type, occurredAt: new Date().toISOString(), tenantId: user.userId, taskId: task.taskId, correlationId: crypto.randomUUID(), schemaVersion: "v1", payload });
 }
-async function installationToken(env, installationId) {
-  const config = appConfig(env);
-  if (!config.ok) throw new Error("github_app_not_configured");
-  const key = config.appId + ":" + installationId;
-  const cached = tokenCache.get(key);
-  if (cached && cached.expiresAt > Date.now() + TOKEN_MARGIN_MS) return cached.token;
-  if (cached?.pending) return cached.pending;
-  const pending = (async () => {
-    const jwt = await appJwt(env);
-    const created = await githubRequest("/app/installations/" + encodeURIComponent(installationId) + "/access_tokens", jwt, { method: "POST" }, env);
-    const token = String(created.token || "");
-    const expiresAt = Date.parse(String(created.expires_at || ""));
-    if (!token || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new Error("github_installation_token_invalid");
-    tokenCache.set(key, { token, expiresAt, permissions: created.permissions || {} });
-    return token;
-  })();
-  tokenCache.set(key, { pending, expiresAt: 0 });
-  try { return await pending; }
-  catch (error) {
-    if (tokenCache.get(key)?.pending === pending) tokenCache.delete(key);
-    throw error;
-  }
-}
+const installationToken = (env, installationId) => getCachedInstallationToken(env, installationId, appConfig, appJwt, githubRequest, TOKEN_MARGIN_MS);
 async function listInstallationRepositories(env, token) {
   const repositories = [];
   for (let page = 1; page <= 100; page += 1) {
@@ -179,7 +161,7 @@ async function listInstallationRepositoriesWithRefresh(env, installationId, toke
   try { return { repositories: await listInstallationRepositories(env, token), token }; }
   catch (error) {
     if (error?.status !== 401) throw error;
-    tokenCache.delete(appConfig(env).appId + ":" + installationId);
+    invalidateInstallationToken(appConfig(env).appId, installationId);
     const refreshedToken = await installationToken(env, installationId);
     return { repositories: await listInstallationRepositories(env, refreshedToken), token: refreshedToken };
   }
@@ -455,7 +437,7 @@ export async function disconnectGitHubApp(env, user) {
       installationId: record.installationId, accountLogin: record.accountLogin,
     });
     await deleteConnection(env, user.userId);
-    tokenCache.delete(appConfig(env).appId + ":" + record.installationId);
+    invalidateInstallationToken(appConfig(env).appId, record.installationId);
     return json({ disconnected: true, scope: "local_v2_binding_only", githubInstallationUninstalled: false });
   } catch (error) {
     return json({ error: "github_app_disconnect_failed", message: safeError(error, env) }, 503);
@@ -469,6 +451,11 @@ export async function githubAppAccessForTask(env, task, repositoryFullName) {
 }
 export async function githubAppAccess(env, user, repositoryFullName) {
   if (user?.actorType && user.actorType !== "user") return { ok: false, status: 403, reason: "human_user_required", message: "只有已登录用户可以使用 GitHub App 仓库授权。" };
+  const config = appConfig(env);
+  const repoKey = String(repositoryFullName || "").toLowerCase();
+  const cacheKey = config.appId + ":" + String(user?.userId || "") + ":" + repoKey;
+  const cached = getCachedGithubAppAccess(env, cacheKey, TOKEN_MARGIN_MS);
+  if (cached) return cached;
   let record = null, stage = "connection_lookup";
   try {
     record = await readConnection(env, user.userId);
@@ -488,8 +475,12 @@ export async function githubAppAccess(env, user, repositoryFullName) {
       return { ok: false, status: 403, reason: "repository_not_selected", message: "该仓库尚未在插件面板中选中，请先启用仓库访问。" };
     }
     await writeInstallationStage(env, user.userId, stage, { installationId: record.installationId, repositoryFullName, repositoryInAuthorizedList: true, repositorySelected: true, repositoryCount: live.repositories.length });
-    return { ok: true, token: live.token, installationId: live.record.installationId, repository: repo };
+    const value = { ok: true, token: live.token, installationId: live.record.installationId, repository: repo };
+    const tokenExpiresAt = getInstallationTokenExpiresAt(config.appId, record.installationId);
+    setCachedGithubAppAccess(env, cacheKey, value, tokenExpiresAt, INSTALLATION_ACCESS_TTL_MS, TOKEN_MARGIN_MS);
+    return value;
   } catch (error) {
+    if (error?.code === "subrequest_budget_near_limit") throw error;
     const status = error.status || 503, detail = safeError(error, env);
     await writeInstallationStage(env, user.userId, stage, { outcome: "failure", error, installationId: record?.installationId, repositoryFullName }).catch(() => {});
     logInstallationValidationFailed({ error, status, installationId: record?.installationId, repositoryFullName, stage }); await writeAudit(env, user, "github.app.installation.validation_failed", { status, reason: detail }).catch(() => {});
