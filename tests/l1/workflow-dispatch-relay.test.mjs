@@ -23,13 +23,13 @@ test("V2 dispatch relay is limited to the authorized app, repository, and minimu
 
 test("Relay embedded Python validator has valid syntax", async () => {
   const relay = await read("../../.github/workflows/controlled-workflow-dispatch-relay.yml");
-  const marker = "          python3 - <<'PY'\\n";
+  const marker = "          python3 - <<'PY'\n";
   const start = relay.indexOf(marker);
   assert.ok(start >= 0, "Relay must contain its inline Python validator");
   const bodyStart = start + marker.length;
-  const end = relay.indexOf("\\n          PY", bodyStart);
+  const end = relay.indexOf("\n          PY", bodyStart);
   assert.ok(end > bodyStart, "Relay Python heredoc must close");
-  const script = relay.slice(bodyStart, end).split("\\n").map((line) => line.startsWith("          ") ? line.slice(10) : line).join("\\n");
+  const script = relay.slice(bodyStart, end).split("\n").map((line) => line.startsWith("          ") ? line.slice(10) : line).join("\n");
   execFileSync("python3", ["-c", "import sys; compile(sys.stdin.read(), '<controlled-relay>', 'exec')"], { input: script });
 });
 
