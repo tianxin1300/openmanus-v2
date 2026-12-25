@@ -68,8 +68,10 @@ function approvedFiles(body) {
   return files.sort();
 }
 
-async function latestRuns(repo, head, token) {
-  const runs = (await fetchAllPages(`/repos/${repo}/actions/runs?head_sha=${encodeURIComponent(head)}`, token, ["workflow_runs", "runs"])).filter((run) => run?.head_sha === head);
+async function latestRuns(repo, head, prNumber, token) {
+  const runs = (await fetchAllPages(`/repos/${repo}/actions/runs?head_sha=${encodeURIComponent(head)}`, token, ["workflow_runs", "runs"])).filter((run) =>
+    run?.head_sha === head && run?.event === "pull_request" &&
+    Array.isArray(run.pull_requests) && run.pull_requests.some((pullRequest) => Number(pullRequest.number) === prNumber));
   const byWorkflow = new Map();
   for (const run of runs) {
     const key = String(run.workflow_id || run.path || run.name || run.id);
