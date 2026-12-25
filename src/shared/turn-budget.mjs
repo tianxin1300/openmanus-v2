@@ -104,6 +104,7 @@ function cachedMcp(turn, binding) {
         return Response.json({ jsonrpc: "2.0", id: rpc.id, result: cached.result });
       }
       turn.internal += 1;
+      turn.internalByKind.mcp = (turn.internalByKind.mcp || 0) + 1;
       const response = await binding.fetch(request);
       if (isList && response.ok) {
         const data = await response.clone().json().catch(() => null);
