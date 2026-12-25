@@ -1,7 +1,7 @@
 import { PROVIDERS, getProvider } from "../providers/index.mjs";
 import { parseModelJson, redactAllSecrets } from "../providers/keys.mjs";
 import { evaluatePolicy, assertPolicyBinding } from "../policy/index.mjs";
-import { bindExecutionContext, deriveCorrelationId, isValidRef } from "../contracts/v1/execution-context.mjs";
+import { bindExecutionContext, createExecutionEnvelope, deriveCorrelationId, isValidRef } from "../contracts/v1/execution-context.mjs";
 import { createTaskRecord, scheduleTask, getTaskRecord, updateTaskRecord, removeTaskIndexEntry } from "../workflow/task-store.mjs";
 import { auditFor, registerCorrelationTask } from "../audit/index.mjs";
 import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
@@ -23,7 +23,9 @@ import { tryFastLaneChat, tryFastLaneWork } from "./fast-lane.mjs";
 import { withStepHeartbeat } from "./step-heartbeat.mjs";
 import { handleRunningTaskMessage } from "./running-message.mjs";
 import { routeIntent, classifyDeterministicIntent } from "./intent-router.mjs";
-import { buildCommandConfirmationQuestion, isCommandExplainIntent } from "./command-confirmation.mjs";
+import { buildCommandConfirmationQuestion, extractRollbackVersionId, isCommandExplainIntent, isDeploymentCommand } from "./command-confirmation.mjs";
+import { executeWorkspaceTool } from "../workspace/executor.mjs";
+import { deployRuntimeManual, rollbackRuntimeManual } from "./deploy.mjs";
 function actor(user) {
   return {
     tenantId: user.userId,
@@ -35,7 +37,7 @@ function actor(user) {
       "chat:send", "task:create", "task:read", "task:approve", "task:cancel",
       "task:advance", "audit:append", "workflow:schedule", "provider:invoke",
       "github:read", "github:branch:create", "github:file:write", "github:checks:read",
-      "github:pr:create", "github:pr:merge",
+      "github:pr:create", "github:pr:merge", "workspace:exec",
     ],
   };
 }
