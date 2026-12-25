@@ -113,7 +113,7 @@ test("service principal remains restricted to AUTH_ALLOWED_REPOS when creating t
     AUDIT: fakeAudit
   };
   const origFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ kind: "work" }) } }] }), { status: 200 });
+  globalThis.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ intent: "work", confidence: 0.95, missingSlots: [] }) } }] }), { status: 200 });
   try {
     const res = await handleChat(new Request("https://openmanus-v2.example/api/chat", {
       method: "POST",
