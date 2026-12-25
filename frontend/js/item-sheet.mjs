@@ -323,11 +323,13 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice, onM
     const actions = el("div", "delete-confirm-actions");
     const cancelBtn = el("button", "secondary-button", t("cancel")); cancelBtn.type = "button";
     const confirmBtn = el("button", "danger-button", t("deleteConfirmBtn")); confirmBtn.type = "button"; confirmBtn.id = "item-delete-confirm-btn";
+    const runningStatuses = new Set(["RECEIVED", "CONTEXT_BOUND", "PLANNED", "AUTHORIZED", "ASSIGNED", "EXECUTING", "VERIFYING"]);
+    const isRunning = runningStatuses.has(activeItem.status);
     cancelBtn.addEventListener("click", () => renderMain());
     confirmBtn.addEventListener("click", async () => {
       cancelBtn.disabled = true; confirmBtn.disabled = true; confirmBtn.textContent = t("deleting"); errEl.hidden = true;
       try {
-        await api.deleteTask(activeItem.taskId, activeItem.repo);
+        await api.deleteTask(activeItem.taskId, activeItem.repo, isRunning ? { stopFirst: true } : {});
         const deleted = activeItem;
         onDeleted?.(deleted); close(); await onChanged?.(); onNotice?.(t("deletedToast"));
       } catch (error) {
@@ -337,7 +339,8 @@ export function createItemSheet({ api, getAllowedRepos, onChanged, onNotice, onM
       }
     });
     actions.append(cancelBtn, confirmBtn);
-    box.append(el("p", "delete-confirm-target", activeItem.customTitle || activeItem.instruction || activeItem.taskId), el("p", "delete-confirm-hint", t("deleteConfirmHint")), errEl, actions);
+    const hintText = isRunning ? t("bgDeleteRunningHint") + " " + t("deleteConfirmHint") : t("deleteConfirmHint");
+    box.append(el("p", "delete-confirm-target", activeItem.customTitle || activeItem.instruction || activeItem.taskId), el("p", "delete-confirm-hint", hintText), errEl, actions);
     body.append(box);
   }
 

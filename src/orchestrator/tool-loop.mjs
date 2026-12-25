@@ -31,6 +31,7 @@ import {
   runReadOnlyWorkspaceExec,
 } from "./tool-loop-helpers.mjs";
 import { getLatestEventSeq, enforceExecutionEvidence } from "./evidence-gate.mjs";
+import { raceWithCancel } from "./cancel-race.mjs";
 
 export { emitThreadEvents };
 
@@ -60,6 +61,14 @@ export async function runChatToolLoop({
   runnerDispatch = null,
 }) {
   const targetTask = canonicalThread || chatTask;
+  const abortController = new AbortController(); let cancelled = false;
+  const checkCancelled = async () => {
+    if (cancelled) return true;
+    if (!targetTask?.taskId || !env?.TASKS || !repo) return false; const fresh = await getTaskRecord(env, user.userId, repo, targetTask.taskId).catch(() => null);
+    if (fresh?.status === "CANCELLED") { cancelled = true; abortController.abort(); }
+    return cancelled;
+  };
+  const raceCancel = (promise) => raceWithCancel(promise, checkCancelled);
   const mounted = await mountMcpTools(env, listSpecs ? { listSpecs } : undefined);
   if (!mounted.ok) {
     await emitThreadEvents(env, targetTask, [
@@ -117,12 +126,17 @@ export async function runChatToolLoop({
   let terminalFailure = null;
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
-    let detail;
-    if (typeof provider?.completeDetailed === "function") {
-      detail = await provider.completeDetailed(messages, { tools: allTools, timeoutMs: 30000, jsonMode: false });
-    } else {
-      const text = await provider.complete(messages, { tools: allTools, timeoutMs: 30000, jsonMode: false });
-      detail = { text, tool_calls: [] };
+    if (await checkCancelled()) break; let detail;
+    try {
+      if (typeof provider?.completeDetailed === "function") {
+        detail = await raceCancel(provider.completeDetailed(messages, { tools: allTools, timeoutMs: 30000, jsonMode: false, signal: abortController.signal }));
+      } else {
+        const text = await raceCancel(provider.complete(messages, { tools: allTools, timeoutMs: 30000, jsonMode: false, signal: abortController.signal }));
+        detail = { text, tool_calls: [] };
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message === "task_cancelled") { cancelled = true; break; }
+      throw err;
     }
     modelUsed = provider?.lastUsed || modelUsed || (detail?.provider ? { provider: detail.provider, model: detail.model } : null);
     const toolCalls = Array.isArray(detail?.tool_calls) ? detail.tool_calls : [];
@@ -138,6 +152,7 @@ export async function runChatToolLoop({
     messages.push({ role: "assistant", content: detail?.text || "", tool_calls: toolCalls });
 
     for (const call of toolCalls) {
+      if (await checkCancelled()) break;
       const toolName = String(call?.name || "").trim();
       const callId = String(call?.id || ("tc-" + crypto.randomUUID().slice(0, 8)));
       const spec = toolMap.get(toolName);
@@ -167,20 +182,21 @@ export async function runChatToolLoop({
         }
         if (!deployCmd && isReadOnlyCommandBatch(cmdCheck.commands)) {
           try {
-            const { res, execBranch, output } = await runReadOnlyWorkspaceExec({
-              env, user, repo, targetTask, boundBranch, callId, commands: cmds, executeWorkspace, runnerDispatch,
-            });
+            const { res, execBranch, output } = await raceCancel(runReadOnlyWorkspaceExec({
+              env, user, repo, targetTask, boundBranch, callId, commands: cmds, executeWorkspace, runnerDispatch, signal: abortController.signal,
+            }));
             executedCalls.push({ toolCallId: callId, tool: toolName, args: { commands: cmds }, ok: Boolean(res?.ok), readOnly: true, result: output.slice(0, 500), access: "read" });
             const toolError = res?.error || res?.status || "exec_failed";
             messages.push({
               role: "tool", tool_call_id: callId, name: toolName,
-              content: JSON.stringify({ ok: Boolean(res?.ok), terminal: !res?.ok, retryable: false, readOnly: true, branch: execBranch, status: res?.status || "", output, run_url: res?.run_url || null, error: toolError }),
+              content: JSON.stringify({ ok: Boolean(res?.ok), terminal: !res?.ok, retryable: false, readOnly: true, branch: execBranch, status: res?.status || "", output, run_url: res?.run_url || null, error: toolError, ...(res?.branch_fallback ? { branchFallback: res.branch_fallback } : {}) }),
             });
             if (!res?.ok) {
               terminalFailure = "workspace_exec 执行失败（" + String(toolError).slice(0, 240) + "）。";
               break;
             }
           } catch (err) {
+            if (err instanceof Error && err.message === "task_cancelled") { cancelled = true; break; }
             const safeErr = redactAllSecrets(err instanceof Error ? err.message : String(err), env).slice(0, 240);
             await emitThreadEvents(env, targetTask, [
               { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: false, readOnly: true, error: safeErr } },
@@ -262,7 +278,7 @@ export async function runChatToolLoop({
         const cap = requiredCapabilityForTool(toolName);
         const resScope = { tenantId: user.userId, projectId: normalizedArgs.repo || repo, resourceId: targetTask.taskId };
         if (!authorize(user, cap, resScope).allowed) throw new Error("policy_denied:" + cap);
-        const raw = await callTool(env, toolName, normalizedArgs, { user });
+        const raw = await raceCancel(callTool(env, toolName, normalizedArgs, { user }));
         const parsed = parseMcpToolObject(raw);
         if (raw?.isError || (parsed && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.error === "string" && parsed.error)) {
           throw new Error(typeof parsed?.error === "string" && parsed.error ? parsed.error : summarizeToolPayload(parsed, 200) || "mcp_tool_error");
@@ -277,6 +293,7 @@ export async function runChatToolLoop({
         executedCalls.push({ toolCallId: callId, tool: toolName, args: normalizedArgs, ok: true, result: preview, access: "read" });
         messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify(parsed) });
       } catch (err) {
+        if (err instanceof Error && err.message === "task_cancelled") { cancelled = true; break; }
         const safeErr = redactAllSecrets(err instanceof Error ? err.message : String(err), env).slice(0, 240);
         const readTarget = extractTargetMeta(normalizedArgs, repo);
         await emitThreadEvents(env, targetTask, [
@@ -286,10 +303,31 @@ export async function runChatToolLoop({
         messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ error: safeErr }) });
       }
     }
-    if (terminalFailure) {
+    if (cancelled) break; if (terminalFailure) {
       finalReply = terminalFailure;
       break;
     }
+  }
+
+  if (cancelled) {
+    const reply = "任务已停止：Agent 循环与在途工具调用已终止，不再继续执行后续步骤。已有文件改动仍保留在分支中，可从任务面板删除该记录。";
+    await emitThreadEvents(env, targetTask, [{ type: "tool.call.finished", data: { toolCallId: "cancel-" + crypto.randomUUID().slice(0, 8), tool: "agent_loop", ok: false, error: "task_cancelled" } }]).catch(() => {});
+    await safeAudit(env, targetTask, "task.cancelled", { executedToolCalls: executedCalls.length });
+    let saved = null;
+    try { saved = await persist({ reply, kind: "chat", thread: canonicalThread, modelUsed, pendingAction: null }); }
+    catch { // DO rejects non-CANCELLED updates on a cancelled record; persist explicitly.
+      try { const fresh = await getTaskRecord(env, user.userId, repo, targetTask.taskId).catch(() => null); if (fresh) saved = await updateTaskRecord(env, fresh, "CANCELLED", { messages: [...(fresh.messages || []), { role: "assistant", content: reply, at: new Date().toISOString() }], pendingAction: null }); }
+      catch { /* record already terminal; the cancel itself is persisted */ }
+    }
+    return json({ kind: "chat", cancelled: true,
+      reply,
+      toolsMounted: true,
+      toolCount: allTools.length,
+      toolCalls: executedCalls,
+      modelUsed,
+      ...boundPayload,
+      ...(saved ? { threadId: saved.taskId, threadStatus: saved.status || "CANCELLED", repo: saved.repo, task: saved, hasEvents: true } : {}),
+    });
   }
 
   if (!finalReply) {

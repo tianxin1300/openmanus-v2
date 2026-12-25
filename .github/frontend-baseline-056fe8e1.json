@@ -15,7 +15,6 @@
     "frontend/js/home.mjs": "8a5ee582d608963007267bd2bd61dd9b597fd95a510f8e32a201d00057d0f2fa",
     "frontend/js/icons.mjs": "f9a3e52210725de09c6ff708f2cf17048cd255c0f5007478c2850650c1b0f02a",
     "frontend/js/inline-tokens.mjs": "6c7287fc9ea251141a7e8fad2f9fe0240789c8bbb2fb0d89b57d4a2e2268d94a",
-    "frontend/js/item-sheet.mjs": "65c75428cec90c144fca8364d90787bd8f98382109501913934946136880993d",
     "frontend/js/markdown.mjs": "f3ec30e9108c901fa82d8ad92149b25596de77b15fff76672e5b652d75f6181f",
     "frontend/js/menus.mjs": "4fb13dc62815b0a09b61f7c27bced48b84a337f611b766b098420131c5d7a8ec",
     "frontend/js/messages.mjs": "4d3add9e466f45ca8cf059bfeef8aab11c06dea664537df9ac7f4c32d00364c8",
@@ -29,9 +28,9 @@
   "allowlist": {
     "frontend/js/api.mjs": "88b6ac06fe8f074bf1340518550027374bd469f65752afbcf2d2f7028249799e",
     "frontend/js/app.mjs": {
-      "currentMainSha256": "ca8b9baa058a42fdd522e6312d218d0387ea1a6b60fad996eb89cbdd29ee2d9c",
+      "currentMainSha256": "f0e897e34dea0ddd706f8b20b82ad829e52645d696052f9e10d221ee8c7cf955",
       "baselineSha256": "2a82d4a7a39a5042e2f0165749abd98ac648889e61359f031017680623a0250a",
-      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling; Pass parentTaskId and ref on follow-up chat messages to inherit prior task branch and file state (compact formatting <= 500 lines); Preserve rootThreadId/lastWorkTaskId/boundBranch/boundPr across follow-ups and render #thread-binding-bar; Background task panel: SSE task event stream replaces polling; Render structured approval cards and submit button decisions"
+      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling; Pass parentTaskId and ref on follow-up chat messages to inherit prior task branch and file state (compact formatting <= 500 lines); Preserve rootThreadId/lastWorkTaskId/boundBranch/boundPr across follow-ups and render #thread-binding-bar; Background task panel: SSE task event stream replaces polling; Render structured approval cards and submit button decisions; Pass taskPanel into fixture view so bg-panel acceptance fixture can render background tasks"
     },
     "frontend/js/tools-sheet.mjs": {
       "currentMainSha256": "489d537eae1ddc93f143c69cfacdc104f2a2fa636e8293222d6ee385d579600c",
@@ -60,9 +59,9 @@
       "reason": "Add compact single-line #thread-binding-bar below chat topbar to display bound branch and PR; Background task panel: SSE task event stream replaces polling"
     },
     "frontend/js/fixture.mjs": {
-      "currentMainSha256": null,
+      "currentMainSha256": "35af7357b3ea6ee4d48aefab9c75d8a77a1c9948d41acc43611a6051d5958c3a",
       "baselineSha256": "4bd4ef8c9c43b996d0fce3f0718fdfebacfc10433c8592e3afcfae393992969f",
-      "reason": "Approved test-only intent-flow fixture for real end-to-end progress, correction, cancellation and long-document screenshots"
+      "reason": "Approved test-only fixture for screenshots (intent-flow, home menus, background task panel lifecycle controls)"
     },
     "frontend/js/task-actions.mjs": {
       "currentMainSha256": "f091a0b4cf8626939fe7becce12bef7f373eb65fc63853b0efb7e8e877c4bed4",
@@ -74,7 +73,11 @@
       "baselineSha256": "85182cab4ff99f5d6f8ea092578ff6f060b461841c3ed1f003ecee8d0993de9a",
       "reason": "Instrument step duration display and task timing summary in task card progress view"
     },
-    "frontend/js/task-panel.mjs": "0a648431b1aa8047e4b9dde7083d6ccf8522ce9d70f0776f7ce7198ae8027057",
+    "frontend/js/task-panel.mjs": {
+      "currentMainSha256": "98098a221ba27173c82eb45935b96c5b2db54cb6e64abb884699787757aebf08",
+      "baselineSha256": "0a648431b1aa8047e4b9dde7083d6ccf8522ce9d70f0776f7ce7198ae8027057",
+      "reason": "Approved deviation: running-task stop button wired to cancel API, clear-finished button, and stale-recovered tasks are tracked so their streamWarning remains visible"
+    },
     "frontend/js/task-stream.mjs": {
       "currentMainSha256": "4b6bfb53f88359a52a0ee60ba26f3bd29317b26796a6e43c81a6f766b26f6488",
       "baselineSha256": null,
@@ -85,6 +88,11 @@
       "currentMainSha256": "215e6ba7f8f3d477bf9d2898d71500f07543cce961039cf894a27a9b91f8d6b9",
       "baselineSha256": null,
       "reason": "Added for single agent loop structured approval card UI (safe DOM approve/reject buttons)"
+    },
+    "frontend/js/item-sheet.mjs": {
+      "currentMainSha256": "05b3a6a1b692e33b7ef0223292b638433ca750545b78ee0cc5ccf17dd075c7fb",
+      "baselineSha256": "65c75428cec90c144fca8364d90787bd8f98382109501913934946136880993d",
+      "reason": "Approved deviation: running-task delete goes through stopFirst (stop then delete) with explicit hint"
     }
   }
 }

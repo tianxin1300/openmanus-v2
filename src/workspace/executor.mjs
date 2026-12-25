@@ -14,6 +14,7 @@ import { applyWorkspaceChanges, sliceFileLineRange } from "./file-ops.mjs";
 import { normalizeProviderName, WORKSPACE_TOOL_NAMES } from "./tools.mjs";
 import { registerRunnerClaim, closeRunnerClaim } from "./runner-stream.mjs";
 import { appendTaskEvents, updateTaskRecord } from "../workflow/task-store.mjs";
+import { isBranchNotFoundError, buildBranchFallbackNotice } from "../orchestrator/branch-fallback.mjs";
 
 const ALLOWED_TOOL_SET = new Set(WORKSPACE_TOOL_NAMES);
 const WORKSPACE_RUNNER_WORKFLOW = "workspace-runner.yml";
@@ -140,6 +141,7 @@ export async function executeWorkspaceTool({
   toolCallId = "",
   runnerDispatch = null,
   restoreBranchRef = null,
+  signal = null,
 } = {}) {
   if (!ALLOWED_TOOL_SET.has(toolName)) {
     return { ok: false, error: "unsupported_workspace_tool:" + String(toolName || ""), status: 400 };
@@ -201,7 +203,8 @@ export async function executeWorkspaceTool({
   }
 
   const isReadOnlyExec = toolName === "workspace_exec" && isReadOnlyCommandBatch(cleanArgs.commands);
-  const execBranch = branch || execCtx.ref || "main";
+  let execBranch = branch || execCtx.ref || "main"; let branchFallback = null;
+  if (execBranch && execBranch !== "main" && execBranch !== "master") { try { const live = await getBranch(env, repo, execBranch, { task }); if (!live?.commit?.sha) throw new Error("branch_not_found:" + execBranch); } catch (err) { if (isBranchNotFoundError(err)) { branchFallback = { from: execBranch, to: "main", reason: "branch_not_found", notice: buildBranchFallbackNotice({ branch: execBranch, reason: "branch_not_found" }) }; execBranch = "main"; } } }
   if (toolName !== "workspace_read_range" && !isReadOnlyExec && isProtectedBranch(branch)) {
     await auditFor(env, task).writeBound("workspace.exec.blocked", {
       actor_id: actorId, agent_provider: providerName, tool_call_id: callId, tool_name: toolName,
@@ -209,27 +212,24 @@ export async function executeWorkspaceTool({
     }).catch(() => {});
     return { ok: false, error: "protected_branch_write_denied", status: 403 };
   }
+  if (branchFallback && !isReadOnlyExec && toolName !== "workspace_read_range" && isProtectedBranch(execBranch)) {
+    await auditFor(env, task).writeBound("workspace.exec.blocked", { actor_id: actorId, agent_provider: providerName, tool_call_id: callId, tool_name: toolName, branch: execBranch, reason: "protected_branch_write_denied_after_fallback", changed_paths: [], snapshot_id: null, branch_fallback: branchFallback }).catch(() => {});
+    return { ok: false, error: "protected_branch_write_denied", status: 403, branch_fallback: branchFallback };
+  }
 
-  const scope = { task };
-  const adapter = createWorkspaceMcpAdapter({
-    env,
-    repo,
-    branch: branch || execCtx.ref || "main",
-    scope,
-    onMissingFile: (missingPath) => describeMissingFile(env, repo, branch || "main", missingPath, scope),
-  });
+  const scope = { task }; const adapter = createWorkspaceMcpAdapter({ env, repo, branch: execBranch, scope, onMissingFile: (missingPath) => describeMissingFile(env, repo, execBranch, missingPath, scope) });
 
   if (toolName === "workspace_read_range") {
     const path = String(cleanArgs.path || "").trim();
     adapter.validatePath(path);
-    const full = await readRepositoryFileContent(env, repo, branch || execCtx.ref || "main", path, {}, scope);
+    const full = await readRepositoryFileContent(env, repo, execBranch, path, {}, scope);
     const range = sliceFileLineRange(full?.content || "", cleanArgs.start_line, cleanArgs.end_line);
     await auditFor(env, task).writeBound("workspace.tool.executed", {
       actor_id: actorId,
       agent_provider: providerName,
       tool_call_id: callId,
       tool_name: toolName,
-      branch: branch || execCtx.ref || "main",
+      branch: execBranch,
       before_sha: full?.sha || null,
       after_sha: full?.sha || null,
       changed_paths: [],
@@ -238,8 +238,9 @@ export async function executeWorkspaceTool({
       start_line: range.start_line,
       end_line: range.end_line,
       truncated: range.truncated,
+      ...(branchFallback ? { branch_fallback: branchFallback } : {}),
     });
-    return { ok: true, tool: toolName, actor_id: actorId, agent_provider: providerName, tool_call_id: callId, path, sha: full?.sha || null, ...range };
+    return { ok: true, tool: toolName, actor_id: actorId, agent_provider: providerName, tool_call_id: callId, path, sha: full?.sha || null, ...(branchFallback ? { branch_fallback: branchFallback } : {}), ...range };
   }
 
   if (toolName === "workspace_snapshot") {
@@ -255,9 +256,7 @@ export async function executeWorkspaceTool({
     const snap = resolveSnapshotStore(task).find((s) => s.snapshot_id === snapshotId && s.repo === repo && s.branch === branch);
     if (!snap) return { ok: false, error: "snapshot_not_found:" + snapshotId, status: 404 };
     const beforeSha = await adapter.getBranchHead();
-    const refUpdater = restoreBranchRef || (async ({ repo: r, branch: b, sha }) => {
-      await callGithubMcpTool(env, "update_ref", { repo: r, ref: "heads/" + b, sha, force: true }, scope);
-    });
+    const refUpdater = restoreBranchRef || (async ({ repo: r, branch: b, sha }) => { await callGithubMcpTool(env, "update_ref", { repo: r, ref: "heads/" + b, sha, force: true }, scope); });
     await refUpdater({ repo, branch, sha: snap.commit_sha });
     const afterSha = await adapter.getBranchHead();
     const actualHash = await sha256Hex(repo + ":" + branch + ":" + afterSha);
@@ -368,7 +367,10 @@ export async function executeWorkspaceTool({
     };
     const deadline = startedAt + Math.min(payload.timeoutMs + 45000, 330000);
     let run = null;
+    const cancelInFlight = async () => { if (!run?.id) return false; try { await callGithubMcpTool(env, "cancel_run", { repo: payload.repo, run_id: Number(run.id) }, scope); return true; } catch { return false; } };
+    if (payload.signal) payload.signal.addEventListener("abort", () => { void cancelInFlight(); }, { once: true });
     while (Date.now() < deadline) {
+      if (payload.signal?.aborted) { const runnerCancelled = await cancelInFlight(); return { status: "cancelled", afterSha: payload.snapshotSha, changedPaths: [], logs: ["Workspace Runner cancelled after task stop."], runId: run?.id || null, runUrl: run?.html_url || null, runnerCancelled }; }
       const listing = parseResult(await callGithubMcpTool(env, "list_runs", {
         repo: payload.repo, event: "workflow_dispatch", branch: "main", per_page: 100, page: 1,
       }, scope));
@@ -407,6 +409,7 @@ export async function executeWorkspaceTool({
   });
   const execStartedMs = Date.now();
   const warnings = [];
+  if (branchFallback) warnings.push({ code: "branch_fallback", message: branchFallback.notice });
   const claim = await registerRunnerClaim(env, task, callId);
   if (!claim?.ok) warnings.push({ code: claim?.reason || "claim_failed", message: claim?.message || "Runner 认领失败，实时输出不可用，已回退为最终日志尾部兜底。" });
   const startEvents = [
@@ -431,7 +434,7 @@ export async function executeWorkspaceTool({
     execResult = await dispatch({
       repo, branch: execBranch, readOnly: isReadOnlyExec, taskId: task.taskId, toolCallId: callId, requestId,
       claimId: claim?.ok ? claim.claimId : "", tenantKey: claim?.ok ? claim.tenantKey : "",
-      commands: cmdCheck.commands, timeoutMs, timeoutSec, snapshotSha: beforeSha,
+      commands: cmdCheck.commands, timeoutMs, timeoutSec, snapshotSha: beforeSha, signal,
     });
   } catch (error) {
     const detail = String(error instanceof Error ? error.message : error || "workspace_dispatch_failed").slice(0, 240);
@@ -443,7 +446,7 @@ export async function executeWorkspaceTool({
       logs: [detail || "workspace_dispatch_failed"],
     };
   }
-  let cancelled = false;
+  let cancelled = execResult?.status === "cancelled";
   if (execResult?.status === "timed_out" && execResult?.runId) {
     try { await callGithubMcpTool(env, "cancel_run", { repo, run_id: Number(execResult.runId) }, scope); cancelled = true; }
     catch { cancelled = false; }
@@ -472,9 +475,7 @@ export async function executeWorkspaceTool({
   const streamWarningText = warnings.length ? [...new Set(warnings.map((w) => w.message))].join("；") : null;
   if (streamWarningText) {
     task.streamWarning = streamWarningText;
-    await updateTaskRecord(env, task, null, { streamWarning: streamWarningText }).catch((err) => {
-      console.error("stream_warning_snapshot_persist_failed", task?.taskId || "", err instanceof Error ? err.message : String(err));
-    });
+    await updateTaskRecord(env, task, null, { streamWarning: streamWarningText }).catch((err) => console.error("stream_warning_snapshot_persist_failed", task?.taskId || "", err instanceof Error ? err.message : String(err)));
   }
   await auditFor(env, task).writeBound("workspace.tool.executed", {
     actor_id: actorId, agent_provider: providerName, tool_call_id: callId, tool_name: toolName,
@@ -488,6 +489,7 @@ export async function executeWorkspaceTool({
     tool: toolName, actor_id: actorId, agent_provider: providerName, tool_call_id: callId,
     snapshot_id: snap?.snapshot_id || null, before_sha: beforeSha, after_sha: afterSha,
     changed_paths: changedPaths, status: execStatus, read_only: isReadOnlyExec,
+    ...(branchFallback ? { branch_fallback: branchFallback } : {}),
     request_id: requestId, ...(execResult?.runId ? { run_id: execResult.runId } : {}),
     ...(cancelled ? { cancelled: true } : {}),
     run_url: execResult?.runUrl || null,

@@ -189,7 +189,7 @@ test("checkSrcHardcodes catches account, repo, owner/repo, installation ID, and 
 test("repository governance baseline and hardcode allowlist match approved contract", () => {
   const baseline = JSON.parse(readFileSync(join(REPO_ROOT, ".github/frontend-baseline-056fe8e1.json"), "utf8"));
   assert.equal(baseline.baselineCommit, "056fe8e1f46c93fa95aa7a8f29ede8805f4bd6f2");
-  assert.equal(Object.keys(baseline.frozenFiles).length, 23);
+  assert.equal(Object.keys(baseline.frozenFiles).length, 22);
   assert.deepEqual(Object.keys(baseline.allowlist).sort(), [
     "frontend/index.html",
     "frontend/js/api.mjs",
@@ -199,6 +199,7 @@ test("repository governance baseline and hardcode allowlist match approved contr
     "frontend/js/file-viewer.mjs",
     "frontend/js/fixture.mjs",
     "frontend/js/i18n.mjs",
+    "frontend/js/item-sheet.mjs",
     "frontend/js/progress.mjs",
     "frontend/js/task-actions.mjs",
     "frontend/js/task-panel.mjs",
