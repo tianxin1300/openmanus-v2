@@ -30,12 +30,14 @@ test("pasted dangerous commands retain a scoped pending confirmation", () => {
 });
 
 test("rollback commands are routed through the production deployment workflow, never Workspace Runner", async () => {
-  const [running, deploy, workflow] = await Promise.all([
+  const [running, execution, deploy, workflow] = await Promise.all([
     readFile(new URL("../../src/orchestrator/running-message.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../../src/orchestrator/command-execution.mjs", import.meta.url), "utf8"),
     readFile(new URL("../../src/orchestrator/deploy.mjs", import.meta.url), "utf8"),
     readFile(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8"),
   ]);
-  assert.match(running, /rollbackRuntimeManual/);
+  assert.match(running, /executeConfirmedCommand/);
+  assert.match(execution, /rollbackRuntimeManual/);
   assert.match(deploy, /mode: "rollback-manual"/);
   assert.match(deploy, /target_version_id/);
   assert.match(workflow, /TARGET_VERSION_ID/);
