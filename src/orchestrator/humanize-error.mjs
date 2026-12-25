@@ -11,7 +11,7 @@ export function humanizeToolError(rawError, context = {}) {
   const pathMatch = msg.match(/:([^:\s]+)$/);
   const pathHint = context.path || (pathMatch ? pathMatch[1] : "");
 
-  if (!msg) return { machineCode: "unknown_error", humanMessage: "操作未能完成，请稍后重试。" };
+  if (!msg) return { machineCode, humanMessage: "错误代码：" + machineCode };
   if (/[\u4e00-\u9fa5]/.test(msg) && !/^[a-z][a-z0-9_]+:/i.test(msg)) {
     return { machineCode, humanMessage: msg };
   }
@@ -66,7 +66,7 @@ export function humanizeToolError(rawError, context = {}) {
   if (/^github_mcp_(?:tool_failed|tool_error|pull_request_merge_failed):(.+)$/i.test(msg)) {
     const inner = msg.replace(/^github_mcp_[^:]+:/i, "").trim();
     if (/^[a-z][a-z0-9_.:-]+$/i.test(inner)) {
-      return { machineCode, humanMessage: "调用 GitHub 工具失败，请稍后重试或检查分支与 PR 状态。" };
+      return { machineCode, humanMessage: "错误代码：" + machineCode + "；详细原因已记录到审计日志。" };
     }
     return { machineCode, humanMessage: `操作失败：${inner}` };
   }
@@ -74,7 +74,7 @@ export function humanizeToolError(rawError, context = {}) {
     return { machineCode, humanMessage: "调用 GitHub 工具失败，请稍后重试或检查分支与 PR 状态。" };
   }
   if (/^[a-z][a-z0-9_.:-]+$/i.test(msg)) {
-    return { machineCode, humanMessage: "执行过程中工具返回异常，请稍后重试（详细信息已记录到审计日志）。" };
+    return { machineCode, humanMessage: "错误代码：" + machineCode + "；详细原因已记录到审计日志。" };
   }
   return { machineCode, humanMessage: msg };
 }
