@@ -151,6 +151,7 @@ export async function executeGitOps({ input: rawInput, cwd = process.cwd(), toke
       }
     }
     operationResult = input.operation === "continue" ? "rebased_with_explicit_resolutions" : "rebased";
+    if (input.operation === "continue") operationResult += ":" + [...resolvedPaths].sort().join(",");
   }
   const newHead = requireGit(cwd, ["rev-parse", "HEAD"], "new_head_read_failed");
   await verifyPullRequest(input, token, fetchImpl);
