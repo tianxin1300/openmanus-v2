@@ -32,7 +32,7 @@ function consumeExternal(turn, kind) {
     throw error;
   }
   turn.external += 1;
-  turn.lastExternalKind = kind;
+  turn.externalByKind[kind] = (turn.externalByKind[kind] || 0) + 1;
 }
 
 function llmModel(url, init) {
