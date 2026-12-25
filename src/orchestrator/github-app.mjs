@@ -137,29 +137,7 @@ async function writeAudit(env, user, type, payload = {}) {
   const task = { userId: user.userId, repo: "__connections__", taskId: "github-app-installation" };
   await auditFor(env, task).write({ eventId: crypto.randomUUID(), type, occurredAt: new Date().toISOString(), tenantId: user.userId, taskId: task.taskId, correlationId: crypto.randomUUID(), schemaVersion: "v1", payload });
 }
-async function installationToken(env, installationId) {
-  const config = appConfig(env);
-  if (!config.ok) throw new Error("github_app_not_configured");
-  const key = config.appId + ":" + installationId;
-  const cached = tokenCache.get(key);
-  if (cached && cached.expiresAt > Date.now() + TOKEN_MARGIN_MS) return cached.token;
-  if (cached?.pending) return cached.pending;
-  const pending = (async () => {
-    const jwt = await appJwt(env);
-    const created = await githubRequest("/app/installations/" + encodeURIComponent(installationId) + "/access_tokens", jwt, { method: "POST" }, env);
-    const token = String(created.token || "");
-    const expiresAt = Date.parse(String(created.expires_at || ""));
-    if (!token || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new Error("github_installation_token_invalid");
-    tokenCache.set(key, { token, expiresAt, permissions: created.permissions || {} });
-    return token;
-  })();
-  tokenCache.set(key, { pending, expiresAt: 0 });
-  try { return await pending; }
-  catch (error) {
-    if (tokenCache.get(key)?.pending === pending) tokenCache.delete(key);
-    throw error;
-  }
-}
+const installationToken = (env, installationId) => getCachedInstallationToken(env, installationId, appConfig, appJwt, githubRequest, TOKEN_MARGIN_MS);
 async function listInstallationRepositories(env, token) {
   const repositories = [];
   for (let page = 1; page <= 100; page += 1) {
