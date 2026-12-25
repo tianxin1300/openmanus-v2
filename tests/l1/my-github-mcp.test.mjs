@@ -233,6 +233,17 @@ test("external calling direct bearer permits allowed repos and denies non-allowl
     const body = await res.json();
     assert.ok(body.result?.content?.[0]?.text?.includes("# OpenManus V2"));
 
+    const rangeRes = await mcpWorker.fetch(rpc("tools/call", {
+      name: "get_file_range",
+      arguments: { repo: "tianxin1300/openmanus-v2", path: "README.md", start_line: 1, end_line: 1 },
+    }), env);
+    const rangeBody = await rangeRes.json();
+    assert.equal(rangeBody.error, undefined);
+    const rangeData = JSON.parse(rangeBody.result.content[0].text);
+    assert.equal(rangeData.start_line, 1);
+    assert.equal(rangeData.end_line, 1);
+    assert.equal(rangeData.content, "# OpenManus V2");
+
     // Direct main write rejected
     const mainWrite = await mcpWorker.fetch(rpc("tools/call", {
       name: "update_file",
