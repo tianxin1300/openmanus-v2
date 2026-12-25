@@ -191,7 +191,7 @@ jobs:
             const page = await browser.newPage({ viewport: { width: 430, height: 1800 }, locale: "zh-CN" });
             await page.goto("http://127.0.0.1:4173/?fixture=intent-flow", { waitUntil: "networkidle" });
             const conversation = (await page.locator("#conversation").innerText()).replace(/\s+/g, " ");
-            for (const phrase of ["你是在问任务为什么还在写作阶段", "这里的“写作阶段”指第 3 章正文尚未完成", "现在做到哪一步了？", "当前正在写第 3 章", "已完成 2/12 章", "前两章共约 5000 字", "补充：下一章加入失败重试测试", "已把“下一章加入失败重试测试，并说明超时后如何切换模型”加入后续章节要求", "取消", "文件改动保留在分支", "没有自动删除"]) assert.ok(conversation.includes(phrase), "running-message screenshot missing: " + phrase);
+            for (const phrase of ["你是在问任务为什么还在写作阶段", "这里的“写作阶段”指第 3 章正文尚未完成", "现在做到哪一步了？", "当前正在写第 3 章", "已完成 2/12 章", "前两章共约 5000 字", "补充：下一章加入失败重试测试", "后续执行要求已更新为：「下一章加入失败重试测试，并说明超时后如何切换模型」。当前步骤「第 3 章：失败重试设计」不会被改写；执行器会在下一次读取任务要求时应用这条补充。", "取消", "文件改动保留在分支", "没有自动删除"]) assert.ok(conversation.includes(phrase), "running-message screenshot missing: " + phrase);
             for (const phrase of ["已将补充纠偏指令加入当前任务", "已发送取消请求", "已恢复任务变更文件", "任务已取消后无下文"]) assert.equal(conversation.includes(phrase), false, "banned copy present: " + phrase);
             const titles = await page.locator(".step-title").allInnerTexts();
             assert.ok(titles.length > 0 && titles.every((title) => /[\u3400-\u9fff]/u.test(title)), "all visible progress step titles must be Chinese");
