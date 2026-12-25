@@ -576,15 +576,25 @@ async function dispatchThroughRelay(context, targetWorkflow, targetRef, targetIn
       await new Promise(resolve => setTimeout(resolve, 750));
       targetRun = await findRun(context.installation_token, repo, targetWorkflow, context.request_id, targetBranchFilter);
     }
+  } else if (targetWorkflow === "git-ops-runner.yml") {
+    for (let i = 0; i < 45 && targetRun && targetRun.status !== "completed"; i++) {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      targetRun = await findRun(context.installation_token, repo, targetWorkflow, context.request_id, targetBranchFilter);
+    }
   }
   let artifact = null;
+  let gitOpsArtifact = null;
   if (targetRun && targetRun.status === "completed" && targetWorkflow === "workbench-github-write.yml") {
     try { artifact = await downloadWorkbenchArtifact(context.installation_token, repo, targetRun.id, context.request_id); } catch {}
+  }
+  if (targetRun && targetRun.status === "completed" && targetWorkflow === "git-ops-runner.yml") {
+    try { gitOpsArtifact = await downloadGitOpsArtifact(context.installation_token, repo, targetRun.id, context.request_id); } catch {}
   }
   const relayJobs = await fetchRunJobs(context.installation_token, repo, relayRun?.id);
   const targetJobs = await fetchRunJobs(context.installation_token, repo, targetRun?.id);
   const result = artifact?.result || null;
-  const artifactLog = String(artifact?.log || "");
+  const gitOpsResult = gitOpsArtifact?.result || null;
+  const artifactLog = String(artifact?.log || gitOpsArtifact?.log || "");
   const expectedOperation = String(inputs.operation || "");
   const expectedPath = String(inputs.path || "");
   const artifactPaths = Array.isArray(result?.changed_paths) ? result.changed_paths : [];
