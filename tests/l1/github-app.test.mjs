@@ -208,6 +208,16 @@ test("GitHub App JWT self-check signs with a generated test key and calls the Ap
     assert.ok(env.githubCalls.some((call) => call.url.endsWith("/app") && call.method === "GET"));
   } finally { globalThis.fetch = originalFetch; }
 });
+test("GitHub Installation update callback returns to V2 without attempting OAuth", async () => {
+  const env = makeEnv(initialRepositories);
+  const response = await handleGitHubAppCallback(new Request(
+    origin + "/api/github/app/callback?installation_id=193439823&setup_action=update",
+  ), env);
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get("location"), origin + "/?github_app=updated");
+  assert.equal(env.githubCalls.length, 0);
+});
+
 test("GitHub App installation flow selects repositories, verifies the user, and stores metadata only", async () => {
   const env = makeEnv(initialRepositories);
   env.GITHUB_APP_PRIVATE_KEY = await makePrivateKey();
