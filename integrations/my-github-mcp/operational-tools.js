@@ -133,7 +133,7 @@ async function mergeGuard(args, context) {
   if (failedJobs.length) blocked.push("required_jobs_failed_or_incomplete");
   if (!Array.isArray(approved)) blocked.push("approved_files_missing");
   else if (!filesMatch) blocked.push("changed_files_outside_approved_files");
-  const checks = { head: { locked: lockedHead, actual: pr.head?.sha || null, passed: headMatches }, ci: { passed: ciPass, runs: ciRuns, required_jobs: requiredJobs, skipped_jobs: skippedJobs }, files: { changed: files, approved: approved || [], passed: filesMatch } };
+  const checks = { head: { locked: lockedHead, actual: pr.head?.sha || null, passed: headMatches }, ci: { passed: ciPass, required_workflows: REQUIRED_WORKFLOW_PATHS, missing_workflows: missingWorkflows, missing_runs: missingRuns, runs: ciRuns, required_jobs: requiredJobs, skipped_jobs: skippedJobs, failed_or_incomplete_jobs: failedJobs }, files: { changed: files, approved: approved || [], passed: filesMatch } };
   const shouldMerge = args.merge === true;
   if (blocked.length || !shouldMerge) return { repository: repo, pr_number: prNumber, merge_requested: shouldMerge, merged: false, blocked_at: blocked, checks };
   const result = await github(`/repos/${repo}/pulls/${prNumber}/merge`, token, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sha: lockedHead, merge_method: "squash" }) });
