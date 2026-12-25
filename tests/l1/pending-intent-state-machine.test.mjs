@@ -314,6 +314,8 @@ test("5. tool error humanization keeps raw machine code in audit while showing p
   assert.equal(h.machineCode, "patch_match_count_0");
   assert.ok(!h.humanMessage.includes("patch_match_count_0"));
   assert.ok(h.humanMessage.includes("src/app.mjs"));
+  assert.equal(humanizeToolError("").humanMessage, "错误代码：unknown_error");
+  assert.equal(humanizeToolError("unrecognized_tool_failure").humanMessage, "错误代码：unrecognized_tool_failure；详细原因已记录到审计日志。");
 
   const mcp = createFakeRepoMcp({ files: { "src/x.mjs": "export const a = 1;\n" } });
   const env = makeEnv({ MCP_DISPATCH_TOKEN: "test-token", MY_GITHUB_MCP: mcp.binding });
