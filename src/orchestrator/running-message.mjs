@@ -6,9 +6,9 @@ import { evaluatePolicy } from "../policy/index.mjs";
 import { getProvider } from "../providers/index.mjs";
 import { routeIntent } from "./intent-router.mjs";
 import { buildPendingAction, looksLikeCancelIntent } from "./pending-action.mjs";
-import { buildCommandConfirmationQuestion, commandNeedsImpactConfirmation, isCommandExplainIntent, isCommandExecuteIntent, isDeploymentCommand, isExplicitHighImpactConfirmation } from "./command-confirmation.mjs";
+import { buildCommandConfirmationQuestion, commandNeedsImpactConfirmation, extractRollbackVersionId, isCommandExplainIntent, isCommandExecuteIntent, isDeploymentCommand, isExplicitHighImpactConfirmation } from "./command-confirmation.mjs";
 import { executeWorkspaceTool } from "../workspace/executor.mjs";
-import { deployRuntimeManual } from "./deploy.mjs";
+import { deployRuntimeManual, rollbackRuntimeManual } from "./deploy.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
 import { json } from "../shared/http.mjs";
@@ -145,9 +145,18 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
         const next = await updateTaskRecord(env, task, null, { pendingAction: null });
         return json({ kind: "running_chat", taskId, status: next.status, task: next, progress, reply: String(deployResult.message || deployResult.error || "部署请求已交由生产部署通道处理。") + "\n\n" + formatProgress(progress) });
       }
-      const pendingAction = { ...task.pendingAction, actionType: "runtime_rollback_confirmation", knownParams: { ...task.pendingAction.knownParams, repo, command, branch: task.branch } };
-      const next = await updateTaskRecord(env, task, null, { pendingAction });
-      return json({ kind: "running_clarify", taskId, status: next.status, task: next, pendingAction, progress, reply: "回滚命令已从工作区执行路径隔离，必须通过运行时部署通道选择目标生产 Version 并单独确认；当前没有执行 shell 回滚。" + "\n\n" + formatProgress(progress) });
+      const targetVersionId = extractRollbackVersionId(command);
+      if (!targetVersionId) {
+        const next = await updateTaskRecord(env, task, null, { pendingAction: null });
+        return json({ kind: "running_clarify", taskId, status: next.status, task: next, progress, reply: "回滚命令不会在 Workspace Runner 或 Shell 中执行。请重新提交包含完整 Cloudflare Worker Version ID 的回滚命令；该目标会先核验生产部署历史，再要求二次确认并交给部署流水线。" + "\n\n" + formatProgress(progress) });
+      }
+      const rollbackResponse = await rollbackRuntimeManual(new Request("https://app.internal/api/runtime/rollback", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repo, targetVersionId, taskId }),
+      }), env, user);
+      const rollbackResult = await rollbackResponse.json().catch(() => ({}));
+      const next = await updateTaskRecord(env, task, null, { pendingAction: null });
+      return json({ kind: "running_chat", taskId, status: next.status, task: next, progress, reply: String(rollbackResult.message || rollbackResult.error || "回滚请求已交由生产部署流水线处理。") + "\n\n" + formatProgress(progress) }, rollbackResponse.status);
     }
     if (!allowed(user, "workspace:exec", resource)) return json({ error: "policy_denied", message: "当前账号没有工作区命令执行权限；命令未运行。" }, 403);
     const execution = await executeWorkspaceTool({
