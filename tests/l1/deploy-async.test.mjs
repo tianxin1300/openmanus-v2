@@ -84,8 +84,8 @@ test("deployment polling never substitutes the currently active runtime version 
     taskId, userId: "user-1", repo: "tianxin1300/openmanus-v2", branch: "code/example",
     status: "DELIVERED", version: 1, createdAt: new Date(Date.now() - 1200000).toISOString(),
     steps: [], messages: [], deployStatus: "pending", deploySource: "task-deploy",
-    deployRequestedAt: new Date(Date.now() - 16 * 60 * 1000).toISOString(), deployExpectedMergeSha: "merge-sha-with-no-run-evidence",
-    deployExpectedMergeSha: "older-merge-sha",
+    deployRequestedAt: new Date(Date.now() - 16 * 60 * 1000).toISOString(),
+    deployExpectedMergeSha: "merge-sha-with-no-run-evidence",
   };
   await createTaskRecord(env, task);
   const saved = await getTaskRecord(env, task.userId, task.repo, task.taskId);
