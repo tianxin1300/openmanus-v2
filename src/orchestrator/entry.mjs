@@ -198,7 +198,7 @@ export async function handleChat(request, env, user) {
     const pendingAction = command
       ? buildPendingAction({ actionType: "command_confirmation", knownParams: { repo, branch, command: commandText }, missingSlots: ["action"], question })
       : buildClarifyForResult({ message, question, repo, continuity, resolvedPrCtx });
-    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: commandText, userPrompt: command ? redactAllSecrets(userPrompt, env) : userPrompt, reply: question, kind: "clarify", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction } });
+    const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread: canonicalThread, instruction: commandText, userPrompt: command ? redactAllSecrets(userPrompt, env) : userPrompt, reply: question, kind: "clarify", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction } });
     return json({ kind: "clarify", reply: question, question, pendingAction, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
   }
 
