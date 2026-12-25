@@ -17,7 +17,10 @@ async function call(name, args, overrides = {}) {
   const text = response.result?.content?.find((item) => item.type === "text")?.text;
   return text ? { ...response, result: JSON.parse(text) } : response;
 }
-function githubResponse(path, data, status = 200) { return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } }); }
+function githubResponse(path, data, status = 200) {
+  if (path.endsWith("/actions/runs") && Array.isArray(data?.workflow_runs)) data = { ...data, workflow_runs: data.workflow_runs.map((run) => ({ event: "pull_request", pull_requests: [{ number: activePrNumber }], ...run })) };
+  return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
+}
 
 const originalFetch = globalThis.fetch;
 test.afterEach(() => { globalThis.fetch = originalFetch; });
