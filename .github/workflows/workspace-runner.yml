@@ -243,15 +243,11 @@ jobs:
                 throw new Error("npm_subcommand_not_allowlisted:" + String(args[0] || "none") + ":" + String(args[1] || ""));
               }
               if (binary === "node" && args.some((arg) => nodeDeniedFlags.has(arg))) throw new Error("node_inline_eval_blocked");
-              const res = spawnSync(binary, args, { encoding: "utf8", timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 });
-              results.push({
-                command: cmd,
-                exitCode: res.status ?? 1,
-                timedOut: res.error?.code === "ETIMEDOUT",
-                stdout: String(res.stdout || "").slice(-8000),
-                stderr: String(res.stderr || "").slice(-4000),
-              });
-              if (res.status !== 0 || res.error) break;
+              emit("command.started", { index, command: cmd });
+              const res = await runCommand(binary, args, index);
+              emit("command.finished", { index, command: cmd, exitCode: res.exitCode, timedOut: res.timedOut, durationMs: res.durationMs });
+              results.push({ command: cmd, exitCode: res.exitCode, timedOut: res.timedOut, stdout: res.stdout, stderr: res.stderr });
+              if (res.exitCode !== 0 || res.error) break;
             }
             const failed = results.some((r) => r.exitCode !== 0 || r.timedOut);
             const resultPath = join(process.env.RUNNER_TEMP || ".", "workspace-exec-result.json");
