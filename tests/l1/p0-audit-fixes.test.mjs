@@ -66,7 +66,9 @@ test("P0-1: app and automatic deployment channels share the same serialized prod
     readFile(new URL("../../wrangler.toml", import.meta.url), "utf8"),
   ]);
   assert.match(deploySrc, /target_workflow:\s*"ci\.yml"/);
-  assert.match(deploySrc, /mode:\s*"deploy-manual"/);
+  assert.match(deploySrc, /mode = "deploy-manual"/);
+  assert.match(deploySrc, /mode:\s*String\(mode\)/);
+  assert.match(deploySrc, /target_version_id:\s*String\(targetVersionId/);
   assert.match(deploySrc, /source:\s*"task-deploy"/);
   assert.match(deploySrc, /source:\s*"app-manual"/);
   assert.doesNotMatch(deploySrc, /buildDeployMetadata|wrangler@4 deploy/);
