@@ -84,6 +84,7 @@ test("Git Ops Runner executes trusted main code in an isolated PR worktree", asy
   assert.ok(runnerScript.includes("source_pull_request_not_open"));
   assert.ok(runnerScript.includes('git(cwd, ["rebase", "--abort"])'));
   assert.ok(runnerScript.includes("--force-with-lease=refs/heads/"));
+  assert.ok(runnerScript.includes('const pushArgs = ["push", "--force-with-lease=refs/heads/"'));
   assert.ok(worker.includes("function gitOpsRunnerContractValid"));
   assert.ok(worker.includes("downloadGitOpsArtifact"));
   assert.ok(worker.includes("validateGitOpsArtifact"));
