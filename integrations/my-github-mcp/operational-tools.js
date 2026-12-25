@@ -38,7 +38,8 @@ function list(value, keys) {
   return [];
 }
 
-const REQUIRED_WORKFLOW_PATHS = [".github/workflows/ci.yml", ".github/workflows/deploy-mcp-worker.yml"];
+const REQUIRED_WORKFLOW_JOBS = { ".github/workflows/ci.yml": ["l1-guardrails", "ui-screenshots"], ".github/workflows/deploy-mcp-worker.yml": ["validate"] };
+const REQUIRED_WORKFLOW_PATHS = Object.keys(REQUIRED_WORKFLOW_JOBS);
 
 async function fetchAllPages(path, token, keys) {
   const output = [];
@@ -107,19 +108,36 @@ async function mergeGuard(args, context) {
   const ciRuns = [];
   const requiredJobs = [];
   const skippedJobs = [];
+  const optionalSkippedJobs = [];
   const failedJobs = [];
+  const missingChecks = [];
   for (const [workflowId, path] of requiredWorkflowIds) {
     const run = latestRequiredRuns.get(workflowId);
     if (!run) continue;
     const report = await jobReport(repo, run.id, token);
     ciRuns.push({ id: run.id, workflow_id: run.workflow_id, workflow_path: path, name: run.name || run.path || null, status: run.status, conclusion: run.conclusion, head_sha: run.head_sha, url: run.html_url || null });
-    requiredJobs.push(...report.required);
-    skippedJobs.push(...report.skipped);
-    failedJobs.push(...report.failed);
+    const requiredNames = REQUIRED_WORKFLOW_JOBS[path];
+    for (const name of requiredNames) {
+      const matches = report.jobs.filter((job) => job.name === name);
+      if (!matches.length) {
+        missingChecks.push({ workflow_path: path, name });
+        continue;
+      }
+      for (const job of matches) {
+        const item = { id: job.id, name: job.name, workflow_path: path, status: job.status, conclusion: job.conclusion };
+        if (job.conclusion === "skipped") skippedJobs.push(item);
+        else {
+          requiredJobs.push(item);
+          if (job.status !== "completed" || job.conclusion !== "success") failedJobs.push(item);
+        }
+      }
+    }
+    optionalSkippedJobs.push(...report.skipped.filter((job) => !requiredNames.includes(job.name)));
   }
-  const ciPass = missingWorkflows.length === 0 && missingRuns.length === 0 && ciRuns.length === REQUIRED_WORKFLOW_PATHS.length &&
+  const expectedCheckCount = Object.values(REQUIRED_WORKFLOW_JOBS).reduce((sum, names) => sum + names.length, 0);
+  const ciPass = missingWorkflows.length === 0 && missingRuns.length === 0 && missingChecks.length === 0 && ciRuns.length === REQUIRED_WORKFLOW_PATHS.length &&
     ciRuns.every((run) => run.status === "completed" && run.conclusion === "success") &&
-    requiredJobs.length > 0 && requiredJobs.every((job) => job.status === "completed" && job.conclusion === "success") &&
+    requiredJobs.length === expectedCheckCount && requiredJobs.every((job) => job.status === "completed" && job.conclusion === "success") &&
     skippedJobs.length === 0 && failedJobs.length === 0;
   const files = (await fetchAllPages(`/repos/${repo}/pulls/${prNumber}/files`, token, ["files"])).map((file) => String(file.filename || file.path || "")).filter(Boolean).sort();
   const approved = approvedFiles(pr.body);
@@ -128,12 +146,13 @@ async function mergeGuard(args, context) {
   if (!headMatches) blocked.push("head_mismatch");
   if (missingWorkflows.length) blocked.push("required_workflows_missing");
   if (missingRuns.length) blocked.push("required_workflow_runs_missing");
+  if (missingChecks.length) blocked.push("required_checks_missing");
   if (!ciPass) blocked.push("ci_not_all_success");
   if (skippedJobs.length) blocked.push("skipped_jobs_present");
   if (failedJobs.length) blocked.push("required_jobs_failed_or_incomplete");
   if (!Array.isArray(approved)) blocked.push("approved_files_missing");
   else if (!filesMatch) blocked.push("changed_files_outside_approved_files");
-  const checks = { head: { locked: lockedHead, actual: pr.head?.sha || null, passed: headMatches }, ci: { passed: ciPass, required_workflows: REQUIRED_WORKFLOW_PATHS, missing_workflows: missingWorkflows, missing_runs: missingRuns, runs: ciRuns, required_jobs: requiredJobs, skipped_jobs: skippedJobs, failed_or_incomplete_jobs: failedJobs }, files: { changed: files, approved: approved || [], passed: filesMatch } };
+  const checks = { head: { locked: lockedHead, actual: pr.head?.sha || null, passed: headMatches }, ci: { passed: ciPass, required_workflows: REQUIRED_WORKFLOW_PATHS, required_workflow_jobs: REQUIRED_WORKFLOW_JOBS, missing_workflows: missingWorkflows, missing_runs: missingRuns, missing_checks: missingChecks, runs: ciRuns, required_jobs: requiredJobs, skipped_jobs: skippedJobs, optional_skipped_jobs: optionalSkippedJobs, failed_or_incomplete_jobs: failedJobs }, files: { changed: files, approved: approved || [], passed: filesMatch } };
   const shouldMerge = args.merge === true;
   if (blocked.length || !shouldMerge) return { repository: repo, pr_number: prNumber, merge_requested: shouldMerge, merged: false, blocked_at: blocked, checks };
   const result = await github(`/repos/${repo}/pulls/${prNumber}/merge`, token, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sha: lockedHead, merge_method: "squash" }) });
