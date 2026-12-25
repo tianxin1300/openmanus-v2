@@ -228,7 +228,8 @@ async function assertDispatchContracts(token, repo, targetWorkflow) {
     if (!workbenchSourceContractValid(target, validator, runnerScript)) throw new Error("workbench_write_workflow_contract_invalid");
   } else if (targetWorkflow === "git-ops-runner.yml") {
     const runnerScript = await repositoryFileSource(token, repo, "integrations/my-github-mcp/git-ops-runner.mjs");
-    if (!gitOpsRunnerContractValid(target, runnerScript)) throw new Error("git_ops_runner_contract_invalid");
+    const evidenceSource = await repositoryFileSource(token, repo, "integrations/my-github-mcp/git-ops-evidence.mjs");
+    if (!gitOpsRunnerContractValid(target, runnerScript, evidenceSource)) throw new Error("git_ops_runner_contract_invalid");
   } else if (!workflowRunCorrelationValid(target)) {
     throw new Error("target_workflow_missing_request_id_correlation_contract");
   }
