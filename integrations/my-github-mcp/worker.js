@@ -6,7 +6,7 @@ const API = "https://api.github.com";
 function configuredDefaultRepo(env) {
   const raw = String(env?.MCP_DEFAULT_REPO || "").trim();
   if (REPO_FULL_NAME_RE.test(raw)) return raw;
-  try { const list = [...allowedRepositories(env)]; return list[0] || ""; } catch { return ""; }
+  try { return [...allowedRepositories(env)].find(value => !value.endsWith("/*")) || ""; } catch { return ""; }
 }
 function allowedRepositories(env, context = null) {
   if (Array.isArray(context?.allowedRepos) && context.allowedRepos.length > 0) {
@@ -14,11 +14,13 @@ function allowedRepositories(env, context = null) {
     if (scoped.length > 0) return new Set(scoped);
   }
   const raw = env?.MCP_ALLOWED_REPOSITORIES;
-  if (typeof raw !== "string" || !raw.trim()) return new Set();
+  if (typeof raw !== "string" || !raw.trim()) throw new Error("repository_allowlist_configuration_invalid");
   let values;
   try { values = JSON.parse(raw); } catch { throw new Error("repository_allowlist_configuration_invalid"); }
+  const validScope = value => typeof value === "string" &&
+    /^[A-Za-z0-9_.-]+\/(?:\*|[A-Za-z0-9_.-]+)$/.test(value);
   if (!Array.isArray(values) || values.length < 1 ||
-      values.some(value => typeof value !== "string" || !REPO_FULL_NAME_RE.test(value)) ||
+      values.some(value => !validScope(value)) ||
       new Set(values).size !== values.length) {
     throw new Error("repository_allowlist_configuration_invalid");
   }
@@ -26,7 +28,11 @@ function allowedRepositories(env, context = null) {
 }
 function repoAllowed(env, repo, context = null) {
   if (typeof repo !== "string" || !REPO_FULL_NAME_RE.test(repo)) return false;
-  try { return allowedRepositories(env, context).has(repo); } catch { return false; }
+  try {
+    const scopes = allowedRepositories(env, context);
+    const owner = repo.slice(0, repo.indexOf("/"));
+    return scopes.has(repo) || scopes.has(owner + "/*");
+  } catch { return false; }
 }
 function requireAllowedRepo(env, repo, context = null) {
   if (!repoAllowed(env, repo, context)) throw new Error("repository_not_allowlisted");
@@ -1185,7 +1191,7 @@ async function callTool(name, args, context, env) {
     }
     return { content: [{ type: "text", text: "Update pending: " + result.request_id + (result.evidence_error ? " (evidence incomplete: " + result.evidence_error + ")" : "") + " (Relay Run " + String(result.run_id || "pending") + "; target Run " + String(result.target_run_id || "pending") + ")" }, { type: "text", text: "Run evidence: " + JSON.stringify({ relay_run_id: result.relay_run_id, target_run_id: result.target_run_id, head_sha: result.head_sha, commit_sha: result.commit_sha, jobs_available: result.jobs_available, jobs: result.jobs || [], jobs_error: result.jobs_error || "", evidence_error: result.evidence_error || "" }) }, ...(result.artifact_log ? [{ type: "text", text: "Run logs (tail):\\n" + result.artifact_log }] : [])] };
   }
-  if(GENERIC_TOOL_NAMES.has(name)){if(context?.direct_bearer!==true)throw new Error("direct_gateway_github_token_context_required");return{content:[{type:"text",text:JSON.stringify(await genericGitHubTool(name,args,context,env))}]};}
+  if(GENERIC_TOOL_NAMES.has(name)){if(context?.direct_bearer!==true)throw new Error("direct_gateway_github_token_context_required");const result=await genericGitHubTool(name,args,context,env);if(name==="get_file_range"){const numbered=String(result.content||"").split("\n").map((line,index)=>String(result.start_line+index)+": "+line).join("\n");const text=["repository: "+result.repository,"path: "+result.path,"branch: "+result.branch,"start_line: "+result.start_line,"end_line: "+result.end_line,"total_lines: "+result.total_lines,"total_bytes: "+result.total_bytes,"truncated: "+result.truncated,"next_start_line: "+(result.next_start_line??"none"),"content:",numbered].join("\n");return{content:[{type:"text",text}]};}return{content:[{type:"text",text:JSON.stringify(result)}]};}
   throw new Error("tool_not_allowlisted");
 }
 const TOOLS = [
