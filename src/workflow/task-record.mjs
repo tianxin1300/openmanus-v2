@@ -208,7 +208,7 @@ export class TaskRecord {
         ...update.patch,
         status: update.status ?? current.status,
         version: current.version + 1,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso,
       };
       await this.state.storage.put("task", next);
       return Response.json(next);
