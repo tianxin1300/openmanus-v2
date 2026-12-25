@@ -365,6 +365,8 @@ $("#nav-back").addEventListener("click", showHomeView);
 async function submitPrompt(text, explicitRepo) {
   if (sending || !text) return;
   const targetRepo = explicitRepo || repo() || allowedRepos[0] || "";
+  const activeRepo = currentTask?.repo || activeChatThread?.repo || "";
+  if (activeRepo && targetRepo && activeRepo !== targetRepo) clearConversation();
   if (targetRepo && targetRepo !== repo()) setRepo(targetRepo);
   const activeTaskId = currentTask && !isTerminalStatus(currentTask.status) && currentTask.status !== "AWAITING_APPROVAL"
     ? currentTask.taskId : null;
