@@ -396,6 +396,7 @@ test("frontend renders #thread-binding-bar and forwards rootThreadId", () => {
   const html = readFileSync(join(REPO_ROOT, "frontend/index.html"), "utf8");
   const api = readFileSync(join(REPO_ROOT, "frontend/js/api.mjs"), "utf8");
   const app = readFileSync(join(REPO_ROOT, "frontend/js/app.mjs"), "utf8");
+  const progress = readFileSync(join(REPO_ROOT, "frontend/js/progress.mjs"), "utf8");
   const memory = readFileSync(join(REPO_ROOT, "docs/PROJECT_MEMORY.md"), "utf8");
   const fixture = readFileSync(join(REPO_ROOT, "frontend/js/fixture.mjs"), "utf8");
   assert.ok(html.includes('id="thread-binding-bar"'));
@@ -409,6 +410,7 @@ test("frontend renders #thread-binding-bar and forwards rootThreadId", () => {
   assert.ok(app.includes("function enterRepoThread(text, target) { if (currentTask || activeChatThreadId || activeChatThread)"));
   assert.ok(app.includes("mergeConversationMessages(rootThread.messages, latest.messages)"));
   assert.ok(app.includes("result.toolCache?.status === \"hit\""));
+  assert.ok(progress.includes("\"CHAT\""));
   assert.ok(app.includes("toolListCache"));
   assert.ok(app.includes("instruction: userPrompt.slice(0, 140)"));
   assert.ok(app.includes("const activeRepo = currentTask?.repo || activeChatThread?.repo ||"));
