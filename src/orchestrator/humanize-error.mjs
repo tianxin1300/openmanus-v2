@@ -20,7 +20,7 @@ export function humanizeToolError(rawError, context = {}) {
   const pathHint = context.path || (pathMatch ? pathMatch[1] : "");
 
   if (!msg) return { machineCode, humanMessage: "当前步骤没有返回错误详情，任务尚未交付；请查看任务审计记录和失败步骤后重试。" };
-  if (/[\u4e00-\u9fa5]/.test(msg) && !/^[a-z][a-z0-9_]+:/i.test(msg)) {
+  if (/[\u4e00-\u9fa5]/.test(msg) && !/^[a-z][a-z0-9_]+:/i.test(msg) && !embeddedMachineCode(msg)) {
     return { machineCode, humanMessage: msg };
   }
   if (/file_already_exists|already exists|sha wasn't supplied/i.test(msg)) {
