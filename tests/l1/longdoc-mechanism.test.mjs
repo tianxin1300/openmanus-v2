@@ -11,6 +11,7 @@ import {
   LONGDOC_AUTO_CONT_MAX,
   LONGDOC_MAX_TOKENS,
   generateChapterWithContinuation,
+  getLongDocCorrections,
   isLongDocRequest,
   overlapCut,
   validateProseAcceptance,
@@ -135,6 +136,34 @@ function makeRichParagraphs(prefix, count, targetChars = 2200) {
   }
   return out;
 }
+
+test("longdoc reads task corrections and injects them into the next chapter model input", async () => {
+  const correction = "下一章必须增加 GitHub App Installation 失败根因和生产日志证据";
+  const task = {
+    turnMessageStartIndex: 0,
+    messages: [
+      { role: "user", content: "写一篇长文" },
+      { role: "user", content: correction, metaType: "task_correction" },
+    ],
+  };
+  const corrections = getLongDocCorrections(task);
+  assert.equal(corrections, correction);
+  let seen = "";
+  const provider = {
+    provider: "openrouter",
+    model: "test-model",
+    async completeDetailed(messages) {
+      seen = messages.map((message) => message.content || "").join("\\n");
+      return { text: "## 下一章\\n\\n" + makeRichParagraphs("后续章节：", 1, 2200) + "\\n<!-- CHAPTER_COMPLETE -->", finish_reason: "stop", usage: {}, provider: "openrouter", model: "test-model" };
+    },
+  };
+  const result = await generateChapterWithContinuation({
+    provider, instruction: "写一篇长文", chapterTitle: "下一章", chapterIndex: 1, totalChapters: 3,
+    corrections, targetChars: 2200, minChars: 2000,
+  });
+  assert.equal(result.gatePassed, true);
+  assert.ok(seen.includes(correction), "correction must be present in the actual model input");
+});
 
 test("providers return unified { text, finish_reason, usage }, respect maxTokens/jsonMode/timeoutMs, and preserve string complete()", async () => {
   const origFetch = globalThis.fetch;
