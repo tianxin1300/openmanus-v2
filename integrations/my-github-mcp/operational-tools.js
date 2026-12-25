@@ -157,7 +157,9 @@ async function ciWatch(args, context, env) {
     await new Promise((resolve) => setTimeout(resolve, Number(env?.CI_WATCH_POLL_MS || 2000)));
   }
   const report = await jobReport(repo, runId, context.installation_token);
-  return { repository: repo, run_id: runId, status: run.status, conclusion: run.conclusion || null, timed_out: false, completed: true, jobs: report.required, skipped_jobs: report.skipped, success: run.conclusion === "success" && report.passed };
+  const runSuccess = run.status === "completed" && run.conclusion === "success";
+  const allChecksPassed = runSuccess && report.passed;
+  return { repository: repo, run_id: runId, status: run.status, conclusion: run.conclusion || null, timed_out: false, completed: true, run_success: runSuccess, all_checks_passed: allChecksPassed, success: allChecksPassed, jobs: report.required, skipped_jobs: report.skipped, failed_or_incomplete_jobs: report.failed };
 }
 
 function cloudflareConfig(env) {
