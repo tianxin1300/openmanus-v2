@@ -11,7 +11,7 @@ export async function executeConfirmedCommand({ env, user, repo, task, command, 
   if (isDeploymentCommand(command)) {
     if (/\bwrangler\s+deploy\b/i.test(command)) {
       const response = await deployRuntimeManual(new Request("https://app.internal/api/runtime/deploy", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo }),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo, ...(task?.status === "DELIVERED" && task?.mergeSha ? { taskId: task.taskId } : {}) }),
       }), env, user);
       const data = await response.json().catch(() => ({}));
       const link = data.runUrl ? "\n\nActions Run: " + data.runUrl : "";
