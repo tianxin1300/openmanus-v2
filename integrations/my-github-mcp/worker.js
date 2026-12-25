@@ -124,7 +124,8 @@ function relaySourceContractValid(source) {
     /on:\s*\n\s+workflow_dispatch:/,
     /target_workflow:/, /target_ref:/, /target_inputs:/, /request_id:/,
     /permissions:\s*\n\s+actions:\s*write\s*\n\s+contents:\s*read/,
-    /github\.actor\s*==\s*['"]openmanus-gateway-app\[bot\]['"]/,
+    /github\.actor\s*==\s*github\.repository_owner/,
+    /actor != repo\.split\("\/", 1\)\[0\]/,
     /relay_repository_scope_denied/,
     /relay_actor_not_authorized/,
     /mcp-\[0-9a-f\]\{48\}/,
@@ -200,7 +201,7 @@ function gitOpsRunnerContractValid(workflow, runnerScript, evidenceSource) {
   const script = String(runnerScript || "");
   const evidence = String(evidenceSource || "");
   const workflowChecks = [
-    "name: Git Operations Runner", "run-name: Git Ops", "if: github.event_name == 'workflow_dispatch' && github.actor == 'openmanus-gateway-app[bot]'", "source_branch:", "target_branch:",
+    "name: Git Operations Runner", "run-name: Git Ops", "if: github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner", "source_branch:", "target_branch:",
     "pr_number:", "expected_head_sha:", "resolutions_json:", "request_id:", "options: [rebase, merge, continue]",
     "contents: write", "pull-requests: read", "Checkout trusted Runner source on main", "persist-credentials: false", "test \"$GITHUB_REF\" = \"refs/heads/main\"", "git worktree add -b",
     "node \"$GITHUB_WORKSPACE/integrations/my-github-mcp/git-ops-runner.mjs\"", "integrations/my-github-mcp/git-ops-runner.mjs", "git-ops-result-"
