@@ -76,7 +76,7 @@ export async function executeConfirmedCommand({ env, user, repo, task, command, 
 }
 
 export async function handleConfirmedChatCommand({
-  env, user, repo, task, command, branch, provider, principal, boundPayload, persist,
+  env, user, repo, task, conversationThread = task, command, branch, provider, principal, boundPayload, persist,
 }) {
   const result = await executeConfirmedCommand({ env, user, repo, task, command, branch, provider, principal });
   const refreshedThread = task?.taskId
