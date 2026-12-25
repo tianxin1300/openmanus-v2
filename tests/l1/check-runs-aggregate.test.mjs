@@ -70,6 +70,24 @@ test("CI aggregation stays pending while any latest workflow run is still runnin
   assert.equal(calls.some((call) => call.name === "list_run_jobs"), false);
 });
 
+test("CI aggregation fails closed on truncated run listings and all-skipped workflows", async () => {
+  const run = { id: 401, workflow_id: 4, run_number: 1, head_sha: SHA, status: "completed", conclusion: "success" };
+  const truncated = makeEnv({ total_count: 2, workflow_runs: [run] }, {});
+  const missingRun = await checkRunsOnce(truncated.env, REPO, SHA, { authorizedRepos: [REPO] });
+  assert.equal(missingRun.done, false);
+  assert.equal(missingRun.status, "incomplete_run_listing");
+  const allSkipped = makeEnv([run], { 401: [{ name: "deploy", status: "completed", conclusion: "skipped" }] });
+  const skippedResult = await checkRunsOnce(allSkipped.env, REPO, SHA, { authorizedRepos: [REPO] });
+  assert.equal(skippedResult.done, true);
+  assert.equal(skippedResult.ok, false);
+  assert.match(skippedResult.error, /no_required_successful_jobs/);
+  const truncatedJobs = makeEnv([run], { 401: { total_count: 2, jobs: [successfulJob()] } });
+  const jobsResult = await checkRunsOnce(truncatedJobs.env, REPO, SHA, { authorizedRepos: [REPO] });
+  assert.equal(jobsResult.done, true);
+  assert.equal(jobsResult.ok, false);
+  assert.match(jobsResult.error, /job_listing_incomplete/);
+});
+
 test("CI aggregation does not treat a skipped applicable job as passing", async () => {
   const runs = [{ id: 301, workflow_id: 3, run_number: 1, head_sha: SHA, status: "completed", conclusion: "success" }];
   const { env } = makeEnv(runs, { 301: [successfulJob(), { name: "required-integration", status: "completed", conclusion: "skipped" }] });
