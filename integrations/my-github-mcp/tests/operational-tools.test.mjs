@@ -84,17 +84,20 @@ test("merge_guard failure reports head and CI blockers", async () => {
   assert.ok(body.result.blocked_at.includes("ci_not_all_success"));
 });
 
-test("merge_guard boundary separates SKIPPED and blocks missing APPROVED_FILES", async () => {
+test("merge_guard boundary blocks required SKIPPED checks and missing manifest", async () => {
   globalThis.fetch = async (input) => {
     const url = new URL(typeof input === "string" ? input : input.url);
-    if (url.pathname.endsWith(`/pulls/9`)) return githubResponse(url.pathname, { body: "no approval manifest", head: { sha: HEAD } });
+    if (url.pathname.endsWith("/pulls/9")) return githubResponse(url.pathname, { body: "no approval manifest", head: { sha: HEAD } });
+    if (url.pathname.endsWith("/actions/workflows")) return githubResponse(url.pathname, { workflows: [{ id: 1, path: ".github/workflows/ci.yml", state: "active" }, { id: 2, path: ".github/workflows/deploy-mcp-worker.yml", state: "active" }] });
     if (url.pathname.endsWith("/actions/runs")) return githubResponse(url.pathname, { workflow_runs: [{ id: 91, workflow_id: 1, status: "completed", conclusion: "success", head_sha: HEAD }] });
-    if (url.pathname.endsWith("/jobs")) return githubResponse(url.pathname, { jobs: [{ id: 92, name: "optional", status: "completed", conclusion: "skipped" }] });
+    if (url.pathname.endsWith("/jobs")) return githubResponse(url.pathname, { jobs: [{ id: 92, name: "l1-guardrails", status: "completed", conclusion: "skipped" }] });
     if (url.pathname.endsWith("/pulls/9/files")) return githubResponse(url.pathname, []);
-    throw new Error(`unexpected ${url.pathname}`);
+    throw new Error("unexpected " + url.pathname);
   };
   const body = await call("merge_guard", { repo: REPO, pr_number: 9, locked_head: HEAD });
   assert.ok(body.result.blocked_at.includes("approved_files_missing"));
+  assert.ok(body.result.blocked_at.includes("skipped_jobs_present"));
+  assert.ok(body.result.blocked_at.includes("required_checks_missing"));
   assert.equal(body.result.checks.ci.skipped_jobs.length, 1);
   assert.equal(body.result.merged, false);
 });
@@ -239,16 +242,16 @@ test("merge_guard paginates Runs, workflow inventory, job lists, and changed fil
   globalThis.fetch = async (input) => {
     const url = new URL(typeof input === "string" ? input : input.url);
     const path = url.pathname, page = Number(url.searchParams.get("page") || 1);
-    if (/\\/pulls\\/\\d+$/.test(path)) return githubResponse(path, { body: ["<!-- APPROVED_FILES_START -->", ...files.map((x) => "- " + x), "<!-- APPROVED_FILES_END -->"].join("\\n"), head: { sha: HEAD } });
+    if (path.endsWith("/pulls/7")) return githubResponse(path, { body: ["<!-- APPROVED_FILES_START -->", ...files.map((x) => "- " + x), "<!-- APPROVED_FILES_END -->"].join("\n"), head: { sha: HEAD } });
     if (path.endsWith("/actions/workflows")) { seen.add("workflows-" + page); return githubResponse(path, { workflows: page === 1 ? extras : [{ id: 1, path: ".github/workflows/ci.yml", state: "active" }, { id: 2, path: ".github/workflows/deploy-mcp-worker.yml", state: "active" }] }); }
     if (path.endsWith("/actions/runs")) { seen.add("runs-" + page); return githubResponse(path, { workflow_runs: page === 1 ? oldRuns : [{ id: 11, workflow_id: 1, status: "completed", conclusion: "success", head_sha: HEAD }, { id: 12, workflow_id: 2, status: "completed", conclusion: "success", head_sha: HEAD }] }); }
-    if (/\\/actions\\/runs\\/\\d+\\/jobs$/.test(path)) {
+    if (path.endsWith("/jobs")) {
       const runId = Number(path.split("/").at(-2));
       seen.add("jobs-" + runId + "-" + page);
       const required = runId === 11 ? [{ id: 1, name: "l1-guardrails", status: "completed", conclusion: "success" }, { id: 2, name: "ui-screenshots", status: "completed", conclusion: "success" }] : [{ id: 3, name: "validate", status: "completed", conclusion: "success" }];
       return githubResponse(path, { jobs: page === 1 ? jobs : required });
     }
-    if (/\\/pulls\\/\\d+\\/files$/.test(path)) { seen.add("files-" + page); return githubResponse(path, (page === 1 ? files.slice(0, 100) : files.slice(100)).map((filename) => ({ filename }))); }
+    if (path.endsWith("/pulls/7/files")) { seen.add("files-" + page); return githubResponse(path, (page === 1 ? files.slice(0, 100) : files.slice(100)).map((filename) => ({ filename }))); }
     throw new Error("unexpected " + path);
   };
   const result = await call("merge_guard", { repo: REPO, pr_number: 7, locked_head: HEAD });
