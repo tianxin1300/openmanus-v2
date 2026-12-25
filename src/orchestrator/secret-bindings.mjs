@@ -21,6 +21,36 @@ const RESERVED_PLATFORM_KEYS = new Set([
   "ACCESS_POLICY_AUD",
 ]);
 
+function secretBindingsObjectKey(userId) {
+  return String(userId) + "\u0000__secret_bindings__";
+}
+
+export async function readUserSecretBindings(env, userId) {
+  if (!env?.TASKS || !userId) return [];
+  try {
+    const stub = env.TASKS.get(env.TASKS.idFromName(secretBindingsObjectKey(userId)));
+    const res = await stub.fetch("https://task.internal/settings/read");
+    if (!res.ok) return [];
+    const data = await res.json().catch(() => null);
+    return Array.isArray(data?.entries) ? data.entries : [];
+  } catch {
+    return [];
+  }
+}
+
+async function recordUserSecretBinding(env, userId, entry) {
+  if (!env?.TASKS || !userId) return;
+  const current = await readUserSecretBindings(env, userId);
+  const filtered = current.filter((item) => !(item.keyName === entry.keyName && item.target === entry.target && (item.repo || "") === (entry.repo || "")));
+  filtered.push(entry);
+  const stub = env.TASKS.get(env.TASKS.idFromName(secretBindingsObjectKey(userId)));
+  await stub.fetch("https://task.internal/settings/write", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ entries: filtered }),
+  });
+}
+
 function cfApiBase(accountId, workerName) {
   return "https://api.cloudflare.com/client/v4/accounts/" + encodeURIComponent(accountId) + "/workers/scripts/" + encodeURIComponent(workerName);
 }
@@ -116,9 +146,11 @@ export async function listSecretBindingsMetadata(env, principal) {
   if (!principal?.userId || principal.actorType !== "user") {
     return json({ error: "user_auth_required" }, 403);
   }
+  const userBindings = await readUserSecretBindings(env, principal.userId);
   return json({
     scope: "user:" + principal.userId,
     bindings: listKeyBindings(env),
+    userBindings,
   });
 }
 
@@ -222,6 +254,20 @@ export async function writeSecretBinding(request, env, principal, options = {}) 
 
   const allOk = results.every((r) => r.ok);
   const status = allOk ? 200 : (results[0]?.status || 502);
+  const updatedAt = new Date().toISOString();
+  for (const r of results) {
+    if (!r.ok) continue;
+    await recordUserSecretBinding(env, principal.userId, {
+      keyName,
+      target: r.target,
+      kind,
+      repo: r.repo || "",
+      workerName: r.workerName || "",
+      valueLength: value.length,
+      actorId,
+      updatedAt,
+    }).catch(() => {});
+  }
   // Zero plaintext: audit stores only key name, actor ID, target, kind, scope, and length.
   await auditFor(env, auditTask).writeBound(allOk ? "settings.secret.updated" : "settings.secret.write_partial", {
     actor_id: actorId,
