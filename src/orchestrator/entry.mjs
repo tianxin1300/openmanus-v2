@@ -234,7 +234,7 @@ export async function handleChat(request, env, user) {
   const explainPendingCommand = existingThread?.pendingAction?.actionType === "command_confirmation" && isCommandExplainIntent(message);
   const routed = explainPendingCommand ? { intent: "chat", layer: 1, confidence: 1, latencyMs: 0 } : await routeIntent({ message, provider, running: false, context: continuityBlock || "", env });
   await audit(env, chatTask, "intent.routed", { layer: routed.layer, intent: routed.intent, confidence: routed.confidence, latencyMs: routed.latencyMs, running: false });
-  if (longDocIntent && routed.intent === "chat") routed.intent = "work";
+  if (longDocIntent && ["chat", "clarify_slot"].includes(routed.intent)) { routed.intent = "work"; routed.confidence = Math.max(0.9, Number(routed.confidence) || 0); routed.missingSlots = []; }
   let modelUsed = provider.lastUsed || { provider: provider.provider, model: provider.model };
   if (routed.intent === "clarify_slot" || routed.intent === "command_execution") {
     const command = routed.intent === "command_execution";
