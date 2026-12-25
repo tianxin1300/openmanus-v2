@@ -67,7 +67,7 @@
 | 插件面板返回 | `#tools-back` | 返回工具主菜单 | `setView("main")` | 一致 |
 | 插件面板搜索 | `#tools-search` | 搜索工具 | 过滤工具主菜单或插件工具列表 | 一致 |
 
-**会话连续性不变量（PR #79）：** `conversationThreadId` 是稳定的 TaskRecord 对话身份；`rootThreadId` 只记录服务端派生的任务谱系，不接受客户端覆盖。工作任务保存 `conversationThreadId`，对话主记录的 `latestTaskId` 指向最新任务。待澄清状态（候选选项、选择索引、待删路径）保存在主记录并跨回合恢复。首页继续发送复用当前线程；只有显式新建对话操作才清空当前线程。
+**会话连续性不变量（PR #79）：** `conversationThreadId` 是稳定的 TaskRecord 对话身份；`rootThreadId` 只记录服务端派生的任务谱系，不接受客户端覆盖。工作任务保存 `conversationThreadId`，对话主记录的 `latestTaskId` 指向最新任务。待澄清状态（候选选项、选择索引、待删路径）保存在主记录并跨回合恢复。首页继续发送复用当前线程；只有用户显式点击新建对话或清空对话入口才重置当前线程。
 
 对应代码位置：
 - 原版首页按钮结构：`frontend/index.html`（基线 056fe8e1）。
