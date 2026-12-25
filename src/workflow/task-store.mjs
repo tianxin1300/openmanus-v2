@@ -13,6 +13,19 @@ export function runnerClaimPointerKey(repo, taskId, toolCallId) {
 function stubFor(env, userId, repo, taskId) {
   return env.TASKS.get(env.TASKS.idFromName(taskObjectKey(userId, repo, taskId)));
 }
+export const taskRecordStub = stubFor;
+
+export async function appendTaskEvents(env, task, events) {
+  try {
+    if (!env?.TASKS || !task?.userId || !task?.repo || !task?.taskId || !events?.length) return;
+    await stubFor(env, task.userId, task.repo, task.taskId).fetch("https://task.internal/events/append", {
+      method: "POST",
+      body: JSON.stringify({ events }),
+    });
+  } catch {
+    /* Event log is observability; never fail task execution on it. */
+  }
+}
 
 export function summarizeTask(task) {
   return {
