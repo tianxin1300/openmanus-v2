@@ -218,7 +218,7 @@ export async function handleChat(request, env, user) {
       skipReplayHistory: true,
       fastLane: fastWork.fastLane,
       routeStartMs,
-      pendingActionCleared: Boolean(existingThread?.pendingAction),
+      pendingActionCleared: Boolean(canonicalThread?.pendingAction),
     });
   }
 
