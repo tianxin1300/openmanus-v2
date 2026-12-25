@@ -98,7 +98,32 @@ test("merge_guard boundary blocks required SKIPPED checks and missing manifest",
   assert.ok(body.result.blocked_at.includes("approved_files_missing"));
   assert.ok(body.result.blocked_at.includes("skipped_jobs_present"));
   assert.ok(body.result.blocked_at.includes("required_checks_missing"));
+  assert.ok(body.result.blocked_at.includes("required_workflow_runs_missing"));
   assert.equal(body.result.checks.ci.skipped_jobs.length, 1);
+  assert.equal(body.result.merged, false);
+});
+
+test("merge_guard rejects failed and unfinished required checks", async () => {
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    const path = url.pathname;
+    if (path.endsWith("/pulls/7")) return githubResponse(path, { body: ["<!-- APPROVED_FILES_START -->", "- src/a.js", "<!-- APPROVED_FILES_END -->"].join("\n"), head: { sha: HEAD } });
+    if (path.endsWith("/actions/workflows")) return githubResponse(path, { workflows: [{ id: 1, path: ".github/workflows/ci.yml", state: "active" }, { id: 2, path: ".github/workflows/deploy-mcp-worker.yml", state: "active" }] });
+    if (path.endsWith("/actions/runs")) return githubResponse(path, { workflow_runs: [{ id: 11, workflow_id: 1, status: "completed", conclusion: "success", head_sha: HEAD }, { id: 12, workflow_id: 2, status: "completed", conclusion: "success", head_sha: HEAD }] });
+    if (path.endsWith("/jobs")) {
+      const runId = Number(path.split("/").at(-2));
+      const jobs = runId === 11
+        ? [{ id: 1, name: "l1-guardrails", status: "completed", conclusion: "failure" }, { id: 2, name: "ui-screenshots", status: "in_progress", conclusion: null }]
+        : [{ id: 3, name: "validate", status: "completed", conclusion: "success" }];
+      return githubResponse(path, { jobs });
+    }
+    if (path.endsWith("/pulls/7/files")) return githubResponse(path, [{ filename: "src/a.js" }]);
+    throw new Error("unexpected " + path);
+  };
+  const body = await call("merge_guard", { repo: REPO, pr_number: 7, locked_head: HEAD });
+  assert.ok(body.result.blocked_at.includes("required_jobs_failed_or_incomplete"));
+  assert.ok(body.result.blocked_at.includes("ci_not_all_success"));
+  assert.equal(body.result.checks.ci.failed_or_incomplete_jobs.length, 2);
   assert.equal(body.result.merged, false);
 });
 
