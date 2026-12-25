@@ -13,7 +13,7 @@ import { createTaskRecord, getTaskRecord } from "../../src/workflow/task-store.m
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 
 const REPO_A = "tianxin1300/openmanus-v2";
-const REPO_B = "other-org/other-repo";
+const REPO_B = "tianxin1300/other-repo";
 const REPO_UNAUTH = "evil-org/unselected-repo";
 const USER_A = { tenantId: "user-a", userId: "user-a", actorId: "user-a", actorType: "user", authnMethod: "cloudflare-access" };
 const USER_B = { tenantId: "user-b", userId: "user-b", actorId: "user-b", actorType: "user", authnMethod: "cloudflare-access" };
