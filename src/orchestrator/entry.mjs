@@ -46,7 +46,6 @@ export async function handleChat(request, env, user) {
 
   const requestedThreadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
   const bodyParentId = typeof body.parentTaskId === "string" ? body.parentTaskId.trim() : (typeof body.parent_task_id === "string" ? body.parent_task_id.trim() : "");
-  const bodyRootThreadId = typeof body.rootThreadId === "string" ? body.rootThreadId.trim() : "";
   const userSettings = await readUserSettings(env, user.userId);
   let repoAccess = null;
   const preferredProvider = typeof body.preferredProvider === "string" && body.preferredProvider.trim()
