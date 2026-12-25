@@ -113,6 +113,7 @@ export async function executeGitOps({ input: rawInput, cwd = process.cwd(), toke
   const targetRef = "FETCH_HEAD";
   const targetSha = requireGit(cwd, ["rev-parse", targetRef], "target_head_read_failed");
   let operationResult;
+  let resolvedPaths = [];
   if (input.operation === "merge") {
     const result = git(cwd, ["merge", "--no-edit", targetRef]);
     if (result.code !== 0) {
