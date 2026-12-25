@@ -8,7 +8,7 @@ import { compareToolInventory, declaredToolNames } from "../verify-production-to
 const directory = dirname(fileURLToPath(import.meta.url));
 const source = (await readFile(join(directory, "../worker.js"), "utf8")) + "\n" + (await readFile(join(directory, "../operational-tools.js"), "utf8"));
 
-test("source declares exactly 74 unique MCP tools", () => {
+test("source declares exactly 75 unique MCP tools", () => {
   const names = declaredToolNames(source);
   assert.equal(names.length, 74);
   assert.equal(new Set(names).size, 74);
