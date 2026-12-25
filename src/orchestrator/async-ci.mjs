@@ -106,7 +106,7 @@ export async function syncPendingDocsCi(env, task, scope) {
     s.id === "server-verification"
       ? completeStepTiming(
           { ...s, startedAt: s.startedAt || nextCi.startedAt },
-          { evidence: { headSha: task.headSha, runId: nextCi.runId, runUrl: nextCi.runUrl, conclusion: "success", async: true } },
+          { evidence: { headSha: task.headSha, runId: nextCi.runId, runIds: nextCi.runIds, checkedRunCount: nextCi.checkedRunCount, runUrl: nextCi.runUrl, conclusion: "success", async: true } },
           nowMs
         )
       : s
