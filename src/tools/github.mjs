@@ -192,7 +192,7 @@ export async function patchFiles(env, repo, baseSha, branch, patches, scope, opt
 export async function checkRunsOnce(env, repo, sha, scope) {
   await validRepo(env, repo, scope);
   const listing = resultObject(await callMcp(env, "list_runs", { repo, head_sha: sha, per_page: 100, page: 1 }));
-  const runs = (Array.isArray(listing) ? listing : listing?.workflow_runs || listing?.runs || []).filter((item) => item?.head_sha === sha);
+  const runs = (Array.isArray(listing) ? listing : listing?.workflow_runs || listing?.runs || []).filter((item) => item?.head_sha === sha && !/workspace-runner\\.yml$/i.test(String(item.path || item.name || "")));
   if (!runs.length) return { done: false, status: "queued", runId: null, runUrl: null, runs: [] };
   if (Number(listing?.total_count) > runs.length) return { done: false, status: "incomplete_run_listing", runId: null, runUrl: null, runs: [] };
   const workflowKey = (run) => String(run.workflow_id || run.path || run.name || "unknown-workflow");
