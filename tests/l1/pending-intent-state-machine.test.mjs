@@ -122,13 +122,13 @@ function createFakeRepoMcp({ files = {}, prFiles = {} } = {}) {
   };
 }
 
-test("1. full repro E2E: merged PR #65 single file thesis.md -> '删掉' executes direct delete without asking or replaying round 1", async () => {
-  const mcp = createFakeRepoMcp({ files: { "thesis.md": "# Academic Paper\nLong content...\n", "README.md": "# Repo\n" } });
+test("1. full repro E2E: delete from a merged PR requires explicit confirmation and never replays round 1", async () => {
+  const mcp = createFakeRepoMcp({ files: { "thesis.md": "# Academic Paper\\nLong content...\\n", "README.md": "# Repo\\n" } });
   const env = makeEnv({ GROQ_API_KEY: "fixture-" + "repro", MCP_DISPATCH_TOKEN: "test-token", MY_GITHUB_MCP: mcp.binding });
   const now = new Date().toISOString();
   await createTaskRecord(env, {
     taskId: "task-29a2b7674897", rootThreadId: "thread-repro-65", threadType: "work", userId: USER.userId, repo: REPO, ref: "main",
-    branch: "code/task-29a2b7674897", mergeSha: "d".repeat(40), diff: [{ path: "thesis.md", status: "added", before: "", after: "# Academic Paper\n" }],
+    branch: "code/task-29a2b7674897", mergeSha: "d".repeat(40), diff: [{ path: "thesis.md", status: "added", before: "", after: "# Academic Paper\\n" }],
     pr: { number: 65, url: "https://example.com/pull/65", merged: true }, status: "DELIVERED", version: 1,
     instruction: "请写一篇关于分布式系统的学术论文，保存为 thesis.md",
     messages: [{ role: "user", content: "请写一篇关于分布式系统的学术论文，保存为 thesis.md" }],
@@ -137,32 +137,43 @@ test("1. full repro E2E: merged PR #65 single file thesis.md -> '删掉' execute
 
   const origFetch = globalThis.fetch;
   let classifierCalls = 0;
-  globalThis.fetch = async () => { classifierCalls++; return Response.json({ choices: [{ message: { content: JSON.stringify({ kind: "clarify", question: "你要删哪个？" }) } }] }); };
+  globalThis.fetch = async () => { classifierCalls++; return Response.json({ choices: [{ message: { content: JSON.stringify({ intent: "chat", confidence: 0.9, missingSlots: [] }) } }] }); };
   try {
     const res = await handleChat(new Request("https://v2.example.com/api/chat", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ message: "删掉", repo: REPO, threadId: "task-29a2b7674897" }),
     }), env, USER);
-    assert.equal(res.status, 202);
-    assert.equal(classifierCalls, 0);
+    assert.equal(res.status, 200);
     const body = await res.json();
-    assert.equal(body.kind, "work");
-    assert.equal(body.resolvedAction?.actionType, "delete_file");
-    assert.deepEqual(body.resolvedAction?.targetPaths, ["thesis.md"]);
+    assert.equal(body.kind, "clarify");
+    assert.equal(body.pendingAction?.actionType, "delete_file");
+    assert.deepEqual(body.pendingAction?.knownParams?.targetPaths, ["thesis.md"]);
+    assert.equal(classifierCalls, 0, "ambiguous destructive request is handled deterministically");
 
-    const task = await getTaskRecord(env, USER.userId, REPO, body.taskId);
+    const confirmRes = await handleChat(new Request("https://v2.example.com/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "确认删除", repo: REPO, threadId: body.threadId || "task-29a2b7674897" }),
+    }), env, USER);
+    assert.equal(confirmRes.status, 202, await confirmRes.clone().text());
+    assert.equal(classifierCalls, 0, "explicit confirmation must not re-call classifier");
+    const confirmed = await confirmRes.json();
+    assert.equal(confirmed.kind, "work");
+    assert.equal(confirmed.resolvedAction?.actionType, "delete_file");
+    assert.deepEqual(confirmed.resolvedAction?.targetPaths, ["thesis.md"]);
+
+    const task = await getTaskRecord(env, USER.userId, REPO, confirmed.taskId);
     assert.equal(task.skipReplayHistory, true);
     assert.equal(task.longDoc?.enabled ?? false, false);
-    assert.equal(task.steps.find((s) => s.source === "model")?.id, "delete-target-files");
+    assert.equal(task.steps.find((step) => step.source === "model")?.id, "delete-target-files");
 
     await executeCodeTask(env, structuredClone(task), { provider: "fake", model: "fake-1", complete: async () => { throw new Error("unexpected LLM call"); } });
-    const done = await getTaskRecord(env, USER.userId, REPO, body.taskId);
+    const done = await getTaskRecord(env, USER.userId, REPO, confirmed.taskId);
     assert.equal(done.status, "AWAITING_APPROVAL");
     assert.equal(done.pr?.number, 71);
     assert.equal(done.diff?.[0]?.path, "thesis.md");
     assert.equal(done.diff?.[0]?.status, "deleted");
-    assert.ok(mcp.calls.some((c) => c.name === "delete_file" && c.args.path === "thesis.md"));
-    assert.equal(mcp.calls.some((c) => c.name === "create_file"), false);
+    assert.ok(mcp.calls.some((call) => call.name === "delete_file" && call.args.path === "thesis.md"));
+    assert.equal(mcp.calls.some((call) => call.name === "create_file"), false);
   } finally {
     globalThis.fetch = origFetch;
   }
