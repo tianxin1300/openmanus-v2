@@ -161,6 +161,7 @@ test("regression: create thesis.md -> clarify turn -> delete keeps same rootThre
     assert.equal(r3.status, 202);
     assert.equal(callIdx, 0, "pendingAction slot-fill must NOT re-call classifier");
     const d3 = await r3.json();
+    assert.equal(d3.kind, "work");
     assert.equal(d3.pendingActionCleared, true);
     assert.equal(d3.resolvedAction?.actionType, "delete_file");
     assert.deepEqual(d3.resolvedAction?.targetPaths, ["docs/thesis.md"]);
