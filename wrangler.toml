@@ -8,9 +8,6 @@ directory = "./frontend"
 binding = "ASSETS"
 run_worker_first = ["/api/*"]
 
-[vars]
-RUNNER_ACCESS_SERVICE_NAME = "openmanus-runner"
-
 [version_metadata]
 binding = "CF_VERSION_METADATA"
 
@@ -48,3 +45,5 @@ AUTH_ALLOWED_REPOS = "tianxin1300/openmanus-v2"
 CF_ACCOUNT_ID = "09ed899db903b3657d82a62425f6afec"
 CF_WORKER_NAME = "openmanus-v2"
 GITHUB_APP_CALLBACK_URL = "https://openmanus-v2.tianxinyuan881.workers.dev/api/github/app/callback"
+
+RUNNER_ACCESS_SERVICE_NAME = "openmanus-runner"

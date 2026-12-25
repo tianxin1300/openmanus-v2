@@ -9,6 +9,7 @@ import {
   checkFrontendFreeze,
   checkPrFileList,
   checkSrcHardcodes,
+  checkWranglerToml,
   parseApprovedFiles,
 } from "../../scripts/check-ci-gates.mjs";
 
@@ -215,4 +216,26 @@ test("repository governance baseline and hardcode allowlist match approved contr
   // Verify real repository passes freeze and src hardcode gates right now.
   assert.deepEqual(checkFrontendFreeze({ repoRoot: REPO_ROOT, baseline }), []);
   assert.deepEqual(checkSrcHardcodes({ repoRoot: REPO_ROOT, allowlist }), []);
+});
+
+test("checkWranglerToml parses wrangler.toml strictly and rejects duplicate [vars] tables or keys", () => {
+  const dupSection = [
+    'name = "demo"',
+    "[vars]",
+    'A = "1"',
+    "[version_metadata]",
+    'binding = "CF_VERSION_METADATA"',
+    "[vars]",
+    'B = "2"',
+  ].join("\n");
+  const dupSectionErrors = checkWranglerToml({ content: dupSection });
+  assert.equal(dupSectionErrors.length, 1);
+  assert.match(dupSectionErrors[0], /WRANGLER_TOML_INVALID:.*Cannot declare \('vars',\) twice/);
+
+  const dupKey = ['name = "demo"', "[vars]", 'A = "1"', 'A = "2"'].join("\n");
+  const dupKeyErrors = checkWranglerToml({ content: dupKey });
+  assert.equal(dupKeyErrors.length, 1);
+  assert.match(dupKeyErrors[0], /WRANGLER_TOML_INVALID:.*Cannot overwrite a value/);
+
+  assert.deepEqual(checkWranglerToml({ repoRoot: REPO_ROOT }), []);
 });
