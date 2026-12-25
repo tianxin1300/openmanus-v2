@@ -202,6 +202,7 @@ export class TaskRecord {
         return Response.json({ error: "immutable_context_field", field: immutableCheck.field, reason: immutableCheck.reason }, { status: 409 });
       }
       if (update.status && update.status !== current.status) assertTransition(current.status, update.status);
+      const nowIso = new Date().toISOString();
       const next = {
         ...current,
         ...update.patch,
