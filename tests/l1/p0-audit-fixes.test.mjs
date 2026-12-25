@@ -172,7 +172,7 @@ test("P0-3: cancelTask rejects PARTIALLY_DELIVERED and BLOCKED; runner guards al
         }),
       },
     };
-    const user = { userId: "user-1", tenantId: "user-1", actorId: "user-1", authType: "access_jwt" };
+    const user = { userId: "user-1", tenantId: "user-1", actorId: "user-1", actorType: "user", authnMethod: "cloudflare-access" };
     const url = new URL(`https://example.workers.dev/api/tasks/${taskRecord.taskId}/cancel?repo=${encodeURIComponent(REPO)}`);
     const res = await cancelTask(taskRecord.taskId, url, env, user);
     assert.equal(res.status, 409, status + " must not be cancellable");
