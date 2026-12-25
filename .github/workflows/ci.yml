@@ -288,7 +288,7 @@ jobs:
           if-no-files-found: error
 
   credential-preflight:
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'deploy-manual' || inputs.mode == 'rollback-manual')
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.mode == 'deploy-manual' || inputs.mode == 'rollback-manual'))
     runs-on: ubuntu-24.04
     environment: production
     env:
@@ -490,7 +490,7 @@ jobs:
 
   rollback:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'rollback-manual'
-    needs: [credential-preflight]
+    needs: [l1-guardrails, credential-preflight]
     runs-on: ubuntu-24.04
     environment: production
     concurrency:
@@ -499,6 +499,10 @@ jobs:
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID || '09ed899db903b3657d82a62425f6afec' }}
+      CF_ACCESS_APP_DOMAIN: "openmanus-v2.tianxinyuan881.workers.dev"
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      EXPECTED_REPO: "tianxin1300/openmanus-v2"
       TARGET_VERSION_ID: ${{ inputs.target_version_id }}
     steps:
       - uses: actions/checkout@v4
@@ -540,6 +544,8 @@ jobs:
             console.log("rollback_active_deployment_id="+active.id);
             console.log("rollback_traffic_percent="+version.percentage);
           '
+      - name: Run authenticated production smoke checks after rollback
+        run: node scripts/cloudflare-postdeploy-smoke.mjs
 
   smoke-only-production:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'smoke-only'
