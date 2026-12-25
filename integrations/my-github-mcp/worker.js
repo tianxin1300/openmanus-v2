@@ -605,6 +605,18 @@ async function dispatchThroughRelay(context, targetWorkflow, targetRef, targetIn
   const gitOpsArtifactValid = targetWorkflow === "git-ops-runner.yml" && validateGitOpsArtifact({
     artifact: gitOpsResult, requestId: context.request_id, repo, inputs, targetRunId: targetRun?.id
   });
+  let gitOpsRemoteStateValid = false;
+  if (targetWorkflow === "git-ops-runner.yml" && gitOpsArtifactValid) {
+    const expectedRemoteHead = gitOpsResult.status === "success" ? gitOpsResult.new_head : inputs.expected_head_sha;
+    const [branchState, pullState] = await Promise.all([
+      gh("/repos/" + repo + "/branches/" + encodeURIComponent(inputs.source_branch), context.installation_token),
+      gh("/repos/" + repo + "/pulls/" + encodeURIComponent(inputs.pr_number), context.installation_token)
+    ]);
+    gitOpsRemoteStateValid = branchState.response.ok && pullState.response.ok &&
+      branchState.data?.commit?.sha === expectedRemoteHead &&
+      pullState.data?.state === "open" && pullState.data?.head?.sha === expectedRemoteHead &&
+      pullState.data?.head?.ref === inputs.source_branch && pullState.data?.base?.ref === inputs.target_branch;
+  }
   const evidenceValid = targetWorkflow === "workbench-github-write.yml"
     ? (!(targetRun && targetRun.status === "completed" && targetRun.conclusion === "success") || (artifactValid && targetJobsValid))
     : targetWorkflow === "git-ops-runner.yml"
