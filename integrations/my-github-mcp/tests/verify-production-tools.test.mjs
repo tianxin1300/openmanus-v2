@@ -11,7 +11,7 @@ const source = (await readFile(join(directory, "../worker.js"), "utf8")) + "\n" 
 test("source declares exactly 75 unique MCP tools", () => {
   const names = declaredToolNames(source);
   assert.equal(names.length, 75);
-  assert.equal(new Set(names).size, 74);
+  assert.equal(new Set(names).size, 75);
 });
 
 test("production inventory must match source names and count exactly", () => {
