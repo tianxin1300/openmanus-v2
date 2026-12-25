@@ -6,6 +6,7 @@ import { conversationFor, storedConversationId, startNewConversation, withConver
 test("same conversation id is reused until the plus action starts a new one", () => {
   const first = conversationFor("o/r").conversationId;
   assert.equal(conversationFor("o/r").conversationId, first);
+  assert.equal(storedConversationId("o/r"), first);
   const otherRepo = conversationFor("o/other").conversationId;
   startNewConversation("o/r");
   assert.notEqual(conversationFor("o/r").conversationId, first);
