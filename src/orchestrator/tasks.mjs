@@ -70,15 +70,18 @@ function authorize(user, capability, resource) {
   });
 }
 
-async function owned(id, url, env, user, capability, { requireRepositoryAccess = true } = {}) {
+async function owned(id, url, env, user, capability, { requireRepositoryAccess = true, localOnly = false } = {}) {
   const repo = url.searchParams.get("repo") || "";
   if (!repo) return { error: json({ error: "repo_required" }, 400) };
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return { error: json({ error: "invalid_repository" }, 403) };
   const resource = { tenantId: user.userId, projectId: repo, resourceId: id };
   const policy = authorize(user, capability, resource);
   if (!policy.allowed) return { error: json({ error: "policy_denied" }, 403) };
-  const access = requireRepositoryAccess
-    ? await repositoryAccess(env, user, repo)
-    : await threadReadAccess(env, user, repo);
+  const access = localOnly
+    ? { ok: true }
+    : requireRepositoryAccess
+      ? await repositoryAccess(env, user, repo)
+      : await threadReadAccess(env, user, repo);
   if (!access.ok) return { error: json({ error: access.reason, message: access.message || "GitHub App 仓库授权校验未通过。" }, access.status || 403) };
   const task = await getTaskRecord(env, user.userId, repo, id);
   if (!task || task.userId !== user.userId || task.repo !== repo || task.taskId !== id) {
@@ -470,7 +473,7 @@ export async function cancelTask(id, url, env, user) {
 const RUNNING_TASK_STATUSES = new Set(["RECEIVED", "CONTEXT_BOUND", "PLANNED", "AUTHORIZED", "ASSIGNED", "EXECUTING", "VERIFYING"]);
 
 export async function deleteTask(id, url, env, user) {
-  const r = await owned(id, url, env, user, "task:delete", { requireRepositoryAccess: false });
+  const r = await owned(id, url, env, user, "task:delete", { localOnly: true });
   if (r.error) return r.error;
   if (RUNNING_TASK_STATUSES.has(r.task.status)) return json({ error: "task_running_not_deletable", message: "运行中的任务禁止删除，请先取消或等待完成。", status: r.task.status }, 409);
   if (!authorize(user, "audit:append", r.resource).allowed) return json({ error: "policy_denied" }, 403);
