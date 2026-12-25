@@ -11,11 +11,22 @@ const STATE_TTL_MS = 10 * 60 * 1000;
 const TOKEN_MARGIN_MS = 60 * 1000;
 const INSTALLATION_ACCESS_TTL_MS = 5 * 60 * 1000;
 const tokenCache = new Map();
-const installationAccessCache = new Map();
-function invalidateInstallationAccessCache(userId, env) {
-  const prefix = String(env?.GITHUB_APP_ID || "").trim() + ":" + String(userId || "") + ":";
-  for (const key of installationAccessCache.keys()) if (key.startsWith(prefix)) installationAccessCache.delete(key);
+const installationAccessCache = new WeakMap();
+function installationCache(env) {
+  const binding = env?.CONNECTIONS;
+  if (!binding || (typeof binding !== "object" && typeof binding !== "function")) return null;
+  let cache = installationAccessCache.get(binding);
+  if (!cache) { cache = new Map(); installationAccessCache.set(binding, cache); }
+  return cache;
 }
+export function clearGithubAppAccessCache(userId, env) {
+  const cache = installationCache(env);
+  if (!cache) return;
+  if (!userId) { cache.clear(); return; }
+  const prefix = appConfig(env).appId + ":" + String(userId) + ":";
+  for (const key of cache.keys()) if (key.startsWith(prefix)) cache.delete(key);
+}
+function invalidateInstallationAccessCache(userId, env) { clearGithubAppAccessCache(userId, env); }
 function validCallbackUrl(raw) {
   try { const u = new URL(String(raw || "").trim()); return u.protocol === "https:" && u.pathname === "/api/github/app/callback" && !u.search && !u.hash ? u.toString() : ""; } catch { return ""; }
 }
