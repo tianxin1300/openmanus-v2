@@ -337,7 +337,7 @@ export function resolvePendingActionTurn({ pendingAction, message, repo, continu
   const chooseAll = /^(?:全部|都要|所有|都删了?|all)[！!。.\s]*$/i.test(trimmed) && candidates.length > 0;
   const confirmed = looksLikeConfirmIntent(trimmed) || (looksLikeDeleteIntent(trimmed) && (pendingAction.actionType === "delete_file" || (pendingAction.actionType === "clarify_general" && candidates.length > 0)));
 
-  if (isGeneralClarify && !hasPrRef && !idxChoice && !(confirmed && candidates.length)) {
+  if (isGeneralClarify && !hasPrRef && !selectedIndexes.length && !idxChoice && !(confirmed && candidates.length)) {
     return null;
   }
 
