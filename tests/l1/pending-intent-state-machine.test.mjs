@@ -164,12 +164,13 @@ test("chat deployment confirmations resolve to the deployment channel, not works
 });
 
 test("chat command confirmation handler uses workspace_exec and the production deployment adapters", async () => {
-  const source = await readFile(new URL("../../src/orchestrator/entry.mjs", import.meta.url), "utf8");
-  assert.match(source, /runConfirmedChatCommand/);
-  assert.match(source, /executeWorkspaceTool\(/);
-  assert.match(source, /deployRuntimeManual\(/);
-  assert.match(source, /rollbackRuntimeManual\(/);
-  assert.match(source, /execution\.logs/);
+  const entry = await readFile(new URL("../../src/orchestrator/entry.mjs", import.meta.url), "utf8");
+  const execution = await readFile(new URL("../../src/orchestrator/chat-command-execution.mjs", import.meta.url), "utf8");
+  assert.match(entry, /handleConfirmedChatCommand/);
+  assert.match(execution, /executeWorkspaceTool\(/);
+  assert.match(execution, /deployRuntimeManual\(/);
+  assert.match(execution, /rollbackRuntimeManual\(/);
+  assert.match(execution, /execution\.logs/);
 });
 
 test("1. full repro E2E: delete from a merged PR requires explicit confirmation and never replays round 1", async () => {
