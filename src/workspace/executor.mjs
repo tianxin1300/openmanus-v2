@@ -430,6 +430,13 @@ export async function executeWorkspaceTool({
   const afterSha = execResult?.afterSha || (await adapter.getBranchHead()) || beforeSha;
   const changedPaths = Array.isArray(execResult?.changedPaths) ? execResult.changedPaths : [];
   const execStatus = execResult?.status || "completed";
+  const streamed = await closeRunnerClaim(env, task, callId);
+  const fallbackLines = streamed.received ? [] : (Array.isArray(execResult?.logs) ? execResult.logs : [])
+    .flatMap((item) => (typeof item === "string" ? item : JSON.stringify(item)).split(/\r?\n/)).slice(-200);
+  await appendTaskEvents(env, task, [
+    ...(fallbackLines.length ? [{ type: "output", data: { toolCallId: callId, stream: "log", lines: fallbackLines } }] : []),
+    { type: "exec.finished", data: { toolCallId: callId, status: execStatus, durationMs: Date.now() - execStartedMs, afterSha, changedPaths, runUrl: execResult?.runUrl || null } },
+  ]);
   await auditFor(env, task).writeBound("workspace.tool.executed", {
     actor_id: actorId,
     agent_provider: providerName,
