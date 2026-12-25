@@ -84,7 +84,7 @@ function routerConfig(env, examples, threshold, modelThreshold) {
   }
   const readThreshold = (value, fallback) => {
     const parsed = Number(value);
-    return Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : fallback;
+    return Number.isFinite(parsed) && parsed >= 0 && parsed <= 2 ? parsed : fallback;
   };
   return {
     examples: normalizeExamples(configured),
