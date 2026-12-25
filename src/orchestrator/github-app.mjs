@@ -3,6 +3,7 @@ import { authenticate } from "../identity/access.mjs";
 import { auditFor } from "../audit/index.mjs";
 import { json, readJson } from "../shared/http.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
+import { writeInstallationStage } from "./github-app-audit.mjs";
 const API = "https://api.github.com";
 const API_VERSION = "2022-11-28";
 const STATE_TTL_MS = 10 * 60 * 1000;
@@ -211,49 +212,48 @@ async function listInstallationRepositoriesWithRefresh(env, installationId, toke
   }
 }
 async function refreshLiveConnection(env, userId, record) {
-  const jwt = await appJwt(env);
-  const [installation, token] = await Promise.all([
-    githubRequest("/app/installations/" + encodeURIComponent(record.installationId), jwt, {}, env),
-    installationToken(env, record.installationId),
-  ]);
-  const account = installation.account || {}, config = appConfig(env);
-  if (String(installation.app_id || config.appId) !== config.appId || installation.suspended_at ||
-      String(account.id || "") !== String(record.accountId) ||
-      String(account.login || "").toLowerCase() !== String(record.accountLogin || "").toLowerCase()) {
-    const error = new Error("github_installation_inactive_or_account_mismatch");
-    error.status = 403;
+  let stage = "installation_identity";
+  try {
+    const jwt = await appJwt(env);
+    const installation = await githubRequest("/app/installations/" + encodeURIComponent(record.installationId), jwt, {}, env);
+    const account = installation.account || {}, config = appConfig(env);
+    if (String(installation.app_id || config.appId) !== config.appId || installation.suspended_at ||
+        String(account.id || "") !== String(record.accountId) ||
+        String(account.login || "").toLowerCase() !== String(record.accountLogin || "").toLowerCase()) {
+      const error = new Error("github_installation_inactive_or_account_mismatch");
+      error.status = 403;
+      throw error;
+    }
+    await writeInstallationStage(env, userId, stage, { installationId: record.installationId });
+    stage = "installation_token";
+    const token = await installationToken(env, record.installationId);
+    await writeInstallationStage(env, userId, stage, { installationId: record.installationId });
+    stage = "authorized_repository_list";
+    const refreshed = await listInstallationRepositoriesWithRefresh(env, record.installationId, token);
+    const repositories = refreshed.repositories;
+    await writeInstallationStage(env, userId, stage, { installationId: record.installationId, repositoryCount: repositories.length });
+    const liveIds = repositories.map((repo) => repo.id), liveSet = new Set(liveIds);
+    const selected = record.selectionInitialized === true
+      ? (record.selectedRepositoryIds || []).map(String).filter((id) => liveSet.has(id)) : [...liveIds];
+    const previous = (record.authorizedRepositoryIds || []).map(String);
+    const added = liveIds.filter((id) => !previous.includes(id)), removed = previous.filter((id) => !liveSet.has(id));
+    const permissions = installation.permissions || {};
+    const changed = added.length > 0 || removed.length > 0 || selected.length !== (record.selectedRepositoryIds || []).length ||
+      JSON.stringify(record.permissions || {}) !== JSON.stringify(permissions);
+    const next = { ...record, permissions, authorizedRepositoryIds: liveIds, selectedRepositoryIds: selected,
+      selectionInitialized: true, lastVerifiedAt: new Date().toISOString() };
+    if (changed) {
+      await writeAudit(env, { userId }, "github.app.repository_scope.refreshed", {
+        installationId: record.installationId, addedRepositoryIds: added, removedRepositoryIds: removed,
+      });
+      await writeConnection(env, userId, next);
+    }
+    await writeInstallationStage(env, userId, "repository_scope_refresh", { installationId: record.installationId, repositoryCount: repositories.length });
+    return { record: next, token: refreshed.token, repositories };
+  } catch (error) {
+    await writeInstallationStage(env, userId, stage, { outcome: "failure", error, installationId: record.installationId }).catch(() => {});
     throw error;
   }
-  const refreshed = await listInstallationRepositoriesWithRefresh(env, record.installationId, token);
-  const repositories = refreshed.repositories;
-  const liveIds = repositories.map((repo) => repo.id);
-  const liveSet = new Set(liveIds);
-  const selectionInitialized = record.selectionInitialized === true;
-  const selected = selectionInitialized
-    ? (record.selectedRepositoryIds || []).map(String).filter((id) => liveSet.has(id))
-    : [...liveIds];
-  const previous = (record.authorizedRepositoryIds || []).map(String);
-  const added = liveIds.filter((id) => !previous.includes(id));
-  const removed = previous.filter((id) => !liveSet.has(id));
-  const permissions = installation.permissions || {};
-  const changed = added.length > 0 || removed.length > 0 ||
-    selected.length !== (record.selectedRepositoryIds || []).length ||
-    JSON.stringify(record.permissions || {}) !== JSON.stringify(permissions);
-  const next = {
-    ...record,
-    permissions,
-    authorizedRepositoryIds: liveIds,
-    selectedRepositoryIds: selected,
-    selectionInitialized: true,
-    lastVerifiedAt: new Date().toISOString(),
-  };
-  if (changed) {
-    await writeAudit(env, { userId }, "github.app.repository_scope.refreshed", {
-      installationId: record.installationId, addedRepositoryIds: added, removedRepositoryIds: removed,
-    });
-    await writeConnection(env, userId, next);
-  }
-  return { record: next, token: refreshed.token, repositories };
 }
 export async function verifyGitHubAppCredentials(env, user) {
   if (!permitted(user, "task:read", "github-app-self-check")) return json({ error: "policy_denied" }, 403);
@@ -334,6 +334,8 @@ export async function handleGitHubAppCallback(request, env) {
   let pending;
   try { pending = await consumePendingState(env, state); } catch { return callbackRedirect(url, "error"); }
   if (!pending?.userId || pending.expiresAt <= Date.now()) return callbackRedirect(url, hasError ? "denied" : "error");
+  let auditStage = "callback_state_validated", auditInstallationId = requestedInstallationId || String(pending.installationId || "");
+  await writeInstallationStage(env, pending.userId, auditStage, { installationId: auditInstallationId });
   if (hasError) {
     try { await writeAudit(env, { userId: pending.userId }, "github.app.connection.denied", { reason: "user_declined" }); } catch {}
     return callbackRedirect(url, "denied");
@@ -341,6 +343,7 @@ export async function handleGitHubAppCallback(request, env) {
   if (!config.ok) return callbackRedirect(url, "error");
   if (pending.phase === "installation") {
     if (!/^\d+$/.test(requestedInstallationId)) return callbackRedirect(url, "error");
+    await writeInstallationStage(env, pending.userId, "installation_selection_received", { installationId: requestedInstallationId });
     const nextState = [...crypto.getRandomValues(new Uint8Array(32))].map((value) => value.toString(16).padStart(2, "0")).join("");
     const codeVerifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
     const challenge = base64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(codeVerifier)));
@@ -361,8 +364,10 @@ export async function handleGitHubAppCallback(request, env) {
   try {
     const receivedCallback = url.origin + url.pathname;
     if (pending.callbackUrl !== config.callbackUrl || receivedCallback !== config.callbackUrl) throw new Error("github_callback_url_mismatch");
+    auditStage = "app_identity";
     const appIdentity = await githubRequest("/app", await appJwt(env), {}, env);
     if (String(appIdentity.id || "") !== config.appId || String(appIdentity.client_id || "") !== config.clientId || String(appIdentity.slug || "") !== config.slug) throw new Error("github_app_identity_mismatch");
+    await writeInstallationStage(env, pending.userId, auditStage, { installationId: auditInstallationId });
     let installationId = String(pending.installationId);
     let githubUserId = "";
     let githubUserLogin = "";
@@ -374,11 +379,14 @@ export async function handleGitHubAppCallback(request, env) {
       });
       const oauth = await tokenResponse.json().catch(() => ({}));
       if (!tokenResponse.ok || !oauth.access_token) throw new Error("github_oauth_code_exchange_failed");
+      auditStage = "oauth_user_identity";
       const userToken = String(oauth.access_token);
       const githubUser = await githubRequest("/user", userToken, {}, env);
       githubUserId = String(githubUser.id || "");
       githubUserLogin = String(githubUser.login || "");
       if (!githubUserId || !githubUserLogin) throw new Error("github_user_identity_missing");
+      await writeInstallationStage(env, pending.userId, auditStage, { installationId: auditInstallationId });
+      auditStage = "installation_discovery";
       const installations = [];
       for (let page = 1; page <= 5; page += 1) {
         const data = await githubRequest("/user/installations?per_page=100&page=" + page, userToken, {}, env);
@@ -397,13 +405,21 @@ export async function handleGitHubAppCallback(request, env) {
       }
     }
     if (! /^\d+$/.test(installationId)) throw new Error("github_installation_id_missing");
+    auditInstallationId = installationId;
+    await writeInstallationStage(env, pending.userId, auditStage, { installationId });
+    auditStage = "installation_identity";
     const jwt = await appJwt(env);
     const installation = await githubRequest("/app/installations/" + encodeURIComponent(installationId), jwt, {}, env);
     const account = installation.account || {};
     if (String(installation.app_id || "") !== config.appId || installation.suspended_at ||
         ! /^\d+$/.test(String(account.id || "")) || !account.login) throw new Error("github_installation_invalid");
+    await writeInstallationStage(env, pending.userId, auditStage, { installationId });
+    auditStage = "installation_token";
     const token = await installationToken(env, installationId);
+    await writeInstallationStage(env, pending.userId, auditStage, { installationId });
+    auditStage = "authorized_repository_list";
     const repositories = await listInstallationRepositories(env, token);
+    await writeInstallationStage(env, pending.userId, auditStage, { installationId, repositoryCount: repositories.length });
     if (!repositories.length) throw new Error("github_installation_has_no_repositories");
     const userId = pending.userId;
     const previous = await readConnection(env, userId);
@@ -426,8 +442,10 @@ export async function handleGitHubAppCallback(request, env) {
       selectedRepositoryIds: record.selectedRepositoryIds,
     });
     await writeConnection(env, userId, record);
+    await writeInstallationStage(env, userId, "connection_persisted", { installationId, repositoryCount: liveIds.length });
     return callbackRedirect(url, "connected", 303);
   } catch (error) {
+    await writeInstallationStage(env, pending.userId, auditStage, { outcome: "failure", error, installationId: auditInstallationId }).catch(() => {});
     try { await writeAudit(env, { userId: pending.userId }, "github.app.connection.failed", { reason: safeError(error, env) }); } catch {}
     return callbackRedirect(url, "error");
   }
@@ -478,16 +496,29 @@ export async function githubAppAccessForTask(env, task, repositoryFullName) {
 }
 export async function githubAppAccess(env, user, repositoryFullName) {
   if (user?.actorType && user.actorType !== "user") return { ok: false, status: 403, reason: "human_user_required", message: "只有已登录用户可以使用 GitHub App 仓库授权。" };
+  let record = null, stage = "connection_lookup";
   try {
-    const record = await readConnection(env, user.userId);
-    if (!record) return { ok: false, status: 403, reason: "github_app_not_connected", message: "尚未连接 GitHub App，请先完成 GitHub 授权。" };
+    record = await readConnection(env, user.userId);
+    if (!record) {
+      await writeInstallationStage(env, user.userId, stage, { outcome: "failure", failureCode: "github_app_not_connected", repositoryFullName });
+      return { ok: false, status: 403, reason: "github_app_not_connected", message: "尚未连接 GitHub App，请先完成 GitHub 授权。" };
+    }
+    stage = "repository_authorization";
     const live = await refreshLiveConnection(env, user.userId, record);
     const repo = live.repositories.find((item) => item.fullName.toLowerCase() === String(repositoryFullName || "").toLowerCase());
-    if (!repo) return { ok: false, status: 403, reason: "repository_not_in_live_installation_scope", message: "当前 GitHub App 安装未授予该仓库访问权限，请检查安装范围。" };
-    if (!live.record.selectedRepositoryIds.includes(repo.id)) return { ok: false, status: 403, reason: "repository_not_selected", message: "该仓库尚未在插件面板中选中，请先启用仓库访问。" };
+    if (!repo) {
+      await writeInstallationStage(env, user.userId, stage, { outcome: "failure", failureCode: "repository_not_in_live_installation_scope", installationId: record.installationId, repositoryFullName, repositoryInAuthorizedList: false, repositorySelected: false, repositoryCount: live.repositories.length });
+      return { ok: false, status: 403, reason: "repository_not_in_live_installation_scope", message: "当前 GitHub App 安装未授予该仓库访问权限，请检查安装范围。" };
+    }
+    if (!live.record.selectedRepositoryIds.includes(repo.id)) {
+      await writeInstallationStage(env, user.userId, stage, { outcome: "failure", failureCode: "repository_not_selected", installationId: record.installationId, repositoryFullName, repositoryInAuthorizedList: true, repositorySelected: false, repositoryCount: live.repositories.length });
+      return { ok: false, status: 403, reason: "repository_not_selected", message: "该仓库尚未在插件面板中选中，请先启用仓库访问。" };
+    }
+    await writeInstallationStage(env, user.userId, stage, { installationId: record.installationId, repositoryFullName, repositoryInAuthorizedList: true, repositorySelected: true, repositoryCount: live.repositories.length });
     return { ok: true, token: live.token, installationId: live.record.installationId, repository: repo };
   } catch (error) {
     const status = error.status || 503, detail = safeError(error, env);
+    await writeInstallationStage(env, user.userId, stage, { outcome: "failure", error, installationId: record?.installationId, repositoryFullName }).catch(() => {});
     await writeAudit(env, user, "github.app.installation.validation_failed", { status, reason: detail }).catch(() => {});
     const missingConfig = /github_app_not_configured:([A-Z0-9_,]+)/.exec(detail)?.[1];
     const reason = missingConfig ? "GitHub App 配置缺少 " + missingConfig.split(",").join("、") + "，请补齐对应部署绑定。" : /github_app_config_missing|private_key_missing|app_id_missing/i.test(detail) ? "GitHub App 的应用编号或私钥配置不完整，请检查部署环境配置。" : /resource not accessible|integration.*permission|insufficient.*permission/i.test(detail) ? "GitHub App 安装无权访问目标仓库：安装令牌缺少所需权限，请补齐内容读取权限并重新授权。" : /inactive_or_account_mismatch|suspended/i.test(detail) ? "GitHub App 安装已暂停或账号不匹配，请重新连接正确的安装。" : status === 401 ? "GitHub App 身份或安装令牌已失效；系统已尝试刷新，请重新连接后重试。" : status === 403 ? "GitHub App 安装无权访问该仓库，请检查安装账号、仓库选择和 App 权限。" : status === 404 ? "找不到 GitHub App 安装或目标仓库，请确认安装仍存在且仓库名称正确。" : "暂时无法验证 GitHub App 安装状态（HTTP " + status + "）；底层原因已记录在审计中。";
