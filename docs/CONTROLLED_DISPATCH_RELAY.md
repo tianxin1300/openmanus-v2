@@ -6,7 +6,7 @@
 2. The adapter verifies the relay workflow and the selected target workflow on `main`, then dispatches only `.github/workflows/controlled-workflow-dispatch-relay.yml` on `main`.
 3. The Relay accepts `workflow_dispatch` only. It rejects issue-comment triggers and rejects callers other than `openmanus-gateway-app[bot]`.
 4. The Relay validates the request and dispatches the selected target workflow on `main`. Workspace commands select the task branch through the validated `branch` input; they do not select the workflow definition ref.
-5. The target workflow run name includes the Gateway-generated `request_id`. The MCP adapter correlates the Relay run and target run with that ID.
+5. The target workflow run name includes the Gateway-generated `request_id`. The MCP adapter correlates the Relay run and target run with that ID. Both `workspace-runner.yml` and `ci.yml` declare the injected `request_id` input and include it in their run names; the runner also validates its `mcp-` format before executing.
 
 ## Target allowlist
 
