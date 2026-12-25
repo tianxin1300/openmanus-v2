@@ -20,6 +20,7 @@ import {
   looksLikeDeleteIntent,
 } from "./pending-action.mjs";
 import { tryFastLaneChat, tryFastLaneWork } from "./fast-lane.mjs";
+import { withStepHeartbeat } from "./step-heartbeat.mjs";
 import { handleRunningTaskMessage } from "./running-message.mjs";
 import { routeIntent, classifyDeterministicIntent } from "./intent-router.mjs";
 import { buildCommandConfirmationQuestion, isCommandExplainIntent } from "./command-confirmation.mjs";
