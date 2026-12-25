@@ -164,7 +164,7 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
       : deployFailed
         ? "生产部署失败：" + (task.deployError || "请查看部署运行记录")
         : deployComplete
-          ? "已部署生产版本 " + (task.deployedVersionId || "已确认") + "（" + deploySourceLabel + "）
+          ? "已部署生产版本 " + (task.deployedVersionId || "已确认") + "（" + deploySourceLabel + "）"
           : partial
             ? t("partialDelivered")
             : awaiting
