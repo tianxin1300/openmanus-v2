@@ -339,4 +339,7 @@ test("frontend renders #thread-binding-bar and forwards rootThreadId", () => {
   assert.ok(html.includes('id="thread-binding-bar"'));
   assert.ok(api.includes("rootThreadId"));
   assert.ok(app.includes("syncThreadBindingBar") && app.includes("rootThreadId"));
+  assert.ok(app.includes("conversationThreadId = task.conversationThreadId || task.taskId"));
+  assert.ok(app.includes("onNewChat: () => { clearConversation();"));
+  assert.ok(app.includes("function enterRepoThread(text, target) { if (currentTask || activeChatThreadId || activeChatThread)"));
 });
