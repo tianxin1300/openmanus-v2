@@ -131,6 +131,7 @@ function relaySourceContractValid(source) {
     /mcp-\[0-9a-f\]\{48\}/,
     /workspace-runner\.yml/, /git-ops-runner\.yml/, /ci\.yml/,
     /relay_git_ops_input_schema_invalid/, /relay_git_ops_source_branch_denied/, /relay_git_ops_resolution_invalid/,
+    /GIT_OPS_RELAY_HMAC_SECRET/, /hmac\.new\(/, /expires_at/, /signature/,
     /relay_workspace_runner_input_schema_invalid/,
     /relay_workspace_branch_scope_denied/,
     /relay_ci_input_schema_invalid/,
@@ -202,7 +203,8 @@ function gitOpsRunnerContractValid(workflow, runnerScript, evidenceSource) {
   const evidence = String(evidenceSource || "");
   const workflowChecks = [
     "name: Git Operations Runner", "run-name: Git Ops", "if: github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]'", "source_branch:", "target_branch:",
-    "pr_number:", "expected_head_sha:", "resolutions_json:", "request_id:", "options: [rebase, merge, continue]",
+    "pr_number:", "expected_head_sha:", "resolutions_json:", "request_id:", "expires_at:", "signature:", "options: [rebase, merge, continue]",
+    "Verify Relay HMAC before checkout or Git commands", "GIT_OPS_RELAY_HMAC_SECRET", "hmac.compare_digest", "git_ops_relay_signature_mismatch",
     "contents: write", "pull-requests: read", "Checkout trusted Runner source on main", "persist-credentials: false", "test \"$GITHUB_REF\" = \"refs/heads/main\"", "git worktree add -b",
     "node \"$GITHUB_WORKSPACE/integrations/my-github-mcp/git-ops-runner.mjs\"", "integrations/my-github-mcp/git-ops-runner.mjs", "git-ops-result-"
   ];
