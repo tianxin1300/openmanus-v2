@@ -272,6 +272,11 @@ export async function preservePartialProseOnJsonError({ env, task, branch, rawTe
   return { path, headSha: writeRes.headSha, charsPreserved };
 }
 
+function taskCorrections(task) {
+  const start = Number.isInteger(task?.turnMessageStartIndex) ? task.turnMessageStartIndex + 1 : 1;
+  return (task?.messages || []).slice(start).map((message) => String(message?.content || "").trim()).filter(Boolean).join("\n");
+}
+
 export async function executeLongDocWorkStep({
   env, task, branch, provider, checkCancel, authorizeTask, assertInstallationAccess, audit, save, nextOpPatch, getBranch, patchFiles, onHeartbeat = null, withHeartbeat = null,
 }) {
