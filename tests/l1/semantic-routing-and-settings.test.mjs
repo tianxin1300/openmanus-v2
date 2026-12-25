@@ -153,7 +153,7 @@ test("semantic routing: explicit change request creates task and starts full dyn
       headers: { "content-type": "application/json", "Cf-Access-Jwt-Assertion": access.jwt },
       body: JSON.stringify({ message: "在 docs/guide.md 新增一行说明", repo: "tianxin1300/openmanus-v2" }),
     }), env);
-    assert.equal(res.status, 202);
+    assert.equal(res.status, 202, await res.clone().text());
     const data = await res.json();
     assert.equal(data.kind, "work");
     assert.ok(data.taskId);
