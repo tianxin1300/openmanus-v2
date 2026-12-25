@@ -23,7 +23,9 @@ No arbitrary workflow filename, URL, repository, branch ref, or extra target inp
 - GitHub run metadata reports `event=workflow_dispatch`, `actor.login=tianxin1300`, and `triggering_actor.login=tianxin1300`.
 - The sole `dispatch` job concluded `skipped` and has `steps: []`; GitHub does not produce step logs for a job skipped by its job-level `if` condition. The run/job metadata plus the checked-in condition are the authoritative skip evidence.
 - The previous Relay condition required `openmanus-gateway-app[bot]`, which did not match `tianxin1300`. The target workflow name `git-ops-runner.yml` was active and matched the Relay allowlist; the Runner was therefore never dispatched.
-- The fix authorizes only `github.repository_owner` for `workflow_dispatch`, keeps the fixed repository check and exact workflow/input allowlists, and applies the same condition to the Git Ops Runner. No arbitrary collaborator or issue-comment dispatch is enabled.
+- PR #103 fixed the Relay ingress gate to authorize only `github.repository_owner` for `workflow_dispatch`, while keeping the fixed repository check and exact workflow/input allowlists.
+- The first post-merge real test (Relay Run 51837858029; Runner Run 51837869365) proved the Relay actor is `tianxin1300`, while the Relay-dispatched Runner actor is `github-actions[bot]`. The Runner's owner-only condition skipped its job before any step.
+- The follow-up fix keeps the owner-only check at Relay ingress and requires `github-actions[bot]` at the target Runner job. The Relay inline validator still checks the original owner actor and fixed repository. No arbitrary collaborator or issue-comment dispatch is enabled.
 
 ## Token scope
 
