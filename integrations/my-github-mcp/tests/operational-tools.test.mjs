@@ -59,7 +59,7 @@ test("merge_guard parses the real multiline APPROVED_FILES markers and requires 
 test("merge_guard blocks when only successful workflow_dispatch Runs exist for the same SHA", async () => {
   globalThis.fetch = async (input) => {
     const url = new URL(typeof input === "string" ? input : input.url);
-    if (url.pathname.endsWith("/pulls/77")) return githubResponse(url.pathname, { body: ["<!-- APPROVED_FILES_START -->", "- src/a.js", "<!-- APPROVED_FILES_END -->"].join("\\n"), head: { sha: HEAD } });
+    if (url.pathname.endsWith("/pulls/77")) return githubResponse(url.pathname, { body: ["<!-- APPROVED_FILES_START -->", "- src/a.js", "<!-- APPROVED_FILES_END -->"].join("\n"), head: { sha: HEAD } });
     if (url.pathname.endsWith("/actions/workflows")) return githubResponse(url.pathname, { workflows: [{ id: 1, path: ".github/workflows/ci.yml", state: "active" }, { id: 2, path: ".github/workflows/deploy-mcp-worker.yml", state: "active" }] });
     if (url.pathname.endsWith("/actions/runs")) return githubResponse(url.pathname, { workflow_runs: [{ id: 771, workflow_id: 1, status: "completed", conclusion: "success", head_sha: HEAD, event: "workflow_dispatch", pull_requests: [] }, { id: 772, workflow_id: 2, status: "completed", conclusion: "success", head_sha: HEAD, event: "workflow_dispatch", pull_requests: [] }] });
     if (url.pathname.endsWith("/pulls/77/files")) return githubResponse(url.pathname, [{ filename: "src/a.js" }]);
