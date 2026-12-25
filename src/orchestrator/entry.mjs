@@ -26,6 +26,7 @@ import { handleRunningTaskMessage } from "./running-message.mjs";
 import { routeIntent, classifyDeterministicIntent } from "./intent-router.mjs";
 import { buildCommandConfirmationQuestion, isCommandExplainIntent } from "./command-confirmation.mjs";
 import { handleConfirmedChatCommand } from "./command-execution.mjs";
+import { humanizeToolError } from "./humanize-error.mjs";
 async function audit(env, task, type, payload) {
   await auditFor(env, task).write(buildEventEnvelope(task, type, payload));
 }
