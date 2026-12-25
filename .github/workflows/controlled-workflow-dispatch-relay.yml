@@ -72,8 +72,12 @@ jobs:
               required = {"repo", "branch", "task_id", "tool_call_id", "commands_json", "timeout_sec", "snapshot_sha", "request_id"}
               if set(inputs) != required:
                   raise SystemExit("relay_workspace_runner_input_schema_invalid")
-              if inputs["repo"] != repo or inputs["branch"] == "main" or not re.fullmatch(r"code/[A-Za-z0-9._/-]{1,160}", str(inputs["branch"])):
+              branch = str(inputs["branch"])
+              branch_parts = branch.split("/")
+              if inputs["repo"] != repo or not re.fullmatch(r"code/[A-Za-z0-9._/-]{1,160}", branch) or any(part in {"", ".", ".."} for part in branch_parts):
                   raise SystemExit("relay_workspace_branch_scope_denied")
+              if len(str(inputs["commands_json"])) > 8000:
+                  raise SystemExit("relay_workspace_command_payload_too_large")
               if not re.fullmatch(r"task-[A-Za-z0-9][A-Za-z0-9._:-]{7,100}", str(inputs["task_id"])):
                   raise SystemExit("relay_task_id_invalid")
               if not re.fullmatch(r"[A-Za-z0-9._:-]{8,160}", str(inputs["tool_call_id"])):
