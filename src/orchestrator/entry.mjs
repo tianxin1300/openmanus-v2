@@ -1,7 +1,7 @@
 import { PROVIDERS, getProvider } from "../providers/index.mjs";
 import { parseModelJson, redactAllSecrets } from "../providers/keys.mjs";
 import { evaluatePolicy, assertPolicyBinding } from "../policy/index.mjs";
-import { bindExecutionContext, createExecutionEnvelope, deriveCorrelationId, isValidRef } from "../contracts/v1/execution-context.mjs";
+import { bindExecutionContext, deriveCorrelationId, isValidRef } from "../contracts/v1/execution-context.mjs";
 import { createTaskRecord, scheduleTask, getTaskRecord, updateTaskRecord, removeTaskIndexEntry } from "../workflow/task-store.mjs";
 import { auditFor, registerCorrelationTask } from "../audit/index.mjs";
 import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
@@ -23,9 +23,8 @@ import { tryFastLaneChat, tryFastLaneWork } from "./fast-lane.mjs";
 import { withStepHeartbeat } from "./step-heartbeat.mjs";
 import { handleRunningTaskMessage } from "./running-message.mjs";
 import { routeIntent, classifyDeterministicIntent } from "./intent-router.mjs";
-import { buildCommandConfirmationQuestion, extractRollbackVersionId, isCommandExplainIntent, isDeploymentCommand } from "./command-confirmation.mjs";
-import { executeWorkspaceTool } from "../workspace/executor.mjs";
-import { deployRuntimeManual, rollbackRuntimeManual } from "./deploy.mjs";
+import { buildCommandConfirmationQuestion, isCommandExplainIntent } from "./command-confirmation.mjs";
+import { handleConfirmedChatCommand } from "./chat-command-execution.mjs";
 function actor(user) {
   return {
     tenantId: user.userId,
@@ -51,61 +50,6 @@ async function audit(env, task, type, payload) {
 
 async function continueTask(body, env, user, attachments) {
   return handleRunningTaskMessage(body, env, user, attachments);
-}
-
-async function runConfirmedChatCommand({ env, user, repo, task, command, branch, provider }) {
-  if (isDeploymentCommand(command)) {
-    if (/\bwrangler\s+deploy\b/i.test(command)) {
-      const response = await deployRuntimeManual(new Request("https://app.internal/api/runtime/deploy", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo }),
-      }), env, user);
-      const data = await response.json().catch(() => ({}));
-      const runLink = data.runUrl ? "\n\nActions Run: " + data.runUrl : "";
-      return { kind: "chat", status: response.status, reply: String(data.message || data.error || "部署请求已交由生产部署通道处理。") + runLink, data };
-    }
-    const targetVersionId = extractRollbackVersionId(command);
-    if (!targetVersionId) {
-      const question = String(await provider.complete([
-        { role: "system", content: "用户要求回滚生产 Worker，但命令没有目标 Version ID。请只询问目标 Version ID，并说明回滚会走生产部署通道；不要执行回滚。" },
-        { role: "user", content: JSON.stringify({ command, repo }) },
-      ], { timeoutMs: 30000 })).trim();
-      if (!question) throw new Error("rollback_version_clarification_empty");
-      return { kind: "clarify", status: 200, reply: question };
-    }
-    const response = await rollbackRuntimeManual(new Request("https://app.internal/api/runtime/rollback", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo, targetVersionId }),
-    }), env, user);
-    const data = await response.json().catch(() => ({}));
-    const runLink = data.runUrl ? "\n\nActions Run: " + data.runUrl : "";
-    return { kind: "chat", status: response.status, reply: String(data.message || data.error || "回滚请求已交由生产部署通道处理。") + runLink, data };
-  }
-  if (!branch || branch === "main") {
-    const question = String(await provider.complete([
-      { role: "system", content: "当前聊天没有绑定可执行的任务分支。请简短询问用户是否先启动一个工作任务以创建临时分支，再运行已确认命令。不要在 main 上执行命令。" },
-      { role: "user", content: JSON.stringify({ command, repo, branch: branch || null }) },
-    ], { timeoutMs: 30000 })).trim();
-    if (!question) throw new Error("workspace_branch_clarification_empty");
-    return { kind: "clarify", status: 200, reply: question };
-  }
-  const principal = actor(user);
-  const resourceScope = { tenantId: user.userId, projectId: repo, resourceId: task.taskId, repo, ref: branch, taskId: task.taskId };
-  const executionContext = createExecutionEnvelope({
-    principal, repo, ref: branch, taskId: task.taskId, operation: "workspace.exec",
-    authorization: { capabilitySet: principal.capabilitySet, resourceScope },
-    control: { deadline: new Date(Date.now() + 300000).toISOString(), budget: {}, idempotencyKey: "cmd-" + crypto.randomUUID() },
-    evidence: { traceId: crypto.randomUUID(), eventId: crypto.randomUUID(), evidenceRefs: [] },
-  });
-  const commandTask = { ...task, repo, branch, ref: branch, executionContext };
-  const execution = await executeWorkspaceTool({
-    env, principal, task: commandTask, toolName: "workspace_exec",
-    args: { commands: [command] }, agentProvider: "user", toolCallId: "cmd-" + crypto.randomUUID(),
-  });
-  const output = (execution.logs || []).map((line) => redactAllSecrets(String(line), env)).join("\n").trim();
-  const runLink = execution.run_url ? "\n\nActions Run: " + execution.run_url : "";
-  const reply = execution.ok
-    ? "命令已在分支「" + branch + "」执行（" + execution.status + "）。输出：" + (output ? "\n\n" + output : "（Runner 未返回文本输出。）")
-    : "命令未执行成功（" + String(execution.error || execution.status || "unknown") + "）。输出：" + (output || "（无输出）");
-  return { kind: "chat", status: execution.ok ? 200 : 502, reply: reply + runLink, execution };
 }
 
 export async function handleChat(request, env, user) {
@@ -233,28 +177,16 @@ export async function handleChat(request, env, user) {
         });
       }
       if (detTurn.resolvedAction?.actionType === "workspace_exec" || detTurn.resolvedAction?.actionType === "deployment_command") {
-        const command = String(detTurn.resolvedAction.command || "").trim();
-        const commandBranch = detTurn.resolvedAction.branch || continuity?.boundBranch || resolvedPrCtx?.branch || null;
-        const commandResult = await runConfirmedChatCommand({
-          env, user, repo, task: existingThread || chatTask, command, branch: commandBranch, provider,
+        return handleConfirmedChatCommand({
+          env, user, repo, task: existingThread || chatTask, command: detTurn.resolvedAction.command,
+          branch: detTurn.resolvedAction.branch || continuity?.boundBranch || resolvedPrCtx?.branch || null,
+          provider, principal: actor(user), boundPayload,
+          persist: ({ reply, kind, thread }) => persistChatTurn({
+            env, user, repo, chatTask, existingThread: thread || existingThread, instruction: message, userPrompt,
+            reply, kind, attachments: parsedAtt.items, modelUsed: null, canPersistChat,
+            turnMeta: { ...turnMeta, pendingAction: null },
+          }),
         });
-        const refreshedThread = existingThread
-          ? await getTaskRecord(env, user.userId, repo, existingThread.taskId).catch(() => existingThread)
-          : existingThread;
-        const saved = await persistChatTurn({
-          env, user, repo, chatTask, existingThread: refreshedThread, instruction: message, userPrompt,
-          reply: commandResult.reply, kind: commandResult.kind, attachments: parsedAtt.items,
-          modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction: null },
-        });
-        return json({
-          kind: commandResult.kind, reply: commandResult.reply, pendingAction: null, pendingActionCleared: true,
-          ...(commandResult.execution ? { commandExecution: {
-            status: commandResult.execution.status, runId: commandResult.execution.run_id,
-            runUrl: commandResult.execution.run_url, changedPaths: commandResult.execution.changed_paths || [],
-          } } : {}),
-          ...boundPayload,
-          ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}),
-        }, commandResult.status || 200);
       }
       return startTask(detTurn.instruction || message, repo, env, user, provider, {
         preferredProvider, preferredModel, providerOrder, rotateKeysOn429, approvalMode,
