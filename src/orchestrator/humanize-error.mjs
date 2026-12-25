@@ -1,8 +1,16 @@
+const MACHINE_CODE_RE = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+){1,}\b/gi;
+const MACHINE_ERROR_SUFFIX_RE = /(?:_error|_failed|_failure|_denied|_timeout|_not_found|_unavailable|_invalid|_mismatch|_required|_empty|_exceeded|_conflict|_not_allowlisted|_blocked|_no_patches_for_step|_http_\d{3})$/i;
+function embeddedMachineCode(message) {
+  return (String(message || "").match(MACHINE_CODE_RE) || []).find((value) => MACHINE_ERROR_SUFFIX_RE.test(value)) || "";
+}
+
 export function extractMachineCode(raw) {
   const msg = String(raw instanceof Error ? raw.message : raw || "").trim();
   if (!msg) return "unknown_error";
+  const embedded = embeddedMachineCode(msg);
+  if (embedded) return embedded;
   const prefix = msg.match(/^([a-z][a-z0-9_]+)(?::|\s|$)/i);
-  return prefix ? prefix[1] : msg.slice(0, 64);
+  return prefix ? prefix[1] : "unknown_error";
 }
 
 export function humanizeToolError(rawError, context = {}) {
