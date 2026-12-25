@@ -94,6 +94,34 @@ export class TaskRecord {
       });
     }
     if (request.method !== "POST") return Response.json({ error: "method_not_allowed" }, { status: 405 });
+    if (url.pathname.endsWith("/events/append")) {
+      const body = await request.json().catch(() => ({}));
+      const stored = await this.publish(Array.isArray(body?.events) ? body.events : []);
+      return Response.json({ appended: stored.length, lastSeq: stored.at(-1)?.seq ?? null });
+    }
+    if (url.pathname.endsWith("/claim/pointer")) {
+      const body = await request.json().catch(() => ({}));
+      const existing = await this.state.storage.get("claimPointer");
+      if (existing && existing.userId !== body?.userId && Date.now() < existing.claimDeadline) return Response.json({ error: "claim_pointer_conflict" }, { status: 409 });
+      await this.state.storage.put("claimPointer", body);
+      return Response.json({ ok: true });
+    }
+    if (url.pathname.endsWith("/claim/register")) return Response.json(await registerClaim(this.state.storage, await request.json()));
+    if (url.pathname.endsWith("/claim/close")) return Response.json(await closeClaim(this.state.storage, (await request.json())?.toolCallId));
+    if (url.pathname.endsWith("/claim/accept")) {
+      const result = await acceptClaim(this.state.storage, await request.json());
+      return Response.json(result, { status: result.status });
+    }
+    if (url.pathname.endsWith("/claim/ingest")) {
+      const body = await request.json().catch(() => ({}));
+      const check = await verifyClaimBatch(this.state.storage, body);
+      if (check.status !== 200 || check.duplicate) return Response.json({ ok: check.status === 200, duplicate: Boolean(check.duplicate), error: check.error }, { status: check.status });
+      const events = (Array.isArray(body.events) ? body.events : []).slice(0, 100).filter((event) => RUNNER_EVENT_TYPES.has(event?.type))
+        .map((event) => ({ ...event, data: { ...(event.data || {}), toolCallId: body.toolCallId } }));
+      const stored = await this.publish(events);
+      await this.state.storage.put("claim:" + body.toolCallId, { ...check.claim, received: (check.claim.received || 0) + stored.length });
+      return Response.json({ ok: true, appended: stored.length });
+    }
     if (url.pathname.endsWith("/settings/write")) {
       const next = await request.json();
       if (!next || typeof next !== "object" || Array.isArray(next)) {
