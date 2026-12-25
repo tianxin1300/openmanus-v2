@@ -65,7 +65,7 @@
     "frontend/index.html": {
       "currentMainSha256": "931ef42256fff74e3e48ab5cd3f02bdfb9f6695a17b924539884b88060b0f076",
       "baselineSha256": "a570c671e60553339629e57ca392f393dcd0e3f4e9aa04c29af38b91d6f27d4c",
-      "reason": "Add compact single-line #thread-binding-bar below chat topbar to display bound branch and PR"
+      "reason": "Add compact single-line #thread-binding-bar below chat topbar to display bound branch and PR; Background task panel: SSE task event stream replaces polling"
     },
     "frontend/js/fixture.mjs": {
       "currentMainSha256": null,
