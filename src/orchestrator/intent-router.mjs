@@ -111,7 +111,7 @@ export function classifyDeterministicIntent(message, { running = false } = {}) {
   if (running && CORRECTION_RE.test(text)) {
     return { intent: "correction", layer: 1, confidence: 0.98, missingSlots: [] };
   }
-  if (running && WORK_RE.test(text) && (FILE_RE.test(text) || CORRECTION_RE.test(text))) {
+  if (running && WORK_RE.test(text)) {
     return { intent: running ? "correction" : "work", layer: 1, confidence: 0.96, missingSlots: [] };
   }
   return null;
