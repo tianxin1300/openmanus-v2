@@ -2,7 +2,7 @@ import { authenticate } from "./identity/access.mjs";
 import { handleRunnerClaim, handleRunnerEvents } from "./workspace/runner-stream.mjs";
 import { streamTaskEvents } from "./orchestrator/task-stream.mjs";
 import { handleChatTurn } from "./orchestrator/chat-turn.mjs";
-import { aliasEndpoint, clearVerificationCache, scrubResponse } from "./shared/turn-budget.mjs";
+import { aliasEndpoint, clearTurnCaches, scrubResponse } from "./shared/turn-budget.mjs";
 import {
   listTasks,
   listRepoFiles,
