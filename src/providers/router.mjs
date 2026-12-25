@@ -100,7 +100,7 @@ export class ResilientProvider {
       statusByProvider.set(group.provider, statuses);
       try {
         const detail = await callClientDetailed(group.createClient(key, model), messages, options);
-        if (typeof detail?.text === "string" && detail.text.trim()) {
+        if ((typeof detail?.text === "string" && detail.text.trim()) || (Array.isArray(detail?.tool_calls) && detail.tool_calls.length > 0)) {
           return this.#recordSuccess(group, model, gIdx, mIdx, kIdx, detail);
         }
         statuses.push("empty");
@@ -143,7 +143,7 @@ export class ResilientProvider {
           const client = group.createClient(key, model);
           try {
             const detail = await callClientDetailed(client, messages, options);
-            if (typeof detail?.text === "string" && detail.text.trim()) {
+            if ((typeof detail?.text === "string" && detail.text.trim()) || (Array.isArray(detail?.tool_calls) && detail.tool_calls.length > 0)) {
               return this.#recordSuccess(group, model, gIdx, mIdx, kIdx, detail);
             }
             statuses.push("empty");

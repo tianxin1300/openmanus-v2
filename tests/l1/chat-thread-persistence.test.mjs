@@ -64,7 +64,7 @@ function makeEnv(access) {
       CF_ACCESS_AUD: access.aud,
       TASKS: tasks,
       AUDIT: audit,
-      MY_GITHUB_MCP: { fetch: async (req) => { mcpCalls.push(req.url); return Response.json({ ok: true }); } },
+      MCP_DISPATCH_TOKEN: "test-mcp-token", MY_GITHUB_MCP: { fetch: async (req) => { const b = await req.json().catch(() => ({})); mcpCalls.push(b.method || req.url); return Response.json({ jsonrpc: "2.0", id: b.id ?? 1, result: b.method === "tools/list" ? { tools: [{ name: "get_pr", description: "Read PR", inputSchema: { type: "object" } }] } : { ok: true } }); } },
     },
     tasks,
     mcpCalls,
@@ -114,7 +114,7 @@ test("chat and clarify threads persist in TaskRecord without branch, PR, taskId,
     assert.equal(d1.taskId, undefined);
     assert.ok(d1.threadId?.startsWith("chat-"));
     assert.equal(d1.threadStatus, "CHAT");
-    assert.equal(mcpCalls.length, 0);
+    assert.deepEqual(mcpCalls, ["tools/list"]);
     assert.equal(tasks.objects.get(`user-1\u0000${repo}\u0000${d1.threadId}`)?.storage.alarm, null);
 
     // Turn 2: follow-up clarify appends to same threadId with prior history

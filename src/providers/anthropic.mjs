@@ -1,3 +1,4 @@
+import { toAnthropicToolDefs, normalizeAnthropicToolCalls } from "./tools-support.mjs";
 import {
   DEFAULT_PROVIDER_TIMEOUT_MS,
   ProviderHttpError,
@@ -23,12 +24,16 @@ export class AnthropicProvider {
       .filter((item) => item.role === "system")
       .map((item) => item.content)
       .join("\n");
+    const hasTools = Array.isArray(options.tools) && options.tools.length > 0;
     const conversation = messages
       .filter((item) => item.role !== "system")
-      .map((item) => ({
-        role: item.role === "assistant" ? "assistant" : "user",
-        content: item.content,
-      }));
+      .map((item) => {
+        if (item.role === "tool") return { role: "user", content: [{ type: "tool_result", tool_use_id: String(item.tool_call_id || "call_0"), content: typeof item.content === "string" ? item.content : JSON.stringify(item.content ?? null) }] };
+        if (item.role === "assistant" && Array.isArray(item.tool_calls) && item.tool_calls.length) {
+          return { role: "assistant", content: [...(item.content ? [{ type: "text", text: item.content }] : []), ...item.tool_calls.map((c) => ({ type: "tool_use", id: String(c.id || "call_0"), name: c.name, input: c.arguments || {} }))] };
+        }
+        return { role: item.role === "assistant" ? "assistant" : "user", content: String(item.content ?? "") };
+      });
     const temperature = Number.isFinite(Number(options.temperature)) ? Number(options.temperature) : 0.15;
     const maxTokens = Number.isFinite(Number(options.maxTokens)) && Number(options.maxTokens) > 0
       ? Math.trunc(Number(options.maxTokens))
@@ -48,6 +53,7 @@ export class AnthropicProvider {
         max_tokens: maxTokens,
         temperature,
         system,
+        ...(hasTools ? { tools: toAnthropicToolDefs(options.tools) } : {}),
         messages: conversation,
       }),
     }, timeoutMs, options.signal || null);
@@ -61,8 +67,10 @@ export class AnthropicProvider {
         ?.filter((part) => part.type === "text")
         .map((part) => part.text)
         .join("") || "";
+    const tool_calls = normalizeAnthropicToolCalls(result);
     const detail = {
       text,
+      ...(tool_calls.length ? { tool_calls } : {}),
       finish_reason: normalizeFinishReason(result?.stop_reason),
       usage: normalizeUsage(result?.usage),
       provider: "anthropic",

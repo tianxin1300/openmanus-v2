@@ -1,3 +1,4 @@
+import { toOpenAIToolDefs, formatOpenAIMessages, normalizeOpenAIToolCalls } from "./tools-support.mjs";
 import {
   DEFAULT_PROVIDER_TIMEOUT_MS,
   ProviderHttpError,
@@ -52,9 +53,11 @@ export class OpenAICompatibleProvider {
     const timeoutMs = Number.isFinite(Number(options.timeoutMs)) && Number(options.timeoutMs) > 0
       ? Number(options.timeoutMs)
       : this.defaultTimeoutMs;
-    const body = { model: this.model, messages, temperature };
+    const hasTools = Array.isArray(options.tools) && options.tools.length > 0;
+    const body = { model: this.model, messages: hasTools ? formatOpenAIMessages(messages) : messages, temperature };
     if (maxTokens) body.max_tokens = maxTokens;
-    if (withResponseFormat) body.response_format = { type: "json_object" };
+    if (hasTools) { body.tools = toOpenAIToolDefs(options.tools); body.tool_choice = options.toolChoice || "auto"; }
+    else if (withResponseFormat) body.response_format = { type: "json_object" };
     if (this.provider === "groq" && /gpt-oss/i.test(this.model)) {
       body.reasoning_effort = "low";
     }
@@ -80,8 +83,10 @@ export class OpenAICompatibleProvider {
     }
     const result = await response.json();
     const choice = result?.choices?.[0] || {};
+    const tool_calls = normalizeOpenAIToolCalls(choice);
     const detail = {
       text: choice?.message?.content || "",
+      ...(tool_calls.length ? { tool_calls } : {}),
       finish_reason: normalizeFinishReason(choice?.finish_reason),
       usage: normalizeUsage(result?.usage),
       provider: this.provider,

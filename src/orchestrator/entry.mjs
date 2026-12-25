@@ -12,14 +12,9 @@ import { normalizeApprovalMode, readUserSettings } from "./settings.mjs";
 import { githubAppAccess } from "./github-app.mjs";
 import { LONGDOC_CHAT_GUARD_PROMPT, LONGDOC_SYSTEM_RULES, extractLongDocSpec, isLongDocRequest } from "./longdoc.mjs";
 import { resolveAncestorContext, buildContinuityPromptBlock, extractPrNumberHint, isChatOrClarify, normalizeAttachments, formatAttachmentSummary } from "./continuity.mjs";
-import {
-  extractPrReferences,
-  resolvePrTargetContext,
-  evaluateDeterministicTurn,
-  buildClarifyForResult,
-  buildPendingAction,
-  looksLikeDeleteIntent,
-} from "./pending-action.mjs";
+import { extractPrReferences, resolvePrTargetContext, evaluateDeterministicTurn, buildClarifyForResult, buildPendingAction, looksLikeDeleteIntent } from "./pending-action.mjs";
+import { shouldMountChatTools, runChatToolLoop, executeApprovedMcpWrite, emitThreadEvents } from "./tool-loop.mjs";
+import { inferApprovalDecision } from "./running-semantic-router.mjs";
 import { tryFastLaneChat, tryFastLaneWork } from "./fast-lane.mjs";
 import { completeWithStepHeartbeat } from "./step-heartbeat.mjs";
 import { handleRunningTaskMessage } from "./running-message.mjs";
@@ -49,15 +44,9 @@ export async function handleChat(request, env, user) {
   const bodyParentId = typeof body.parentTaskId === "string" ? body.parentTaskId.trim() : (typeof body.parent_task_id === "string" ? body.parent_task_id.trim() : "");
   const userSettings = await readUserSettings(env, user.userId);
   let repoAccess = null;
-  const preferredProvider = typeof body.preferredProvider === "string" && body.preferredProvider.trim()
-    ? body.preferredProvider.trim().toLowerCase()
-    : (userSettings.defaultProvider || "");
-  const preferredModel = typeof body.preferredModel === "string" && body.preferredModel.trim()
-    ? body.preferredModel.trim().slice(0, 120)
-    : (userSettings.defaultModel || "");
-  if (preferredProvider && !Object.hasOwn(PROVIDERS, preferredProvider)) {
-    return json({ error: "provider_unsupported" }, 400);
-  }
+  const preferredProvider = (typeof body.preferredProvider === "string" && body.preferredProvider.trim()) ? body.preferredProvider.trim().toLowerCase() : (userSettings.defaultProvider || "");
+  const preferredModel = (typeof body.preferredModel === "string" && body.preferredModel.trim()) ? body.preferredModel.trim().slice(0, 120) : (userSettings.defaultModel || "");
+  if (preferredProvider && !Object.hasOwn(PROVIDERS, preferredProvider)) return json({ error: "provider_unsupported" }, 400);
   const approvalMode = normalizeApprovalMode(body.approvalMode || userSettings.approvalMode || "confirm_each");
   const providerOrder = Array.isArray(userSettings.providerOrder) ? userSettings.providerOrder : undefined;
   const rotateKeysOn429 = typeof userSettings.rotateKeysOn429 === "boolean" ? userSettings.rotateKeysOn429 : true;
@@ -92,19 +81,10 @@ export async function handleChat(request, env, user) {
   if (!providerDecision.allowed) return json({ error: "policy_denied", message: "当前账号没有使用所选模型供应商的权限，请检查账户连接和授权。" }, 403);
 
   const prRefs = extractPrReferences(message, repo, continuity?.associatedPrNumbers || []);
-  const prSearchNumbers = prRefs.prNumbers.length
-    ? prRefs.prNumbers
-    : (continuity?.boundPr?.number && !(continuity?.inheritDiff?.length) ? [continuity.boundPr.number] : []);
-  const resolvedPrCtx = repo && prSearchNumbers.length
-    ? (repoAccess = await githubAppAccess(env, user, repo), repoAccess?.ok ? await resolvePrTargetContext({ env, repo, prNumbers: prSearchNumbers, scope: { user }, continuity }) : null)
-    : null;
+  const prSearchNumbers = prRefs.prNumbers.length ? prRefs.prNumbers : (continuity?.boundPr?.number && !(continuity?.inheritDiff?.length) ? [continuity.boundPr.number] : []);
+  const resolvedPrCtx = repo && prSearchNumbers.length ? (repoAccess = await githubAppAccess(env, user, repo), repoAccess?.ok ? await resolvePrTargetContext({ env, repo, prNumbers: prSearchNumbers, scope: { user }, continuity }) : null) : null;
 
-  const provider = getProvider(env, {
-    ...(preferredProvider ? { preferredProvider } : {}),
-    ...(preferredModel ? { preferredModel } : {}),
-    ...(providerOrder ? { providerOrder } : {}),
-    rotateKeysOn429,
-  });
+  const provider = getProvider(env, { ...(preferredProvider ? { preferredProvider } : {}), ...(preferredModel ? { preferredModel } : {}), ...(providerOrder ? { providerOrder } : {}), rotateKeysOn429 });
   const longDocIntent = !looksLikeDeleteIntent(message) && isLongDocRequest(message);
   const userPrompt = message + formatAttachmentSummary(parsedAtt.items);
   const historyMsgs = continuity?.historyMessages?.length ? continuity.historyMessages : formatHistoryMessages(canonicalThread?.messages);
@@ -128,14 +108,20 @@ export async function handleChat(request, env, user) {
 
   const contextMs = Date.now() - routeStartMs;
   const activePendingAction = continuity?.pendingAction || canonicalThread?.pendingAction || null, awaitingApprovalHold = continuity?.ancestorStatus === "AWAITING_APPROVAL";
-  const detTurn = awaitingApprovalHold ? null : evaluateDeterministicTurn({
-    activePendingAction,
-    message,
-    repo,
-    continuity,
-    resolvedPrCtx,
-    hasPrRef: prRefs.prNumbers.length > 0,
-  });
+  const persistToolTurn = ({ reply, kind, thread, modelUsed = null, pendingAction = null, boundPr }) => persistChatTurn({ env, user, repo, chatTask, existingThread: thread || canonicalThread, instruction: message, userPrompt, reply, kind, attachments: parsedAtt.items, modelUsed, canPersistChat, turnMeta: { ...turnMeta, pendingAction, ...(boundPr !== undefined ? { boundPr } : {}) } });
+  if (!awaitingApprovalHold && activePendingAction?.actionType === "mcp_write_approval") {
+    const decision = inferApprovalDecision(message);
+    if (decision === "reject") {
+      await emitThreadEvents(env, canonicalThread || chatTask, [{ type: "tool.approval.rejected", data: { tool: activePendingAction.knownParams?.toolName || "" } }]);
+      const reply = "已取消该写操作，未对仓库或 PR 做任何修改。";
+      const saved = await persistToolTurn({ reply, kind: "chat", pendingAction: null });
+      return json({ kind: "chat", reply, pendingAction: null, pendingActionCleared: true, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}) });
+    }
+    if (decision === "approve") {
+      return executeApprovedMcpWrite({ env, user, repo, task: canonicalThread || chatTask, conversationThread: canonicalThread || chatTask, pendingAction: activePendingAction, provider, boundPayload, persist: persistToolTurn });
+    }
+  }
+  const detTurn = awaitingApprovalHold ? null : evaluateDeterministicTurn({ activePendingAction, message, repo, continuity, resolvedPrCtx, hasPrRef: prRefs.prNumbers.length > 0 });
   if (detTurn?.matched) {
     await audit(env, chatTask, "intent.routed", { layer: 1, intent: "pending_action_" + detTurn.decision, confidence: 1, latencyMs: Date.now() - routeStartMs, running: false });
     if (detTurn.decision === "cancel") { let reply = detTurn.reply;
@@ -153,13 +139,7 @@ export async function handleChat(request, env, user) {
     if (detTurn.decision === "execute") {
       if (!repo) return json({ kind: "clarify", reply: "请先选择要操作的目标仓库，再继续执行这项改动。", question: "请先选择要操作的目标仓库，再继续执行这项改动。" });
       if (canonicalThread?.pendingAction) await updateTaskRecord(env, canonicalThread, null, { pendingAction: null });
-      if (detTurn.auditType !== null) {
-        await audit(env, chatTask, "pending_action.resolved", {
-          actionType: detTurn.resolvedAction?.actionType || null,
-          targetPaths: detTurn.resolvedAction?.targetPaths || [],
-          prNumber: detTurn.resolvedAction?.prNumber || null,
-        });
-      }
+      if (detTurn.auditType !== null) await audit(env, chatTask, "pending_action.resolved", { actionType: detTurn.resolvedAction?.actionType || null, targetPaths: detTurn.resolvedAction?.targetPaths || [], prNumber: detTurn.resolvedAction?.prNumber || null });
       if (detTurn.resolvedAction?.actionType === "workspace_exec" || detTurn.resolvedAction?.actionType === "deployment_command") {
         return handleConfirmedChatCommand({
           env, user, repo, task: (continuity?.ancestorTaskId ? await getTaskRecord(env, user.userId, repo, continuity.ancestorTaskId).catch(() => null) : null) || canonicalThread || chatTask, conversationThread: canonicalThread || chatTask, command: detTurn.resolvedAction.command,
@@ -195,15 +175,14 @@ export async function handleChat(request, env, user) {
     const commandText = command ? redactAllSecrets(message, env) : message;
     const branch = resolvedPrCtx?.branch || continuity?.boundBranch || null;
     const question = command ? buildCommandConfirmationQuestion(commandText, repo, branch) : "我看到了 PR 编号或链接。你希望我查看、解释、审查，还是对它做具体修改？";
-    const pendingAction = command
-      ? buildPendingAction({ actionType: "command_confirmation", knownParams: { repo, branch, command: commandText }, missingSlots: ["action"], question })
-      : buildClarifyForResult({ message, question, repo, continuity, resolvedPrCtx });
+    const pendingAction = command ? buildPendingAction({ actionType: "command_confirmation", knownParams: { repo, branch, command: commandText }, missingSlots: ["action"], question }) : buildClarifyForResult({ message, question, repo, continuity, resolvedPrCtx });
     const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread: canonicalThread, instruction: commandText, userPrompt: command ? redactAllSecrets(userPrompt, env) : userPrompt, reply: question, kind: "clarify", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction } });
     return json({ kind: "clarify", reply: question, question, pendingAction, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
   }
 
   const explainPendingCommand = activePendingAction?.actionType === "command_confirmation" && isCommandExplainIntent(message);
-  const fastChat = explainPendingCommand ? null : await tryFastLaneChat({ env, user, repo, message, continuity, resolvedPrCtx, routeStartMs, contextMs });
+
+  const fastChat = (explainPendingCommand || (repo && !awaitingApprovalHold)) ? null : await tryFastLaneChat({ env, user, repo, message, continuity, resolvedPrCtx, routeStartMs, contextMs });
   if (fastChat?.matched) {
     await audit(env, chatTask, "intent.routed", { layer: 1, intent: "chat", confidence: 1, latencyMs: fastChat.timings?.routeMs ?? Date.now() - routeStartMs, running: false });
     const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread: canonicalThread, instruction: message, userPrompt, reply: fastChat.reply, kind: "chat", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction: awaitingApprovalHold ? activePendingAction : null } });
@@ -213,19 +192,7 @@ export async function handleChat(request, env, user) {
   if (fastWork?.kind === "work") {
     await audit(env, chatTask, "intent.routed", { layer: 1, intent: "work", confidence: 1, latencyMs: Date.now() - routeStartMs, running: false });
     if (canonicalThread?.pendingAction) await updateTaskRecord(env, canonicalThread, null, { pendingAction: null });
-    return startTask(fastWork.instruction, repo, env, user, provider, {
-      preferredProvider, preferredModel, providerOrder, rotateKeysOn429, approvalMode,
-      attachments: parsedAtt.items, priorThread: existingThread,
-      parentTaskId: resolvedParentHintId || existingThread?.taskId || null,
-      rootThreadId: turnMeta.rootThreadId,
-      ref: typeof body.ref === "string" && body.ref.trim() ? body.ref.trim() : "",
-      resolvedAction: fastWork.resolvedAction,
-      resolvedPrCtx,
-      skipReplayHistory: true,
-      fastLane: fastWork.fastLane, conversationThread: canonicalThread,
-      routeStartMs,
-      pendingActionCleared: Boolean(canonicalThread?.pendingAction),
-    });
+    return startTask(fastWork.instruction, repo, env, user, provider, { preferredProvider, preferredModel, providerOrder, rotateKeysOn429, approvalMode, attachments: parsedAtt.items, priorThread: existingThread, parentTaskId: resolvedParentHintId || existingThread?.taskId || null, rootThreadId: turnMeta.rootThreadId, ref: typeof body.ref === "string" && body.ref.trim() ? body.ref.trim() : "", resolvedAction: fastWork.resolvedAction, resolvedPrCtx, skipReplayHistory: true, fastLane: fastWork.fastLane, conversationThread: canonicalThread, routeStartMs, pendingActionCleared: Boolean(canonicalThread?.pendingAction) });
   }
 
   const rawRouted = longDocIntent ? { intent: "work", layer: 1, confidence: 1, latencyMs: Date.now() - routeStartMs } : explainPendingCommand ? { intent: "chat", layer: 1, confidence: 1, latencyMs: 0 } : await routeIntent({ message, provider, running: false, context: continuityBlock || "", env }), routed = awaitingApprovalHold && (["work", "correction", "command_execution"].includes(rawRouted.intent) || (activePendingAction?.status === "pending" && rawRouted.intent === "clarify_slot")) ? { ...rawRouted, intent: "chat", layer: 1, confidence: 1 } : rawRouted;
@@ -252,6 +219,9 @@ export async function handleChat(request, env, user) {
     return json({ kind: "clarify", reply: question, question, pendingAction, modelUsed, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
   }
   if (routed.intent !== "work") {
+    if (!awaitingApprovalHold && !explainPendingCommand && repo && shouldMountChatTools()) {
+      return runChatToolLoop({ env, user, repo, chatTask, canonicalThread, provider, message, historyMsgs, continuityBlock, boundBranch: turnMeta.boundBranch, boundPayload, persist: persistToolTurn });
+    }
     let reply = "";
     if (!reply) {
       reply = await provider.complete([{ role: "system", content: (explainPendingCommand ? "Explain the previously pasted command, its arguments, likely effects and risks in Chinese. Do not execute it or create a script." : longDocIntent ? LONGDOC_CHAT_GUARD_PROMPT : "You are a concise engineering assistant. Keep short answers directly in chat with clear Markdown, fenced code blocks, and inline code where helpful.") + (continuityBlock ? "\n\n" + continuityBlock : "") }, ...historyMsgs, { role: "user", content: userPrompt }]);
@@ -305,7 +275,7 @@ async function persistChatTurn({ env, user, repo, chatTask, existingThread, inst
     rootThreadId: turnMeta.rootThreadId || existingThread?.rootThreadId || chatTask.taskId,
     ...(turnMeta.lastWorkTaskId ? { lastWorkTaskId: turnMeta.lastWorkTaskId } : {}),
     ...(turnMeta.boundBranch ? { boundBranch: turnMeta.boundBranch } : {}),
-    ...(turnMeta.boundPr ? { boundPr: turnMeta.boundPr } : {}),
+    ...(Object.hasOwn(turnMeta, "boundPr") && turnMeta.boundPr !== undefined ? { boundPr: turnMeta.boundPr } : {}),
     branchState: turnMeta.branchState || "none",
     ...(turnMeta.inheritBranch ? { inheritBranch: turnMeta.inheritBranch } : {}),
     ...(turnMeta.inheritHeadSha ? { inheritHeadSha: turnMeta.inheritHeadSha } : {}),
@@ -480,12 +450,7 @@ export async function startTask(instruction, repo, env, user, provider, options 
   const advanceDecision = authorize(user, "task:advance", resource);
   if (!advanceDecision.allowed) return json({ error: "policy_denied", message: "当前账号没有推进任务的权限，任务状态未改变。" }, 403);
   const modelUsed = resolvedAction ? null : (provider.lastUsed || { provider: provider.provider, model: provider.model });
-  const bound = await updateTaskRecord(env, task, "CONTEXT_BOUND", {
-    steps: task.steps,
-    timings: task.timings,
-    modelUsed,
-    modelHistory: modelUsed ? [modelUsed] : [],
-  });
+  const bound = await updateTaskRecord(env, task, "CONTEXT_BOUND", { steps: task.steps, timings: task.timings, modelUsed, modelHistory: modelUsed ? [modelUsed] : [] });
   const auditScheduleDecision = authorize(user, "audit:append", resource);
   if (!auditScheduleDecision.allowed) return json({ error: "policy_denied", message: "当前账号没有安排后台任务的审计权限，任务未启动。" }, 403);
   try {

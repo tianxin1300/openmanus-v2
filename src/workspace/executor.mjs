@@ -354,13 +354,13 @@ export async function executeWorkspaceTool({
   const timeoutSec = Math.min(300, Math.max(10, Math.ceil(timeoutMs / 1000)));
   const dispatch = runnerDispatch || (async (payload) => {
     const startedAt = Date.now();
+    const reqId = payload.requestId || ("mcp-" + [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join(""));
     const runName = "Workspace Exec " + payload.toolCallId;
     await callGithubMcpTool(env, "dispatch_workflow", {
       repo: payload.repo, target_workflow: WORKSPACE_RUNNER_WORKFLOW, target_ref: "main",
       target_inputs: {
-        repo: payload.repo, branch: payload.branch, task_id: payload.taskId,
-        tool_call_id: payload.toolCallId, commands_json: JSON.stringify(payload.commands),
-        timeout_sec: String(payload.timeoutSec), snapshot_sha: payload.snapshotSha,
+        repo: payload.repo, branch: payload.branch, task_id: payload.taskId, tool_call_id: payload.toolCallId,
+        commands_json: JSON.stringify(payload.commands), timeout_sec: String(payload.timeoutSec), snapshot_sha: payload.snapshotSha, request_id: reqId,
         ...(payload.claimId && payload.tenantKey ? { claim_id: payload.claimId, tenant_key: payload.tenantKey } : {}),
       },
     }, scope);
@@ -376,7 +376,7 @@ export async function executeWorkspaceTool({
         repo: payload.repo, event: "workflow_dispatch", branch: "main", per_page: 100, page: 1,
       }, scope));
       const runs = Array.isArray(listing) ? listing : listing?.workflow_runs || listing?.runs || [];
-      run = runs.find((item) => String(item.display_title || "").includes(runName) && item.path?.includes(WORKSPACE_RUNNER_WORKFLOW));
+      run = runs.find((item) => String(item.display_title || "").includes(runName) && (!String(item.display_title || "").includes(" · ") || String(item.display_title || "").includes(reqId)) && item.path?.includes(WORKSPACE_RUNNER_WORKFLOW));
       if (run?.status === "completed") break;
       await new Promise((resolve) => setTimeout(resolve, 1500));
     }
@@ -418,8 +418,9 @@ export async function executeWorkspaceTool({
   ];
   const startPersist = await appendTaskEvents(env, task, startEvents);
   if (startPersist && startPersist.ok === false) warnings.push({ code: startPersist.error || "event_persist_failed", message: startPersist.message || "事件日志持久化失败。" });
+  const requestId = "mcp-" + [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join("");
   const execResult = await dispatch({
-    repo, branch, taskId: task.taskId, toolCallId: callId,
+    repo, branch, taskId: task.taskId, toolCallId: callId, requestId,
     claimId: claim?.ok ? claim.claimId : "", tenantKey: claim?.ok ? claim.tenantKey : "",
     commands: cmdCheck.commands, timeoutMs, timeoutSec, snapshotSha: beforeSha,
   });
@@ -446,7 +447,7 @@ export async function executeWorkspaceTool({
   const endPersist = await appendTaskEvents(env, task, [
     ...warnings.map((w) => ({ type: "stream.warning", data: { toolCallId: callId, code: w.code, message: w.message } })),
     ...(fallbackLines.length ? [{ type: "output", data: { toolCallId: callId, stream: "log", tail: true, partialRecovery: streamed.received > 0, lines: fallbackLines } }] : []),
-    { type: "exec.finished", data: { toolCallId: callId, status: execStatus, durationMs: Date.now() - execStartedMs, afterSha, changedPaths, runUrl: execResult?.runUrl || null } },
+    { type: "exec.finished", data: { toolCallId: callId, requestId, status: execStatus, durationMs: Date.now() - execStartedMs, afterSha, changedPaths, runId: execResult?.runId || null, runUrl: execResult?.runUrl || null } },
   ]);
   if (endPersist && endPersist.ok === false) warnings.push({ code: endPersist.error || "event_persist_failed", message: endPersist.message || "事件日志持久化失败。" });
   const streamWarningText = warnings.length ? [...new Set(warnings.map((w) => w.message))].join("；") : null;
@@ -467,7 +468,7 @@ export async function executeWorkspaceTool({
     changed_paths: changedPaths,
     snapshot_id: snap.snapshot_id,
     exec_status: execStatus,
-    ...(execResult?.runId ? { run_id: execResult.runId } : {}),
+    request_id: requestId, ...(execResult?.runId ? { run_id: execResult.runId } : {}),
     ...(cancelled ? { cancelled: true } : {}),
   });
   return {
@@ -481,7 +482,7 @@ export async function executeWorkspaceTool({
     after_sha: afterSha,
     changed_paths: changedPaths,
     status: execStatus,
-    ...(execResult?.runId ? { run_id: execResult.runId } : {}),
+    request_id: requestId, ...(execResult?.runId ? { run_id: execResult.runId } : {}),
     ...(cancelled ? { cancelled: true } : {}),
     run_url: execResult?.runUrl || null,
     logs: Array.isArray(execResult?.logs) ? execResult.logs : [],

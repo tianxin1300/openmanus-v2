@@ -121,11 +121,13 @@ function syncThreadBindingBar() {
   const pr = boundPr || currentTask?.pr || currentTask?.inheritPr || null;
   if (!br && !pr?.number) { bar.hidden = true; bar.replaceChildren(); return; }
   bar.hidden = false; bar.replaceChildren();
-  const prOpen = Boolean(pr?.number && (pr.state === "open" || pr.merged === false || currentTask?.status === "AWAITING_APPROVAL"));
+  const prClosed = pr?.state === "closed" && !pr?.merged;
+  const prOpen = Boolean(pr?.number && !prClosed && (pr.state === "open" || pr.merged === false || currentTask?.status === "AWAITING_APPROVAL"));
   const isPrMerged = !prOpen && Boolean(pr?.state === "merged" || pr?.merged || (currentTask?.status === "DELIVERED" && currentTask?.mergeSha) || (!pr?.number && boundBranchState === "merged_main"));
-  const stateLabel = isPrMerged ? "已合并" : pr?.state === "closed" ? "已关闭" : (pr?.number ? "等待审批" : "进行中");
+  const stateLabel = isPrMerged ? "已合并" : (pr?.number ? "等待审批" : "进行中");
+  if (!br && (!pr?.number || prClosed)) { bar.hidden = true; bar.replaceChildren(); return; }
   if (br) { const b = document.createElement("span"); b.className = "thread-binding-chip"; b.textContent = br; bar.append(b); }
-  if (pr?.number) {
+  if (pr?.number && !prClosed) {
     const a = document.createElement(pr.url ? "a" : "span");
     a.className = "thread-binding-chip thread-binding-pr" + (isPrMerged ? " merged" : "");
     a.textContent = "PR #" + pr.number + " · " + stateLabel;
@@ -165,7 +167,7 @@ function addMessage(role, text, meta = {}) {
     },
     knownRepos: allowedRepos,
     repo: repo(),
-    prStatuses: currentTask?.pr?.number ? { [currentTask.pr.number]: (currentTask.pr.state === "open" || currentTask.pr.merged === false || currentTask.status === "AWAITING_APPROVAL") ? "awaiting" : (currentTask.status === "DELIVERED" && (currentTask.mergeSha || currentTask.pr.merged)) ? "merged" : (currentTask.pr.state === "closed" || currentTask.status === "CANCELLED") ? "closed" : "awaiting" } : {},
+    prStatuses: currentTask?.pr?.number ? { [currentTask.pr.number]: (currentTask.pr.state === "closed" && !currentTask.pr.merged) ? "closed" : (currentTask.pr.state === "open" || currentTask.pr.merged === false || currentTask.status === "AWAITING_APPROVAL") ? "awaiting" : (currentTask.status === "DELIVERED" && (currentTask.mergeSha || currentTask.pr.merged)) ? "merged" : currentTask.status === "CANCELLED" ? "closed" : "awaiting" } : {},
   });
   conv.append(el);
   conv.scrollTop = conv.scrollHeight;
@@ -363,7 +365,8 @@ async function submitPrompt(text, explicitRepo) {
       preferredProvider: selectedModel.provider || undefined, preferredModel: selectedModel.model || undefined,
       approvalMode: userSettings.approvalMode, attachments: sentAttachments,
     });
-    if (activeTaskId && ["running_chat", "running_clarify", "running_correction", "running_cancelled"].includes(result.kind)) {
+    if (activeTaskId && ["running_chat", "running_clarify", "running_correction", "running_cancelled", "running_new_task"].includes(result.kind)) {
+      if (result.kind === "running_new_task" && result.spawnedTask?.taskId) taskPanel.track({ taskId: result.spawnedTask.taskId, repo: targetRepo, status: result.spawnedTask.status || "CONTEXT_BOUND", instruction: text }, { focus: false });
       if (typeof result.reply === "string" && result.reply.trim()) addMessage("assistant", result.reply);
       if (result.task) paint(result.task);
       else if (currentTask?.taskId && currentTask?.repo) {
@@ -373,9 +376,10 @@ async function submitPrompt(text, explicitRepo) {
       if (result.rootThreadId) rootThreadId = result.rootThreadId;
       if (result.lastWorkTaskId) lastWorkTaskId = result.lastWorkTaskId;
       if (result.boundBranch) boundBranch = result.boundBranch;
-      if (result.boundPr) boundPr = result.boundPr;
+      if (result.boundPrCleared || result.boundPr?.state === "closed") { boundPr = null; if (currentTask?.pr) currentTask.pr = null; } else if (result.boundPr) boundPr = result.boundPr;
       if (result.branchState) boundBranchState = result.branchState;
       if (result.threadId) { activeChatThreadId = result.threadId; activeChatThread = result.task || { taskId: result.threadId, repo: targetRepo, status: "CHAT", threadType: "chat", instruction: text, messages: [{ role: "user", content: text }, { role: "assistant", content: result.reply || "" }], updatedAt: new Date().toISOString() }; syncThreadUrl(targetRepo, result.threadId); }
+      if ((result.hasEvents || result.commandExecution || result.toolCalls?.length || result.toolMountFailed) && result.task) taskPanel.track(result.task, { focus: true, resubscribe: true });
       syncThreadBindingBar();
       renderIdleProgress(panel);
       if (!selectedModel.provider && result.modelUsed?.model) menus.renderModelLabel(result.modelUsed);

@@ -1,3 +1,4 @@
+import { toGeminiToolDefs, normalizeGeminiToolCalls } from "./tools-support.mjs";
 import {
   DEFAULT_PROVIDER_TIMEOUT_MS,
   ProviderHttpError,
@@ -26,11 +27,15 @@ export class GeminiProvider {
       .join("\n");
     const contents = messages
       .filter((item) => item.role !== "system")
-      .map((item) => ({
-        role: item.role === "assistant" ? "model" : "user",
-        parts: [{ text: item.content }],
-      }));
-    const useJsonMode = options.jsonMode !== undefined ? Boolean(options.jsonMode) : this.jsonMode;
+      .map((item) => {
+        if (item.role === "tool") return { role: "user", parts: [{ functionResponse: { name: item.name || "tool", response: { result: item.content } } }] };
+        if (item.role === "assistant" && Array.isArray(item.tool_calls) && item.tool_calls.length) {
+          return { role: "model", parts: item.tool_calls.map((c) => ({ functionCall: { name: c.name, args: c.arguments || {} } })) };
+        }
+        return { role: item.role === "assistant" ? "model" : "user", parts: [{ text: String(item.content ?? "") }] };
+      });
+    const hasTools = Array.isArray(options.tools) && options.tools.length > 0;
+    const useJsonMode = !hasTools && (options.jsonMode !== undefined ? Boolean(options.jsonMode) : this.jsonMode);
     const temperature = Number.isFinite(Number(options.temperature)) ? Number(options.temperature) : 0.15;
     const maxTokens = Number.isFinite(Number(options.maxTokens)) && Number(options.maxTokens) > 0
       ? Math.trunc(Number(options.maxTokens))
@@ -55,6 +60,7 @@ export class GeminiProvider {
         body: JSON.stringify({
           systemInstruction: system ? { parts: [{ text: system }] } : undefined,
           contents,
+          ...(hasTools ? { tools: toGeminiToolDefs(options.tools) } : {}),
           generationConfig,
         }),
       },
@@ -71,8 +77,10 @@ export class GeminiProvider {
       candidate?.content?.parts
         ?.map((part) => part.text || "")
         .join("") || "";
+    const tool_calls = normalizeGeminiToolCalls(candidate);
     const detail = {
       text,
+      ...(tool_calls.length ? { tool_calls } : {}),
       finish_reason: normalizeFinishReason(candidate?.finishReason),
       usage: normalizeUsage(result?.usageMetadata),
       provider: "gemini",

@@ -34,13 +34,21 @@ async function rpcMcp(env, method, params = {}) {
   return payload.result;
 }
 
-export async function listMcpTools(env) {
+export async function listMcpToolSpecs(env) {
   const result = await rpcMcp(env, "tools/list", {});
   const tools = Array.isArray(result?.tools) ? result.tools : [];
   return tools.map((t) => ({
-    name: String(t?.name || ""),
-    description: String(t?.description || "").slice(0, 220),
+    name: String(t?.name || "").trim(),
+    description: String(t?.description || "").slice(0, 320),
+    inputSchema: t?.inputSchema && typeof t.inputSchema === "object" ? t.inputSchema : { type: "object", properties: {} },
   })).filter((t) => t.name);
+}
+
+export async function listMcpTools(env) {
+  return (await listMcpToolSpecs(env)).map(({ name, description }) => ({
+    name,
+    description: description.slice(0, 220),
+  }));
 }
 
 export async function callGithubMcpTool(env, name, args, scope) {

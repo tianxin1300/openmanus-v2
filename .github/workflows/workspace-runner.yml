@@ -177,10 +177,12 @@ jobs:
           RUNNER_USER="$(id -un)"
           RUNNER_GROUP="$(id -gn)"
           SANDBOX_HOME="$(mktemp -d /tmp/workspace-exec.XXXXXX)"
+          SANDBOX_RESULT_DIR="$(mktemp -d /tmp/workspace-exec-result.XXXXXX)"
           RESULT_DIR="$RUNNER_TEMP/workspace-exec-result"
           mkdir -p "$RESULT_DIR"
-          sudo chown nobody:nogroup "$RESULT_DIR"
-          sudo chmod 755 "$RESULT_DIR"
+          chmod 755 "$RESULT_DIR"
+          sudo chown nobody:nogroup "$SANDBOX_RESULT_DIR"
+          sudo chmod 700 "$SANDBOX_RESULT_DIR"
           SAFE_PATH="$PATH"
           sudo chown -R -h nobody:nogroup "$GITHUB_WORKSPACE"
           sudo chmod -R u+rwX "$GITHUB_WORKSPACE"
@@ -281,11 +283,11 @@ jobs:
             "COMMANDS_JSON=$COMMANDS_JSON" \
             "TASK_ID=$TASK_ID" \
             "TOOL_CALL_ID=$TOOL_CALL_ID" \
-            "RUNNER_TEMP=$RESULT_DIR"
+            "RUNNER_TEMP=$SANDBOX_RESULT_DIR"
           set +e
           sudo -u nobody -- /usr/bin/env -i "${SANDBOX_ENV_ARGS[@]}" node --input-type=module -e '
             import { spawn, spawnSync } from "node:child_process";
-            import { writeFileSync } from "node:fs";
+            import { mkdirSync, writeFileSync } from "node:fs";
             import { join } from "node:path";
             const commands = JSON.parse(process.env.COMMANDS_JSON || "[]");
             const beforeSha = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
@@ -341,7 +343,9 @@ jobs:
               if (res.exitCode !== 0 || res.error) break;
             }
             const failed = results.some((r) => r.exitCode !== 0 || r.timedOut);
-            const resultPath = join(process.env.RUNNER_TEMP || ".", "workspace-exec-result.json");
+            const resultDir = process.env.RUNNER_TEMP || ".";
+            mkdirSync(resultDir, { recursive: true });
+            const resultPath = join(resultDir, "workspace-exec-result.json");
             writeFileSync(resultPath, JSON.stringify({ taskId: process.env.TASK_ID, toolCallId: process.env.TOOL_CALL_ID, beforeSha, afterSha: beforeSha, changedPaths: [], ok: !failed, results }, null, 2));
             if (failed) process.exit(1);
           ' | STREAM_DIR="$STREAM_DIR" node "$STREAM_DIR/streamer.mjs"
@@ -349,7 +353,12 @@ jobs:
           set -e
           sudo chown -R -h "$RUNNER_USER:$RUNNER_GROUP" "$GITHUB_WORKSPACE"
           sudo chmod -R u+rwX "$GITHUB_WORKSPACE"
-          sudo rm -rf "$SANDBOX_HOME"
+          if sudo test -f "$SANDBOX_RESULT_DIR/workspace-exec-result.json" && ! sudo test -L "$SANDBOX_RESULT_DIR/workspace-exec-result.json"; then
+            mkdir -p "$RESULT_DIR"
+            rm -f "$RESULT_DIR/workspace-exec-result.json"
+            sudo install -o "$RUNNER_USER" -g "$RUNNER_GROUP" -m 600 "$SANDBOX_RESULT_DIR/workspace-exec-result.json" "$RESULT_DIR/workspace-exec-result.json"
+          fi
+          sudo rm -rf "$SANDBOX_HOME" "$SANDBOX_RESULT_DIR"
           sudo chown -R "$RUNNER_USER:$RUNNER_GROUP" "$RESULT_DIR"
           sudo chmod -R u+rwX "$RESULT_DIR"
           exit "$EXEC_STATUS"
