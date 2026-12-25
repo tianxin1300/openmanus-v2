@@ -349,6 +349,35 @@ test("repository access denies a repository removed from the live GitHub Install
   }
 });
 
+test("successful GitHub installation authorization is reused within the five-minute TTL and invalidated by selection writes", async () => {
+  const env = makeEnv(initialRepositories);
+  env.GITHUB_APP_PRIVATE_KEY = await makePrivateKey();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = env.fetchMock;
+  try {
+    await completeConnection(env, user);
+    const first = await githubAppAccess(env, user, "tianxin1300/openmanus-v2");
+    assert.equal(first.ok, true);
+    const afterFirst = env.githubCalls.length;
+    const second = await githubAppAccess(env, user, "tianxin1300/openmanus-v2");
+    assert.equal(second.ok, true);
+    assert.equal(second.token, first.token);
+    assert.equal(env.githubCalls.length, afterFirst, "second access should not re-fetch Installation or repository scope");
+
+    const update = await updateGitHubAppRepositories(new Request(origin + "/api/connections/github/app/repositories", {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ selectedRepositoryIds: ["1465838368", "1465838369"] }),
+    }), env, user);
+    assert.equal(update.status, 200);
+    const afterUpdate = env.githubCalls.length;
+    const third = await githubAppAccess(env, user, "tianxin1300/openmanus-v2");
+    assert.equal(third.ok, true);
+    assert.ok(env.githubCalls.length > afterUpdate, "selection write must invalidate the cached authorization result");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("task GitHub authorization resolves only the task owner and never falls back to another user Installation", async () => {
   const env = makeEnv(initialRepositories);
   env.GITHUB_APP_PRIVATE_KEY = await makePrivateKey();
