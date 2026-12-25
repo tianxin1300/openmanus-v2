@@ -105,7 +105,7 @@ export function classifyDeterministicIntent(message, { running = false } = {}) {
   if (PR_RE.test(text) && !/(?:检查|查看|修复|更新|关闭|合并|评论|解释|分析|打开|处理)/u.test(text)) {
     return { intent: "clarify_slot", layer: 1, confidence: 1, missingSlots: ["action"] };
   }
-  if (QUESTION_RE.test(text)) {
+  if (QUESTION_RE.test(text) && !WORK_RE.test(text)) {
     return { intent: running ? "running_question" : "chat", layer: 1, confidence: 1, missingSlots: [] };
   }
   if (running && CORRECTION_RE.test(text)) {
