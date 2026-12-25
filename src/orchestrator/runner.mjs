@@ -412,7 +412,7 @@ export async function executeCodeTask(env, task, provider) {
       const probe = await checkRunsOnce(env, task.repo, task.headSha, { task });
       if (probe.done) {
         if (!probe.ok) throw new Error(probe.error);
-        ci = { runId: probe.runId, runUrl: probe.runUrl, headSha: task.headSha, conclusion: "success", status: "completed", artifacts: [] };
+        ci = { runId: probe.runId, runIds: probe.runIds || [probe.runId], checkedRunCount: probe.checkedRunCount || 1, runUrl: probe.runUrl, headSha: task.headSha, conclusion: "success", status: "completed", artifacts: [] };
         task.steps = task.steps.map((s) => (s.id === "server-verification" ? completeStepTiming(s, { evidence: { headSha: task.headSha, runUrl: ci.runUrl, conclusion: "success" } }) : s));
         await audit(env, task, "task.verification.passed", { headSha: task.headSha, runId: ci.runId, runUrl: ci.runUrl, conclusion: "success" });
         await save(env, task, "VERIFYING", { steps: task.steps, ci, timings: computeTaskTimings(task), ...nextOpPatch(task, "task.verification.passed") });
