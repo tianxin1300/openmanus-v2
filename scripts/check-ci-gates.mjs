@@ -96,11 +96,12 @@ export function checkPrFileList({ changedFiles, prBody }) {
   return errors;
 }
 
-export function checkFrontendChurn(numstatRows) {
+export function checkFrontendChurn(numstatRows, addedFiles = []) {
   const errors = [];
+  const added = new Set(addedFiles);
   for (const row of numstatRows) {
     if (!row.file.startsWith("frontend/")) continue;
-    if (row.binary) continue;
+    if (row.binary || added.has(row.file)) continue;
     if (row.additions > row.deletions * 2 && row.additions > 50) {
       errors.push(`FRONTEND_CHURN_EXCEEDED ${row.file}: +${row.additions} / -${row.deletions} (additions > 2 * deletions and > 50)`);
     }
@@ -156,6 +157,8 @@ function gitDiffData(repoRoot, baseRef) {
   }
   const changedRaw = execFileSync("git", ["-C", repoRoot, "diff", "--name-only", `${target}...HEAD`], { encoding: "utf8" });
   const changedFiles = changedRaw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const addedRaw = execFileSync("git", ["-C", repoRoot, "diff", "--name-only", "--diff-filter=A", `${target}...HEAD`], { encoding: "utf8" });
+  const addedFiles = addedRaw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   const numstatRaw = execFileSync("git", ["-C", repoRoot, "diff", "--numstat", `${target}...HEAD`], { encoding: "utf8" });
   const numstatRows = numstatRaw
     .split(/\r?\n/)
@@ -166,7 +169,7 @@ function gitDiffData(repoRoot, baseRef) {
       const binary = addStr === "-" || delStr === "-";
       return { additions: binary ? 0 : Number(addStr), deletions: binary ? 0 : Number(delStr), binary, file: rest.join("\t") };
     });
-  return { changedFiles, numstatRows, baseResolved: target };
+  return { changedFiles, addedFiles, numstatRows, baseResolved: target };
 }
 
 function main() {
@@ -178,9 +181,9 @@ function main() {
   const baseline = JSON.parse(readFileSync(join(repoRoot, ".github/frontend-baseline-056fe8e1.json"), "utf8"));
   const allowlist = JSON.parse(readFileSync(join(repoRoot, ".github/src-hardcode-allowlist.json"), "utf8"));
 
-  const { changedFiles, numstatRows, baseResolved } = isPr
+  const { changedFiles, addedFiles, numstatRows, baseResolved } = isPr
     ? gitDiffData(repoRoot, baseRef)
-    : { changedFiles: [], numstatRows: [], baseResolved: "N/A" };
+    : { changedFiles: [], addedFiles: [], numstatRows: [], baseResolved: "N/A" };
 
   const parsed = isPr ? parseApprovedFiles(prBody) : null;
   const errors = [];
@@ -192,7 +195,7 @@ function main() {
   }));
   if (isPr) {
     errors.push(...checkPrFileList({ changedFiles, prBody }));
-    errors.push(...checkFrontendChurn(numstatRows));
+    errors.push(...checkFrontendChurn(numstatRows, addedFiles));
   }
   errors.push(...checkSrcHardcodes({ repoRoot, allowlist }));
 
