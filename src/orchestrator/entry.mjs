@@ -265,7 +265,7 @@ export async function handleChat(request, env, user) {
     ref: typeof body.ref === "string" && body.ref.trim() ? body.ref.trim() : "",
     resolvedPrCtx,
     routeStartMs,
-    pendingActionCleared: Boolean(existingThread?.pendingAction),
+    pendingActionCleared: Boolean(canonicalThread?.pendingAction),
   });
 }
 
