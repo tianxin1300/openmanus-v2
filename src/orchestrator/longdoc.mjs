@@ -291,9 +291,10 @@ export async function executeLongDocWorkStep({
       await save(env, task, "EXECUTING", {
         heartbeatAt: new Date().toISOString(), heartbeatStep: "拆分文章章节", heartbeatDetail: "正在确定章节结构",
       });
+      const correctionText = taskCorrections(task);
       const planMessages = [
-        { role: "system", content: "Return JSON {chapters:[{title,summary,targetChars}]}. Split the long document into ordered chapters targeting 2000-3000 chars each. Include any user-requested parts verbatim in chapter titles. Chapter titles must be Chinese. Only return valid JSON." },
-        { role: "user", content: task.instruction },
+        { role: "system", content: "Return JSON {chapters:[{title,summary,targetChars}]}. Split the long document into ordered chapters targeting 2000-3000 chars each. Include any user-requested parts verbatim in chapter titles. Chapter titles must be Chinese. Only return valid JSON. Apply every user correction to chapter titles, summaries and order." },
+        { role: "user", content: task.instruction + (correctionText ? "\n\n用户后续纠偏要求（必须应用）：\n" + correctionText : "") },
       ];
       const planRun = (switchProviderOrKey) => withHeartbeat
         ? withHeartbeat({ step: "拆分文章章节", timeoutMs: 60000, run: (signal) => provider.complete(planMessages, { timeoutMs: 60000, signal, switchProviderOrKey }) })
