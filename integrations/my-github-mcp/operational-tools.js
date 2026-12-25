@@ -99,7 +99,7 @@ async function mergeGuard(args, context) {
   const headMatches = String(pr.head?.sha || "").toLowerCase() === lockedHead;
   const [workflowData, runs] = await Promise.all([
     fetchAllPages(`/repos/${repo}/actions/workflows`, token, ["workflows"]),
-    latestRuns(repo, lockedHead, token),
+    latestRuns(repo, lockedHead, prNumber, token),
   ]);
   const workflowsByPath = new Map(workflowData.map((workflow) => [workflow.path, workflow]));
   const missingWorkflows = REQUIRED_WORKFLOW_PATHS.filter((path) => !workflowsByPath.has(path) || workflowsByPath.get(path).state !== "active");
