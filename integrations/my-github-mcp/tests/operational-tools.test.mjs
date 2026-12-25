@@ -9,7 +9,9 @@ const HEAD = "a".repeat(40);
 const env = (overrides = {}) => ({ MCP_DISPATCH_TOKEN: TOKEN, GATEWAY_GITHUB_TOKEN: GH_TOKEN, MCP_ALLOWED_REPOSITORIES: JSON.stringify(["tianxin1300/*"]), CLOUDFLARE_API_TOKEN: "cf-test-token", CF_ACCOUNT_ID: "0".repeat(32), CI_WATCH_POLL_MS: 0, ...overrides });
 const request = (name, args) => new Request("https://mcp.internal/mcp", { method: "POST", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: name, method: "tools/call", params: { name, arguments: args } }) });
 // MCP tools/call returns the business payload inside result.content[].text.
+let activePrNumber = null;
 async function call(name, args, overrides = {}) {
+  activePrNumber = Number.isInteger(args?.pr_number) ? args.pr_number : null;
   const response = await (await worker.fetch(request(name, args), env(overrides))).json();
   if (response.error) return response;
   const text = response.result?.content?.find((item) => item.type === "text")?.text;
