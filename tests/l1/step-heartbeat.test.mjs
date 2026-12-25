@@ -1,6 +1,20 @@
 import test from "node:test";
+import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { completeWithStepHeartbeat, withStepHeartbeat } from "../../src/orchestrator/step-heartbeat.mjs";
+
+test("entry planning and runner file discovery both persist shared step heartbeats", async () => {
+  const [entry, runner] = await Promise.all([
+    readFile(new URL("../../src/orchestrator/entry.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../../src/orchestrator/runner.mjs", import.meta.url), "utf8"),
+  ]);
+  assert.match(entry, /withStepHeartbeat\(/);
+  assert.match(entry, /updateTaskRecord\(env, task, null, patch\)/);
+  assert.match(entry, /getTaskRecord\(env, user\.userId, repo, id\)/);
+  assert.match(runner, /completeWithStepHeartbeat\(/);
+  assert.match(runner, /step: "发现当前步骤所需文件"/);
+  assert.match(runner, /save: \(patch\) => save\(env, task, "EXECUTING", patch\)/);
+});
 
 test("step heartbeat persists progress while a model call is pending and enforces its timeout", async () => {
   let saves = 0;
