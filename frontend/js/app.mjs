@@ -225,6 +225,7 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
   let task;
   try {
     task = await api.task(id, targetRepo);
+    if (task.latestTaskId) task = await api.task(task.latestTaskId, targetRepo);
   } catch (error) {
     if (seq !== loadSeq) return;
     $("#conversation").replaceChildren();
