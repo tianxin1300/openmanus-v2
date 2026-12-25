@@ -197,7 +197,8 @@ export async function handleChat(request, env, user) {
     return json({ kind: "clarify", reply: question, question, pendingAction, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
   }
 
-  const fastChat = await tryFastLaneChat({ env, user, repo, message, continuity, resolvedPrCtx, routeStartMs, contextMs });
+  const explainPendingCommand = activePendingAction?.actionType === "command_confirmation" && isCommandExplainIntent(message);
+  const fastChat = explainPendingCommand ? null : await tryFastLaneChat({ env, user, repo, message, continuity, resolvedPrCtx, routeStartMs, contextMs });
   if (fastChat?.matched) {
     await audit(env, chatTask, "intent.routed", { layer: 1, intent: "chat", confidence: 1, latencyMs: fastChat.timings?.routeMs ?? Date.now() - routeStartMs, running: false });
     const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread: canonicalThread, instruction: message, userPrompt, reply: fastChat.reply, kind: "chat", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction: null } });
