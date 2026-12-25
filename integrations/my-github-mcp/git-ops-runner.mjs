@@ -134,7 +134,7 @@ export async function executeGitOps({ input: rawInput, cwd = process.cwd(), toke
       }
       let resolved = false;
       try {
-        resolved = input.operation === "continue" && iterations < 20 && applyExplicitResolutions(cwd, files, input.resolutions);
+        resolved = input.operation === "continue" && iterations < 20 && applyExplicitResolutions(cwd, files, input.resolutions, resolvedPaths);
       } catch (error) {
         abortOperation(cwd, "rebase");
         throw error;
