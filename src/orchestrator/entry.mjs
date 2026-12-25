@@ -181,10 +181,8 @@ export async function handleChat(request, env, user) {
   }
 
   const explainPendingCommand = activePendingAction?.actionType === "command_confirmation" && isCommandExplainIntent(message);
-  if (!awaitingApprovalHold && !explainPendingCommand && repo && shouldMountChatTools({ message, activePendingAction })) {
-    return runChatToolLoop({ env, user, repo, chatTask, canonicalThread, provider, message, historyMsgs, continuityBlock, boundBranch: turnMeta.boundBranch, boundPayload, persist: persistToolTurn });
-  }
-  const fastChat = explainPendingCommand ? null : await tryFastLaneChat({ env, user, repo, message, continuity, resolvedPrCtx, routeStartMs, contextMs });
+
+  const fastChat = (explainPendingCommand || (repo && !awaitingApprovalHold)) ? null : await tryFastLaneChat({ env, user, repo, message, continuity, resolvedPrCtx, routeStartMs, contextMs });
   if (fastChat?.matched) {
     await audit(env, chatTask, "intent.routed", { layer: 1, intent: "chat", confidence: 1, latencyMs: fastChat.timings?.routeMs ?? Date.now() - routeStartMs, running: false });
     const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread: canonicalThread, instruction: message, userPrompt, reply: fastChat.reply, kind: "chat", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction: awaitingApprovalHold ? activePendingAction : null } });
@@ -221,6 +219,9 @@ export async function handleChat(request, env, user) {
     return json({ kind: "clarify", reply: question, question, pendingAction, modelUsed, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
   }
   if (routed.intent !== "work") {
+    if (!awaitingApprovalHold && !explainPendingCommand && repo && shouldMountChatTools()) {
+      return runChatToolLoop({ env, user, repo, chatTask, canonicalThread, provider, message, historyMsgs, continuityBlock, boundBranch: turnMeta.boundBranch, boundPayload, persist: persistToolTurn });
+    }
     let reply = "";
     if (!reply) {
       reply = await provider.complete([{ role: "system", content: (explainPendingCommand ? "Explain the previously pasted command, its arguments, likely effects and risks in Chinese. Do not execute it or create a script." : longDocIntent ? LONGDOC_CHAT_GUARD_PROMPT : "You are a concise engineering assistant. Keep short answers directly in chat with clear Markdown, fenced code blocks, and inline code where helpful.") + (continuityBlock ? "\n\n" + continuityBlock : "") }, ...historyMsgs, { role: "user", content: userPrompt }]);

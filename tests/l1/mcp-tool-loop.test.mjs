@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { createTaskRecord, taskRecordStub } from "../../src/workflow/task-store.mjs";
@@ -51,16 +52,93 @@ function makeEnv() {
 const SAMPLE_SPECS = [
   { name: "get_pr", description: "Read PR status", inputSchema: { type: "object", properties: { repo: { type: "string" }, pr_number: { type: "number" } } } },
   { name: "close_pr", description: "Close PR", inputSchema: { type: "object", properties: { repo: { type: "string" }, pr_number: { type: "number" } } } },
+  { name: "codespaces_list", description: "List codespaces", inputSchema: { type: "object", properties: {} } },
   { name: "set_secret", description: "Forbidden secret tool", inputSchema: { type: "object", properties: {} } },
+  { name: "delete_secret", description: "Forbidden secret delete", inputSchema: { type: "object", properties: {} } },
+  { name: "set_variable", description: "Forbidden variable write", inputSchema: { type: "object", properties: {} } },
+  { name: "delete_variable", description: "Forbidden variable delete", inputSchema: { type: "object", properties: {} } },
 ];
 
-test("mountMcpTools filters forbidden secret tools and classifies read/write_gated accurately", async () => {
+test("mountMcpTools filters all secret/variable tools and classifies codespaces_list as read", async () => {
   const mounted = await mountMcpTools({}, { listSpecs: async () => SAMPLE_SPECS });
   assert.equal(mounted.ok, true);
-  assert.deepEqual(mounted.tools.map((t) => t.name), ["get_pr", "close_pr"]);
+  assert.deepEqual(mounted.tools.map((t) => t.name), ["get_pr", "close_pr", "codespaces_list"]);
   assert.equal(classifyMcpTool("get_pr"), "read");
+  assert.equal(classifyMcpTool("codespaces_list"), "read");
   assert.equal(classifyMcpTool("close_pr"), "write_gated");
-  assert.equal(classifyMcpTool("set_secret"), "forbidden");
+  for (const name of ["set_secret", "delete_secret", "set_variable", "delete_variable"]) {
+    assert.equal(classifyMcpTool(name), "forbidden", name + " must be forbidden");
+    assert.equal(mounted.toolMap.has(name), false, name + " must be excluded from mounted tools");
+  }
+});
+
+test("tools mount by default with no keyword gate even on chitchat", async () => {
+  assert.equal(shouldMountChatTools({ message: "你好" }), true);
+  assert.equal(shouldMountChatTools({ message: "今天天气不错" }), true);
+  const loopSrc = await readFile(new URL("../../src/orchestrator/tool-loop.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(loopSrc, /TOOL_TRIGGER_RE/);
+});
+
+test("write tools without readback return verified:false and never fake verified:true", async () => {
+  const env = makeEnv();
+  const thread = { taskId: "chat-unverified-write", userId: USER.userId, repo: REPO, status: "CHAT", threadType: "chat", messages: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+  await createTaskRecord(env, thread);
+  const res = await executeApprovedMcpWrite({
+    env, user: USER, repo: REPO, task: thread, conversationThread: thread,
+    pendingAction: { actionType: "mcp_write_approval", knownParams: { toolName: "add_pr_comment", args: { repo: REPO, pr_number: 90, body: "hi" } } },
+    provider: null,
+    persist: async ({ reply }) => ({ ...thread, reply }),
+    callTool: async () => ({ content: [{ type: "text", text: JSON.stringify({ id: 123 }) }] }),
+  });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.verified, false);
+  assert.equal(body.unverified, true);
+  assert.equal(body.unverifiedReason, "no_readback_implemented");
+  assert.match(body.reply, /未回读/);
+});
+
+test("update_ref and cancel_run execute real readback verification via get_ref and get_run", async () => {
+  const sha = "a".repeat(40);
+  const okRef = await verifyMcpWriteReadback({
+    env: {}, toolName: "update_ref", args: { repo: REPO, ref: "refs/heads/feat/x", sha }, scope: { user: USER },
+    callTool: async (_e, name, args) => {
+      assert.equal(name, "get_ref");
+      assert.equal(args.ref, "heads/feat/x");
+      return { content: [{ type: "text", text: JSON.stringify({ object: { sha } }) }] };
+    },
+  });
+  assert.equal(okRef.verified, true);
+  assert.equal(okRef.verifyTool, "get_ref");
+
+  const badRef = await verifyMcpWriteReadback({
+    env: {}, toolName: "update_ref", args: { repo: REPO, ref: "heads/feat/x", sha }, scope: { user: USER },
+    callTool: async () => ({ content: [{ type: "text", text: JSON.stringify({ object: { sha: "b".repeat(40) } }) }] }),
+  });
+  assert.equal(badRef.verified, false);
+
+  const okCancel = await verifyMcpWriteReadback({
+    env: {}, toolName: "cancel_run", args: { repo: REPO, run_id: 999 }, scope: { user: USER },
+    callTool: async (_e, name, args) => {
+      assert.equal(name, "get_run");
+      assert.equal(args.run_id, 999);
+      return { content: [{ type: "text", text: JSON.stringify({ id: 999, status: "completed", conclusion: "cancelled" }) }] };
+    },
+  });
+  assert.equal(okCancel.verified, true);
+  assert.equal(okCancel.verifyTool, "get_run");
+
+  const badCancel = await verifyMcpWriteReadback({
+    env: {}, toolName: "cancel_run", args: { repo: REPO, run_id: 999 }, scope: { user: USER },
+    callTool: async () => ({ content: [{ type: "text", text: JSON.stringify({ id: 999, status: "in_progress", conclusion: null }) }] }),
+  });
+  assert.equal(badCancel.verified, false);
+});
+
+test("workspace executor dispatches request_id matching workspace-runner contract", async () => {
+  const execSrc = await readFile(new URL("../../src/workspace/executor.mjs", import.meta.url), "utf8");
+  assert.match(execSrc, /request_id:\s*reqId/);
+  assert.match(execSrc, /"mcp-" \+ \[\.\.\.crypto\.getRandomValues\(new Uint8Array\(24\)\)\]/);
 });
 
 test("runChatToolLoop surfaces honest failure when tools/list fails and logs tool.mount.failed", async () => {

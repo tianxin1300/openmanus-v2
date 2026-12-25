@@ -23,11 +23,18 @@ import { buildCommandConfirmationQuestion } from "./command-confirmation.mjs";
 import { json } from "../shared/http.mjs";
 
 const MAX_TOOL_ROUNDS = 6;
-const TOOL_TRIGGER_RE = /(?:PR\s*#?\d+|pull\s*request|github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+|查.{0,8}(?:PR|分支|状态|提交|issue|run|check|ci|文件)|关(?:掉|闭).{0,10}PR|合并.{0,10}PR|删(?:除|掉).{0,10}(?:分支|branch)|跑.{0,8}命令|运行.{0,8}命令|执行.{0,8}命令|看.{0,6}当前分支|当前分支)/i;
+const READBACK_TOOL_MAP = Object.freeze({
+  close_pr: "get_pr",
+  merge_pr: "get_pr",
+  delete_branch: "get_branch",
+  delete_file: "get_file",
+  update_ref: "get_ref",
+  cancel_run: "get_run",
+});
 
-export function shouldMountChatTools({ message = "", activePendingAction = null } = {}) {
-  if (activePendingAction?.actionType === "mcp_write_approval") return true;
-  return TOOL_TRIGGER_RE.test(String(message || ""));
+// Tools are mounted by default on every chat turn; the model decides whether to invoke them.
+export function shouldMountChatTools() {
+  return true;
 }
 
 export async function emitThreadEvents(env, task, events) {
@@ -346,9 +353,10 @@ export async function executeApprovedMcpWrite({
   const verifyCallId = "verify-" + crypto.randomUUID().slice(0, 8);
   let verification;
   try {
-    if (["close_pr", "merge_pr", "delete_branch", "delete_file"].includes(toolName)) {
+    const expectedVerifyTool = READBACK_TOOL_MAP[toolName] || null;
+    if (expectedVerifyTool) {
       await emitThreadEvents(env, targetTask, [
-        { type: "tool.call.started", data: { toolCallId: verifyCallId, tool: toolName === "delete_branch" ? "get_branch" : toolName === "delete_file" ? "get_file" : "get_pr", args: summarizeToolPayload(args, 400) } },
+        { type: "tool.call.started", data: { toolCallId: verifyCallId, tool: expectedVerifyTool, args: summarizeToolPayload(args, 400) } },
       ]);
     }
     verification = await verifyMcpWriteReadback({ env, toolName, args, scope: { user }, callTool });
@@ -382,8 +390,8 @@ export async function executeApprovedMcpWrite({
   if (provider?.complete) {
     try {
       const drafted = await provider.complete([
-        { role: "system", content: "根据真实执行和回读验证证据，用简短自然中文告知用户结果。不得编造未出现在证据中的字段。" },
-        { role: "user", content: JSON.stringify({ toolName, args, executionOk: true, verification: verification.summary, pr: readbackPr }) },
+        { role: "system", content: "根据真实执行和回读验证证据，用简短自然中文告知用户结果。若 verified 为 false 必须明确说明未回读，不得编造或宣称已验证通过。" },
+        { role: "user", content: JSON.stringify({ toolName, args, executionOk: true, verified: Boolean(verification?.verified), verification: verification.summary, pr: readbackPr }) },
       ], { timeoutMs: 20000 });
       reply = String(drafted || "").trim();
     } catch { /* fall back to deterministic evidence reply */ }
@@ -394,7 +402,9 @@ export async function executeApprovedMcpWrite({
   if (clearedPr && targetTask?.taskId && env?.TASKS) {
     await updateTaskRecord(env, targetTask, null, { boundPr: null, inheritPr: null, pendingAction: null }).catch(() => {});
   }
-  await safeAudit(env, targetTask, "mcp.write.verified", { toolName, repo: targetRepo, prNumber: args.pr_number || null, verified: true });
+  const isVerified = Boolean(verification?.verified);
+  if (!isVerified && !reply.includes("未回读")) reply = reply + "（未回读）";
+  await safeAudit(env, targetTask, isVerified ? "mcp.write.verified" : "mcp.write.unverified", { toolName, repo: targetRepo, prNumber: args.pr_number || null, verified: isVerified, unverifiedReason: verification?.unverifiedReason || null });
 
   const latestThread = targetTask?.taskId
     ? await getTaskRecord(env, user.userId, repo, targetTask.taskId).catch(() => targetTask)
@@ -410,7 +420,8 @@ export async function executeApprovedMcpWrite({
   return json({
     kind: "chat",
     reply,
-    verified: true,
+    verified: isVerified,
+    ...(!isVerified ? { unverified: true, unverifiedReason: verification?.unverifiedReason || "readback_not_verified" } : {}),
     verification: { tool: verification.verifyTool, summary: verification.summary },
     pendingAction: null,
     pendingActionCleared: true,

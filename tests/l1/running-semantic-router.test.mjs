@@ -120,3 +120,57 @@ test("new_task spawns an independent task without inheriting parent branch or co
   assert.ok(ev.events.some((e) => e.type === "router.classified"));
   assert.ok(ev.events.some((e) => e.type === "task.spawned"));
 });
+
+test("model tie-break enforces strict 0.64 rejected vs 0.65 accepted boundary", async () => {
+  const task = makeTask("sr-boundary");
+  const rej = await routeRunningMessage({
+    message: "在65",
+    task,
+    provider: { async complete() { return JSON.stringify({ route: "correction", confidence: 0.64 }); } },
+  });
+  assert.equal(rej.needsClarification, true);
+  assert.equal(rej.route, null);
+  assert.equal(rej.layer, "clarify");
+
+  const acc = await routeRunningMessage({
+    message: "在65",
+    task,
+    provider: { async complete() { return JSON.stringify({ route: "correction", confidence: 0.65 }); } },
+  });
+  assert.equal(acc.needsClarification, false);
+  assert.equal(acc.route, "correction");
+  assert.equal(acc.layer, "model_tiebreak");
+  assert.equal(acc.confidence, 0.65);
+});
+
+test("low-confidence dynamic clarification changes with task context (no fixed template)", async () => {
+  const env = makeEnv();
+  const taskA = makeTask("sr-ctx-a", { instruction: "重写支付回调签名校验", steps: [{ id: "s1", title: "检查 webhook 签名逻辑", status: "in_progress" }] });
+  const taskB = makeTask("sr-ctx-b", { instruction: "升级数据库迁移脚本", steps: [{ id: "s1", title: "校验 SQL 回滚脚本", status: "in_progress" }] });
+  await createTaskRecord(env, taskA);
+  await createTaskRecord(env, taskB);
+  const capturedContexts = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init?.body || "{}");
+    const lastUser = body.messages?.[body.messages.length - 1]?.content || "";
+    if (lastUser.includes("semanticTopCandidates")) {
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ route: "question", confidence: 0.4 }) } }] });
+    }
+    capturedContexts.push(lastUser);
+    const parsed = JSON.parse(lastUser || "{}");
+    return Response.json({ choices: [{ message: { content: "关于「" + parsed.currentStep + "」，你指的是当前任务里的调整吗？" } }] });
+  };
+  try {
+    const rA = await (await handleRunningTaskMessage({ taskId: taskA.taskId, repo: REPO, message: "在65" }, env, USER)).json();
+    const rB = await (await handleRunningTaskMessage({ taskId: taskB.taskId, repo: REPO, message: "在65" }, env, USER)).json();
+    assert.equal(rA.kind, "running_clarify");
+    assert.equal(rB.kind, "running_clarify");
+    assert.match(rA.reply, /webhook 签名逻辑/);
+    assert.match(rB.reply, /SQL 回滚脚本/);
+    assert.notEqual(rA.reply, rB.reply);
+    assert.equal(capturedContexts.length, 2);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

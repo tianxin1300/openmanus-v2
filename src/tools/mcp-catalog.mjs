@@ -54,7 +54,7 @@ export function classifyMcpTool(name) {
   const toolName = String(name || "").trim();
   if (!toolName || FORBIDDEN_CHAT_TOOLS.has(toolName)) return "forbidden";
   if (GATED_WRITE_TOOLS.has(toolName)) return "write_gated";
-  if (/^(?:get|list|search|compare|download)_/i.test(toolName)) return "read";
+  if (toolName === "codespaces_list" || /^(?:get|list|search|compare|download)_/i.test(toolName)) return "read";
   return "write_gated";
 }
 
@@ -247,7 +247,47 @@ export async function verifyMcpWriteReadback({ env, toolName, args, scope, callT
       };
     }
   }
-  return { verified: true, verifyTool: null, verifyArgs: null, data: null, summary: "已取得工具返回证据。" };
+  if (toolName === "update_ref") {
+    const rawRef = String(args?.ref || "").trim();
+    const ref = rawRef.startsWith("refs/") ? rawRef.slice(5) : rawRef;
+    const expectedSha = String(args?.sha || "").trim().toLowerCase();
+    const readback = parseMcpToolObject(await callTool(env, "get_ref", { repo, ref }, scope));
+    const actualSha = String(readback?.object?.sha || readback?.sha || "").trim().toLowerCase();
+    const verified = Boolean(expectedSha && actualSha && actualSha === expectedSha);
+    return {
+      verified,
+      verifyTool: "get_ref",
+      verifyArgs: { repo, ref },
+      data: readback,
+      summary: verified
+        ? "回读验证通过：引用 " + ref + " 已指向 " + actualSha.slice(0, 8) + "。"
+        : "回读验证未通过：引用 " + ref + " 当前指向 " + (actualSha ? actualSha.slice(0, 8) : "unknown") + "（期望 " + (expectedSha ? expectedSha.slice(0, 8) : "missing") + "）。",
+    };
+  }
+  if (toolName === "cancel_run") {
+    const runId = Number(args?.run_id ?? 0);
+    const readback = parseMcpToolObject(await callTool(env, "get_run", { repo, run_id: runId }, scope));
+    const status = String(readback?.status || "").toLowerCase();
+    const conclusion = String(readback?.conclusion || "").toLowerCase();
+    const verified = status === "cancelled" || (status === "completed" && conclusion === "cancelled");
+    return {
+      verified,
+      verifyTool: "get_run",
+      verifyArgs: { repo, run_id: runId },
+      data: readback,
+      summary: verified
+        ? "回读验证通过：Run #" + runId + " 已取消（" + status + (conclusion ? "/" + conclusion : "") + "）。"
+        : "回读验证未通过：Run #" + runId + " 当前状态为 " + (status || "unknown") + (conclusion ? "/" + conclusion : "") + "。",
+    };
+  }
+  return {
+    verified: false,
+    verifyTool: null,
+    verifyArgs: null,
+    unverifiedReason: "no_readback_implemented",
+    data: null,
+    summary: "已执行「" + toolName + "」，但未回读（当前未实现该工具的自动回读校验）。",
+  };
 }
 
 export function assertWriteCompletionEvidence({ toolName, execResult, verification }) {

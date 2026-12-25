@@ -69,7 +69,7 @@ function makeEnv(access, mcpCalls = []) {
       fetch: async (req) => {
         const body = await req.json();
         mcpCalls.push(body);
-        return Response.json({ result: { content: [{ type: "text", text: "{}" }] } });
+        return Response.json({ jsonrpc: "2.0", id: body.id ?? 1, result: body.method === "tools/list" ? { tools: [{ name: "get_pr", description: "Read PR", inputSchema: { type: "object" } }] } : { content: [{ type: "text", text: "{}" }] } });
       },
     },
   };
@@ -110,7 +110,7 @@ test("semantic routing: plain chat Q&A returns pure text with no branch, task, o
     assert.equal(data.kind, "chat");
     assert.equal(data.taskId, undefined);
     assert.equal(data.pr, undefined);
-    assert.equal(mcpCalls.length, 0);
+    assert.deepEqual(mcpCalls.map((c) => c.method), ["tools/list"]);
   } finally {
     restore();
   }
