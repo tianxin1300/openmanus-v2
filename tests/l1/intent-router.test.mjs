@@ -19,7 +19,8 @@ test("layer one routes punctuation questions, cancel words, shell commands and P
   assert.equal(classifyDeterministicIntent("https://github.com/acme/repo/pull/65").intent, "clarify_slot");
   assert.equal(classifyDeterministicIntent("删除 docs/old.md", { running: true }).intent, "correction");
   for (const phrase of ["你修改了哪些文件", "下一步是什么", "现在更新到哪了"]) assert.equal(classifyDeterministicIntent(phrase, { running: true }).intent, "running_question", phrase);
-  assert.notEqual(classifyDeterministicIntent("git是什么", { running: true })?.intent, "command_execution");
+  assert.equal(classifyDeterministicIntent("git是什么", { running: true })?.intent, "running_question");
+  assert.equal(classifyDeterministicIntent("git 是干什么的？", { running: false })?.intent, "chat");
   assert.equal(classifyDeterministicIntent("删掉", { running: true }), null);
 });
 
