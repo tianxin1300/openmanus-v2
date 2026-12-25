@@ -98,7 +98,7 @@ test("tools/list declares 75 tools with strict schemas and includes the expanded
     "list_issues", "get_issue", "create_issue", "list_workflows", "list_runs",
     "get_run", "list_run_jobs", "get_job_logs", "cancel_run", "rerun_run",
     "list_releases", "get_release", "list_tags", "get_rate_limit",
-    "get_token_permissions", "codespaces_list"
+    "get_token_permissions", "codespaces_list", "git_ops"
   ]) {
     assert.ok(names.has(required), "missing tool " + required);
   }
