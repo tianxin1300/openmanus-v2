@@ -5,28 +5,13 @@ import { json, readJson } from "../shared/http.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
 import { logInstallationValidationFailed, writeInstallationStage } from "./github-app-audit.mjs";
 import { privateKeyBytes } from "./github-app-crypto.mjs";
+import { getInstallationToken as getCachedInstallationToken, getInstallationTokenExpiresAt, invalidateInstallationToken, getCachedGithubAppAccess, setCachedGithubAppAccess, clearGithubAppAccessCache, invalidateGithubAppAccessCache } from "./github-app-cache.mjs";
+export { clearGithubAppAccessCache };
 const API = "https://api.github.com";
 const API_VERSION = "2022-11-28";
 const STATE_TTL_MS = 10 * 60 * 1000;
 const TOKEN_MARGIN_MS = 60 * 1000;
 const INSTALLATION_ACCESS_TTL_MS = 5 * 60 * 1000;
-const tokenCache = new Map();
-const installationAccessCache = new WeakMap();
-function installationCache(env) {
-  const binding = env?.CONNECTIONS;
-  if (!binding || (typeof binding !== "object" && typeof binding !== "function")) return null;
-  let cache = installationAccessCache.get(binding);
-  if (!cache) { cache = new Map(); installationAccessCache.set(binding, cache); }
-  return cache;
-}
-export function clearGithubAppAccessCache(userId, env) {
-  const cache = installationCache(env);
-  if (!cache) return;
-  if (!userId) { cache.clear(); return; }
-  const prefix = appConfig(env).appId + ":" + String(userId) + ":";
-  for (const key of cache.keys()) if (key.startsWith(prefix)) cache.delete(key);
-}
-function invalidateInstallationAccessCache(userId, env) { clearGithubAppAccessCache(userId, env); }
 function validCallbackUrl(raw) {
   try { const u = new URL(String(raw || "").trim()); return u.protocol === "https:" && u.pathname === "/api/github/app/callback" && !u.search && !u.hash ? u.toString() : ""; } catch { return ""; }
 }
