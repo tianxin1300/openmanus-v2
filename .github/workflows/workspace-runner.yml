@@ -48,10 +48,6 @@ jobs:
           TARGET_BRANCH: ${{ inputs.branch }}
           INPUT_REPO: ${{ inputs.repo }}
           TIMEOUT_SEC: ${{ inputs.timeout_sec }}
-          if [ "$INPUT_REPO" != "$GITHUB_REPOSITORY" ]; then
-            echo "ERROR: runner_repository_input_mismatch"
-            exit 1
-          fi
         run: |
           if [ -z "$TARGET_BRANCH" ] || [ "$TARGET_BRANCH" = "main" ] || [[ "$TARGET_BRANCH" == main/* ]] || [ "$TARGET_BRANCH" = "master" ]; then
             echo "ERROR: protected_branch_exec_denied"
@@ -78,6 +74,10 @@ jobs:
         env:
           EXPECTED_SHA: ${{ inputs.snapshot_sha }}
         run: |
+          if [ "$INPUT_REPO" != "$GITHUB_REPOSITORY" ]; then
+            echo "ERROR: runner_repository_input_mismatch"
+            exit 1
+          fi
           ACTUAL_SHA="$(git rev-parse HEAD)"
           if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
             echo "ERROR: snapshot_sha_mismatch expected=$EXPECTED_SHA actual=$ACTUAL_SHA"
