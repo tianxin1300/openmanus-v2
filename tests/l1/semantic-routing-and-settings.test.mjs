@@ -144,7 +144,6 @@ test("semantic routing: explicit change request creates task and starts full dyn
   let callNum = 0;
   const restore = mockFetch(access, () => {
     callNum += 1;
-    if (callNum === 1) return JSON.stringify({ intent: "work", confidence: 0.95, missingSlots: [] });
     return JSON.stringify({ steps: [{ id: "update-doc", title: "更新说明文档" }] });
   });
   try {
