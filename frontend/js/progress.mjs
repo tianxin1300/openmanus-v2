@@ -314,7 +314,9 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
   const showActions = showDiffBtn || showDeploy || (awaiting && !approved && ciReady);
   setVisible(panel.querySelector("#task-actions"), showActions);
   setVisible(panel.querySelector("#show-diff"), showDiffBtn);
-  setVisible(panel.querySelector("#approve-task"), awaiting && !approved);
+  const approve = panel.querySelector("#approve-task");
+  setVisible(approve, awaiting && !approved && ciReady);
+  if (approve) { approve.disabled = awaiting && !ciReady; approve.title = awaiting && !ciReady ? "CI 尚未全部通过，暂不能批准合并" : ""; }
   setVisible(panel.querySelector("#deploy-task"), showDeploy);
   if (!awaiting || approved) {
     setVisible(panel.querySelector("#approve-cancel"), false);
