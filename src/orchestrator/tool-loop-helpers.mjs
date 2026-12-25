@@ -16,6 +16,46 @@ export const READBACK_TOOL_MAP = Object.freeze({
   cancel_run: "get_run",
 });
 
+export function extractTargetMeta(args = {}, fallbackRepo = "") {
+  const src = args && typeof args === "object" ? args : {};
+  const repo = String(src.repo || fallbackRepo || "").trim().toLowerCase() || null;
+  const prRaw = src.pr_number ?? src.prNumber ?? src.pull_number ?? src.number;
+  const prNum = Number(prRaw);
+  const pr_number = Number.isInteger(prNum) && prNum > 0 ? prNum : null;
+  const branch = typeof src.branch === "string" && src.branch.trim() ? src.branch.trim() : null;
+  const path = typeof src.path === "string" && src.path.trim() ? src.path.trim().replace(/^\/+/, "") : null;
+  const ref = typeof src.ref === "string" && src.ref.trim() ? src.ref.trim() : null;
+  const runRaw = src.run_id ?? src.runId;
+  const runNum = Number(runRaw);
+  const run_id = Number.isInteger(runNum) && runNum > 0 ? runNum : null;
+  return { repo, pr_number, branch, path, ref, run_id };
+}
+
+export function targetsMatch(writeTool, writeTarget = {}, readTarget = {}) {
+  const w = writeTarget || {};
+  const r = readTarget || {};
+  if (w.repo && (!r.repo || w.repo !== r.repo)) return false;
+  if (writeTool === "close_pr" || writeTool === "merge_pr") {
+    return w.pr_number !== null && w.pr_number !== undefined && w.pr_number === r.pr_number;
+  }
+  if (writeTool === "delete_branch") {
+    return Boolean(w.branch) && w.branch === r.branch;
+  }
+  if (writeTool === "delete_file") {
+    if (!w.path || w.path !== r.path) return false;
+    if (w.ref && w.ref !== r.ref) return false;
+    if (w.branch && w.branch !== r.branch) return false;
+    return true;
+  }
+  if (writeTool === "update_ref") {
+    return Boolean(w.ref) && w.ref === r.ref;
+  }
+  if (writeTool === "cancel_run") {
+    return w.run_id !== null && w.run_id !== undefined && w.run_id === r.run_id;
+  }
+  return false;
+}
+
 export async function emitThreadEvents(env, task, events) {
   return appendTaskEvents(env, task, events);
 }

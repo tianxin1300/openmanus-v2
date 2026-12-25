@@ -190,8 +190,8 @@ test("4. all task states and dynamic step labels render in Chinese without expos
   }
 });
 
-test("5. AWAITING_APPROVAL expires after 24h, clears index, and preserves Diff/PR/audit evidence", async () => {
-  assert.equal(APPROVAL_TTL_MS, 24 * 60 * 60 * 1000);
+test("5. AWAITING_APPROVAL expires after 6h, clears index, and preserves Diff/PR/audit evidence", async () => {
+  assert.equal(APPROVAL_TTL_MS, 6 * 60 * 60 * 1000);
   assert.equal(canTransition("AWAITING_APPROVAL", "EXPIRED"), true);
   assert.equal(canTransition("EXPIRED", "DELIVERED"), false);
 

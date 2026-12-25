@@ -18,6 +18,16 @@ export function sanitizeEvent(raw, at = new Date().toISOString()) {
   const clean = {};
   for (const [key, value] of Object.entries(data).slice(0, 20)) {
     if (key === "lines" && Array.isArray(value)) clean.lines = value.slice(0, MAX_LINES).map((line) => clip(line));
+    else if (key === "target" && value && typeof value === "object" && !Array.isArray(value)) {
+      const targetClean = {};
+      for (const tk of ["repo", "pr_number", "branch", "path", "ref", "run_id"]) {
+        const tv = value[tk];
+        if (tv === null || tv === undefined) continue;
+        if (typeof tv === "number" || typeof tv === "boolean") targetClean[tk] = tv;
+        else targetClean[tk] = clip(tv, 200);
+      }
+      clean.target = targetClean;
+    }
     else if (Array.isArray(value)) clean[key] = value.slice(0, 50).map((item) => clip(item, 300));
     else if (value === null || typeof value === "number" || typeof value === "boolean") clean[key] = value;
     else clean[key] = clip(value, 500);

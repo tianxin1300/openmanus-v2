@@ -122,6 +122,11 @@ export const api = {
       method: "POST",
       body: "{}",
     }),
+  expireTask: (id, repo) =>
+    request("/api/tasks/" + encodeURIComponent(id) + "/expire?repo=" + encodeURIComponent(repo), {
+      method: "POST",
+      body: "{}",
+    }),
   deleteTask: (id, repo) =>
     request("/api/tasks/" + encodeURIComponent(id) + "?repo=" + encodeURIComponent(repo), { method: "DELETE" }),
   cancel: (id, repo) =>
