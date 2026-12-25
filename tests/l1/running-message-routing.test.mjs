@@ -230,6 +230,19 @@ test("explaining a pasted command answers in chat without changing the running t
   }
 });
 
+test("verification-stage correction is answered honestly and is not appended to the task", async () => {
+  const env = makeEnv();
+  const task = { ...makeTask("running-verifying-correction-0001"), status: "VERIFYING", headSha: "a".repeat(40) };
+  await createTaskRecord(env, task);
+  const response = await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "下一章补充风险分析" }, env, user);
+  const result = await response.json();
+  assert.equal(result.kind, "running_chat");
+  assert.match(result.reply, /不会再注入当前任务/);
+  const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
+  assert.equal(saved.messages.length, task.messages.length);
+  assert.equal(saved.latestCorrectionAt, undefined);
+});
+
 test("a concrete single-file deletion is injected without asking the user to repeat the target", async () => {
   const env = makeEnv();
   const task = makeTask("running-delete-file-0001");
