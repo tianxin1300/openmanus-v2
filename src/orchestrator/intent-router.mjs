@@ -96,6 +96,7 @@ function routerConfig(env, examples, threshold, modelThreshold) {
 export function classifyDeterministicIntent(message, { running = false } = {}) {
   const text = String(message || "").trim();
   if (!text) return null;
+  if (/^git\\s*(?:是什么|是干什么的|代表什么)[？?。.!！…]*$/u.test(text)) return { intent: running ? "running_question" : "chat", layer: 1, confidence: 1, missingSlots: [] };
   if (looksLikeCancelIntent(text) || /^(?:取消|停止|终止|中止|停下|停掉)[。！!？?]*$/u.test(text)) {
     return { intent: "cancel", layer: 1, confidence: 1, missingSlots: [] };
   }
