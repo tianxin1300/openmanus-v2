@@ -388,8 +388,7 @@ export function resolvePendingActionTurn({ pendingAction, message, repo, continu
   let resolvedPaths = [];
   if (explicitPaths.length) resolvedPaths = explicitPaths;
   else if (pendingAction.missingSlots?.includes("confirmation") && pendingAction.knownParams?.targetPaths?.length) {
-    const sameSelection = selectedIndexes.length && selectedIndexes.length === pendingAction.selectionIndexes?.length
-      && selectedIndexes.every((n, i) => n === pendingAction.selectionIndexes[i]);
+    const sameSelection = selectedIndexes.length && selectedIndexes.length === pendingAction.selectionIndexes?.length && selectedIndexes.every((n, i) => n === pendingAction.selectionIndexes[i]);
     if (confirmed || sameSelection) resolvedPaths = pendingAction.knownParams.targetPaths;
     else if (selectedIndexes.length) {
       const selectedPaths = candidates.filter((_, i) => selectedIndexes.includes(i + 1)).map((c) => c.path);
