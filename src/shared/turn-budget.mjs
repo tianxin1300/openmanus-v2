@@ -99,14 +99,15 @@ function cachedMcp(turn, binding) {
     async fetch(request) {
       const rpc = await request.clone().json().catch(() => null);
       const isList = rpc?.method === "tools/list";
-      if (isList && toolsCache && toolsCache.expiresAt > Date.now()) {
-        return Response.json({ jsonrpc: "2.0", id: rpc.id, result: toolsCache.result });
+      const cached = toolsCache.get(binding);
+      if (isList && cached && cached.expiresAt > Date.now()) {
+        return Response.json({ jsonrpc: "2.0", id: rpc.id, result: cached.result });
       }
       turn.internal += 1;
       const response = await binding.fetch(request);
       if (isList && response.ok) {
         const data = await response.clone().json().catch(() => null);
-        if (Array.isArray(data?.result?.tools) && data.result.tools.length) toolsCache = { result: data.result, expiresAt: Date.now() + TOOLS_TTL_MS };
+        if (Array.isArray(data?.result?.tools) && data.result.tools.length) toolsCache.set(binding, { result: data.result, expiresAt: Date.now() + TOOLS_TTL_MS });
       }
       return response;
     },
