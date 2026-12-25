@@ -75,9 +75,9 @@ export async function checkTaskViewports(page) {
   const longTokenTask = {
     taskId: "overflow-check-007de4ae",
     repo: "tianxin1300/openmanus-v2",
-    instruction: "校验超长报错码_model_returned_no_patches_for_step:create-branch_和长路径换行",
+    instruction: "校验长错误说明与超长路径换行",
     status: "FAILED",
-    error: "步骤「创建分支」失败：model_returned_no_patches_for_step:create-branch-with-very-long-unbroken-identifier_007de4ae_abcdef0123456789abcdef0123456789",
+    error: "创建分支步骤未能完成，任务尚未交付；没有文件被写入。请检查 GitHub App 对目标仓库的访问权限、当前分支是否存在，以及目标文件路径是否正确，再重试。",
     branch: "code/task-007de4ae-long-unbroken-branch-name",
     headSha: "0ecba198a787cc10292ada6043c027e670863a48",
     pr: null,
