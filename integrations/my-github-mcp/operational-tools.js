@@ -152,7 +152,7 @@ async function ciWatch(args, context, env) {
     if (run.status === "completed") break;
     if (Date.now() - started >= timeout * 1000) {
       const report = await jobReport(repo, runId, context.installation_token);
-      return { repository: repo, run_id: runId, status: run.status, conclusion: run.conclusion || null, timed_out: true, completed: false, jobs: report.required, skipped_jobs: report.skipped, message: "Run 未在超时上限内完成，未报告成功" };
+      return { repository: repo, run_id: runId, status: run.status, conclusion: run.conclusion || null, timed_out: true, completed: false, run_success: false, all_checks_passed: false, success: false, jobs: report.required, skipped_jobs: report.skipped, message: "Run 未在超时上限内完成，未报告成功" };
     }
     await new Promise((resolve) => setTimeout(resolve, Number(env?.CI_WATCH_POLL_MS || 2000)));
   }
