@@ -319,7 +319,7 @@ const homeView = createHomeView({
   api,
   getAllowedRepos: () => allowedRepos,
   getShowArchived: () => Boolean(userSettings.showArchived),
-  onNewChat: () => { homeInput?.focus(); },
+  onNewChat: () => { clearConversation(); showChatView(); input.focus(); },
   onEnterRepo: (nextRepo) => { setRepo(nextRepo); renderTopbarRepositories(); },
   onOpenTask: (item) => loadTaskById(item.taskId, item.repo, { markRead: true }),
   onOpenItemMenu: (item) => itemSheet.open(item),
