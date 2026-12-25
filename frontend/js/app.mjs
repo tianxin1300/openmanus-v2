@@ -204,20 +204,7 @@ function clearConversation() {
   renderIdleProgress(panel);
   syncComposerMode(); syncTopbar(); syncThreadBindingBar(); syncThreadUrl(repo(), "");
 }
-async function poll(taskId, targetRepo) {
-  pollController?.abort();
-  const ctrl = new AbortController();
-  pollController = ctrl;
-  while (!ctrl.signal.aborted) {
-    try {
-      const task = await api.task(taskId, targetRepo);
-      if (ctrl.signal.aborted) return;
-      paint(task, { notify: true });
-      if (isTerminalStatus(task.status) && task.deployStatus !== "pending" && task.ci?.status !== "pending") return;
-    } catch {}
-    await new Promise((resolve) => setTimeout(resolve, 2500));
-  }
-}
+function followTask(task, targetRepo) { taskPanel.track({ ...task, repo: targetRepo }, { focus: true }); }
 async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
   const seq = ++loadSeq;
   showChatView();
