@@ -48,6 +48,11 @@ on:
         required: false
         default: ""
         type: string
+      read_only:
+        description: When "true", allow read-only commands on main and skip commit/push
+        required: false
+        default: "false"
+        type: string
 
 permissions:
   contents: write
@@ -63,19 +68,27 @@ jobs:
           INPUT_REPO: ${{ inputs.repo }}
           TIMEOUT_SEC: ${{ inputs.timeout_sec }}
           REQUEST_ID: ${{ inputs.request_id }}
+          READ_ONLY: ${{ inputs.read_only }}
         run: |
           if [ "$INPUT_REPO" != "$GITHUB_REPOSITORY" ]; then
             echo "ERROR: runner_repository_input_mismatch"
             exit 1
           fi
           if ! [[ "$REQUEST_ID" =~ ^mcp-[0-9a-f]{48}$ ]]; then echo "ERROR: invalid_relay_request_id"; exit 1; fi
-          if [ -z "$TARGET_BRANCH" ] || [ "$TARGET_BRANCH" = "main" ] || [[ "$TARGET_BRANCH" == main/* ]] || [ "$TARGET_BRANCH" = "master" ]; then
-            echo "ERROR: protected_branch_exec_denied"
-            exit 1
-          fi
-          if ! [[ "$TARGET_BRANCH" =~ ^code/[A-Za-z0-9._/-]+$ ]]; then
-            echo "ERROR: invalid_task_branch_prefix"
-            exit 1
+          if [ "$READ_ONLY" = "true" ]; then
+            if [ -z "$TARGET_BRANCH" ] || { [ "$TARGET_BRANCH" != "main" ] && ! [[ "$TARGET_BRANCH" =~ ^code/[A-Za-z0-9._/-]+$ ]]; }; then
+              echo "ERROR: invalid_readonly_branch"
+              exit 1
+            fi
+          else
+            if [ -z "$TARGET_BRANCH" ] || [ "$TARGET_BRANCH" = "main" ] || [[ "$TARGET_BRANCH" == main/* ]] || [ "$TARGET_BRANCH" = "master" ]; then
+              echo "ERROR: protected_branch_exec_denied"
+              exit 1
+            fi
+            if ! [[ "$TARGET_BRANCH" =~ ^code/[A-Za-z0-9._/-]+$ ]]; then
+              echo "ERROR: invalid_task_branch_prefix"
+              exit 1
+            fi
           fi
           if ! [[ "$TIMEOUT_SEC" =~ ^[0-9]+$ ]] || [ "$TIMEOUT_SEC" -lt 10 ] || [ "$TIMEOUT_SEC" -gt 300 ]; then
             echo "ERROR: timeout_sec_out_of_range"
@@ -159,6 +172,7 @@ jobs:
           TOOL_CALL_ID: ${{ inputs.tool_call_id }}
           CLAIM_ID: ${{ inputs.claim_id }}
           TENANT_KEY: ${{ inputs.tenant_key }}
+          READ_ONLY: ${{ inputs.read_only }}
           INPUT_REPO: ${{ inputs.repo }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.RUNNER_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.RUNNER_ACCESS_CLIENT_SECRET }}
@@ -283,6 +297,7 @@ jobs:
             "COMMANDS_JSON=$COMMANDS_JSON" \
             "TASK_ID=$TASK_ID" \
             "TOOL_CALL_ID=$TOOL_CALL_ID" \
+            "READ_ONLY=$READ_ONLY" \
             "RUNNER_TEMP=$SANDBOX_RESULT_DIR"
           set +e
           sudo -u nobody -- /usr/bin/env -i "${SANDBOX_ENV_ARGS[@]}" node --input-type=module -e '
@@ -324,6 +339,12 @@ jobs:
                 resolve({ exitCode: code ?? 1, timedOut: Boolean(signal) && durationMs >= timeoutMs - 100, error: spawnError, durationMs, stdout: tail.stdout, stderr: tail.stderr });
               });
             });
+            const readOnlyMode = process.env.READ_ONLY === "true";
+            const readOnlyBins = new Set(["ls", "cat", "head", "tail", "wc", "grep", "rg", "pwd", "echo", "test"]);
+            const readOnlyGit = new Set(["status", "diff", "log", "show", "rev-parse", "ls-files", "grep"]);
+            const branchWriteFlags = new Set(["-d", "-D", "-m", "-M", "-c", "-C", "--delete", "--move", "--copy", "--force", "-f", "--set-upstream-to", "-u", "--unset-upstream", "--edit-description", "--create-reflog"]);
+            const branchReadFlags = new Set(["--show-current", "--list", "-l", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "--merged", "--no-merged", "--contains", "--no-contains", "--points-at", "--sort", "--format", "--abbrev", "--no-abbrev", "--color", "--no-color", "--column", "--no-column"]);
+            const findWriteFlags = new Set(["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"]);
             for (const [index, item] of commands.entries()) {
               const cmd = typeof item?.command === "string" ? item.command : "";
               const binary = typeof item?.binary === "string" ? item.binary : "";
@@ -336,6 +357,14 @@ jobs:
                 throw new Error("npm_subcommand_not_allowlisted:" + String(args[0] || "none") + ":" + String(args[1] || ""));
               }
               if (binary === "node" && args.some((arg) => nodeDeniedFlags.has(arg))) throw new Error("node_inline_eval_blocked");
+              if (readOnlyMode) {
+                const okRo = readOnlyBins.has(binary)
+                  || (binary === "git" && (readOnlyGit.has(args[0]) || (args[0] === "branch" && args.slice(1).every((a) => !branchWriteFlags.has(a.split("=")[0]) && (!a.startsWith("-") || branchReadFlags.has(a.split("=")[0]))))))
+                  || (binary === "find" && !args.some((a) => findWriteFlags.has(a)))
+                  || (binary === "node" && args.length === 1 && (args[0] === "--version" || args[0] === "-v"))
+                  || (binary === "npm" && ["ls", "audit", "--version", "-v"].includes(args[0]));
+                if (!okRo) throw new Error("command_denied_in_readonly_mode:" + String(cmd).slice(0, 80));
+              }
               emit("command.started", { index, command: cmd });
               const res = await runCommand(binary, args, index);
               emit("command.finished", { index, command: cmd, exitCode: res.exitCode, timedOut: res.timedOut, durationMs: res.durationMs });
@@ -365,6 +394,7 @@ jobs:
 
       - name: Commit task branch updates without credentials
         id: commit_task_branch
+        if: inputs.read_only != 'true'
         env:
           TARGET_BRANCH: ${{ inputs.branch }}
           EXPECTED_SNAPSHOT_SHA: ${{ inputs.snapshot_sha }}
@@ -431,6 +461,7 @@ jobs:
             }
           '
       - name: Push task branch updates with scoped token
+        if: inputs.read_only != 'true'
         env:
           TARGET_BRANCH: ${{ inputs.branch }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

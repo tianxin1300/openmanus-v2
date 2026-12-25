@@ -26,7 +26,7 @@ import { LONGDOC_SYSTEM_RULES, executeLongDocWorkStep, isLongDocRequest, measure
 import { buildContinuityPromptBlock } from "./continuity.mjs";
 import { looksLikeDeleteIntent } from "./pending-action.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
-import { startStepTiming, completeStepTiming, computeTaskTimings } from "./fast-lane.mjs";
+import { startStepTiming, completeStepTiming, computeTaskTimings } from "./step-timing.mjs";
 import { requestCiFollowUpSchedule } from "./async-ci.mjs";
 import { completeWithStepHeartbeat, withStepHeartbeat } from "./step-heartbeat.mjs";
 import { buildPullRequestBody } from "./pr-state.mjs";

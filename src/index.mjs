@@ -19,6 +19,7 @@ import {
   deleteTask,
   requestDeploy,
 } from "./orchestrator/tasks.mjs";
+import { decideTaskApproval } from "./orchestrator/approval-decision.mjs";
 import { getRuntimeStatus, deployRuntimeManual } from "./orchestrator/deploy.mjs";
 import { readTaskEvidence, queryEvidence, recoverAudit } from "./orchestrator/evidence.mjs";
 import { getSettings, updateSettings, readUserSettings } from "./orchestrator/settings.mjs";
@@ -116,6 +117,7 @@ export default {
         if (request.method === "GET" && action === "plugins") return await readTaskPlugins(id, url, env, principal);
         if (request.method === "GET" && action === "evidence") return await readTaskEvidence(id, url, env, principal);
         if (request.method === "POST" && action === "approve") return await approveTask(id, url, env, principal);
+        if (request.method === "POST" && action === "approval-decision") return await decideTaskApproval(id, request, url, env, principal);
         if (request.method === "POST" && action === "cancel") return await cancelTask(id, url, env, principal);
         if (request.method === "POST" && action === "deploy") return await requestDeploy(id, url, env, principal);
         if (request.method === "POST" && action === "duplicate") return await duplicateTask(id, url, env, principal);

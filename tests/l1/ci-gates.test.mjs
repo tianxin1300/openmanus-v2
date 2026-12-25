@@ -194,6 +194,7 @@ test("repository governance baseline and hardcode allowlist match approved contr
     "frontend/index.html",
     "frontend/js/api.mjs",
     "frontend/js/app.mjs",
+    "frontend/js/approval-card.mjs",
     "frontend/js/file-viewer-menu.mjs",
     "frontend/js/file-viewer.mjs",
     "frontend/js/fixture.mjs",

@@ -165,238 +165,76 @@ test("chat deployment confirmations resolve to the deployment channel, not works
 
 test("chat command confirmation handler uses workspace_exec and the production deployment adapters", async () => {
   const entry = await readFile(new URL("../../src/orchestrator/entry.mjs", import.meta.url), "utf8");
+  const decision = await readFile(new URL("../../src/orchestrator/approval-decision.mjs", import.meta.url), "utf8");
   const execution = await readFile(new URL("../../src/orchestrator/command-execution.mjs", import.meta.url), "utf8");
   const principal = await readFile(new URL("../../src/orchestrator/principal.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(principal, /workspace:exec/);
   assert.match(execution, /"workspace:exec"/);
-  assert.match(entry, /handleConfirmedChatCommand/);
+  assert.match(entry, /runChatToolLoop/);
+  assert.doesNotMatch(entry, /fast-lane/);
+  assert.match(decision, /executeConfirmedCommand/);
   assert.match(execution, /executeWorkspaceTool\(/);
   assert.match(execution, /deployRuntimeManual\(/);
   assert.match(execution, /rollbackRuntimeManual\(/);
   assert.match(execution, /execution\.logs/);
 });
 
-test("1. full repro E2E: delete from a merged PR requires explicit confirmation and never replays round 1", async () => {
-  const mcp = createFakeRepoMcp({ files: { "thesis.md": "# Academic Paper\\nLong content...\\n", "README.md": "# Repo\\n" } });
+test("single agent loop mounts tools for delete, command, and PR follow-ups without template hijacking", async () => {
+  const mcp = createFakeRepoMcp({ files: { "thesis.md": "# Academic Paper\nLong content...\n", "README.md": "# Repo\n" } });
   const env = makeEnv({ GROQ_API_KEY: "fixture-" + "repro", MCP_DISPATCH_TOKEN: "test-token", MY_GITHUB_MCP: mcp.binding });
   const now = new Date().toISOString();
   await createTaskRecord(env, {
     taskId: "task-29a2b7674897", rootThreadId: "thread-repro-65", threadType: "work", userId: USER.userId, repo: REPO, ref: "main",
-    branch: "code/task-29a2b7674897", mergeSha: "d".repeat(40), diff: [{ path: "thesis.md", status: "added", before: "", after: "# Academic Paper\\n" }],
+    branch: "code/task-29a2b7674897", mergeSha: "d".repeat(40), diff: [{ path: "thesis.md", status: "added", before: "", after: "# Academic Paper\n" }],
     pr: { number: 65, url: "https://example.com/pull/65", merged: true }, status: "DELIVERED", version: 1,
     instruction: "请写一篇关于分布式系统的学术论文，保存为 thesis.md",
     messages: [{ role: "user", content: "请写一篇关于分布式系统的学术论文，保存为 thesis.md" }],
     attachments: [], steps: [], correlationId: "corr-repro-65", createdAt: now, updatedAt: now,
   });
 
-  const origFetch = globalThis.fetch;
-  let classifierCalls = 0;
-  globalThis.fetch = async () => { classifierCalls++; return Response.json({ choices: [{ message: { content: JSON.stringify({ intent: "chat", confidence: 0.9, missingSlots: [] }) } }] }); };
-  try {
-    const res = await handleChat(new Request("https://v2.example.com/api/chat", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "删掉", repo: REPO, threadId: "task-29a2b7674897" }),
-    }), env, USER);
-    assert.equal(res.status, 200);
-    const body = await res.json();
-    assert.equal(body.kind, "clarify");
-    assert.equal(body.pendingAction?.actionType, "delete_file");
-    assert.deepEqual(body.pendingAction?.knownParams?.targetPaths, ["thesis.md"]);
-    assert.equal(classifierCalls, 0, "ambiguous destructive request is handled deterministically");
-
-    const confirmRes = await handleChat(new Request("https://v2.example.com/api/chat", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "确认删除", repo: REPO, threadId: body.threadId || "task-29a2b7674897" }),
-    }), env, USER);
-    assert.equal(confirmRes.status, 202, await confirmRes.clone().text());
-    assert.equal(classifierCalls, 0, "explicit confirmation must not re-call classifier");
-    const confirmed = await confirmRes.json();
-    assert.equal(confirmed.kind, "work");
-    assert.equal(confirmed.resolvedAction?.actionType, "delete_file");
-    assert.deepEqual(confirmed.resolvedAction?.targetPaths, ["thesis.md"]);
-
-    const task = await getTaskRecord(env, USER.userId, REPO, confirmed.taskId);
-    assert.equal(task.skipReplayHistory, true);
-    assert.equal(task.longDoc?.enabled ?? false, false);
-    assert.equal(task.steps.find((step) => step.source === "model")?.id, "delete-target-files");
-
-    await executeCodeTask(env, structuredClone(task), { provider: "fake", model: "fake-1", complete: async () => { throw new Error("unexpected LLM call"); } });
-    const done = await getTaskRecord(env, USER.userId, REPO, confirmed.taskId);
-    assert.equal(done.status, "AWAITING_APPROVAL");
-    assert.equal(done.pr?.number, 71);
-    assert.equal(done.diff?.[0]?.path, "thesis.md");
-    assert.equal(done.diff?.[0]?.status, "deleted");
-    assert.ok(mcp.calls.some((call) => call.name === "delete_file" && call.args.path === "thesis.md"));
-    assert.equal(mcp.calls.some((call) => call.name === "create_file"), false);
-  } finally {
-    globalThis.fetch = origFetch;
-  }
-});
-
-test("2. pasted rollback command, explanation, multi-file selection and deletion stay in one conversation", async () => {
-  const mcp = createFakeRepoMcp({ files: { "notes.md": "# Notes\n", "thesis.md": "# Thesis\n" } });
-  const env = makeEnv({ GROQ_API_KEY: "fixture-" + "clarify", MCP_DISPATCH_TOKEN: "test-token", MY_GITHUB_MCP: mcp.binding });
-  const now = new Date().toISOString();
-  await createTaskRecord(env, {
-    taskId: "task-multi-1", rootThreadId: "thread-multi-1", threadType: "work", userId: USER.userId, repo: REPO, ref: "main",
-    branch: "code/task-multi-1", mergeSha: "e".repeat(40), diff: [{ path: "notes.md", status: "added" }, { path: "thesis.md", status: "added" }],
-    pr: { number: 65, url: "https://example.com/pull/65", merged: true }, status: "DELIVERED", version: 1,
-    instruction: "请写一篇长篇学术论文和笔记", messages: [{ role: "user", content: "请写一篇长篇学术论文和笔记" }],
-    attachments: [], steps: [], correlationId: "corr-multi-1", createdAt: now, updatedAt: now,
-  });
-
-  const origFetch = globalThis.fetch;
-  let llmCalls = 0;
-  globalThis.fetch = async () => { llmCalls++; return Response.json({ choices: [{ message: { content: JSON.stringify({ kind: "work" }) } }] }); };
-  try {
-    const rollbackCommand = 'npx --yes wrangler@4 rollback 484299ef-2f18-442d-9725-b340bb251aa9 --name openmanus-v2 --message "Automatic rollback: production smoke or candidate verification failed"';
-    const r1 = await handleChat(new Request("https://v2.example.com/api/chat", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: rollbackCommand, repo: REPO, threadId: "task-multi-1" }),
-    }), env, USER);
-    assert.equal(r1.status, 200);
-    const d1 = await r1.json();
-    assert.equal(d1.kind, "clarify");
-    assert.equal(d1.pendingAction?.actionType, "command_confirmation");
-    assert.equal(d1.threadId, "task-multi-1");
-    assert.equal((await getTaskRecord(env, USER.userId, REPO, d1.threadId)).pendingAction.actionType, "command_confirmation");
-
-    const rExplain = await handleChat(new Request("https://v2.example.com/api/chat", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "解释", repo: REPO, threadId: d1.threadId }),
-    }), env, USER);
-    assert.equal(rExplain.status, 200);
-    const dExplain = await rExplain.json();
-    assert.equal(dExplain.kind, "chat");
-    assert.equal(dExplain.threadId, d1.threadId);
-    assert.equal((await getTaskRecord(env, USER.userId, REPO, d1.threadId)).pendingAction?.actionType, "command_confirmation");
-
-    const r2 = await handleChat(new Request("https://v2.example.com/api/chat", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "删掉", repo: REPO, threadId: dExplain.threadId }),
-    }), env, USER);
-    assert.equal(r2.status, 200);
-    const d2 = await r2.json();
-    assert.equal(d2.pendingAction?.status, "pending");
-    assert.equal(d2.pendingAction?.actionType, "delete_file");
-    assert.equal(d2.threadId, d1.threadId);
-    assert.ok(d2.reply.includes("1. notes.md") && d2.reply.includes("2. thesis.md"));
-    const llmBeforeSelection = llmCalls;
-
-    const r3a = await handleChat(new Request("https://v2.example.com/api/chat", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "全部1和2", repo: REPO, threadId: d2.threadId }),
-    }), env, USER);
-    assert.equal(r3a.status, 200);
-    const d3a = await r3a.json();
-    assert.equal(d3a.kind, "clarify");
-    assert.equal(d3a.threadId, d2.threadId, "selection must stay on the original thread id");
-    assert.deepEqual(d3a.pendingAction?.knownParams?.targetPaths, ["notes.md", "thesis.md"]);
-    assert.deepEqual(d3a.pendingAction?.missingSlots, ["confirmation"]);
-    const selectedRoot = await getTaskRecord(env, USER.userId, REPO, d3a.threadId);
-    assert.deepEqual(selectedRoot.pendingAction.selectionIndexes, [1, 2]);
-    assert.deepEqual(selectedRoot.pendingAction.knownParams.targetPaths, ["notes.md", "thesis.md"]);
-
-    const r3b = await handleChat(new Request("https://v2.example.com/api/chat", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "1+2", repo: REPO, threadId: d3a.threadId }),
-    }), env, USER);
-    assert.equal(r3b.status, 202);
-    assert.equal(llmCalls, llmBeforeSelection, "slot fill must not invoke the classifier or model");
-    const d3 = await r3b.json();
-    assert.equal(d3.threadId, d2.threadId);
-    assert.equal(d3.rootThreadId, "thread-multi-1");
-    assert.equal(d3.pendingActionCleared, true);
-    assert.deepEqual(d3.resolvedAction?.targetPaths, ["notes.md", "thesis.md"]);
-    const task3 = await getTaskRecord(env, USER.userId, REPO, d3.taskId);
-    assert.equal(task3.conversationThreadId, d3.threadId);
-    assert.equal(task3.skipReplayHistory, true);
-    assert.equal(task3.instruction, "删除目标文件：notes.md、thesis.md");
-    assert.ok(task3.turnMessageStartIndex >= 1);
-    assert.equal((await getTaskRecord(env, USER.userId, REPO, d2.threadId)).pendingAction, null);
-    assert.equal((await getTaskRecord(env, USER.userId, REPO, d2.threadId)).latestTaskId, d3.taskId);
-
-    await executeCodeTask(env, structuredClone(task3), { provider: "fake", model: "fake-1", complete: async () => { throw new Error("unexpected LLM call"); } });
-    const done = await getTaskRecord(env, USER.userId, REPO, d3.taskId);
-    assert.equal(done.status, "AWAITING_APPROVAL");
-    assert.deepEqual(done.diff.filter((f) => f.status === "deleted").map((f) => f.path).sort(), ["notes.md", "thesis.md"]);
-    assert.deepEqual(mcp.calls.filter((call) => call.name === "delete_file").map((call) => call.args.path).sort(), ["notes.md", "thesis.md"]);
-  } finally {
-    globalThis.fetch = origFetch;
-  }
-});
-
-test("cancelling a pending command from the chat thread cancels its active work task too", async () => {
-  const env = makeEnv({ AI_API_KEY: "test", MCP_DISPATCH_TOKEN: "test-token" });
-  const now = new Date().toISOString();
-  const threadId = "thread-active-command-cancel";
-  const taskId = "task-active-command-cancel";
-  await createTaskRecord(env, {
-    taskId: threadId, threadType: "chat", userId: USER.userId, repo: REPO, status: "CHAT", version: 1,
-    correlationId: "corr-active-command-cancel", latestTaskId: taskId, messages: [{ role: "user", content: "开始任务", at: now }],
-    createdAt: now, updatedAt: now,
-  });
-  await createTaskRecord(env, {
-    taskId, conversationThreadId: threadId, rootThreadId: threadId, parentTaskId: threadId,
-    threadType: "work", userId: USER.userId, repo: REPO, ref: "main", branch: "code/active-command-cancel",
-    status: "EXECUTING", version: 1, correlationId: "corr-active-command-cancel",
-    instruction: "正在修改仓库文件", messages: [{ role: "user", content: "开始任务", at: now }],
-    pendingAction: buildPendingAction({ actionType: "command_confirmation", knownParams: { repo: REPO, branch: "code/active-command-cancel", command: "git status" }, missingSlots: ["action"], question: "解释或执行？" }),
-    steps: [{ id: "edit", title: "修改文件", status: "in_progress" }], attachments: [], createdAt: now, updatedAt: now,
-  });
-  const response = await handleChat(new Request("https://v2.example.com/api/chat", {
+  const specs = [
+    { name: "get_pr", description: "Read PR", inputSchema: { type: "object", properties: { repo: { type: "string" }, pr_number: { type: "number" } } } },
+    { name: "delete_file", description: "Delete file", inputSchema: { type: "object", properties: { repo: { type: "string" }, path: { type: "string" }, branch: { type: "string" } } } },
+  ];
+  let mountedTools = [];
+  const res = await handleChat(new Request("https://v2.example.com/api/chat", {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ message: "取消", repo: REPO, threadId }),
-  }), env, USER);
-  assert.equal(response.status, 200);
-  const body = await response.json();
-  assert.equal(body.pendingActionCleared, true);
-  assert.match(body.reply, /已取消当前运行任务/);
-  const savedTask = await getTaskRecord(env, USER.userId, REPO, taskId);
-  assert.equal(savedTask.status, "CANCELLED");
-  assert.equal(savedTask.pendingAction, null);
-  const savedThread = await getTaskRecord(env, USER.userId, REPO, threadId);
-  assert.equal(savedThread.pendingAction, null);
-});
-
-test("3. pasting GitHub PR URL during clarify resolves PR changed files on server (1 file auto-executes, >1 lists options)", async () => {
-  const mcp = createFakeRepoMcp({ files: { "thesis.md": "# Paper" }, prFiles: { 65: ["thesis.md"], 66: ["a.md", "b.md"] } });
-  const env = makeEnv({ GROQ_API_KEY: "fixture-" + "prurl", MCP_DISPATCH_TOKEN: "test-token", MY_GITHUB_MCP: mcp.binding });
-  const now = new Date().toISOString();
-  await createTaskRecord(env, {
-    taskId: "chat-prurl-1", rootThreadId: "thread-prurl-1", threadType: "chat", userId: USER.userId, repo: REPO, ref: "main",
-    status: "CHAT", version: 1, instruction: "删掉文件",
-    messages: [{ role: "user", content: "删掉" }, { role: "assistant", content: "请告知要删除哪一个文件或 PR 链接。" }],
-    pendingAction: { actionId: "pa-wait-pr", status: "pending", actionType: "delete_file", knownParams: { repo: REPO, targetPaths: [] }, missingSlots: ["targetPath"], candidateOptions: [], question: "请告知" },
-    attachments: [], steps: [], diff: [], branch: null, pr: null, correlationId: "corr-prurl-1", createdAt: now, updatedAt: now,
+    body: JSON.stringify({ message: "删掉 thesis.md", repo: REPO, threadId: "task-29a2b7674897" }),
+  }), env, USER, {
+    listSpecs: async () => specs,
+    provider: {
+      provider: "stub", model: "stub-1", lastUsed: { provider: "stub", model: "stub-1" },
+      async completeDetailed(_msgs, opts) {
+        mountedTools = opts.tools.map((t) => t.name);
+        return { text: "", tool_calls: [{ id: "tc-del", name: "delete_file", arguments: { repo: REPO, path: "thesis.md", branch: "code/task-29a2b7674897" } }] };
+      },
+    },
   });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.ok(mountedTools.includes("delete_file") && mountedTools.includes("workspace_exec"));
+  assert.equal(body.awaitingToolApproval, true);
+  assert.equal(body.approvalCard?.toolName, "delete_file");
+  assert.equal(body.approvalCard?.status, "pending");
 
-  const rMulti = await handleChat(new Request("https://v2.example.com/api/chat", {
+  const rollbackCommand = 'npx --yes wrangler@4 rollback 484299ef-2f18-442d-9725-b340bb251aa9 --name openmanus-v2 --message "Automatic rollback"';
+  const rCmd = await handleChat(new Request("https://v2.example.com/api/chat", {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ message: "https://github.com/org-a/repo-a/pull/66", repo: REPO, threadId: "chat-prurl-1" }),
-  }), env, USER);
-  assert.equal(rMulti.status, 200);
-  const dMulti = await rMulti.json();
-  assert.equal(dMulti.kind, "clarify");
-  assert.deepEqual(dMulti.pendingAction?.candidateOptions?.map((o) => o.path), ["a.md", "b.md"]);
-
-  const origFetch = globalThis.fetch;
-  let calls = 0;
-  globalThis.fetch = async () => { calls++; return Response.json({ choices: [{ message: { content: "{}" } }] }); };
-  try {
-    const rSingle = await handleChat(new Request("https://v2.example.com/api/chat", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "在 https://github.com/org-a/repo-a/pull/65 里面", repo: REPO, threadId: "chat-prurl-1" }),
-    }), env, USER);
-    assert.equal(rSingle.status, 202);
-    assert.equal(calls, 0);
-    const dSingle = await rSingle.json();
-    assert.equal(dSingle.kind, "work");
-    assert.equal(dSingle.pendingActionCleared, true);
-    assert.deepEqual(dSingle.resolvedAction?.targetPaths, ["thesis.md"]);
-  } finally {
-    globalThis.fetch = origFetch;
-  }
+    body: JSON.stringify({ message: rollbackCommand, repo: REPO, threadId: "task-29a2b7674897" }),
+  }), env, USER, {
+    listSpecs: async () => specs,
+    provider: {
+      provider: "stub", model: "stub-1", lastUsed: { provider: "stub", model: "stub-1" },
+      async completeDetailed() {
+        return { text: "", tool_calls: [{ id: "tc-rb", name: "workspace_exec", arguments: { commands: [rollbackCommand] } }] };
+      },
+    },
+  });
+  assert.equal(rCmd.status, 200);
+  const dCmd = await rCmd.json();
+  assert.equal(dCmd.awaitingToolApproval, true);
+  assert.equal(dCmd.pendingAction?.actionType, "command_confirmation");
+  assert.equal(dCmd.approvalCard?.highImpact, true);
 });
 
 test("4. action vs file state auto-reconciliation handles file_already_exists for both update and delete intents", async () => {

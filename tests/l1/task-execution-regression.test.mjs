@@ -194,15 +194,16 @@ test("regression: acceptance task with deterministic planner steps runs branch -
     };
     envRef.env = env;
 
-    const createRes = await worker.fetch(new Request("https://v2.example/api/chat", {
-      method: "POST",
-      headers: { "content-type": "application/json", "cf-access-jwt-assertion": auth.jwt },
-      body: JSON.stringify({
-        message: "创建分支在 docs/smoke-acceptance.md 新增验收记录，运行验证，开 PR 并停等审批",
-        repo: REPO,
-        approvalMode: "confirm_each",
-      }),
-    }), env);
+    const { startTask } = await import("../../src/orchestrator/entry.mjs");
+    const { getProvider } = await import("../../src/providers/index.mjs");
+    const createRes = await startTask(
+      "创建分支在 docs/smoke-acceptance.md 新增验收记录，运行验证，开 PR 并停等审批",
+      REPO,
+      env,
+      { userId: "user-reg", actorId: "user-reg", actorType: "user", authnMethod: "cloudflare-access" },
+      getProvider(env),
+      { approvalMode: "confirm_each" }
+    );
     assert.equal(createRes.status, 202, await createRes.clone().text());
     const created = await createRes.json();
     assert.deepEqual(created.steps.map((s) => s.id), ["server-branch", "add-smoke-note", "server-verification", "server-pr", "server-approval"]);
@@ -298,11 +299,15 @@ test("regression: empty patches triggers one provider/key switch retry and succe
     };
     envRef.env = env;
 
-    const createRes = await worker.fetch(new Request("https://v2.example/api/chat", {
-      method: "POST",
-      headers: { "content-type": "application/json", "cf-access-jwt-assertion": auth.jwt },
-      body: JSON.stringify({ message: "更新 README.md 并开 PR", repo: REPO }),
-    }), env);
+    const { startTask } = await import("../../src/orchestrator/entry.mjs");
+    const { getProvider } = await import("../../src/providers/index.mjs");
+    const createRes = await startTask(
+      "更新 README.md 并开 PR",
+      REPO,
+      env,
+      { userId: "user-reg", actorId: "user-reg", actorType: "user", authnMethod: "cloudflare-access" },
+      getProvider(env)
+    );
     assert.equal(createRes.status, 202);
     const created = await createRes.json();
 

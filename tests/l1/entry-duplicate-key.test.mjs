@@ -2,13 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-test("deterministic task start passes canonicalThread only once", async () => {
+test("single agent loop entry has no fast-lane import or duplicate option keys", async () => {
   const entry = await readFile(new URL("../../src/orchestrator/entry.mjs", import.meta.url), "utf8");
-  const callStart = entry.indexOf("return startTask(detTurn.instruction || message");
-  assert.notEqual(callStart, -1, "deterministic task start call must exist");
-  const callEnd = entry.indexOf("\n      });", callStart);
-  assert.notEqual(callEnd, -1, "deterministic task start options must close");
-  const options = entry.slice(callStart, callEnd);
-  assert.equal((options.match(/\bconversationThread\s*:/g) || []).length, 1);
-  assert.match(options, /conversationThread:\s*canonicalThread/);
+  assert.doesNotMatch(entry, /fast-lane/);
+  assert.match(entry, /runChatToolLoop\(/);
+  const startCall = entry.indexOf("return runChatToolLoop({");
+  assert.notEqual(startCall, -1, "single agent loop call must exist");
+  const endCall = entry.indexOf("\n    });", startCall);
+  assert.notEqual(endCall, -1, "single agent loop options must close");
+  const options = entry.slice(startCall, endCall);
+  assert.equal((options.match(/\bcanonicalThread\b/g) || []).length, 1);
 });

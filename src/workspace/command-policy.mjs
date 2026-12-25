@@ -137,3 +137,65 @@ export function validateCommandBatch(commands) {
   }
   return { ok: true, commands: validated };
 }
+
+const READ_ONLY_BINARIES = new Set(["ls", "cat", "head", "tail", "wc", "grep", "rg", "pwd", "echo", "test"]);
+const READ_ONLY_GIT_SUBCOMMANDS = new Set(["status", "diff", "log", "show", "rev-parse", "ls-files", "grep"]);
+const GIT_BRANCH_WRITE_FLAGS = new Set([
+  "-d", "-D", "-m", "-M", "-c", "-C",
+  "--delete", "--move", "--copy", "--force", "-f",
+  "--set-upstream-to", "-u", "--unset-upstream", "--edit-description",
+  "--create-reflog",
+]);
+const GIT_BRANCH_READ_FLAGS = new Set([
+  "--show-current", "--list", "-l", "-a", "--all", "-r", "--remotes",
+  "-v", "-vv", "--verbose", "--merged", "--no-merged", "--contains",
+  "--no-contains", "--points-at", "--sort", "--format", "--abbrev",
+  "--no-abbrev", "--color", "--no-color", "--column", "--no-column",
+]);
+const FIND_MUTATING_FLAGS = new Set(["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"]);
+
+function isReadOnlyGitArgs(args = []) {
+  const sub = args[0] || "";
+  if (READ_ONLY_GIT_SUBCOMMANDS.has(sub)) return true;
+  if (sub !== "branch") return false;
+  const rest = args.slice(1);
+  if (!rest.length) return true;
+  for (const arg of rest) {
+    const flag = arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg;
+    if (GIT_BRANCH_WRITE_FLAGS.has(flag)) return false;
+    if (arg.startsWith("-")) {
+      if (!GIT_BRANCH_READ_FLAGS.has(flag)) return false;
+      continue;
+    }
+    // Positional args are only safe when paired with an explicit read-only filter flag.
+    const hasFilterFlag = rest.some((r) => ["--list", "-l", "--merged", "--no-merged", "--contains", "--no-contains", "--points-at"].includes(r.split("=")[0]));
+    if (!hasFilterFlag) return false;
+  }
+  return true;
+}
+
+export function classifyWorkspaceCommand(rawCommand) {
+  const check = validateWorkspaceCommand(rawCommand);
+  if (!check.ok) return { ...check, mode: "blocked", readOnly: false };
+  const { binary, args } = check;
+  if (check.dryRun) return { ...check, mode: "write_gated", readOnly: false };
+  if (READ_ONLY_BINARIES.has(binary)) return { ...check, mode: "read_only", readOnly: true };
+  if (binary === "git" && isReadOnlyGitArgs(args)) return { ...check, mode: "read_only", readOnly: true };
+  if (binary === "find" && !args.some((a) => FIND_MUTATING_FLAGS.has(a))) return { ...check, mode: "read_only", readOnly: true };
+  if (binary === "node" && args.length === 1 && (args[0] === "--version" || args[0] === "-v")) return { ...check, mode: "read_only", readOnly: true };
+  if (binary === "npm" && ["ls", "audit", "--version", "-v"].includes(args[0])) return { ...check, mode: "read_only", readOnly: true };
+  return { ...check, mode: "write_gated", readOnly: false };
+}
+
+export function isReadOnlyWorkspaceCommand(rawCommand) {
+  return classifyWorkspaceCommand(rawCommand).readOnly;
+}
+
+export function isReadOnlyCommandBatch(commands) {
+  if (!Array.isArray(commands) || !commands.length) return false;
+  return commands.every((item) => {
+    const raw = typeof item === "string" ? item : item?.command;
+    return isReadOnlyWorkspaceCommand(raw);
+  });
+}
+

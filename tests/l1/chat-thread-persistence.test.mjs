@@ -96,9 +96,7 @@ test("chat and clarify threads persist in TaskRecord without branch, PR, taskId,
     seenPrompts.push(payload.messages);
     call += 1;
     if (call === 1) return "这里解释状态机。";
-    if (call === 2) return JSON.stringify({ intent: "clarify_slot", confidence: 0.92, missingSlots: ["intent"] });
-    if (call === 3) return "你希望我继续解释状态机，还是把讨论落实到具体文件？";
-    if (call === 4) return JSON.stringify({ intent: "work", confidence: 0.95, missingSlots: [] });
+    if (call === 2) return "你希望我继续解释状态机，还是把讨论落实到具体文件？";
     return JSON.stringify({ steps: [{ id: "apply-doc", title: "按讨论更新文档" }] });
   });
   try {
@@ -117,7 +115,7 @@ test("chat and clarify threads persist in TaskRecord without branch, PR, taskId,
     assert.deepEqual(mcpCalls, ["tools/list"]);
     assert.equal(tasks.objects.get(`user-1\u0000${repo}\u0000${d1.threadId}`)?.storage.alarm, null);
 
-    // Turn 2: follow-up clarify appends to same threadId with prior history
+    // Turn 2: follow-up appends to same threadId with prior history
     const r2 = await worker.fetch(new Request("https://v2.example/api/chat", {
       method: "POST",
       headers: { "content-type": "application/json", "Cf-Access-Jwt-Assertion": access.jwt },
@@ -125,53 +123,39 @@ test("chat and clarify threads persist in TaskRecord without branch, PR, taskId,
     }), env);
     assert.equal(r2.status, 200);
     const d2 = await r2.json();
-    assert.equal(d2.kind, "clarify");
+    assert.equal(d2.kind, "chat");
     assert.equal(d2.taskId, undefined);
     assert.equal(d2.threadId, d1.threadId);
-
-    // Reading persisted thread from /api/tasks and /api/tasks/:threadId
-    const listRes = await worker.fetch(new Request(`https://v2.example/api/tasks?repo=${encodeURIComponent(repo)}`, {
-      headers: { "Cf-Access-Jwt-Assertion": access.jwt },
-    }), env);
-    const listData = await listRes.json();
-    assert.equal(listData.tasks.length, 1);
-    assert.equal(listData.tasks[0].taskId, d1.threadId);
-    assert.equal(listData.tasks[0].threadType, "chat");
+    assert.match(d2.reply, /状态机/);
 
     const readRes = await worker.fetch(new Request(`https://v2.example/api/tasks/${d1.threadId}?repo=${encodeURIComponent(repo)}`, {
       headers: { "Cf-Access-Jwt-Assertion": access.jwt },
     }), env);
     const threadDoc = await readRes.json();
     assert.equal(threadDoc.messages.length, 4);
-    assert.equal(threadDoc.messages.some((m) => m.role === "user" && m.content.includes("解释一下状态机")), true);
-    assert.equal(threadDoc.messages.some((m) => m.role === "user" && m.content.includes("解释一下状态机")), true);
     assert.equal(threadDoc.branch, null);
     assert.equal(threadDoc.pr, null);
     assert.deepEqual(threadDoc.diff, []);
 
-    // Turn 3: upgrade chat thread into work task, carrying full conversation context
-    const r3 = await worker.fetch(new Request("https://v2.example/api/chat", {
-      method: "POST",
-      headers: { "content-type": "application/json", "Cf-Access-Jwt-Assertion": access.jwt },
-      body: JSON.stringify({ message: "就按刚才说的更新 docs/state.md", repo, threadId: d1.threadId }),
-    }), env);
+    // Turn 3: explicit startTask upgrade carries full conversation context
+    const { startTask } = await import("../../src/orchestrator/entry.mjs");
+    const { getProvider } = await import("../../src/providers/index.mjs");
+    const r3 = await startTask(
+      "就按刚才说的更新 docs/state.md",
+      repo,
+      env,
+      { userId: "user-1", actorId: "user-1", actorType: "user", authnMethod: "cloudflare-access" },
+      getProvider(env),
+      { priorThread: threadDoc, conversationThread: threadDoc }
+    );
     assert.equal(r3.status, 202);
     const d3 = await r3.json();
     assert.equal(d3.kind, "work");
     assert.ok(d3.taskId);
     assert.equal(d3.upgradedFromThreadId, d1.threadId);
-    assert.match(seenPrompts[4][1].content, /Prior conversation context:/);
-    assert.match(seenPrompts[4][1].content, /解释一下状态机/);
+    assert.match(seenPrompts[2][1].content, /Prior conversation context:/);
+    assert.match(seenPrompts[2][1].content, /解释一下状态机/);
 
-    const workRes = await worker.fetch(new Request(`https://v2.example/api/tasks/${d3.taskId}?repo=${encodeURIComponent(repo)}`, {
-      headers: { "Cf-Access-Jwt-Assertion": access.jwt },
-    }), env);
-    const workDoc = await workRes.json();
-    assert.equal(workDoc.upgradedFromThreadId, d1.threadId);
-    assert.equal(workDoc.messages.length, 5);
-    assert.equal(workDoc.messages[0].content, "解释一下状态机");
-
-    // No duplicate ghost chat row in repo list after upgrade
     const listAfter = await (await worker.fetch(new Request(`https://v2.example/api/tasks?repo=${encodeURIComponent(repo)}`, {
       headers: { "Cf-Access-Jwt-Assertion": access.jwt },
     }), env)).json();

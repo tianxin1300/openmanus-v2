@@ -2,7 +2,7 @@ import { checkRunsOnce } from "../tools/github.mjs";
 import { updateTaskRecord } from "../workflow/task-store.mjs";
 import { auditFor } from "../audit/index.mjs";
 import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
-import { completeStepTiming, computeTaskTimings } from "./fast-lane.mjs";
+import { completeStepTiming, computeTaskTimings } from "./step-timing.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
 
 const MAX_PENDING_CI_AGE_MS = 15 * 60 * 1000;
