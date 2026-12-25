@@ -5,6 +5,21 @@ import { isTerminalStatus } from "../../frontend/js/progress.mjs";
 import { buildStatusSummaryText } from "../../frontend/js/task-actions.mjs";
 import { buildPendingCiTimeoutUpdate, isPendingCiExpired } from "../../src/orchestrator/async-ci.mjs";
 
+test("pending CI becomes a terminal timeout with a user-facing explanation after 15 minutes", () => {
+  const startedAt = "2026-12-25T06:00:00.000Z";
+  const task = { status: "AWAITING_APPROVAL", createdAt: startedAt, ci: { status: "pending", startedAt }, steps: [{ id: "server-verification", status: "in_progress", startedAt }], messages: [] };
+  assert.equal(isPendingCiExpired(task, Date.parse(startedAt) + 899999), false);
+  assert.equal(isPendingCiExpired(task, Date.parse(startedAt) + 900000), true);
+  const timeout = buildPendingCiTimeoutUpdate(task, Date.parse(startedAt) + 900001);
+  assert.equal(timeout.status, "TIMED_OUT");
+  assert.equal(timeout.patch.ci.status, "completed");
+  assert.equal(timeout.patch.ci.conclusion, "failure");
+  assert.equal(timeout.patch.ci.timedOut, true);
+  assert.equal(timeout.patch.steps[0].status, "failed");
+  assert.match(timeout.patch.error, /超过 15 分钟/);
+  assert.equal(timeout.patch.messages[0].metaType, "async_ci_timeout");
+});
+
 test("awaiting approval copy reflects pending, failed and exact-head successful CI", () => {
   const base = { status: "AWAITING_APPROVAL", headSha: "a".repeat(40), pr: { number: 79, url: "https://github.com/org/repo/pull/79" } };
   assert.match(buildStatusSummaryText({ ...base, ci: { status: "pending" } }), /CI 仍在检查当前提交/);
