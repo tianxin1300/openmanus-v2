@@ -256,7 +256,8 @@ test("messages during awaiting approval stay in the same conversation and do not
     createdAt: now, updatedAt: now,
   });
   const origFetch = globalThis.fetch;
-  globalThis.fetch = async () => Response.json({ choices: [{ message: { content: "当前任务已准备好 PR #91，正在等待你的审批。" } }], model: "fixture-model" });
+  let modelCalls = 0;
+  globalThis.fetch = async () => Response.json({ choices: [{ message: { content: ++modelCalls === 1 ? JSON.stringify({ intent: "work", confidence: 0.95, missingSlots: [] }) : "当前任务已准备好 PR #91，正在等待你的审批。" } }], model: "fixture-model" });
   try {
     const response = await handleChat(new Request("https://v2.example.com/api/chat", {
       method: "POST", headers: { "content-type": "application/json" },
