@@ -763,8 +763,8 @@ async function genericGitHubTool(name,args,context,env){
  if(lines.length&&lines[lines.length-1]===""&&/(?:\r\n|\n|\r)$/.test(source))lines.pop();
  const totalLines=source.length===0?0:lines.length;
  if(start>totalLines)throw new Error("start_line_out_of_range: file has "+totalLines+" lines; start_line must be between 1 and "+totalLines);
- if(end>totalLines)throw new Error("end_line_out_of_range: file has "+totalLines+" lines; requested end_line is "+end);
- const actualEnd=Math.min(end,start+maxLines-1),nextStart=actualEnd<end?actualEnd+1:null;
+ const boundedEnd=Math.min(end,totalLines);
+ const actualEnd=Math.min(boundedEnd,start+maxLines-1),nextStart=actualEnd<boundedEnd?actualEnd+1:null;
  return{repository:repo,path:args.path,branch,start_line:start,end_line:actualEnd,total_lines:totalLines,total_bytes:totalBytes,truncated:nextStart!==null,next_start_line:nextStart,content:lines.slice(start-1,actualEnd).join("\n")};
 }
 const page=Math.min(100,Math.max(1,Number(args.per_page||30))),p=Math.max(1,Number(args.page||1)),id=k=>positiveId(args[k],k);
