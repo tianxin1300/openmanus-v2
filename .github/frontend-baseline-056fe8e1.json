@@ -27,11 +27,7 @@
     "frontend/styles/app.css": "e26ea5e7e53c0e068c565eb4d807f385ac5df8e631b118da4697271f2562ed40"
   },
   "allowlist": {
-    "frontend/js/api.mjs": {
-      "currentMainSha256": "4778eaad5b56616949ab68b6670f64102e921c61f570b2da4243b615ec3aa960",
-      "baselineSha256": "9270c7c7d64695e1cc7fffe275182cab71fa398486d43b914bde9dc921d0e0a6",
-      "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling; Forward parentTaskId and ref in api.chat for same-conversation follow-up branch inheritance; Forward rootThreadId in api.chat to keep follow-ups in one continuous conversation; Background task panel: SSE task event stream replaces polling; Add approvalDecision helper for structured approval cards"
-    },
+    "frontend/js/api.mjs": "88b6ac06fe8f074bf1340518550027374bd469f65752afbcf2d2f7028249799e",
     "frontend/js/app.mjs": {
       "currentMainSha256": "ca8b9baa058a42fdd522e6312d218d0387ea1a6b60fad996eb89cbdd29ee2d9c",
       "baselineSha256": "2a82d4a7a39a5042e2f0165749abd98ac648889e61359f031017680623a0250a",
@@ -42,11 +38,7 @@
       "baselineSha256": "6d563550da3e2012df663c3ab07172e87849fa751c047e5b73db64458a77e056",
       "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling"
     },
-    "frontend/js/i18n.mjs": {
-      "currentMainSha256": "b400bae281b134f64ad0177001414f02985f0fa69ef84ce151f3d99f02a148ee",
-      "baselineSha256": null,
-      "reason": "Added after 056fe8e1 for bilingual GitHub connection and repository settings copy; Add bilingual i18n keys for file viewer menu actions and copy-path success/fallback notices; Background task panel: SSE task event stream replaces polling; Add bilingual labels for structured approval cards"
-    },
+    "frontend/js/i18n.mjs": "bc4e1cde5df050d4a7626e099aee268ab88462014c4c8f099adf1abdcd510948",
     "frontend/styles/app.css": {
       "currentMainSha256": "43887869609474a88a10a7e03d2c603bfbf77baf08f44663cb9d2dd5e9d6f164",
       "baselineSha256": "a0a53fe4718dfceb9f2f4e20ce7e4159c6eebc282b6244a97e4679b6de056b31",
@@ -82,21 +74,13 @@
       "baselineSha256": "85182cab4ff99f5d6f8ea092578ff6f060b461841c3ed1f003ecee8d0993de9a",
       "reason": "Instrument step duration display and task timing summary in task card progress view"
     },
-    "frontend/js/task-panel.mjs": {
-      "currentMainSha256": "d34d2bcbedcc9c2e44f2adfbe366c4bdeb75175fed0acec0fa106e2abaeb5fa8",
-      "baselineSha256": null,
-      "reason": "Added for Background task panel: SSE task event stream replaces polling"
-    },
+    "frontend/js/task-panel.mjs": "0a648431b1aa8047e4b9dde7083d6ccf8522ce9d70f0776f7ce7198ae8027057",
     "frontend/js/task-stream.mjs": {
       "currentMainSha256": "4b6bfb53f88359a52a0ee60ba26f3bd29317b26796a6e43c81a6f766b26f6488",
       "baselineSha256": null,
       "reason": "Added for Background task panel: SSE task event stream replaces polling"
     },
-    "frontend/styles/task-panel.css": {
-      "currentMainSha256": "a654dd4e36f2c44c7e968774dc408ccfa2258114387270a19c8f5f2c859115d9",
-      "baselineSha256": null,
-      "reason": "Added for Background task panel: SSE task event stream replaces polling; Add compact styles for structured approval cards"
-    },
+    "frontend/styles/task-panel.css": "dbdea4e48604b5c023187acb1c02df85a5d11274f3ec99b68bf19c86afbe93c9",
     "frontend/js/approval-card.mjs": {
       "currentMainSha256": "215e6ba7f8f3d477bf9d2898d71500f07543cce961039cf894a27a9b91f8d6b9",
       "baselineSha256": null,

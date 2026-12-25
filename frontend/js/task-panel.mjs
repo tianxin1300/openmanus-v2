@@ -251,11 +251,43 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
     }));
     const state = states.get(activeId);
     if (!state) { body.replaceChildren(); return; }
+    const removeFromPanel = (id) => {
+      streams.close?.(id);
+      states.delete(id);
+      activeId = states.keys().next().value || null;
+      render();
+      onListChanged?.();
+    };
+    const makeAction = (label, cls, handler) => {
+      const btn = el("button", "bg-task-action-btn " + cls, label);
+      btn.type = "button";
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        btn.textContent = t("bgActionBusy");
+        try { await handler(); removeFromPanel(state.taskId); }
+        catch (err) {
+          state.streamWarning = t("bgActionFailed", { error: err?.message || "unknown" });
+          btn.disabled = false;
+          btn.textContent = label;
+          render();
+        }
+      });
+      return btn;
+    };
+    const actions = [];
+    if (isAwaitingApproval(state.status) && api.expireTask) {
+      actions.push(makeAction(t("bgExpireBtn"), "expire", () => api.expireTask(state.taskId, state.repo)));
+    }
+    if ((isAwaitingApproval(state.status) || isPanelFinished(state.status, state.deployStatus)) && api.deleteTask) {
+      actions.push(makeAction(t("bgDeleteBtn"), "delete", () => api.deleteTask(state.taskId, state.repo)));
+    }
+    const actionBar = actions.length ? el("div", "bg-task-actions") : null;
+    if (actionBar) actionBar.append(...actions);
     const warn = state.streamWarning ? el("p", "bg-stream-warning", "实时日志提醒：" + state.streamWarning) : null;
     const term = el("pre", "bg-term", state.lines.length ? state.lines.join("\n") : t("bgTerminalEmpty"));
     const steps = el("div", "bg-steps");
     steps.append(...state.steps.map(renderStep));
-    body.replaceChildren(...(warn ? [warn] : []), el("h4", "bg-section", t("bgTerminal")), term, el("h4", "bg-section", t("bgSteps")), steps);
+    body.replaceChildren(...(actionBar ? [actionBar] : []), ...(warn ? [warn] : []), el("h4", "bg-section", t("bgTerminal")), term, el("h4", "bg-section", t("bgSteps")), steps);
     term.scrollTop = term.scrollHeight;
   }
 

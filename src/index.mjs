@@ -20,6 +20,7 @@ import {
   requestDeploy,
 } from "./orchestrator/tasks.mjs";
 import { decideTaskApproval } from "./orchestrator/approval-decision.mjs";
+import { expireTaskManually } from "./orchestrator/approval-expiry.mjs";
 import { getRuntimeStatus, deployRuntimeManual } from "./orchestrator/deploy.mjs";
 import { readTaskEvidence, queryEvidence, recoverAudit } from "./orchestrator/evidence.mjs";
 import { getSettings, updateSettings, readUserSettings } from "./orchestrator/settings.mjs";
@@ -119,6 +120,7 @@ export default {
         if (request.method === "POST" && action === "approve") return await approveTask(id, url, env, principal);
         if (request.method === "POST" && action === "approval-decision") return await decideTaskApproval(id, request, url, env, principal);
         if (request.method === "POST" && action === "cancel") return await cancelTask(id, url, env, principal);
+        if (request.method === "POST" && action === "expire") return await expireTaskManually(id, url, env, principal);
         if (request.method === "POST" && action === "deploy") return await requestDeploy(id, url, env, principal);
         if (request.method === "POST" && action === "duplicate") return await duplicateTask(id, url, env, principal);
         if (request.method === "POST" && action === "move") return await moveTask(id, request, url, env, principal);

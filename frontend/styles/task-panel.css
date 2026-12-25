@@ -40,4 +40,7 @@
 .approval-card-btn.approve { background: #16a34a; border-color: #16a34a; color: #fff; }
 .approval-card[data-risk="high"] .approval-card-btn.approve { background: #dc2626; border-color: #dc2626; }
 .approval-card-btn:disabled { opacity: 0.6; cursor: not-allowed; }
-
+.bg-task-actions { display: flex; gap: 8px; margin-bottom: 6px; }
+.bg-task-action-btn { border-radius: 8px; padding: 4px 10px; font-size: 12px; cursor: pointer; border: 1px solid var(--border-strong); background: var(--surface-elevated); color: inherit; }
+.bg-task-action-btn.delete { color: #fca5a5; border-color: rgba(248, 113, 113, 0.4); }
+.bg-task-action-btn:disabled { opacity: 0.6; cursor: not-allowed; }
