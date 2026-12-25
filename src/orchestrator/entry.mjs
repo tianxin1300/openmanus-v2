@@ -254,7 +254,7 @@ export async function handleChat(request, env, user) {
     return json({ kind: "chat", reply, modelUsed, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
   }
   if (!repo) return json({ kind: "clarify", reply: "请先选择要操作的目标仓库，再继续执行这项改动。", question: "请先选择要操作的目标仓库，再继续执行这项改动。", modelUsed });
-  if (existingThread?.pendingAction) {
+  if (canonicalThread?.pendingAction) {
     await updateTaskRecord(env, existingThread, null, { pendingAction: null }).catch(() => {});
   }
   return startTask(message, repo, env, user, provider, {
