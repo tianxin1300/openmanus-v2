@@ -146,7 +146,7 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
   const stepEl = panel.querySelector("#progress-step");
   if (stepEl) {
     stepEl.textContent = deployPending ? "生产部署正在排队" : deployFailed ? "生产部署失败：" + (task.deployError || "请查看部署运行记录")
-      : deployComplete ? "已部署生产版本 " + (task.deployedVersionId || "已确认") + "（" + deploySourceLabel + "）"
+      : deployComplete ? "部署流水线已完成" + (task.deployedVersionId ? "，生产版本 " + task.deployedVersionId : "，但未返回本次部署 Version ID") + "（" + deploySourceLabel + "）"
       : partial ? t("partialDelivered") : awaiting ? awaitingLabel : merged ? "已合并"
         : totalChapters > 0 && current?.source === "longdoc" ? current.title + "（" + (completedChapters + 1) + "/" + totalChapters + "章）"
           : failed ? (current?.title || STATUS_LABELS[status] || "失败") : (current?.title || STATUS_LABELS[status] || "执行中");
