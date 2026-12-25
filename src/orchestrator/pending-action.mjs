@@ -1,5 +1,6 @@
 import { getPullRequestInfo, listPullRequestFiles } from "../tools/github.mjs";
 import { extractPrNumberHint } from "./continuity.mjs";
+import { commandNeedsImpactConfirmation, isCommandExecuteIntent, isCommandExplainIntent, isDeploymentCommand, isExplicitHighImpactConfirmation } from "./command-confirmation.mjs";
 
 const CODE_FILE_EXT_RE = "(?:md|markdown|mdx|txt|mjs|js|cjs|ts|tsx|jsx|json|yml|yaml|toml|html|css|sh|py|sql)";
 const GITHUB_PR_URL_RE = /https?:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/(\d{1,6})(?:[/?#][^\s]*)?/gi;
