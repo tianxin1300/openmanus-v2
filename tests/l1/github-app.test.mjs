@@ -242,6 +242,9 @@ test("GitHub App installation flow selects repositories, verifies the user, and 
     assert.equal(JSON.stringify(record).includes("test-installation-token"), false);
     assert.ok(env.auditEvents.some((event) => event.type === "github.app.connection.started"));
     assert.ok(env.auditEvents.some((event) => event.type === "github.app.connection.completed"));
+    const stageNames = env.auditEvents.filter((event) => event.type === "github.app.installation.stage").map((event) => event.payload.stage);
+    for (const stage of ["callback_state_validated", "app_identity", "oauth_user_identity", "installation_discovery", "installation_identity", "installation_token", "authorized_repository_list", "connection_persisted"]) assert.ok(stageNames.includes(stage), "missing callback stage " + stage);
+    assert.equal(JSON.stringify(env.auditEvents).includes("test-installation-token"), false);
     const replay = await handleGitHubAppCallback(new Request(origin + "/api/github/app/callback?code=one-time-code&state=" + state), env);
     assert.equal(replay.status, 302);
     assert.equal(replay.headers.get("location"), origin + "/?github_app=error");
