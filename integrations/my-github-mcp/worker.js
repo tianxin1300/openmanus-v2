@@ -602,19 +602,9 @@ async function dispatchThroughRelay(context, targetWorkflow, targetRef, targetIn
     artifactLog.includes("RESULT_REQUEST_ID=" + context.request_id);
   const targetJobsValid = targetJobs.available && targetJobs.jobs.length > 0 &&
     targetJobs.jobs.every(job => job.status === "completed" && job.conclusion === "success");
-  const gitOpsArtifactValid = !!gitOpsResult &&
-    gitOpsResult.request_id === context.request_id &&
-    gitOpsResult.repository === repo &&
-    gitOpsResult.operation === expectedOperation &&
-    gitOpsResult.source_branch === inputs.source_branch &&
-    gitOpsResult.target_branch === inputs.target_branch &&
-    String(gitOpsResult.pr_number) === String(inputs.pr_number) &&
-    gitOpsResult.old_head === inputs.expected_head_sha && /^[0-9a-f]{40}$/.test(String(gitOpsResult.target_head || "")) &&
-    String(gitOpsResult.run_id) === String(targetRun?.id) &&
-    ((gitOpsResult.status === "success" && /^[0-9a-f]{40}$/.test(String(gitOpsResult.new_head || "")) &&
-      gitOpsResult.push_result === "pushed_and_verified" && Array.isArray(gitOpsResult.conflict_files) && gitOpsResult.conflict_files.length === 0 && Array.isArray(gitOpsResult.resolved_paths)) ||
-     (gitOpsResult.status === "conflict_aborted" && gitOpsResult.new_head === inputs.expected_head_sha &&
-      gitOpsResult.push_result === "not_attempted" && Array.isArray(gitOpsResult.conflict_files) && gitOpsResult.conflict_files.length > 0));
+  const gitOpsArtifactValid = targetWorkflow === "git-ops-runner.yml" && validateGitOpsArtifact({
+    artifact: gitOpsResult, requestId: context.request_id, repo, inputs, targetRunId: targetRun?.id
+  });
   const evidenceValid = targetWorkflow === "workbench-github-write.yml"
     ? (!(targetRun && targetRun.status === "completed" && targetRun.conclusion === "success") || (artifactValid && targetJobsValid))
     : targetWorkflow === "git-ops-runner.yml"
