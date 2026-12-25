@@ -65,6 +65,8 @@ export async function syncPendingDocsCi(env, task, scope) {
     async: true,
     headSha: task.headSha,
     runId: probe.runId || task.ci?.runId || null,
+    runIds: probe.runIds || task.ci?.runIds || [],
+    checkedRunCount: probe.checkedRunCount || probe.runIds?.length || 1,
     runUrl: probe.runUrl || task.ci?.runUrl || null,
     startedAt: task.ci?.startedAt || null,
     completedAt: checkedAt,
