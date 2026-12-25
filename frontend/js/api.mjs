@@ -131,7 +131,7 @@ export const api = {
       body: "{}",
     }),
   deleteTask: (id, repo, options = {}) =>
-    (forgetConversation(id), request("/api/tasks/" + encodeURIComponent(id) + "?repo=" + encodeURIComponent(repo) + (options.stopFirst ? "&stopFirst=1" : ""), { method: "DELETE" })),
+    request("/api/tasks/" + encodeURIComponent(id) + "?repo=" + encodeURIComponent(repo) + (options.stopFirst ? "&stopFirst=1" : ""), { method: "DELETE" }),
   clearFinishedTasks: (repo) =>
     request("/api/tasks/clear-finished?repo=" + encodeURIComponent(repo), { method: "POST", body: "{}" }),
   cancel: (id, repo) =>
