@@ -342,7 +342,7 @@ export async function startTask(instruction, repo, env, user, provider, options 
   const ref = branchState === "merged_main" ? "main" : (typeof options.ref === "string" && options.ref.trim() && options.ref.trim() !== "main" ? options.ref.trim() : (inheritBranch || continuity?.resolvedRef || "main"));
   if (!isValidRef(ref)) return json({ error: "invalid_ref" }, 400);
   const parentTaskId = parentTask ? parentTask.taskId : (priorThread?.taskId || null);
-  const rootThreadId = options.rootThreadId || continuity?.rootThreadId || priorThread?.rootThreadId || priorThread?.taskId || id;
+  const rootThreadId = options.conversationThread ? (options.rootThreadId || continuity?.rootThreadId || options.conversationThread.rootThreadId || options.conversationThread.taskId) : (continuity?.rootThreadId || priorThread?.rootThreadId || priorThread?.taskId || parentTask?.rootThreadId || parentTask?.taskId || id);
   const correlationId = priorThread?.correlationId || continuity?.correlationId || deriveCorrelationId({ taskId: id, parentTask });
   const priorMessages = continuity?.historyMessages?.length ? continuity.historyMessages : (Array.isArray(priorThread?.messages) ? priorThread.messages : (Array.isArray(parentTask?.messages) ? parentTask.messages : []));
   const priorAttachments = Array.isArray(priorThread?.attachments) ? priorThread.attachments : (Array.isArray(parentTask?.attachments) ? parentTask.attachments : []);
