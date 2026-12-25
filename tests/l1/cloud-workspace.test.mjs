@@ -204,6 +204,7 @@ test("Workspace Runner consumes structured argv and isolates write credentials f
   assert.doesNotMatch(commandStep, /GITHUB_TOKEN/);
   assert.doesNotMatch(commandStep, /split\(\/\\s\+\//);
   assert.match(workflow, /persist-credentials: false/);
+  assert.match(workflow, /runner_repository_input_mismatch/);
   assert.match(workflow, /Push task branch updates with scoped token/);
   assert.match(workflow, /core\.hooksPath=\/dev\/null/);
 });
