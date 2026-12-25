@@ -43,7 +43,6 @@ const GIT_ALLOWED_SUBCOMMANDS = new Set([
   "rev-parse",
   "ls-files",
   "add",
-  "checkout",
   "branch",
   "grep",
   "stash",
