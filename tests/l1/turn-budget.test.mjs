@@ -25,8 +25,10 @@ test("tool list is cached and custom GitHub fetches are counted per turn", async
     const counted = instrumentEnv(turn, env);
     await counted.GITHUB_APP_FETCH("https://api.github.com/app/installations/1");
     await counted.MY_GITHUB_MCP.fetch(new Request("https://x/mcp", { method: "POST", body: JSON.stringify({ id: i, method: "tools/list" }) }));
+    counts.push([turn.external, turn.internal]);
   }
-  assert.deepEqual([github, mcp], [1, 1]);
+  assert.deepEqual([github, mcp], [3, 1]);
+  assert.deepEqual(counts, [[1, 1], [1, 0], [1, 0]]);
 });
 
 test("external calls are counted and model calls stop before the limit", async () => {
