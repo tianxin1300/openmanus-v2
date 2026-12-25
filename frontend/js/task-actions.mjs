@@ -270,6 +270,9 @@ export async function runTaskApprove({ api, task, approveBtn, approveCancelBtn, 
       const merged = error.data?.mergeSha || latest.mergeSha;
       paint({ ...latest, status: "PARTIALLY_DELIVERED", auditState: "partial", auditRecovery: error.data?.auditRecovery || latest.auditRecovery, ...(merged ? { mergeSha: merged } : {}), error: "" });
       addMessage("assistant", t("partialMergeNotice", { message: error.data?.message || error.message }), { modelUsed: task.modelUsed });
+    } else if (error?.code === "ci_not_green") {
+      paint({ ...latest, error: "" });
+      addMessage("assistant", "CI 门禁阻止了批准：当前提交的必需检查尚未全部通过，任务仍停留在等待审批。 " + error.message);
     } else {
       paint({ ...latest, error: "PR 合并失败：" + error.message });
       addMessage("assistant", "PR 合并失败，任务仍停留在等待审批：" + error.message);
