@@ -179,7 +179,7 @@ test("dangerous workspace commands require an explicit second confirmation", asy
 
 test("confirmed command handler delegates to the shared workspace executor and returns runner output", async () => {
   const source = await readFile(new URL("../../src/orchestrator/running-message.mjs", import.meta.url), "utf8");
-  const executor = await readFile(new URL("../../src/orchestrator/chat-command-execution.mjs", import.meta.url), "utf8");
+  const executor = await readFile(new URL("../../src/orchestrator/command-execution.mjs", import.meta.url), "utf8");
   assert.match(source, /executeConfirmedCommand/);
   assert.match(executor, /executeWorkspaceTool\(/);
   assert.match(executor, /toolName: "workspace_exec"/);
