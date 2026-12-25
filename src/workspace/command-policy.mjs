@@ -98,6 +98,9 @@ export function validateWorkspaceCommand(rawCommand) {
     return { ok: false, reason: parsed.reason || "command_parse_failed" };
   }
   const [bin, ...args] = parsed.tokens;
+  const safeWranglerDryRun = (bin === "npx" && args.length === 4 && args[0] === "--yes" && args[1] === "wrangler@4" && args[2] === "deploy" && args[3] === "--dry-run")
+    || (bin === "wrangler" && args.length === 2 && args[0] === "deploy" && args[1] === "--dry-run");
+  if (safeWranglerDryRun) return { ok: true, command: cmd, binary: bin, args, dryRun: true };
   if (!ALLOWED_BINARY_SET.has(bin)) {
     return { ok: false, reason: "binary_not_allowlisted:" + bin };
   }
