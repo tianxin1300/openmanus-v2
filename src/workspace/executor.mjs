@@ -389,9 +389,9 @@ export async function executeWorkspaceTool({
       ? parsedLogs
       : typeof parsedLogs?.logs === "string"
         ? parsedLogs.logs
-        : (logResult?.content || []).map((item) => item.text || "").join("\\n");
+        : (logResult?.content || []).map((item) => item.text || "").join("\n");
     const afterSha = logText.match(/AFTER_SHA=([0-9a-f]{40})/i)?.[1] || payload.snapshotSha;
-    const changedPaths = logText.match(/CHANGED_PATHS=([^\\r\\n]+)/)?.[1]?.split(",").filter(Boolean) || [];
+    const changedPaths = logText.match(/CHANGED_PATHS=([^\r\n]+)/)?.[1]?.split(",").filter(Boolean) || [];
     return {
       status: run.conclusion === "success" && job?.conclusion === "success" ? "completed" : "failed",
       afterSha, changedPaths, logs: logText ? [logText.slice(-16000)] : [],
