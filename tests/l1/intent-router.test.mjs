@@ -63,9 +63,23 @@ test("layer-two routing accuracy covers historical failure phrases and synonym r
     { phrase: "把 git status 跑一下", intent: "command_execution" },
   ];
   const results = cases.map((item) => semanticMatch(item.phrase, INTENT_EXAMPLES, 0.34));
-  const passed = results.filter((result, index) => result?.layer === 2 && result.intent === cases[index].intent && result.confidence >= 0.34).length;
+  const categoryTotals = new Map();
+  const categoryPassed = new Map();
+  let passed = 0;
+  cases.forEach((item, index) => {
+    categoryTotals.set(item.intent, (categoryTotals.get(item.intent) || 0) + 1);
+    const result = results[index];
+    if (result?.layer === 2 && result.intent === item.intent && result.confidence >= 0.34) {
+      passed += 1;
+      categoryPassed.set(item.intent, (categoryPassed.get(item.intent) || 0) + 1);
+    }
+  });
   const accuracy = passed / cases.length;
   assert.ok(accuracy >= 0.9, `layer-two accuracy ${passed}/${cases.length} = ${accuracy}`);
+  for (const [intent, total] of categoryTotals) {
+    const categoryAccuracy = (categoryPassed.get(intent) || 0) / total;
+    assert.equal(categoryAccuracy, 1, `layer-two ${intent} accuracy ${categoryPassed.get(intent) || 0}/${total}`);
+  }
 });
 
 test("layer three uses structured confidence and asks instead of guessing below the threshold", async () => {
