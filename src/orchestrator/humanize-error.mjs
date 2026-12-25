@@ -23,6 +23,12 @@ export function humanizeToolError(rawError, context = {}) {
   if (/[\u4e00-\u9fa5]/.test(msg) && !/^[a-z][a-z0-9_]+:/i.test(msg) && !embeddedMachineCode(msg)) {
     return { machineCode, humanMessage: msg };
   }
+  if (/model_returned_no_patches_for_step/i.test(msg)) {
+    return { machineCode, humanMessage: "模型没有生成可应用的文件修改，任务尚未交付；没有文件被写入。请检查本步骤要求，补充目标文件和具体修改内容后重试。" };
+  }
+  if (/audit_storage_http_5\d\d/i.test(msg)) {
+    return { machineCode, humanMessage: "审计记录暂时无法写入，安全检查未通过，操作已停止；没有继续执行仓库副作用。请检查审计服务后重试。" };
+  }
   if (/file_already_exists|already exists|sha wasn't supplied/i.test(msg)) {
     return { machineCode, humanMessage: pathHint ? `目标文件「${pathHint}」已存在，需要以更新或删除方式处理。` : "目标文件已存在，无法重复创建，请改用更新或删除。" };
   }
