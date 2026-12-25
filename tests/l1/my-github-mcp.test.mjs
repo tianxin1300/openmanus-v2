@@ -36,7 +36,9 @@ test("my-github-mcp wrangler config is dedicated and preserves out-of-band secre
   assert.match(toml, /^main\s*=\s*"worker\.js"$/m);
   assert.match(toml, /^keep_vars\s*=\s*true$/m);
   assert.match(toml, /service\s*=\s*"openmanus-gateway"/);
-  assert.doesNotMatch(toml, /^\[vars\]/m);
+  const allowlist = toml.match(/^MCP_ALLOWED_REPOSITORIES\s*=\s*'([^']+)'$/m);
+  assert.ok(allowlist, "external bearer repository scope must be configured");
+  assert.deepEqual(JSON.parse(allowlist[1]), ["tianxin1300/openmanus-v2"]);
   assert.doesNotMatch(toml, /MCP_DISPATCH_TOKEN\s*=/);
   assert.doesNotMatch(toml, /GATEWAY_GITHUB_TOKEN\s*=/);
 });
