@@ -7,15 +7,15 @@ import { createHmac } from "node:crypto";
 const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
 
 function extractRunnerHmacScript(workflow) {
-  const step = "      - name: Verify Relay HMAC before checkout or Git commands\\n";
+  const step = "      - name: Verify Relay HMAC before checkout or Git commands\n";
   const stepStart = workflow.indexOf(step);
   assert.ok(stepStart >= 0, "Runner must verify Relay HMAC before checkout");
-  const marker = "          python3 - <<'PY'\\n";
+  const marker = "          python3 - <<'PY'\n";
   const start = workflow.indexOf(marker, stepStart);
   const bodyStart = start + marker.length;
-  const end = workflow.indexOf("\\n          PY", bodyStart);
+  const end = workflow.indexOf("\n          PY", bodyStart);
   assert.ok(start > stepStart && end > bodyStart, "Runner HMAC verifier heredoc must close");
-  return workflow.slice(bodyStart, end).split("\\n").map(line => line.startsWith("          ") ? line.slice(10) : line).join("\\n");
+  return workflow.slice(bodyStart, end).split("\n").map(line => line.startsWith("          ") ? line.slice(10) : line).join("\n");
 }
 
 function runRunnerHmacVerifier(workflow, { payloadOverrides = {}, envOverrides = {} } = {}) {
@@ -75,12 +75,12 @@ test("V2 dispatch relay is limited to workflow_dispatch by repository owner and 
 
 test("Relay signs the exact Git Ops request envelope with a short-lived HMAC", async () => {
   const relay = await read("../../.github/workflows/controlled-workflow-dispatch-relay.yml");
-  assert.match(relay, /GIT_OPS_RELAY_HMAC_SECRET:\\s*\\$\\{\\{\\s*secrets\\.GIT_OPS_RELAY_HMAC_SECRET\\s*\\}\\}/);
-  assert.match(relay, /hmac\\.new\\(secret, canonical, hashlib\\.sha256\\)\\.hexdigest\\(\\)/);
+  assert.ok(relay.includes("GIT_OPS_RELAY_HMAC_SECRET: ${{ secrets.GIT_OPS_RELAY_HMAC_SECRET }}"));
+  assert.ok(relay.includes("hmac.new(secret, canonical, hashlib.sha256).hexdigest()"));
   for (const field of ["request_id", "pr_number", "source_branch", "target_branch", "expected_head_sha", "expires_at"]) {
     assert.ok(relay.includes('"' + field + '"'));
   }
-  assert.match(relay, /time\\.time\\(\\) \\+ 600/);
+  assert.ok(relay.includes("time.time() + 600"));
 });
 
 test("Runner verifies Relay HMAC before checkout and every Git command", async () => {
