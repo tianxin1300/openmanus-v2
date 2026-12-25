@@ -85,6 +85,19 @@ test("git_ops rebases a behind open-PR branch and pushes the verified new Head",
   command(f.root, ["--git-dir=" + f.remote, "merge-base", "--is-ancestor", f.targetHead, remoteHead]);
 });
 
+test("git_ops merges the target into the PR head and pushes without force", async (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const result = await executeGitOps({ input: input(f.sourceHead, "merge"), cwd: f.runner, token: "test-token", runId: "904", fetchImpl: f.fetchImpl });
+  assert.equal(result.status, "success");
+  assert.equal(result.operation_result, "merged");
+  assert.equal(result.push_result, "pushed_and_verified");
+  const remoteHead = command(f.root, ["--git-dir=" + f.remote, "rev-parse", "refs/heads/" + SOURCE]);
+  assert.equal(remoteHead, result.new_head);
+  command(f.root, ["--git-dir=" + f.remote, "merge-base", "--is-ancestor", f.targetHead, remoteHead]);
+  command(f.root, ["--git-dir=" + f.remote, "merge-base", "--is-ancestor", f.sourceHead, remoteHead]);
+});
+
 test("git_ops aborts a conflicted rebase, reports exact paths, and does not push", async (t) => {
   const f = fixture({ conflict: true });
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
