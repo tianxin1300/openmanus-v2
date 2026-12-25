@@ -28,21 +28,37 @@ function fixture({ conflict = false, sequentialConflict = false } = {}) {
   command(root, ["init", "--bare", remote]);
   command(seed, ["init", "-b", "main"]);
   configure(seed);
-  writeFileSync(join(seed, conflict ? "shared.txt" : "base.txt"), conflict ? "base\n" : "base\n");
+  writeFileSync(join(seed, conflict || sequentialConflict ? "shared.txt" : "base.txt"), "base\n");
+  if (sequentialConflict) writeFileSync(join(seed, "shared2.txt"), "base\n");
   command(seed, ["add", "."]);
   command(seed, ["commit", "-m", "initial"]);
   command(seed, ["remote", "add", "origin", remote]);
   command(seed, ["push", "-u", "origin", "main"]);
   command(seed, ["checkout", "-b", SOURCE]);
-  if (conflict) writeFileSync(join(seed, "shared.txt"), "source change\n");
-  else writeFileSync(join(seed, "source.txt"), "source branch\n");
-  command(seed, ["add", "."]);
-  command(seed, ["commit", "-m", "source change"]);
+  if (conflict) {
+    writeFileSync(join(seed, "shared.txt"), "source change\n");
+    command(seed, ["add", "."]);
+    command(seed, ["commit", "-m", "source change"]);
+  } else if (sequentialConflict) {
+    writeFileSync(join(seed, "shared.txt"), "source one\n");
+    command(seed, ["add", "."]);
+    command(seed, ["commit", "-m", "source one"]);
+    writeFileSync(join(seed, "shared2.txt"), "source two\n");
+    command(seed, ["add", "."]);
+    command(seed, ["commit", "-m", "source two"]);
+  } else {
+    writeFileSync(join(seed, "source.txt"), "source branch\n");
+    command(seed, ["add", "."]);
+    command(seed, ["commit", "-m", "source change"]);
+  }
   command(seed, ["push", "-u", "origin", SOURCE]);
   const sourceHead = command(seed, ["rev-parse", "HEAD"]);
   command(seed, ["checkout", "main"]);
   if (conflict) writeFileSync(join(seed, "shared.txt"), "target change\n");
-  else writeFileSync(join(seed, "target.txt"), "target branch\n");
+  else if (sequentialConflict) {
+    writeFileSync(join(seed, "shared.txt"), "target one\n");
+    writeFileSync(join(seed, "shared2.txt"), "target two\n");
+  } else writeFileSync(join(seed, "target.txt"), "target branch\n");
   command(seed, ["add", "."]);
   command(seed, ["commit", "-m", "target change"]);
   command(seed, ["push", "origin", "main"]);
