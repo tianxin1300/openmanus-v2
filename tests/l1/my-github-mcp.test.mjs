@@ -251,6 +251,11 @@ test("external calling direct bearer permits allowed repos and denies non-allowl
     }), env);
     const rangeBody = await rangeRes.json();
     assert.equal(rangeBody.error, undefined);
+    assert.equal(rangeBody.result.structuredContent.start_line, 1);
+    assert.equal(rangeBody.result.structuredContent.end_line, 1);
+    assert.equal(rangeBody.result.structuredContent.content, "# OpenManus V2");
+    assert.ok(rangeBody.result.content[0].text.includes('"start_line":1'));
+    assert.ok(rangeBody.result.content[0].text.includes('"content":"# OpenManus V2"'));
     const rangeText = rangeBody.result.content[0].text;
     assert.match(rangeText, /^start_line: 1$/m);
     assert.match(rangeText, /^end_line: 1$/m);
