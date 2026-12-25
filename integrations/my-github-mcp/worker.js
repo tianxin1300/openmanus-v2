@@ -1,5 +1,6 @@
 import { sealSecret } from "./sealed-box.js";
 import { validateGitOpsArtifact } from "./git-ops-evidence.mjs";
+import { verifyGitOpsArtifactWithRetry } from "./git-ops-worker-evidence.mjs";
 import { OPERATIONAL_TOOL_NAMES, OPERATIONAL_TOOLS, handleOperationalTool } from "./operational-tools.js";
 
 const REPO_FULL_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
