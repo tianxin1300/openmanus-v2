@@ -6,8 +6,8 @@ export const INTENT_TYPES = Object.freeze([
 ]);
 
 const DEFAULT_EXAMPLES = {
-  chat: ["你好", "谢谢", "解释一下 Durable Object 是什么", "你怎么看这个方案", "随便聊聊", "今天有什么建议"],
-  work: ["修复这个文件里的错误", "更新 README 并补测试", "删除 docs/old.md", "在代码里新增接口", "帮我写一篇论文", "add a small test file"],
+  chat: ["你好", "谢谢", "解释一下 Durable Object 是什么", "随便聊聊", "今天有什么建议"],
+  work: ["修复这个文件里的错误", "更新 README 并补测试", "删除 docs/old.md", "在代码里新增接口", "帮我写一篇论文", "add a small test file", "在 docs 新增测试文档", "在 docs/guide.md 新增一行说明", "创建分支并在 docs/smoke-acceptance.md 新增验收记录后开 PR"],
   clarify_slot: ["在65", "这个怎么处理", "删掉", "删除这个", "PR 链接", "#65"],
   running_question: ["什么意思", "？", "为什么", "现在做到哪一步了", "你在等什么", "已经写了多少字", "能解释一下吗"],
   correction: ["把标题改成中文", "补充失败重试测试", "不要修改首页", "下一步先检查权限", "按这个要求继续", "章节增加风险分析"],
