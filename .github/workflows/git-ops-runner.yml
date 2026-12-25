@@ -84,10 +84,9 @@ jobs:
           [[ "$TASK_ID" =~ ^task-[A-Za-z0-9][A-Za-z0-9._:-]{7,100}$ ]]
           [[ "$TOOL_CALL_ID" =~ ^mcp-[0-9a-f]{48}$ ]]
 
-      - name: Checkout verified PR source branch
+      - name: Checkout trusted Runner source on main
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_branch }}
           fetch-depth: 0
           persist-credentials: false
 
