@@ -15,6 +15,10 @@ test("V2 dispatch relay is limited to the authorized app, repository, and minimu
   assert.doesNotMatch(relay, /^\s+issue_comment:/m);
   assert.match(relay, /mcp-\[0-9a-f\]\{48\}/);
   assert.match(relay, /workspace-runner\.yml/);
+  assert.match(relay, /git-ops-runner\.yml/);
+  assert.match(relay, /relay_git_ops_input_schema_invalid/);
+  assert.match(relay, /relay_git_ops_source_branch_denied/);
+  assert.match(relay, /relay_git_ops_resolution_invalid/);
   assert.match(relay, /ci\.yml/);
   assert.match(relay, /relay_workspace_runner_input_schema_invalid/);
   assert.match(relay, /relay_workspace_branch_scope_denied/);
