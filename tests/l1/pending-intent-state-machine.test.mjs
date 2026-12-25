@@ -298,7 +298,7 @@ test("2. clarify persists pendingAction, slot-fill skips classifier & clears pen
       body: JSON.stringify({ message: "1+2", repo: REPO, threadId: d3a.threadId }),
     }), env, USER);
     assert.equal(r3b.status, 202);
-    assert.equal(llmCalls, 0);
+    assert.equal(llmCalls, llmBeforeSelection, "slot fill must not invoke the classifier or model");
     const d3 = await r3b.json();
     assert.equal(d3.threadId, d2.threadId);
     assert.equal(d3.rootThreadId, "thread-multi-1");
