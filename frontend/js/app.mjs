@@ -384,7 +384,7 @@ async function submitPrompt(text, explicitRepo) {
     } else if (!activeTaskId) {
       activeChatThreadId = result.threadId || result.rootThreadId || result.taskId; if (result.rootThreadId) rootThreadId = result.rootThreadId; lastWorkTaskId = result.taskId; if (result.boundBranch) boundBranch = result.boundBranch; if (result.boundPr) boundPr = result.boundPr; if (result.branchState) boundBranchState = result.branchState; expanded = false;
       paint({ taskId: result.taskId, rootThreadId, repo: targetRepo, status: result.status, instruction: text, steps: result.steps, modelUsed: result.modelUsed, branch: result.ref && result.ref !== "main" ? result.ref : null, boundBranch: result.boundBranch || null, boundPr: result.boundPr || null, branchState: result.branchState || "none", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
-      syncThreadUrl(targetRepo, result.taskId);
+      syncThreadUrl(targetRepo, activeChatThreadId || result.taskId);
       poll(result.taskId, targetRepo);
     } else {
       if (typeof result.reply === "string" && result.reply.trim()) addMessage("assistant", result.reply);
