@@ -17,6 +17,7 @@ import {
   approveTask,
   cancelTask,
   deleteTask,
+  clearFinishedTasks,
   requestDeploy,
 } from "./orchestrator/tasks.mjs";
 import { decideTaskApproval } from "./orchestrator/approval-decision.mjs";
@@ -103,6 +104,9 @@ export default {
       const parts = url.pathname.split("/").filter(Boolean);
       if (parts[0] === "api" && parts[1] === "tasks" && parts.length === 2 && request.method === "GET") {
         return await listTasks(url, env, principal);
+      }
+      if (parts[0] === "api" && parts[1] === "tasks" && parts[2] === "clear-finished" && parts.length === 3 && request.method === "POST") {
+        return await clearFinishedTasks(url, env, principal);
       }
       if (parts[0] === "api" && parts[1] === "tasks" && parts[2] && parts.length === 5 && parts[3] === "audit" && parts[4] === "recover" && request.method === "POST") {
         return await recoverAudit(parts[2], url, env, principal);

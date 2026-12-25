@@ -13,6 +13,7 @@ import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
 import { getGitHubAppStatus, githubAppAccess } from "./github-app.mjs";
 import { syncPendingDocsCi } from "./async-ci.mjs";
+import { RUNNING_TASK_STATUSES, TERMINAL_TASK_STATUSES, classifyStaleTask, reconcileStaleTask, clearFinishedTaskRecords } from "./stale-tasks.mjs";
 
 async function repositoryAccess(env, user, repo) {
   if (typeof repo !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
@@ -109,6 +110,10 @@ export async function listTasks(url, env, user) {
       else await removeTaskIndexEntry(env, user.userId, item.repo, item.taskId);
       continue;
     }
+    if (RUNNING_TASK_STATUSES.has(item?.status) && classifyStaleTask(item)) {
+      const full = await getTaskRecord(env, user.userId, item.repo, item.taskId).catch(() => null);
+      if (full) { const { task: reconciled } = await reconcileStaleTask(env, full); active.push(reconciled); continue; }
+    }
     const auth = deriveAuthoritativePrState(item.pr ? item : { ...item, pr: item.prNumber ? { number: item.prNumber, url: item.prUrl, state: item.prState, merged: item.prMerged } : null });
     active.push({ ...item, prState: auth.state, prMerged: auth.merged, mergeSha: auth.mergeSha });
   }
@@ -188,8 +193,8 @@ export async function listPlugins(env, user) {
 export async function readTask(id, url, env, user) {
   const r = await owned(id, url, env, user, "task:read", { requireRepositoryAccess: false });
   if (r.error) return r.error;
-  const expired = await expireTaskIfNeeded(env, r.task);
-  if (expired.expired) return json(sanitizeTaskPrTruth(expired.task));
+  const expired = await expireTaskIfNeeded(env, r.task); if (expired.expired) return json(sanitizeTaskPrTruth(expired.task));
+  const stale = await reconcileStaleTask(env, r.task); if (stale.recovered) return json(sanitizeTaskPrTruth(stale.task));
   if (r.task.status === "AWAITING_APPROVAL" && r.task.ci?.status === "pending") {
     return json(sanitizeTaskPrTruth(await syncPendingDocsCi(env, r.task, { user })));
   }
@@ -461,31 +466,35 @@ export async function cancelTask(id, url, env, user) {
   const r = await owned(id, url, env, user, "task:cancel");
   if (r.error) return r.error;
   if (["AWAITING_APPROVAL", "DELIVERED", "PARTIALLY_DELIVERED", "BLOCKED", "FAILED", "CANCELLED", "TIMED_OUT", "EXPIRED"].includes(r.task.status)) {
-    const zh = { AWAITING_APPROVAL: "等待审批", DELIVERED: "已完成", PARTIALLY_DELIVERED: "部分交付", BLOCKED: "已阻塞", FAILED: "已失败", CANCELLED: "已取消", TIMED_OUT: "已超时", EXPIRED: "已过期" };
-    return json({ error: "task_not_cancellable", message: "当前任务状态为「" + (zh[r.task.status] || "终态") + "」，已不能取消；已有文件改动仍保留在分支中。" }, 409);
+    return json({ error: "task_not_cancellable", message: "当前任务已结束（" + r.task.status + "），已不能取消；已有文件改动仍保留在分支中。" }, 409);
   }
-  if (!authorize(user, "audit:append", r.resource).allowed || !authorize(user, "task:advance", r.resource).allowed) {
-    return json({ error: "policy_denied" }, 403);
-  }
-  try {
-    await auditFor(env, r.task).write(buildEventEnvelope(r.task, "task.cancel.requested", {}));
-  } catch {
-    return json({ error: "audit_unavailable", message: "取消前审计写入失败，已停止。" }, 503);
-  }
-  const next = await updateTaskRecord(env, r.task, "CANCELLED", { cancelRequestedAt: new Date().toISOString(), pendingAction: null });
-  return json({ taskId: id, status: next.status });
+  if (!authorize(user, "audit:append", r.resource).allowed || !authorize(user, "task:advance", r.resource).allowed) return json({ error: "policy_denied" }, 403);
+  try { await auditFor(env, r.task).write(buildEventEnvelope(r.task, "task.cancel.requested", {})); }
+  catch { return json({ error: "audit_unavailable", message: "取消前审计写入失败，已停止。" }, 503); }
+  const next = await updateTaskRecord(env, r.task, "CANCELLED", { cancelRequestedAt: new Date().toISOString(), pendingAction: null }); return json({ taskId: id, status: next.status });
 }
 
-const RUNNING_TASK_STATUSES = new Set(["RECEIVED", "CONTEXT_BOUND", "PLANNED", "AUTHORIZED", "ASSIGNED", "EXECUTING", "VERIFYING"]);
-
+export { RUNNING_TASK_STATUSES, TERMINAL_TASK_STATUSES };
 export async function deleteTask(id, url, env, user) {
   const r = await owned(id, url, env, user, "task:delete", { localOnly: true });
   if (r.error) return r.error;
-  if (RUNNING_TASK_STATUSES.has(r.task.status)) return json({ error: "task_running_not_deletable", message: "运行中的任务禁止删除，请先取消或等待完成。", status: r.task.status }, 409);
+  const stopFirst = url.searchParams.get("stopFirst") === "1";
+  if (RUNNING_TASK_STATUSES.has(r.task.status)) {
+    if (!stopFirst) return json({ error: "task_running_not_deletable", message: "运行中的任务禁止删除，请先停止任务或等待完成。", status: r.task.status }, 409);
+    if (!authorize(user, "task:cancel", r.resource).allowed || !authorize(user, "task:advance", r.resource).allowed) return json({ error: "policy_denied" }, 403);
+    try { await auditFor(env, r.task).write(buildEventEnvelope(r.task, "task.cancel.requested", { reason: "delete_stop_first" })); }
+    catch { return json({ error: "audit_unavailable", message: "停止任务前审计写入失败，已停止删除。" }, 503); }
+    r.task = await updateTaskRecord(env, r.task, "CANCELLED", { cancelRequestedAt: new Date().toISOString(), pendingAction: null });
+  }
   if (!authorize(user, "audit:append", r.resource).allowed) return json({ error: "policy_denied" }, 403);
-  try {
-    await auditFor(env, r.task).write(buildEventEnvelope(r.task, "task.deleted", { repo: r.repo, status: r.task.status, deletedBy: user.userId }));
-  } catch { return json({ error: "audit_unavailable", message: "删除前审计写入失败，已停止删除。" }, 503); }
+  try { await auditFor(env, r.task).write(buildEventEnvelope(r.task, "task.deleted", { repo: r.repo, status: r.task.status, deletedBy: user.userId })); } catch { return json({ error: "audit_unavailable", message: "删除前审计写入失败，已停止删除。" }, 503); }
   try { await deleteTaskRecord(env, user.userId, r.repo, id); } catch (error) { if (error?.status === 404) return json({ error: "task_not_found" }, 404); throw error; }
-  return json({ taskId: id, repo: r.repo, deleted: true });
+  return json({ taskId: id, repo: r.repo, deleted: true, stoppedFirst: stopFirst && r.task.status === "CANCELLED" });
 }
+
+// Clear every finished task in one repo (running tasks are never touched).
+export async function clearFinishedTasks(url, env, user) {
+  const repo = url.searchParams.get("repo") || "";
+  if (!repo) return json({ error: "repo_required" }, 400); if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return json({ error: "invalid_repository" }, 403);
+  const resource = { tenantId: user.userId, projectId: repo, resourceId: "__clear_finished__" }; if (!authorize(user, "task:delete", resource).allowed || !authorize(user, "audit:append", resource).allowed) return json({ error: "policy_denied" }, 403);
+  return json({ repo, ...(await clearFinishedTaskRecords(env, user, repo)) }); }

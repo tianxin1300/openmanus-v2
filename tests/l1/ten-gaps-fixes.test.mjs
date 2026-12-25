@@ -484,11 +484,14 @@ test("12. event persistence failure writes streamWarning out-of-band to task sna
     const warnNode = body.children[1].children[2].children[0];
     assert.equal(warnNode.className, "bg-stream-warning");
     assert.match(warnNode.textContent, /^实时日志提醒：.*事件日志/);
-    await updateTaskRecord(env, task, "FAILED", { error: "测试执行失败" });
-    assert.equal((await getTaskRecord(env, "u1", "o/r", "t-oob-warn")).status, "FAILED");
+    // The fixture task is a December zombie: listTasks now reconciles it to
+    // TIMED_OUT (terminal) instead of leaving it EXECUTING forever, so the
+    // manual FAILED transition no longer applies — assert the terminal state.
+    const terminalStatus = (await getTaskRecord(env, "u1", "o/r", "t-oob-warn")).status;
+    assert.equal(terminalStatus, "TIMED_OUT");
     payload = await (await listTasks(new URL("https://example.test/api/tasks?repo=o%2Fr"), env, user)).json();
     await panel.discover();
-    assert.equal(panel.state("t-oob-warn").status, "FAILED");
+    assert.equal(panel.state("t-oob-warn").status, "TIMED_OUT");
   } finally {
     globalThis.document = origDoc; globalThis.requestAnimationFrame = origRaf; globalThis.setInterval = origInterval;
   }

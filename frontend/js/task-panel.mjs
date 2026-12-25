@@ -10,6 +10,7 @@ const CI_LABELS = { pending: "进行中", queued: "排队中", in_progress: "进
 const locCi = (s) => CI_LABELS[String(s || "").toLowerCase()] || "处理中";
 const isPanelFinished = (status, deployStatus = null) =>
   isTerminalStatus(status) && !isAwaitingApproval(status) && deployStatus !== "pending";
+const isPanelRunning = (status) => !isPanelFinished(status) && !isAwaitingApproval(status);
 
 export function createTaskState(summary = {}) {
   const state = {
@@ -159,7 +160,15 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
   const closeBtn = el("button", "bg-task-close", "×");
   closeBtn.type = "button";
   closeBtn.setAttribute("aria-label", t("close"));
-  head.append(el("strong", "", t("bgTasks")), closeBtn);
+  const clearBtn = el("button", "bg-task-clear-btn", t("bgClearFinishedBtn"));
+  clearBtn.type = "button";
+  clearBtn.addEventListener("click", async () => {
+    const repo = getRepo?.() || states.get(activeId)?.repo || "";
+    if (!repo || !api.clearFinishedTasks) return;
+    clearBtn.disabled = true;
+    try { const result = await api.clearFinishedTasks(repo); const done = new Set([...states.values()].filter((s) => s.repo === repo && isPanelFinished(s.status, s.deployStatus)).map((s) => s.taskId)); for (const id of done) { streams.close?.(id); states.delete(id); } if (activeId && !states.has(activeId)) activeId = states.keys().next().value || null; render(); onListChanged?.(); clearBtn.textContent = t("bgClearedToast", { count: result?.deleted ?? done.size }); setTimeout(() => { clearBtn.textContent = t("bgClearFinishedBtn"); clearBtn.disabled = false; }, 1800); } catch (err) { clearBtn.textContent = t("bgActionFailed", { error: err?.message || "unknown" }); clearBtn.disabled = false; }
+  });
+  head.append(el("strong", "", t("bgTasks")), clearBtn, closeBtn);
   const tabs = el("div", "bg-task-tabs");
   tabs.setAttribute("role", "tablist");
   const body = el("div", "bg-task-body");
@@ -214,7 +223,7 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
       const data = await api.tasks(getRepo());
       const items = Array.isArray(data) ? data : data?.tasks || [];
       items.filter((item) => item?.threadType !== "chat" && states.has(item.taskId)).forEach((item) => refresh(item));
-      items.filter((item) => item?.threadType !== "chat" && !states.has(item.taskId) && !isPanelFinished(item.status, item.deployStatus)).slice(0, 4).forEach((item) => track(item));
+      items.filter((item) => item?.threadType !== "chat" && !states.has(item.taskId) && (!isPanelFinished(item.status, item.deployStatus) || item.streamWarning)).slice(0, 4).forEach((item) => track(item));
     } catch { /* Signed-out or offline: the panel stays hidden. */ }
   }
   function renderStep(step) {
@@ -274,7 +283,19 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
       });
       return btn;
     };
+    const makeStopAction = () => {
+      const btn = el("button", "bg-task-action-btn stop", t("bgStopBtn"));
+      btn.type = "button";
+      btn.dataset.action = "stop-task";
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        btn.textContent = t("bgActionBusy");
+        try { const result = await api.cancel(state.taskId, state.repo); state.status = result?.status || "CANCELLED"; state.finishedAt = new Date().toISOString(); pushLines(state.lines, ["■ " + t("bgStoppedToast")]); upsertStep(state, "task:stopped", { kind: "status", title: t("bgStoppedToast"), status: "completed" }); streams.close?.(state.taskId); render(); onListChanged?.(); } catch (err) { state.streamWarning = t("bgActionFailed", { error: err?.message || "unknown" }); btn.disabled = false; btn.textContent = t("bgStopBtn"); render(); }
+      });
+      return btn;
+    };
     const actions = [];
+    if (isPanelRunning(state.status) && api.cancel) actions.push(makeStopAction());
     if (isAwaitingApproval(state.status) && api.expireTask) {
       actions.push(makeAction(t("bgExpireBtn"), "expire", () => api.expireTask(state.taskId, state.repo)));
     }

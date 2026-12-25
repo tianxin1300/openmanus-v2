@@ -453,7 +453,7 @@ syncTopbar();
 const fixture = new URLSearchParams(location.search).get("fixture");
 if (fixture) {
   renderFixtureView({
-    fixture, setRepo, addMessage, paint, fileViewer, contextSheet, toolsSheet, settingsSheet, itemSheet,
+    fixture, setRepo, addMessage, paint, fileViewer, contextSheet, toolsSheet, settingsSheet, itemSheet, taskPanel,
     showHomeView, showChatView, setExpanded: (v) => { expanded = v; }, menus,
     homeView,
     setAllowedRepos: (repos) => { allowedRepos = uniqueRepos(repos); githubApp = { status: "connected", installationSettingsUrl: "https://github.com/settings/installations/193439823", repositories: allowedRepos.map((fullName, index) => ({ id: String(index + 1), fullName, selected: true })) }; },

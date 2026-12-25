@@ -17,6 +17,7 @@ import { shouldMountChatTools, runChatToolLoop } from "./tool-loop.mjs";
 import { completeWithStepHeartbeat } from "./step-heartbeat.mjs";
 import { handleRunningTaskMessage } from "./running-message.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
+import { resolveLiveBoundBranch } from "./branch-fallback.mjs";
 
 async function audit(env, task, type, payload) {
   await auditFor(env, task).write(buildEventEnvelope(task, type, payload));
@@ -115,17 +116,30 @@ export async function handleChat(request, env, user, options = {}) {
   });
   const userPrompt = message + formatAttachmentSummary(parsedAtt.items);
   const historyMsgs = continuity?.historyMessages?.length ? continuity.historyMessages : formatHistoryMessages(canonicalThread?.messages);
-  const continuityBlock = buildContinuityPromptBlock(continuity, message, resolvedPrCtx);
+  let continuityBlock = buildContinuityPromptBlock(continuity, message, resolvedPrCtx);
   const effectivePr = resolvedPrCtx?.pr || continuity?.boundPr || null;
   const effectivePrNums = [...new Set([...(continuity?.associatedPrNumbers || []), ...(resolvedPrCtx?.resolvedPrs || []).map((p) => p.number)])];
+  const candidateBoundBranch = resolvedPrCtx?.branch || continuity?.boundBranch || null;
+  const liveBranch = repo && candidateBoundBranch && candidateBoundBranch !== "main"
+    ? await resolveLiveBoundBranch({
+        env, repo, boundBranch: candidateBoundBranch,
+        prMerged: Boolean(resolvedPrCtx?.merged || effectivePr?.merged),
+        scope: { user },
+        ...(options.getBranchImpl ? { getBranchImpl: options.getBranchImpl } : {}),
+      })
+    : { branch: candidateBoundBranch || "main", fellBack: false, reason: null, notice: null };
+  const branchFallbackNotice = liveBranch.fellBack ? liveBranch.notice : null;
+  if (branchFallbackNotice) {
+    continuityBlock = (continuityBlock ? continuityBlock + "\n" : "") + "- branchFallback: " + branchFallbackNotice;
+  }
   const turnMeta = {
     rootThreadId: rootThreadId || chatTask.taskId,
     parentTaskId: existingThread?.parentTaskId || explicitParentTask?.taskId || continuity?.ancestorTaskId || null,
     lastWorkTaskId: continuity?.ancestorTaskId || null,
-    boundBranch: resolvedPrCtx?.branch || continuity?.boundBranch || null,
+    boundBranch: liveBranch.fellBack ? null : (liveBranch.branch === "main" ? null : liveBranch.branch),
     boundPr: effectivePr,
-    branchState: resolvedPrCtx?.merged ? "merged_main" : (continuity?.branchState || "none"),
-    inheritBranch: resolvedPrCtx?.merged ? null : (continuity?.inheritBranch || resolvedPrCtx?.branch || null),
+    branchState: liveBranch.fellBack ? "merged_main" : (resolvedPrCtx?.merged ? "merged_main" : (continuity?.branchState || "none")),
+    inheritBranch: liveBranch.fellBack ? null : (resolvedPrCtx?.merged ? null : (continuity?.inheritBranch || resolvedPrCtx?.branch || null)),
     inheritHeadSha: continuity?.inheritHeadSha || null,
     inheritDiff: (continuity?.inheritDiff?.length ? continuity.inheritDiff : (resolvedPrCtx?.files || [])),
     inheritPr: effectivePr,
@@ -139,6 +153,7 @@ export async function handleChat(request, env, user, options = {}) {
     boundPr: turnMeta.boundPr,
     branchState: turnMeta.branchState,
     associatedPrNumbers: turnMeta.associatedPrNumbers,
+    ...(branchFallbackNotice ? { branchFallbackNotice, branchFallback: { from: candidateBoundBranch, to: "main", reason: liveBranch.reason } } : {}),
   };
 
   await audit(env, chatTask, "intent.routed", { layer: 1, intent: "single_agent_loop", confidence: 1, latencyMs: Date.now() - routeStartMs, running: false });
@@ -158,7 +173,7 @@ export async function handleChat(request, env, user, options = {}) {
       message: userPrompt,
       historyMsgs,
       continuityBlock,
-      boundBranch: turnMeta.boundBranch,
+      boundBranch: liveBranch.branch,
       boundPayload,
       persist: persistToolTurn,
       listSpecs: options.listSpecs,

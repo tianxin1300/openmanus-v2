@@ -125,6 +125,7 @@ export function renderFixtureView({
   toolsSheet,
   settingsSheet,
   itemSheet,
+  taskPanel,
   showHomeView,
   showChatView,
   setExpanded,
@@ -184,6 +185,25 @@ export function renderFixtureView({
         prNumber: 27,
       });
     }
+    return;
+  }
+  if (fixture === "bg-panel") {
+    showChatView();
+    const now = Date.now();
+    const bgTask = (taskId, status, minsAgo, title) => ({
+      taskId, repo: "tianxin1300/openmanus-v2", instruction: title, status,
+      createdAt: new Date(now - minsAgo * 60000).toISOString(), updatedAt: new Date(now - 60000).toISOString(),
+    });
+    const bgTasks = [
+      bgTask("ui-bg-running-001", "EXECUTING", 8, "长文第3章写作中（验收夹具）"),
+      bgTask("ui-bg-stale-001", "FAILED", 206, "旧僵尸任务已回收（验收夹具）"),
+      bgTask("ui-bg-done-001", "DELIVERED", 42, "已完成任务可删除（验收夹具）"),
+    ];
+    bgTasks[1].error = "failed: stale — 任务长时间无进展，执行进程已失联，已自动回收为失败终态（stale）";
+    bgTasks[1].streamWarning = "事件日志持久化异常：僵尸回收后快照已更新";
+    globalThis.__bgPanelFixture = { tasks: bgTasks };
+    window.__bgPanelFixtureTasks = bgTasks;
+    for (const t of bgTasks) taskPanel?.track(t, { focus: t.taskId === bgTasks[0].taskId });
     return;
   }
   if (fixture === "empty-chat") {

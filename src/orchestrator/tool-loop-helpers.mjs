@@ -6,6 +6,7 @@ import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
 import { summarizeToolPayload } from "../tools/mcp-catalog.mjs";
 import { executeWorkspaceTool } from "../workspace/executor.mjs";
 import { actor } from "./principal.mjs";
+import { resolveLiveBoundBranch } from "./branch-fallback.mjs";
 
 export const READBACK_TOOL_MAP = Object.freeze({
   close_pr: "get_pr",
@@ -152,8 +153,17 @@ export async function runReadOnlyWorkspaceExec({
   commands,
   executeWorkspace = executeWorkspaceTool,
   runnerDispatch = null,
+  getBranchImpl = null,
+  prMerged = false,
+  signal = null,
 }) {
-  const execBranch = boundBranch || "main";
+  const resolved = await resolveLiveBoundBranch({
+    env, repo, boundBranch, prMerged,
+    scope: { task: targetTask },
+    ...(getBranchImpl ? { getBranchImpl } : {}),
+  });
+  const execBranch = resolved.branch;
+  const fallbackNotice = resolved.fellBack ? resolved.notice : null;
   const basePrincipal = actor(user);
   const execPrincipal = {
     ...basePrincipal,
@@ -172,8 +182,9 @@ export async function runReadOnlyWorkspaceExec({
   });
   const commandText = commands.join(" && ");
   await emitThreadEvents(env, targetTask, [
-    { type: "tool.call.started", data: { toolCallId: callId, tool: "workspace_exec", args: summarizeToolPayload({ commands, readOnly: true, branch: execBranch }, 400) } },
+    { type: "tool.call.started", data: { toolCallId: callId, tool: "workspace_exec", args: summarizeToolPayload({ commands, readOnly: true, branch: execBranch, ...(fallbackNotice ? { branchFallback: { from: boundBranch, to: execBranch, reason: resolved.reason } } : {}) }, 400) } },
     { type: "command.started", data: { toolCallId: callId, index: 0, command: commandText } },
+    ...(fallbackNotice ? [{ type: "stream.warning", data: { toolCallId: callId, code: "branch_fallback", message: fallbackNotice } }] : []),
   ]);
   const res = await executeWorkspace({
     env,
@@ -184,12 +195,16 @@ export async function runReadOnlyWorkspaceExec({
     agentProvider: "agent",
     toolCallId: callId,
     runnerDispatch,
+    signal,
   });
   const outputLines = Array.isArray(res?.logs)
     ? res.logs.flatMap((line) => redactAllSecrets(String(line), env).split(/\r?\n/)).filter((l) => l.length > 0).slice(-200)
     : [];
+  const finalOutput = fallbackNotice
+    ? [fallbackNotice, ...outputLines].join("\n")
+    : outputLines.join("\n");
   await emitThreadEvents(env, targetTask, [
-    ...(outputLines.length ? [{ type: "output", data: { toolCallId: callId, index: 0, stream: "stdout", lines: outputLines } }] : []),
+    ...(finalOutput ? [{ type: "output", data: { toolCallId: callId, index: 0, stream: "stdout", lines: finalOutput.split(/\r?\n/) } }] : []),
     { type: "command.finished", data: { toolCallId: callId, index: 0, command: commandText, exitCode: res?.ok ? 0 : 1 } },
     {
       type: "tool.call.finished",
@@ -198,10 +213,11 @@ export async function runReadOnlyWorkspaceExec({
         tool: "workspace_exec",
         ok: Boolean(res?.ok),
         readOnly: true,
-        result: res?.ok ? (outputLines.join("\n").slice(0, 500) || "完成") : undefined,
+        ...(fallbackNotice ? { branchFallback: { from: boundBranch, to: execBranch, reason: resolved.reason } } : {}),
+        result: res?.ok ? (finalOutput.slice(0, 500) || "完成") : undefined,
         error: res?.ok ? undefined : String(res?.error || res?.status || "exec_failed").slice(0, 240),
       },
     },
   ]);
-  return { res, execBranch, output: outputLines.join("\n") };
+  return { res, execBranch, output: finalOutput, branchFallback: fallbackNotice ? { from: boundBranch, to: execBranch, reason: resolved.reason, notice: fallbackNotice } : null };
 }
