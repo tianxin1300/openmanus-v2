@@ -169,7 +169,7 @@ export async function handleChat(request, env, user) {
       }
       return startTask(detTurn.instruction || message, repo, env, user, provider, {
         preferredProvider, preferredModel, providerOrder, rotateKeysOn429, approvalMode,
-        attachments: parsedAtt.items, priorThread: existingThread,
+        attachments: parsedAtt.items, priorThread: existingThread, conversationThread: canonicalThread,
         parentTaskId: resolvedParentHintId || existingThread?.taskId || null,
         rootThreadId: turnMeta.rootThreadId,
         ref: typeof body.ref === "string" && body.ref.trim() ? body.ref.trim() : "",
