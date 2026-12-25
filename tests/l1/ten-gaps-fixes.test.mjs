@@ -342,12 +342,21 @@ test("8. intent routing persists layer/intent/confidence/latencyMs in real TaskR
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ message: "wrangler rollback --name openmanus-v2", repo: "o/r" }),
   });
-  const resp = await handleChat(req, env, user);
+  const resp = await handleChat(req, env, user, {
+    listSpecs: async () => [{ name: "get_pr", description: "Read PR", inputSchema: { type: "object", properties: {} } }],
+    provider: {
+      provider: "stub", model: "stub-1", lastUsed: { provider: "stub", model: "stub-1" },
+      async completeDetailed() {
+        return { text: "", tool_calls: [{ id: "tc-rb", name: "workspace_exec", arguments: { command: "wrangler rollback --name openmanus-v2" } }] };
+      },
+    },
+  });
   const elapsed = performance.now() - start;
   assert.equal(resp.status, 200);
   assert.ok(elapsed < 300, "layer 1 entry took " + elapsed + "ms");
   const body = await resp.json();
   assert.ok(body.threadId);
+  assert.equal(body.approvalCard?.status, "pending");
   const persistedTask = await getTaskRecord(env, "u1", "o/r", body.threadId);
   assert.equal(persistedTask.taskId, body.threadId);
   assert.equal(persistedTask.status, "CHAT");
@@ -355,7 +364,7 @@ test("8. intent routing persists layer/intent/confidence/latencyMs in real TaskR
   const routedEv = persistedEvents.find((e) => e.type === "intent.routed");
   assert.ok(routedEv, "intent.routed must be re-read from AuditRecord DO storage");
   assert.equal(routedEv.payload.layer, 1);
-  assert.equal(typeof routedEv.payload.intent, "string");
+  assert.equal(routedEv.payload.intent, "single_agent_loop");
   assert.equal(typeof routedEv.payload.confidence, "number");
   assert.ok(Number.isFinite(routedEv.payload.latencyMs) && routedEv.payload.latencyMs >= 0);
 });

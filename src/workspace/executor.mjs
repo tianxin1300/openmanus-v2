@@ -9,7 +9,7 @@ import {
   isValidRepoFormat,
   callGithubMcpTool,
 } from "../tools/github.mjs";
-import { validateCommandBatch } from "./command-policy.mjs";
+import { isReadOnlyCommandBatch, validateCommandBatch } from "./command-policy.mjs";
 import { applyWorkspaceChanges, sliceFileLineRange } from "./file-ops.mjs";
 import { normalizeProviderName, WORKSPACE_TOOL_NAMES } from "./tools.mjs";
 import { registerRunnerClaim, closeRunnerClaim } from "./runner-stream.mjs";
@@ -200,16 +200,12 @@ export async function executeWorkspaceTool({
     return { ok: false, error: "policy_binding_denied:" + bindCheck.reason, status: 403 };
   }
 
-  if (toolName !== "workspace_read_range" && isProtectedBranch(branch)) {
+  const isReadOnlyExec = toolName === "workspace_exec" && isReadOnlyCommandBatch(cleanArgs.commands);
+  const execBranch = branch || execCtx.ref || "main";
+  if (toolName !== "workspace_read_range" && !isReadOnlyExec && isProtectedBranch(branch)) {
     await auditFor(env, task).writeBound("workspace.exec.blocked", {
-      actor_id: actorId,
-      agent_provider: providerName,
-      tool_call_id: callId,
-      tool_name: toolName,
-      branch,
-      reason: "protected_branch_write_denied",
-      changed_paths: [],
-      snapshot_id: null,
+      actor_id: actorId, agent_provider: providerName, tool_call_id: callId, tool_name: toolName,
+      branch, reason: "protected_branch_write_denied", changed_paths: [], snapshot_id: null,
     }).catch(() => {});
     return { ok: false, error: "protected_branch_write_denied", status: 403 };
   }
@@ -346,8 +342,8 @@ export async function executeWorkspaceTool({
     return { ok: false, error: cmdCheck.reason, blockedCommand: cmdCheck.blockedCommand || "", status: 403 };
   }
   const beforeSha = await adapter.getBranchHead();
-  const snap = await createSnapshotRecord({
-    env, task, repo, branch, label: "pre-workspace_exec",
+  const snap = isReadOnlyExec ? null : await createSnapshotRecord({
+    env, task, repo, branch: execBranch, label: "pre-workspace_exec",
     actorId, agentProvider: providerName, toolCallId: callId, beforeSha, adapter,
   });
   const timeoutMs = Math.min(300000, Math.max(1000, Number(cleanArgs.timeout_ms) || 120000));
@@ -361,6 +357,7 @@ export async function executeWorkspaceTool({
       target_inputs: {
         repo: payload.repo, branch: payload.branch, task_id: payload.taskId, tool_call_id: payload.toolCallId,
         commands_json: JSON.stringify(payload.commands), timeout_sec: String(payload.timeoutSec), snapshot_sha: payload.snapshotSha, request_id: reqId,
+        read_only: payload.readOnly ? "true" : "false",
         ...(payload.claimId && payload.tenantKey ? { claim_id: payload.claimId, tenant_key: payload.tenantKey } : {}),
       },
     }, scope);
@@ -414,13 +411,13 @@ export async function executeWorkspaceTool({
   if (!claim?.ok) warnings.push({ code: claim?.reason || "claim_failed", message: claim?.message || "Runner 认领失败，实时输出不可用，已回退为最终日志尾部兜底。" });
   const startEvents = [
     ...(warnings.length ? [{ type: "stream.warning", data: { toolCallId: callId, code: warnings[0].code, message: warnings[0].message } }] : []),
-    { type: "exec.started", data: { toolCallId: callId, branch, commands: cmdCheck.commands.map((c) => c.command) } },
+    { type: "exec.started", data: { toolCallId: callId, branch: execBranch, readOnly: isReadOnlyExec, commands: cmdCheck.commands.map((c) => c.command) } },
   ];
   const startPersist = await appendTaskEvents(env, task, startEvents);
   if (startPersist && startPersist.ok === false) warnings.push({ code: startPersist.error || "event_persist_failed", message: startPersist.message || "事件日志持久化失败。" });
   const requestId = "mcp-" + [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join("");
   const execResult = await dispatch({
-    repo, branch, taskId: task.taskId, toolCallId: callId, requestId,
+    repo, branch: execBranch, readOnly: isReadOnlyExec, taskId: task.taskId, toolCallId: callId, requestId,
     claimId: claim?.ok ? claim.claimId : "", tenantKey: claim?.ok ? claim.tenantKey : "",
     commands: cmdCheck.commands, timeoutMs, timeoutSec, snapshotSha: beforeSha,
   });
@@ -458,30 +455,17 @@ export async function executeWorkspaceTool({
     });
   }
   await auditFor(env, task).writeBound("workspace.tool.executed", {
-    actor_id: actorId,
-    agent_provider: providerName,
-    tool_call_id: callId,
-    tool_name: toolName,
-    branch,
-    before_sha: beforeSha,
-    after_sha: afterSha,
-    changed_paths: changedPaths,
-    snapshot_id: snap.snapshot_id,
-    exec_status: execStatus,
+    actor_id: actorId, agent_provider: providerName, tool_call_id: callId, tool_name: toolName,
+    branch: execBranch, before_sha: beforeSha, after_sha: afterSha, changed_paths: changedPaths,
+    snapshot_id: snap?.snapshot_id || null, exec_status: execStatus, read_only: isReadOnlyExec,
     request_id: requestId, ...(execResult?.runId ? { run_id: execResult.runId } : {}),
     ...(cancelled ? { cancelled: true } : {}),
   });
   return {
     ok: execStatus !== "failed" && execStatus !== "timed_out",
-    tool: toolName,
-    actor_id: actorId,
-    agent_provider: providerName,
-    tool_call_id: callId,
-    snapshot_id: snap.snapshot_id,
-    before_sha: beforeSha,
-    after_sha: afterSha,
-    changed_paths: changedPaths,
-    status: execStatus,
+    tool: toolName, actor_id: actorId, agent_provider: providerName, tool_call_id: callId,
+    snapshot_id: snap?.snapshot_id || null, before_sha: beforeSha, after_sha: afterSha,
+    changed_paths: changedPaths, status: execStatus, read_only: isReadOnlyExec,
     request_id: requestId, ...(execResult?.runId ? { run_id: execResult.runId } : {}),
     ...(cancelled ? { cancelled: true } : {}),
     run_url: execResult?.runUrl || null,

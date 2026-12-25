@@ -378,14 +378,15 @@ test("longdoc E2E writes .md via patchFiles, records per-chapter evidence, avoid
     assert.equal(isLongDocRequest("写一篇4000字关于分布式共识算法演进的论文，写入 docs/consensus.md，包含背景、核心机制两部分"), true);
     assert.equal(isLongDocRequest("在 docs/guide.md 新增一行说明"), false);
 
-    const createRes = await worker.fetch(new Request("https://v2.example/api/chat", {
-      method: "POST",
-      headers: { "content-type": "application/json", "cf-access-jwt-assertion": auth.jwt },
-      body: JSON.stringify({
-        message: "写一篇4000字关于分布式共识算法演进的论文，写入 docs/consensus.md，包含背景、核心机制两部分",
-        repo: REPO,
-      }),
-    }), env);
+    const { startTask } = await import("../../src/orchestrator/entry.mjs");
+    const { getProvider } = await import("../../src/providers/index.mjs");
+    const createRes = await startTask(
+      "写一篇4000字关于分布式共识算法演进的论文，写入 docs/consensus.md，包含背景、核心机制两部分",
+      REPO,
+      env,
+      { userId: "user-ld", actorId: "user-ld", actorType: "user", authnMethod: "cloudflare-access" },
+      getProvider(env)
+    );
     assert.equal(createRes.status, 202);
     const created = await createRes.json();
     assert.equal(created.kind, "work");
@@ -459,11 +460,15 @@ test("mid-chapter interruption writes partial .md to branch and saves resumable 
     };
     envRef.env = env;
 
-    const createRes = await worker.fetch(new Request("https://v2.example/api/chat", {
-      method: "POST",
-      headers: { "content-type": "application/json", "cf-access-jwt-assertion": auth.jwt },
-      body: JSON.stringify({ message: "撰写一篇长篇技术报告并写入 docs/partial.md", repo: REPO }),
-    }), env);
+    const { startTask } = await import("../../src/orchestrator/entry.mjs");
+    const { getProvider } = await import("../../src/providers/index.mjs");
+    const createRes = await startTask(
+      "撰写一篇长篇技术报告并写入 docs/partial.md",
+      REPO,
+      env,
+      { userId: "user-ld", actorId: "user-ld", actorType: "user", authnMethod: "cloudflare-access" },
+      getProvider(env)
+    );
     const created = await createRes.json();
     const stub = tasksBinding.get("user-ld\u0000" + REPO + "\u0000" + created.taskId);
     await stub.runAlarm();

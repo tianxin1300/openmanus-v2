@@ -112,6 +112,11 @@ export const api = {
       method: "POST",
       body: "{}",
     }),
+  approvalDecision: (id, repo, payload) =>
+    request("/api/tasks/" + encodeURIComponent(id) + "/approval-decision?repo=" + encodeURIComponent(repo), {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    }),
   deploy: (id, repo) =>
     request("/api/tasks/" + encodeURIComponent(id) + "/deploy?repo=" + encodeURIComponent(repo), {
       method: "POST",

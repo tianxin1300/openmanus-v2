@@ -25,3 +25,19 @@
 .bg-step-meta { color: var(--muted); font-size: 11px; }
 .bg-step-term { margin: 0 8px 8px; max-height: 180px; }
 .bg-step-link { display: block; padding: 0 8px 8px; font-size: 12px; color: var(--muted); word-break: break-all; }
+.approval-card { margin: 8px 0 12px; padding: 12px; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface-elevated); display: flex; flex-direction: column; gap: 8px; }
+.approval-card[data-risk="high"] { border-color: rgba(248, 113, 113, 0.55); }
+.approval-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 600; }
+.approval-card-badge { font-size: 11px; font-weight: 500; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+.approval-card[data-risk="high"] .approval-card-badge { color: #fca5a5; border-color: rgba(248, 113, 113, 0.45); }
+.approval-card[data-status="approved"] .approval-card-badge { color: #4ade80; border-color: rgba(74, 222, 128, 0.45); }
+.approval-card[data-status="rejected"] .approval-card-badge { color: var(--muted-soft); }
+.approval-card-summary { font-size: 13px; line-height: 1.5; }
+.approval-card-meta { font-size: 11px; color: var(--muted); word-break: break-all; }
+.approval-card-detail { margin: 0; padding: 8px; border-radius: 8px; background: #050506; border: 1px solid var(--border); font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all; color: #d4d4d8; max-height: 140px; overflow: auto; }
+.approval-card-actions { display: flex; gap: 8px; }
+.approval-card-btn { border-radius: 8px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer; border: 1px solid var(--border-strong); background: var(--surface); color: inherit; }
+.approval-card-btn.approve { background: #16a34a; border-color: #16a34a; color: #fff; }
+.approval-card[data-risk="high"] .approval-card-btn.approve { background: #dc2626; border-color: #dc2626; }
+.approval-card-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+

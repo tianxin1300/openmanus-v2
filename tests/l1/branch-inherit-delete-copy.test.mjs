@@ -222,33 +222,33 @@ test("startTask follow-up inherits parent branch and file state instead of branc
 });
 
 test("intent boundary: chat and clarify create no branch, PR, or diff", async () => {
-  const origFetch = globalThis.fetch;
-  let nextReply = JSON.stringify({ kind: "chat", reply: "你好！" });
-  globalThis.fetch = async () => Response.json({ choices: [{ message: { content: nextReply } }], model: "openai/gpt-oss-120b" });
-  try {
-    const env = makeEnv({ GROQ_API_KEY: "fixture-" + "l1" });
-    const rChat = await handleChat(new Request("https://v2.example.com/api/chat", {
-      method: "POST",
-      body: JSON.stringify({ message: "解释一下 README", repo: REPO }),
-      headers: { "content-type": "application/json" },
-    }), env, USER);
-    const dChat = await rChat.json();
-    assert.equal(dChat.kind, "chat");
-    assert.equal(dChat.task?.branch ?? null, null);
-    assert.equal(dChat.task?.pr ?? null, null);
-    assert.deepEqual(dChat.task?.diff ?? [], []);
+  const env = makeEnv({ GROQ_API_KEY: "fixture-" + "l1" });
+  const specs = [{ name: "get_pr", description: "Read PR", inputSchema: { type: "object", properties: {} } }];
+  const rChat = await handleChat(new Request("https://v2.example.com/api/chat", {
+    method: "POST",
+    body: JSON.stringify({ message: "解释一下 README", repo: REPO }),
+    headers: { "content-type": "application/json" },
+  }), env, USER, {
+    listSpecs: async () => specs,
+    provider: { provider: "stub", model: "s1", lastUsed: { provider: "stub", model: "s1" }, async completeDetailed() { return { text: "你好！", tool_calls: [] }; } },
+  });
+  const dChat = await rChat.json();
+  assert.equal(dChat.kind, "chat");
+  assert.equal(dChat.task?.branch ?? null, null);
+  assert.equal(dChat.task?.pr ?? null, null);
+  assert.deepEqual(dChat.task?.diff ?? [], []);
 
-    nextReply = JSON.stringify({ kind: "clarify", question: "请问你要改哪个文件？" });
-    const rClarify = await handleChat(new Request("https://v2.example.com/api/chat", {
-      method: "POST",
-      body: JSON.stringify({ message: "优化一下", repo: REPO }),
-      headers: { "content-type": "application/json" },
-    }), env, USER);
-    const dClarify = await rClarify.json();
-    assert.equal(dClarify.kind, "clarify");
-    assert.equal(dClarify.task?.branch ?? null, null);
-    assert.equal(dClarify.task?.pr ?? null, null);
-  } finally {
-    globalThis.fetch = origFetch;
-  }
+  const rClarify = await handleChat(new Request("https://v2.example.com/api/chat", {
+    method: "POST",
+    body: JSON.stringify({ message: "优化一下", repo: REPO }),
+    headers: { "content-type": "application/json" },
+  }), env, USER, {
+    listSpecs: async () => specs,
+    provider: { provider: "stub", model: "s1", lastUsed: { provider: "stub", model: "s1" }, async completeDetailed() { return { text: "请问你要优化哪个文件？", tool_calls: [] }; } },
+  });
+  const dClarify = await rClarify.json();
+  assert.equal(dClarify.kind, "chat");
+  assert.equal(dClarify.task?.branch ?? null, null);
+  assert.equal(dClarify.task?.pr ?? null, null);
+  assert.match(dClarify.reply, /哪个文件/);
 });

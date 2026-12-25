@@ -116,16 +116,14 @@ test("semantic routing: plain chat Q&A returns pure text with no branch, task, o
   }
 });
 
-test("semantic routing: ambiguous request returns clarify question without starting task or branch", async () => {
+test("single agent loop: ambiguous request gets contextual reply in 1 model call without starting task or branch", async () => {
   const access = await makeAccessFixture();
   const mcpCalls = [];
   const env = makeEnv(access, mcpCalls);
   let modelCalls = 0;
   const restore = mockFetch(access, () => {
     modelCalls += 1;
-    return modelCalls === 1
-      ? JSON.stringify({ intent: "clarify_slot", confidence: 0.92, missingSlots: ["intent"] })
-      : "你希望我分析说明哪个具体对象，还是修改某个文件？请提供目标。";
+    return "你希望我分析说明哪个具体对象，还是修改某个文件？请提供目标。";
   });
   try {
     const res = await worker.fetch(new Request("https://v2.example/api/chat", {
@@ -135,39 +133,44 @@ test("semantic routing: ambiguous request returns clarify question without start
     }), env);
     assert.equal(res.status, 200);
     const data = await res.json();
-    assert.equal(data.kind, "clarify");
-    assert.match(data.question, /分析|修改/);
-    assert.equal(modelCalls, 2, "one model call classifies intent and the next generates contextual clarification");
+    assert.equal(data.kind, "chat");
+    assert.match(data.reply, /分析|修改/);
+    assert.equal(modelCalls, 1, "single agent loop calls model directly without separate classifier round");
     assert.equal(data.taskId, undefined);
-    assert.equal(mcpCalls.length, 0);
+    assert.deepEqual(mcpCalls.map((c) => c.method), ["tools/list"]);
   } finally {
     restore();
   }
 });
 
-test("semantic routing: explicit change request creates task and starts full dynamic workflow", async () => {
+test("single agent loop: explicit change request mounts tools and enters model loop directly", async () => {
   const access = await makeAccessFixture();
-  const env = makeEnv(access);
-  let callNum = 0;
-  const restore = mockFetch(access, () => {
-    callNum += 1;
-    return JSON.stringify({ steps: [{ id: "update-doc", title: "更新说明文档" }] });
-  });
+  const mcpCalls = [];
+  const env = makeEnv(access, mcpCalls);
+  let sawTools = false;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url) === access.issuer + "/cdn-cgi/access/certs") {
+      return Response.json({ keys: [{ ...access.pubJwk, kid: "kid-1", kty: "RSA" }] });
+    }
+    const reqBody = JSON.parse(init?.body || "{}");
+    sawTools = Array.isArray(reqBody.tools) && reqBody.tools.length > 0;
+    return Response.json({ choices: [{ message: { content: "我可以帮你更新 docs/guide.md，请确认具体内容。" } }] });
+  };
   try {
     const res = await worker.fetch(new Request("https://v2.example/api/chat", {
       method: "POST",
       headers: { "content-type": "application/json", "Cf-Access-Jwt-Assertion": access.jwt },
       body: JSON.stringify({ message: "在 docs/guide.md 新增一行说明", repo: "tianxin1300/openmanus-v2" }),
     }), env);
-    assert.equal(res.status, 202, await res.clone().text());
+    assert.equal(res.status, 200, await res.clone().text());
     const data = await res.json();
-    assert.equal(data.kind, "work");
-    assert.ok(data.taskId);
-    assert.equal(data.status, "CONTEXT_BOUND");
-    assert.equal(data.steps.some((s) => s.id === "update-doc"), true);
-    assert.equal(data.steps.some((s) => s.id === "server-pr"), true);
+    assert.equal(data.kind, "chat");
+    assert.equal(data.toolsMounted, true);
+    assert.equal(sawTools, true);
+    assert.deepEqual(mcpCalls.map((c) => c.method), ["tools/list"]);
   } finally {
-    restore();
+    globalThis.fetch = origFetch;
   }
 });
 

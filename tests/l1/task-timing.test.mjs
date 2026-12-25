@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { completeStepTiming, computeTaskTimings } from "../../src/orchestrator/fast-lane.mjs";
+import { completeStepTiming, computeTaskTimings } from "../../src/orchestrator/step-timing.mjs";
 
 test("unmeasured task steps do not manufacture zero-millisecond durations", () => {
   const completed = completeStepTiming({ id: "model-step", title: "修改代码", status: "in_progress" }, {}, 1000);

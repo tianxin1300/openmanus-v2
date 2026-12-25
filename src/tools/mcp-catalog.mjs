@@ -140,7 +140,7 @@ export async function mountMcpTools(env, { listSpecs = listMcpToolSpecs } = {}) 
 export function buildTerminalToolSpec() {
   return {
     name: "workspace_exec",
-    description: "Run an allowlisted command via workspace-runner on the active task branch and stream output to the terminal panel. Always requires confirmation; dangerous commands require second confirmation.",
+    description: "Run an allowlisted command via workspace-runner and stream output to the terminal panel. Read-only commands (e.g. git branch --show-current, git status, git diff, ls, cat) execute directly without approval or creating a branch. Mutating or deployment commands open an approval card.",
     inputSchema: {
       type: "object",
       properties: {
@@ -149,7 +149,7 @@ export function buildTerminalToolSpec() {
       required: ["commands"],
       additionalProperties: false,
     },
-    access: "command_gated",
+    access: "workspace_exec",
     highImpact: false,
   };
 }
