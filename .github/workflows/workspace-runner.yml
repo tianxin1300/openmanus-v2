@@ -209,7 +209,29 @@ jobs:
             const deniedRe = /(?:\b(?:curl|wget|fetch|nc|ncat|netcat|telnet|ssh|scp|sftp|rsync|sudo|su|doas|chmod|chown|chgrp|mount|umount|chroot|mkfs|fdisk|dd|shutdown|reboot|halt|poweroff|killall|pkill|eval|exec|source|printenv|env|export|set)\b|\brm\b|\bgit\s+push\b|\bgit\s+reset\s+--hard\b|\bterraform\s+destroy\b|\bkubectl\s+delete\b|(?:^|[\s/])(?:\.env|\.ssh|\.aws|\.npmrc|\.git-credentials|id_rsa|id_ed25519|secrets?\.json)(?:$|[\s/])|\.\.(?:\/|$)|[;&|\x60<>]|\$\(|\$\{)/i;
             const timeoutMs = Number(process.env.TIMEOUT_SEC || "120") * 1000;
             const results = [];
-            for (const item of commands) {
+            const emit = (type, data) => process.stdout.write(JSON.stringify({ type, data }) + "\n");
+            const runCommand = (binary, args, index) => new Promise((resolve) => {
+              const startedAt = Date.now();
+              const child = spawn(binary, args, { timeout: timeoutMs, stdio: ["ignore", "pipe", "pipe"] });
+              const pending = { stdout: "", stderr: "" }, tail = { stdout: "", stderr: "" };
+              const onData = (stream, limit) => (chunk) => {
+                const text = String(chunk);
+                tail[stream] = (tail[stream] + text).slice(-limit);
+                const parts = (pending[stream] + text).split("\n");
+                pending[stream] = parts.pop();
+                if (parts.length) emit("output", { index, stream, lines: parts });
+              };
+              child.stdout.on("data", onData("stdout", 8000));
+              child.stderr.on("data", onData("stderr", 4000));
+              let spawnError = null;
+              child.on("error", (error) => { spawnError = error; });
+              child.on("close", (code, signal) => {
+                for (const stream of ["stdout", "stderr"]) if (pending[stream]) emit("output", { index, stream, lines: [pending[stream]] });
+                const durationMs = Date.now() - startedAt;
+                resolve({ exitCode: code ?? 1, timedOut: Boolean(signal) && durationMs >= timeoutMs - 100, error: spawnError, durationMs, stdout: tail.stdout, stderr: tail.stderr });
+              });
+            });
+            for (const [index, item] of commands.entries()) {
               const cmd = typeof item?.command === "string" ? item.command : "";
               const binary = typeof item?.binary === "string" ? item.binary : "";
               const args = Array.isArray(item?.args) ? item.args : null;
