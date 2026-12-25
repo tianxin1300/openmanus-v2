@@ -11,7 +11,7 @@ import {
 import { handleChat, startTask } from "../../src/orchestrator/entry.mjs";
 import { locateFileAcrossCandidates } from "../../src/tools/github.mjs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
-import { createTaskRecord, getTaskRecord } from "../../src/workflow/task-store.mjs";
+import { createTaskRecord, getTaskRecord, listTaskRecords } from "../../src/workflow/task-store.mjs";
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
