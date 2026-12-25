@@ -205,7 +205,7 @@ test("regression: acceptance task with deterministic planner steps runs branch -
         approvalMode: "confirm_each",
       }),
     }), env);
-    assert.equal(createRes.status, 202);
+    assert.equal(createRes.status, 202, await createRes.clone().text());
     const created = await createRes.json();
     assert.deepEqual(created.steps.map((s) => s.id), ["server-branch", "add-smoke-note", "server-verification", "server-pr", "server-approval"]);
     assert.equal(created.steps.some((s) => s.id === "create-branch"), false);
