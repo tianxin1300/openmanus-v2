@@ -93,23 +93,39 @@ jobs:
           node --input-type=module -e '
             import { spawnSync } from "node:child_process";
             import { writeFileSync } from "node:fs";
+            import { join } from "node:path";
             const commands = JSON.parse(process.env.COMMANDS_JSON || "[]");
             if (!Array.isArray(commands) || commands.length < 1 || commands.length > 20) {
               throw new Error("commands_count_out_of_range");
             }
             const allowedBins = new Set(["node", "npm", "npx", "git", "ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "echo", "pwd", "test", "mkdir", "cp", "mv"]);
-            const deniedRe = /\b(?:curl|wget|nc|ncat|ssh|scp|sudo|chmod|chown|mkfs|dd|shutdown|reboot)\b|rm\s+-[a-zA-Z]*r[a-zA-Z]*f|\$\(|`|;|\|\||&&|\||>/;
+            const gitAllowed = new Set(["status", "diff", "log", "show", "rev-parse", "ls-files", "add", "checkout", "branch", "grep", "stash"]);
+            const npmAllowed = new Set(["test", "run", "ci", "ls", "audit", "--version"]);
+            const nodeDenied = new Set(["-e", "--eval", "-p", "--print"]);
+            const shellMetaRe = /[;&|`<>]|\$\(|\$\{|[\r\n\0]/;
+            const deniedRe = /\brm\s+(?:-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|--recursive|--no-preserve-root)\b|\b(?:curl|wget|fetch|nc|ncat|netcat|telnet|ssh|scp|sftp|rsync|sudo|su|doas|chmod|chown|chgrp|mount|umount|chroot|mkfs|fdisk|dd|shutdown|reboot|halt|poweroff|killall|pkill|eval|exec|source|printenv|env|export|set)\b|\$[A-Z_]*(?:TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL)[A-Z_]*|(?:^|[\s/])(?:\.env|\.ssh|\.aws|\.npmrc|\.git-credentials|id_rsa|id_ed25519|secrets?\.json)|\bgit\s+push\b.*(?:--force|-f|\bmain\b|\bmaster\b)|(?:^|[\s/])\.\.(?:\/|$)/i;
+            const beforeSha = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
             const timeoutMs = Number(process.env.TIMEOUT_SEC || "120") * 1000;
             const results = [];
             for (const cmd of commands) {
-              if (typeof cmd !== "string" || !cmd.trim() || deniedRe.test(cmd)) {
+              if (typeof cmd !== "string" || !cmd.trim() || cmd.length > 512 || shellMetaRe.test(cmd) || deniedRe.test(cmd)) {
                 throw new Error("command_blocked_by_runner_policy:" + String(cmd).slice(0, 80));
               }
               const parts = cmd.trim().split(/\s+/);
-              if (!allowedBins.has(parts[0])) {
-                throw new Error("command_binary_not_allowlisted:" + parts[0]);
+              const [bin, ...args] = parts;
+              if (!allowedBins.has(bin)) {
+                throw new Error("command_binary_not_allowlisted:" + bin);
               }
-              const res = spawnSync(parts[0], parts.slice(1), { encoding: "utf8", timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 });
+              if (bin === "git" && !gitAllowed.has(args[0] || "")) {
+                throw new Error("git_subcommand_not_allowlisted:" + (args[0] || "none"));
+              }
+              if (bin === "node" && args.some((a) => nodeDenied.has(a))) {
+                throw new Error("node_inline_eval_blocked");
+              }
+              if (bin === "npm" && args[0] && !npmAllowed.has(args[0])) {
+                throw new Error("npm_subcommand_not_allowlisted:" + args[0]);
+              }
+              const res = spawnSync(bin, args, { encoding: "utf8", timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 });
               results.push({
                 command: cmd,
                 exitCode: res.status ?? 1,
@@ -120,7 +136,8 @@ jobs:
               if (res.status !== 0 || res.error) break;
             }
             const failed = results.some((r) => r.exitCode !== 0 || r.timedOut);
-            writeFileSync("workspace-exec-result.json", JSON.stringify({ taskId: process.env.TASK_ID, toolCallId: process.env.TOOL_CALL_ID, ok: !failed, results }, null, 2));
+            const resultPath = join(process.env.RUNNER_TEMP || ".", "workspace-exec-result.json");
+            writeFileSync(resultPath, JSON.stringify({ taskId: process.env.TASK_ID, toolCallId: process.env.TOOL_CALL_ID, beforeSha, afterSha: beforeSha, changedPaths: [], ok: !failed, results }, null, 2));
             if (failed) process.exit(1);
           '
 
@@ -130,21 +147,41 @@ jobs:
           TASK_ID: ${{ inputs.task_id }}
           TOOL_CALL_ID: ${{ inputs.tool_call_id }}
         run: |
-          rm -f workspace-exec-result.json
+          BEFORE_SHA="$(git rev-parse HEAD)"
+          CHANGED_JSON="[]"
           if [ -n "$(git status --porcelain)" ]; then
             git config user.name "workspace-runner"
             git config user.email "workspace-runner@users.noreply.github.com"
             git add -A
             git reset -- .env .env.* 2>/dev/null || true
-            git commit -m "chore(workspace): task ${TASK_ID} tool ${TOOL_CALL_ID}"
-            git push origin "HEAD:refs/heads/${TARGET_BRANCH}"
+            if [ -n "$(git diff --cached --name-only)" ]; then
+              CHANGED_JSON="$(git diff --cached --name-only | node --input-type=module -e 'import { readFileSync } from "node:fs"; const lines = readFileSync(0, "utf8").split(/\r?\n/).filter(Boolean); console.log(JSON.stringify(lines));')"
+              git commit -m "chore(workspace): task ${TASK_ID} tool ${TOOL_CALL_ID}"
+              git push origin "HEAD:refs/heads/${TARGET_BRANCH}"
+            fi
           fi
-          echo "AFTER_SHA=$(git rev-parse HEAD)"
+          AFTER_SHA="$(git rev-parse HEAD)"
+          echo "BEFORE_SHA=${BEFORE_SHA}"
+          echo "AFTER_SHA=${AFTER_SHA}"
+          echo "CHANGED_PATHS=${CHANGED_JSON}"
+          node --input-type=module -e '
+            import { existsSync, readFileSync, writeFileSync } from "node:fs";
+            import { join } from "node:path";
+            const p = join(process.env.RUNNER_TEMP || ".", "workspace-exec-result.json");
+            if (existsSync(p)) {
+              const data = JSON.parse(readFileSync(p, "utf8"));
+              data.beforeSha = process.env.BEFORE_SHA || data.beforeSha;
+              data.afterSha = process.env.AFTER_SHA || data.afterSha;
+              data.changedPaths = JSON.parse(process.env.CHANGED_JSON || "[]");
+              writeFileSync(p, JSON.stringify(data, null, 2));
+            }
+          '
 
       - name: Upload execution log summary
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: workspace-exec-${{ inputs.tool_call_id }}
-          path: workspace-exec-result.json
+          path: ${{ runner.temp }}/workspace-exec-result.json
           if-no-files-found: ignore
+
