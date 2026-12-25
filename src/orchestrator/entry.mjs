@@ -232,11 +232,13 @@ export async function handleChat(request, env, user) {
     const branch = resolvedPrCtx?.branch || continuity?.boundBranch || null;
     let question = command ? buildCommandConfirmationQuestion(commandText, repo, branch) : "";
     if (!command) {
-      question = String(await provider.complete([
-        { role: "system", content: "你正在帮助用户澄清一条尚未启动任务的消息。结合仓库、分支、已有会话上下文和用户原话，只问一个最关键的澄清问题。不要执行任务，不要给固定选项菜单，不要假设用户要修改代码；用自然中文简短回答。" },
-        { role: "user", content: JSON.stringify({ message, repo, branch, continuity: continuityBlock || "", resolvedPullRequest: resolvedPrCtx || null, missingSlots: routed.missingSlots || [], routedIntent: routed.intent }) },
-      ], { timeoutMs: 30000 })).trim();
-      if (!question) throw new Error("intent_clarification_empty");
+      try {
+        question = routed.fallbackReason === "classifier_unavailable" ? "我暂时无法可靠判断这条消息的意图。请直接说明目标操作和目标文件；在你明确前不会修改仓库。" : String(await provider.complete([
+          { role: "system", content: "你正在帮助用户澄清一条尚未启动任务的消息。结合仓库、分支、已有会话上下文和用户原话，只问一个最关键的澄清问题。不要执行任务，不要给固定选项菜单，不要假设用户要修改代码；用自然中文简短回答。" },
+          { role: "user", content: JSON.stringify({ message, repo, branch, continuity: continuityBlock || "", resolvedPullRequest: resolvedPrCtx || null, missingSlots: routed.missingSlots || [], routedIntent: routed.intent }) },
+        ], { timeoutMs: 30000 })).trim();
+      } catch { question = "我暂时无法可靠判断这条消息的意图。请直接说明目标操作和目标文件；在你明确前不会修改仓库。"; }
+      if (!question) question = "我暂时无法可靠判断这条消息的意图。请直接说明目标操作和目标文件；在你明确前不会修改仓库。";
     }
     const pendingAction = command
       ? buildPendingAction({ actionType: "command_confirmation", knownParams: { repo, branch, command: commandText }, missingSlots: ["action"], question })
