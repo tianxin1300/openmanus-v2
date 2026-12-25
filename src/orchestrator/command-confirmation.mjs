@@ -18,6 +18,13 @@ export function isExplicitHighImpactConfirmation(message) {
   return /^(?:确认影响并执行|我确认影响并执行|二次确认执行)$/u.test(String(message || "").trim());
 }
 
+export function extractRollbackVersionId(command) {
+  const text = String(command || "");
+  if (!/\bwrangler\s+rollback\b/i.test(text)) return null;
+  const tail = text.slice(text.toLowerCase().indexOf("rollback") + "rollback".length);
+  return tail.match(/\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/i)?.[0] || null;
+}
+
 export function isDeploymentCommand(command) {
   return /\bwrangler\s+(?:deploy|rollback)\b|\brollback\b/i.test(String(command || ""));
 }
