@@ -333,7 +333,7 @@ export function resolvePendingActionTurn({ pendingAction, message, repo, continu
   const isGeneralClarify = pendingAction.actionType === "clarify_general" && !pendingAction.candidateOptions?.length && !(pendingAction.knownParams?.targetPaths?.length);
   const explicitPaths = extractExplicitPathsFromText(trimmed, candidates);
   const selectedIndexes = parseCandidateSelection(trimmed, candidates);
-  const idxChoice = idxMatch && candidates.length ? candidates[Number(idxMatch[1]) - 1] : null;
+  const idxChoice = selectedIndexes.length === 1 ? candidates[selectedIndexes[0] - 1] : null;
   const chooseAll = /^(?:全部|都要|所有|都删了?|all)[！!。.\s]*$/i.test(trimmed) && candidates.length > 0;
   const confirmed = looksLikeConfirmIntent(trimmed) || (looksLikeDeleteIntent(trimmed) && (pendingAction.actionType === "delete_file" || (pendingAction.actionType === "clarify_general" && candidates.length > 0)));
 
