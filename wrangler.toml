@@ -2,6 +2,7 @@ name = "openmanus-v2"
 main = "src/index.mjs"
 account_id = "09ed899db903b3657d82a62425f6afec"
 compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_als"]
 
 [assets]
 directory = "./frontend"

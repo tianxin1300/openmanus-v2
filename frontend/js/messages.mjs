@@ -95,7 +95,9 @@ export function createMessageElement({ role, text, meta = {}, fallbackPrompt = "
   if (role === "assistant" && meta.modelUsed?.model) {
     const mEl = document.createElement("span");
     mEl.className = "msg-model";
-    mEl.textContent = shortModelName(meta.modelUsed.model);
+    const { model, rotation } = meta.modelUsed;
+    const label = (name) => String(name).startsWith("ep-") ? "火山模型（名称未知）" : shortModelName(name);
+    mEl.textContent = rotation ? label(rotation.from) + " → " + label(rotation.to) + " · " + rotation.reason : label(model);
     actions.append(mEl);
   }
 

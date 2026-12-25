@@ -1,3 +1,5 @@
+import { forgetConversation, withConversation } from "./conversation.mjs";
+
 const ERROR_COPY = {
   repo_required: "请先选择目标仓库，任务尚未创建。",
   invalid_repository: "仓库名称格式不正确，请使用 owner/repo 格式后重试。",
@@ -67,7 +69,7 @@ export const api = {
   tasks: (repo = "") =>
     request("/api/tasks" + (repo ? "?repo=" + encodeURIComponent(repo) : "")),
   taskEventsUrl: (id, repo) => "/api/tasks/" + encodeURIComponent(id) + "/events?repo=" + encodeURIComponent(repo),
-  chat: (message, repo, taskId, options = {}) =>
+  chat: (message, repo, taskId, options = {}) => withConversation(repo, taskId, options, (options) =>
     request("/api/chat", {
       method: "POST",
       body: JSON.stringify({
@@ -75,6 +77,7 @@ export const api = {
         repo,
         ...(taskId ? { taskId } : {}),
         ...(options.threadId ? { threadId: options.threadId } : {}),
+        ...(options.conversationId ? { conversationId: options.conversationId } : {}),
         ...(options.rootThreadId ? { rootThreadId: options.rootThreadId } : {}),
         ...(options.parentTaskId ? { parentTaskId: options.parentTaskId } : {}),
         ...(options.ref ? { ref: options.ref } : {}),
@@ -83,7 +86,7 @@ export const api = {
         ...(options.approvalMode ? { approvalMode: options.approvalMode } : {}),
         ...(Array.isArray(options.attachments) && options.attachments.length ? { attachments: options.attachments } : {}),
       }),
-    }),
+    })),
   task: (id, repo) =>
     request("/api/tasks/" + encodeURIComponent(id) + "?repo=" + encodeURIComponent(repo)),
   taskPlugins: (id, repo) =>
@@ -128,7 +131,7 @@ export const api = {
       body: "{}",
     }),
   deleteTask: (id, repo, options = {}) =>
-    request("/api/tasks/" + encodeURIComponent(id) + "?repo=" + encodeURIComponent(repo) + (options.stopFirst ? "&stopFirst=1" : ""), { method: "DELETE" }),
+    (forgetConversation(id), request("/api/tasks/" + encodeURIComponent(id) + "?repo=" + encodeURIComponent(repo) + (options.stopFirst ? "&stopFirst=1" : ""), { method: "DELETE" })),
   clearFinishedTasks: (repo) =>
     request("/api/tasks/clear-finished?repo=" + encodeURIComponent(repo), { method: "POST", body: "{}" }),
   cancel: (id, repo) =>
