@@ -160,7 +160,7 @@ function addMessage(role, text, meta = {}) {
   const conv = $("#conversation");
   $("#welcome")?.remove();
   if (role === "user") lastUserPrompt = String(text ?? "");
-  const el = createMessageElement({ role, text, meta, fallbackPrompt: lastUserPrompt,
+  const el = createMessageElement({ role, text, meta: safeMessageMeta(meta), fallbackPrompt: lastUserPrompt,
     onRetry: (promptText) => {
       if (sending) return;
       if (currentTask && (isTerminalStatus(currentTask.status) || currentTask.status === "AWAITING_APPROVAL")) {
