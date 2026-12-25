@@ -79,6 +79,26 @@ test("task deployment polling correlates the unique workflow run and records its
   assert.match(updated.deployRunUrl, /actions\/runs\/771/);
 });
 
+test("manual deployment writes its source and pending tracking fields back to the merged task card", async () => {
+  const taskId = "task-manual-deploy-linked";
+  const { env, alarms } = makeEnv(taskId);
+  const task = { taskId, userId: "user-1", repo: "tianxin1300/openmanus-v2", status: "DELIVERED", version: 1,
+    mergeSha: "merge-sha-123", needsDeploy: true, steps: [], messages: [], createdAt: new Date().toISOString() };
+  await createTaskRecord(env, task);
+  const response = await deployRuntimeManual(new Request("https://v2.example/api/runtime/deploy", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ repo: task.repo, taskId }),
+  }), env, { userId: "user-1", actorId: "user-1", actorType: "user", authnMethod: "cloudflare-access" });
+  assert.equal(response.status, 202);
+  const saved = await getTaskRecord(env, task.userId, task.repo, taskId);
+  assert.equal(saved.deployStatus, "pending");
+  assert.equal(saved.deploySource, "app-manual");
+  assert.equal(saved.deployExpectedMergeSha, task.mergeSha);
+  assert.ok(saved.deployRequestedAt);
+  assert.match(saved.deployRunUrl, /actions\/workflows\/ci\.yml/);
+  assert.equal(alarms.length, 1);
+});
+
 test("deployment polling never substitutes the currently active runtime version for missing task run evidence", async () => {
   const taskId = "task-deploy-no-evidence-0001";
   const { env } = makeEnv(taskId, "Production smoke PASS; no candidate identifiers.");
