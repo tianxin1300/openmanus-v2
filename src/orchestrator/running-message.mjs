@@ -166,7 +166,10 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
       ...history,
       { role: "user", content: message },
     ], { timeoutMs: 30000 });
-    return json({ kind: "running_chat", taskId, status: task.status, reply: String(reply || "").trim() || formatProgress(progress), progress, task });
+    const answer = String(reply || "").trim();
+    const progressText = formatProgress(progress);
+    const finalReply = answer.includes(progressText) ? answer : answer + "\n\n" + progressText;
+    return json({ kind: "running_chat", taskId, status: task.status, reply: finalReply, progress, task });
   }
 
   if (routed.intent === "command_execution") {
