@@ -89,7 +89,8 @@ test("Git Ops Runner executes trusted main code in an isolated PR worktree", asy
   assert.ok(worker.includes("downloadGitOpsArtifact"));
   assert.ok(worker.includes("validateGitOpsArtifact"));
   assert.ok(worker.includes("gitOpsArtifactValid"));
-  assert.ok(worker.includes("validateGitOpsArtifact"));
+  assert.ok(worker.includes('repositoryFileSource(token, repo, "integrations/my-github-mcp/git-ops-evidence.mjs")'));
+  assert.ok(worker.includes("evidenceChecks"));
 });
 
 test("Workspace Runner writes stdout, stderr, and execution evidence outside the checkout", async () => {
