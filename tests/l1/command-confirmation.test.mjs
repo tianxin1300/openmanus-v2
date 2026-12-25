@@ -5,6 +5,7 @@ import {
   buildCommandConfirmationQuestion,
   commandNeedsImpactConfirmation,
   isExplicitHighImpactConfirmation,
+  isCommandExecuteIntent,
   isDeploymentCommand,
 } from "../../src/orchestrator/command-confirmation.mjs";
 
@@ -25,6 +26,7 @@ test("pasted dangerous commands retain a pending confirmation with explicit impa
   assert.match(decision.question, /没有触发部署/);
   assert.equal(commandNeedsImpactConfirmation("wrangler deploy"), true);
   assert.equal(isExplicitHighImpactConfirmation("确认影响并执行"), true);
+  assert.equal(isCommandExecuteIntent("确认影响并执行"), true);
   assert.equal(isExplicitHighImpactConfirmation("执行"), false);
   assert.equal(isDeploymentCommand("wrangler rollback --deployment-id abc"), true);
 });
