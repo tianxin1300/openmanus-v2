@@ -29,6 +29,8 @@ test("CI alarm scheduling errors are surfaced to the caller", async () => {
   await assert.rejects(() => requestCiFollowUpSchedule({}, { userId: "u", repo: "o/r", taskId: "t" }), /ci_alarm_task_binding_unavailable/);
   const env = { TASKS: { idFromName: (key) => key, get: () => ({ fetch: async () => new Response("no", { status: 503 }) }) } };
   await assert.rejects(() => requestCiFollowUpSchedule(env, { userId: "u", repo: "o/r", taskId: "t" }), /ci_alarm_schedule_http_503/);
+  const offline = { TASKS: { idFromName: (key) => key, get: () => ({ fetch: async () => { throw new Error("network_unavailable"); } }) } };
+  await assert.rejects(() => requestCiFollowUpSchedule(offline, { userId: "u", repo: "o/r", taskId: "t" }), /ci_alarm_schedule_failed:network_unavailable/);
 });
 
 test("awaiting approval copy reflects pending, failed and exact-head successful CI", () => {
