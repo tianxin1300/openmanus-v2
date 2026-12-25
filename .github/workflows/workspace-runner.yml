@@ -150,7 +150,6 @@ jobs:
             '
           fi
 
-      - name: Commit and push task branch updates
       - name: Commit task branch updates without credentials
         id: commit_task_branch
         env:
@@ -163,7 +162,6 @@ jobs:
           set -euo pipefail
           CHANGED_PATHS="$(git status --porcelain | awk '$NF != "workspace-exec-result.json" {print $NF}' | paste -sd, -)"
           rm -f workspace-exec-result.json
-          git reset --mixed HEAD
           cat > .git/config <<EOF
           [core]
             repositoryformatversion = 0
@@ -177,6 +175,7 @@ jobs:
             remote = origin
             merge = refs/heads/${TARGET_BRANCH}
           EOF
+          git reset --mixed HEAD
           if [ -n "$(git status --porcelain)" ]; then
             git add -A
             git reset -- .env .env.* .git-credentials .npmrc .ssh .aws id_rsa id_ed25519 secrets.json '*.pem' '*.key' '*.p12' '*.pfx' 2>/dev/null || true
