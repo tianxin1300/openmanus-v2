@@ -364,7 +364,7 @@ async function submitPrompt(text, explicitRepo) {
       approvalMode: userSettings.approvalMode, attachments: sentAttachments,
     });
     if (activeTaskId && ["running_chat", "running_clarify", "running_correction", "running_cancelled"].includes(result.kind)) {
-      addMessage("assistant", result.reply || "任务消息已处理。");
+      if (typeof result.reply === "string" && result.reply.trim()) addMessage("assistant", result.reply);
       if (result.task) paint(result.task);
       else if (currentTask?.taskId && currentTask?.repo) {
         try { paint(await api.task(currentTask.taskId, currentTask.repo)); } catch {}
@@ -386,7 +386,7 @@ async function submitPrompt(text, explicitRepo) {
       syncThreadUrl(targetRepo, result.taskId);
       poll(result.taskId, targetRepo);
     } else {
-      addMessage("assistant", result.reply || "任务状态已更新。");
+      if (typeof result.reply === "string" && result.reply.trim()) addMessage("assistant", result.reply);
       if (currentTask?.taskId && currentTask?.repo) {
         try { paint(await api.task(currentTask.taskId, currentTask.repo)); } catch {}
       }
