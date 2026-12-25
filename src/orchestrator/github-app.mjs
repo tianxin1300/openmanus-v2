@@ -477,6 +477,12 @@ export async function githubAppAccessForTask(env, task, repositoryFullName) {
 }
 export async function githubAppAccess(env, user, repositoryFullName) {
   if (user?.actorType && user.actorType !== "user") return { ok: false, status: 403, reason: "human_user_required", message: "只有已登录用户可以使用 GitHub App 仓库授权。" };
+  const config = appConfig(env);
+  const repoKey = String(repositoryFullName || "").toLowerCase();
+  const cacheKey = config.appId + ":" + String(user?.userId || "") + ":" + repoKey;
+  const cached = installationAccessCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now() && cached.tokenExpiresAt > Date.now() + TOKEN_MARGIN_MS) return cached.value;
+  if (cached) installationAccessCache.delete(cacheKey);
   let record = null, stage = "connection_lookup";
   try {
     record = await readConnection(env, user.userId);
