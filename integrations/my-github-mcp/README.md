@@ -102,6 +102,7 @@ The Worker currently declares **75 MCP tools** in its `tools/list` response. `ge
 | Secrets and variables | `list_secret_names`, `set_secret`, `list_variable_names`, `set_variable` |
 | Other | `get_branch_protection`, `get_rate_limit`, `get_token_permissions`, `codespaces_list` |
 | Git Data | `get_ref`, `get_tree`, `create_blob`, `create_tree`, `create_commit`, `update_ref` |
+| Git operations | `git_ops` (Runner-backed `rebase`, `merge`, explicit conflict-resolution `continue`, and verified source-branch push) |
 ### New and expanded tool risk levels
 
 | Tool | Risk | Contract |
