@@ -194,6 +194,33 @@ function workflowRunCorrelationValid(source) {
   const hasRunName = /^run-name:[^\n]*request_id/m.test(String(source || ""));
   return hasInput && hasRunName;
 }
+function gitOpsRunnerContractValid(workflow, runnerScript) {
+  const workflowChecks = [
+    /^name:\\s*Git Operations Runner\\s*$/m,
+    /^run-name:.*inputs\\.request_id/m,
+    /source_branch:/, /target_branch:/, /pr_number:/, /expected_head_sha:/, /resolutions_json:/,
+    /options:\\s*\\[rebase, merge, continue\\]/,
+    /permissions:\\s*\\n\\s+contents:\\s*write\\s*\\n\\s+pull-requests:\\s*read/,
+    /Checkout verified PR source branch/,
+    /integrations\\/my-github-mcp\\/git-ops-runner\\.mjs/,
+    /git-ops-result-/
+  ];
+  const scriptChecks = [
+    /new Set\\(\\["rebase", "merge", "continue"\\]\\)/,
+    /source_pull_request_not_open/,
+    /source_branch_not_matching_open_same_repo_pr/,
+    /main_source_branch_forbidden/,
+    /git\\(cwd, \\["rebase", targetRef\\]\\)/,
+    /git\\(cwd, \\["rebase", "--abort"\\]\\)/,
+    /conflict_files/,
+    /--force-with-lease=refs\\/heads\\//,
+    /refs\\/heads\\/\\" \\+ input\\.source_branch/,
+    /pushed_head_mismatch/
+  ];
+  return workflowChecks.every(pattern => pattern.test(String(workflow || ""))) &&
+    scriptChecks.every(pattern => pattern.test(String(runnerScript || ""))) &&
+    !/shell_command|commands_json|arbitrary_shell/i.test(String(workflow || "") + String(runnerScript || ""));
+}
 async function assertDispatchContracts(token, repo, targetWorkflow) {
   const relay = await workflowSource(token, repo, RELAY);
   if (!relaySourceContractValid(relay)) throw new Error("relay_workflow_contract_invalid");
