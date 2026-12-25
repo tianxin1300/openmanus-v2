@@ -1,5 +1,6 @@
 import { sealSecret } from "./sealed-box.js";
 import { validateGitOpsArtifact } from "./git-ops-evidence.mjs";
+import { verifyGitOpsArtifactWithRetry } from "./git-ops-worker-evidence.mjs";
 import { OPERATIONAL_TOOL_NAMES, OPERATIONAL_TOOLS, handleOperationalTool } from "./operational-tools.js";
 
 const REPO_FULL_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -634,14 +635,32 @@ async function dispatchThroughRelay(context, targetWorkflow, targetRef, targetIn
     targetJobs.jobs.every(job => job.status === "completed" && job.conclusion === "success");
   let gitOpsArtifactValid = false;
   if (targetWorkflow === "git-ops-runner.yml" && gitOpsResult && targetRun?.id) {
-    const [branchState, pullState] = await Promise.all([
-      gh("/repos/" + repo + "/branches/" + encodeURIComponent(inputs.source_branch), context.installation_token),
-      gh("/repos/" + repo + "/pulls/" + encodeURIComponent(inputs.pr_number), context.installation_token)
-    ]);
-    gitOpsArtifactValid = branchState.response.ok && pullState.response.ok && validateGitOpsArtifact({
-      artifact: gitOpsResult, requestId: context.request_id, repo, inputs, targetRunId: targetRun.id,
-      remoteHead: branchState.data?.commit?.sha, prHead: pullState.data?.head?.sha,
-      prState: pullState.data?.state, prHeadRef: pullState.data?.head?.ref, prBaseRef: pullState.data?.base?.ref
+    // The PR REST view can lag the pushed ref. Keep the six-read budget
+    // in a separately tested helper; every mismatch or transient read error
+    // consumes one attempt, and exhaustion remains fail-closed.
+    gitOpsArtifactValid = await verifyGitOpsArtifactWithRetry({
+      attempts: 6,
+      delayMs: 1000,
+      readEvidence: async () => {
+        const [branchState, pullState] = await Promise.all([
+          gh("/repos/" + repo + "/branches/" + encodeURIComponent(inputs.source_branch), context.installation_token),
+          gh("/repos/" + repo + "/pulls/" + encodeURIComponent(inputs.pr_number), context.installation_token)
+        ]);
+        return {
+          branchOk: branchState.response.ok,
+          pullOk: pullState.response.ok,
+          remoteHead: branchState.data?.commit?.sha,
+          prHead: pullState.data?.head?.sha,
+          prState: pullState.data?.state,
+          prHeadRef: pullState.data?.head?.ref,
+          prBaseRef: pullState.data?.base?.ref
+        };
+      },
+      validate: evidence => evidence.branchOk && evidence.pullOk && validateGitOpsArtifact({
+        artifact: gitOpsResult, requestId: context.request_id, repo, inputs, targetRunId: targetRun.id,
+        remoteHead: evidence.remoteHead, prHead: evidence.prHead,
+        prState: evidence.prState, prHeadRef: evidence.prHeadRef, prBaseRef: evidence.prBaseRef
+      })
     });
   }
   const evidenceValid = targetWorkflow === "workbench-github-write.yml"
