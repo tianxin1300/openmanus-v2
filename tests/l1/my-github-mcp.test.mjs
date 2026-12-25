@@ -171,10 +171,11 @@ test("get_file_range reads exact lines, reports middle offsets, enforces caps, a
       end_line: middleStart + 4,
     });
     assert.equal(middle.error, undefined);
-    const middleText = middle.result.content[0].text;
-    assert.match(middleText, new RegExp("^start_line: " + middleStart + "$", "m"));
-    assert.match(middleText, new RegExp("^end_line: " + (middleStart + 4) + "$", "m"));
-    assert.deepEqual(middleText.split("content:\n")[1].split("\n"), lines.slice(middleStart - 1, middleStart + 4).map((line, index) => (middleStart + index) + ": " + line));
+    const middleData = middle.result.structuredContent;
+    assert.equal(middleData.start_line, middleStart);
+    assert.equal(middleData.end_line, middleStart + 4);
+    assert.deepEqual(middleData.content.split("\n"), lines.slice(middleStart - 1, middleStart + 4));
+    assert.deepEqual(JSON.parse(middle.result.content[0].text), middleData);
 
     const cappedEnv = { ...env, MCP_FILE_RANGE_MAX_LINES: "3" };
     const cappedRes = await mcpWorker.fetch(rpc("tools/call", {
