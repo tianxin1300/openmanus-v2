@@ -6,7 +6,9 @@ import { evaluatePolicy } from "../policy/index.mjs";
 import { getProvider } from "../providers/index.mjs";
 import { routeIntent } from "./intent-router.mjs";
 import { buildPendingAction, looksLikeCancelIntent } from "./pending-action.mjs";
-import { buildCommandConfirmationQuestion, commandNeedsImpactConfirmation, extractRollbackVersionId, isCommandExplainIntent, isCommandExecuteIntent, isDeploymentCommand, isExplicitHighImpactConfirmation } from "./command-confirmation.mjs";
+import { buildCommandConfirmationQuestion, commandNeedsImpactConfirmation, isCommandExplainIntent, isCommandExecuteIntent, isExplicitHighImpactConfirmation } from "./command-confirmation.mjs";
+import { executeConfirmedCommand } from "./chat-command-execution.mjs";
+import { actor } from "./principal.mjs";
 
 import { redactAllSecrets } from "../providers/keys.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
