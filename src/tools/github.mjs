@@ -191,22 +191,40 @@ export async function patchFiles(env, repo, baseSha, branch, patches, scope, opt
 
 export async function checkRunsOnce(env, repo, sha, scope) {
   await validRepo(env, repo, scope);
-  const listing = resultObject(await callMcp(env, "list_runs", { repo, head_sha: sha, per_page: 10, page: 1 }));
-  const runs = Array.isArray(listing) ? listing : listing?.workflow_runs || listing?.runs || [];
-  const run = runs.find((item) => item.head_sha === sha);
-  if (!run) return { done: false, status: "queued", runId: null, runUrl: null };
-  if (run.status !== "completed") return { done: false, status: run.status || "in_progress", runId: run.id || null, runUrl: run.html_url || null };
-  if (run.conclusion !== "success") {
-    return { done: true, ok: false, conclusion: run.conclusion || "failure", runId: run.id || null, runUrl: run.html_url || null, error: "ci_failed:" + (run.html_url || "run_url_unavailable") + ":" + run.conclusion };
+  const listing = resultObject(await callMcp(env, "list_runs", { repo, head_sha: sha, per_page: 100, page: 1 }));
+  const runs = (Array.isArray(listing) ? listing : listing?.workflow_runs || listing?.runs || []).filter((item) => item?.head_sha === sha);
+  if (!runs.length) return { done: false, status: "queued", runId: null, runUrl: null, runs: [] };
+  if (Number(listing?.total_count) > runs.length) return { done: false, status: "incomplete_run_listing", runId: null, runUrl: null, runs: [] };
+  const workflowKey = (run) => String(run.workflow_id || run.path || run.name || "unknown-workflow");
+  const runOrder = (a, b) => Number(a.run_number || 0) - Number(b.run_number || 0)
+    || Number(a.run_attempt || 0) - Number(b.run_attempt || 0)
+    || String(a.created_at || a.updated_at || "").localeCompare(String(b.created_at || b.updated_at || ""))
+    || Number(a.id || 0) - Number(b.id || 0);
+  const latestByWorkflow = new Map();
+  for (const run of runs) {
+    const key = workflowKey(run), prior = latestByWorkflow.get(key);
+    if (!prior || runOrder(run, prior) > 0) latestByWorkflow.set(key, run);
   }
-  const jobsResult = resultObject(await callMcp(env, "list_run_jobs", { repo, run_id: run.id, filter: "latest", per_page: 100, page: 1 }));
-  const jobs = Array.isArray(jobsResult) ? jobsResult : jobsResult?.jobs || [];
-  const hasSuccess = jobs.some((job) => job.conclusion === "success");
-  const hasBadJob = jobs.some((job) => job.status !== "completed" || (job.conclusion !== "success" && job.conclusion !== "skipped"));
-  if (!jobs.length || !hasSuccess || hasBadJob) {
-    return { done: true, ok: false, conclusion: "failure", runId: run.id || null, runUrl: run.html_url || null, error: "ci_jobs_not_all_success:" + (run.html_url || "run_url_unavailable") };
+  const latestRuns = [...latestByWorkflow.values()].sort(runOrder);
+  const primary = latestRuns.at(-1);
+  const resultMeta = { runId: primary?.id || null, runUrl: primary?.html_url || null, runIds: latestRuns.map((run) => run.id).filter(Boolean) };
+  const pending = latestRuns.filter((run) => run.status !== "completed");
+  if (pending.length) return { done: false, status: "in_progress", ...resultMeta, pendingRunIds: pending.map((run) => run.id) };
+  const failed = latestRuns.find((run) => run.conclusion !== "success");
+  if (failed) return { done: true, ok: false, conclusion: failed.conclusion || "failure", ...resultMeta, error: "ci_failed:" + (failed.html_url || "run_url_unavailable") + ":" + (failed.conclusion || "failure") };
+  const jobResults = await Promise.all(latestRuns.map(async (run) => {
+    const raw = resultObject(await callMcp(env, "list_run_jobs", { repo, run_id: run.id, filter: "latest", per_page: 100, page: 1 }));
+    const jobs = Array.isArray(raw) ? raw : raw?.jobs || [];
+    const applicable = jobs.filter((job) => !(job.conclusion === "skipped" && ["credential-preflight", "deploy", "rollback", "smoke-only-production"].includes(job.name)));
+    const bad = applicable.filter((job) => job.status !== "completed" || job.conclusion !== "success");
+    return { run, jobs, bad };
+  }));
+  const badResult = jobResults.find((result) => !result.jobs.length || result.bad.length);
+  if (badResult) {
+    const detail = badResult.bad[0]?.name || "required_job_missing";
+    return { done: true, ok: false, conclusion: "failure", ...resultMeta, error: "ci_jobs_not_all_success:" + detail + ":" + (badResult.run.html_url || "run_url_unavailable") };
   }
-  return { done: true, ok: true, conclusion: "success", runId: run.id, runUrl: run.html_url, artifacts: [] };
+  return { done: true, ok: true, conclusion: "success", ...resultMeta, artifacts: [], checkedRunCount: latestRuns.length };
 }
 
 export async function waitForChecks(env, repo, sha, scope) {
