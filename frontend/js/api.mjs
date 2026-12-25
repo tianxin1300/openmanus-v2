@@ -9,6 +9,9 @@ const ERROR_COPY = {
   thread_not_found: "找不到这条对话，可能已归档或不属于当前账号。请从对话列表重新打开。",
   task_not_active: "任务当前不在可取消状态，任务状态没有改变。请刷新任务卡查看当前进度。",
   command_confirmation_required: "执行命令前需要确认操作范围，命令尚未运行。请核对目标仓库、分支和命令影响后再继续。",
+  model_returned_no_patches_for_step: "模型没有生成可应用的文件修改，任务尚未交付；没有文件被写入。请补充目标文件和具体修改要求后重试。",
+  step_timeout: "当前模型步骤等待超过 60 秒，系统已尝试切换可用模型，但仍未完成。请检查模型供应商状态后重试。",
+  audit_storage_http_500: "审计记录暂时无法写入，安全检查未通过，操作已停止；没有继续执行仓库副作用。请检查审计服务后重试。",
 };
 function fallbackErrorMessage(data, status) {
   const code = String(data?.error || "").trim();
