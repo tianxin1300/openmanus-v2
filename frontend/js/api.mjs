@@ -1,4 +1,43 @@
-import { withConversation } from "./conversation.mjs";
+const CONVERSATION_KEY = "v2_conversations";
+let conversationMemory = {};
+function loadConversations() {
+  try { conversationMemory = JSON.parse(localStorage.getItem(CONVERSATION_KEY)) || {}; } catch {}
+  return conversationMemory;
+}
+function saveConversations(next) {
+  conversationMemory = next;
+  try { localStorage.setItem(CONVERSATION_KEY, JSON.stringify(next)); } catch {}
+}
+const conversationStorageKey = (repo) => repo || "__no_repo__";
+export function conversationFor(repo, threadId) {
+  const key = conversationStorageKey(repo), map = loadConversations();
+  if (threadId) {
+    saveConversations({ ...map, [key]: threadId });
+    return { threadId, conversationId: threadId };
+  }
+  const id = map[key] || "chat-" + crypto.randomUUID();
+  saveConversations({ ...map, [key]: id });
+  return { threadId: id, conversationId: id };
+}
+export function startNewConversation(repo = "") {
+  const key = conversationStorageKey(repo), id = "chat-" + crypto.randomUUID();
+  saveConversations({ ...loadConversations(), [key]: id });
+  return id;
+}
+export async function withConversation(repo, taskId, options, send) {
+  if (taskId) return send(options);
+  const conversation = conversationFor(repo, options.threadId);
+  const result = await send({ ...options, ...conversation });
+  saveConversations({ ...loadConversations(), [conversationStorageKey(repo)]: result.threadId || conversation.threadId });
+  return result;
+}
+if (typeof document !== "undefined") {
+  document.addEventListener("click", (event) => {
+    if (event.target?.closest?.(".home-group-add")) {
+      startNewConversation(document.querySelector("#repo")?.value?.trim() || "");
+    }
+  }, true);
+}
 
 const ERROR_COPY = {
   repo_required: "请先选择目标仓库，任务尚未创建。",
