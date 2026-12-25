@@ -117,19 +117,20 @@ test("explicit correction is injected into the next execution context, not ackno
   assert.match(corrections(saved), /补充失败重试测试，并在下一步验证超时分支/);
 });
 
-test("an underspecified delete asks for a target instead of entering the task", async () => {
-  await withMockProviderReply("请提供要删除的仓库相对路径，我会先确认目标再继续。", async () => {
-    const env = makeEnv();
-    const task = makeTask("running-delete-0001");
-    await createTaskRecord(env, task);
-    const response = await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "删掉" }, env, user);
-    const result = await response.json();
-    assert.equal(result.kind, "running_clarify");
-    assert.match(result.reply, /仓库相对路径/);
-    const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
-    assert.equal(saved.messages.length, 1);
-    assert.equal(saved.status, "EXECUTING");
-  });
+test("bare delete cancels the running task and reports file disposition", async () => {
+  const env = makeEnv();
+  const task = makeTask("running-delete-0001");
+  await createTaskRecord(env, task);
+  const response = await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "删掉" }, env, user);
+  const result = await response.json();
+  assert.equal(result.kind, "running_cancelled");
+  assert.equal(result.status, "CANCELLED");
+  assert.equal(result.route, "cancel");
+  assert.match(result.reply, /docs\/kept\.md/);
+  assert.match(result.reply, /保留/);
+  const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
+  assert.equal(saved.status, "CANCELLED");
+  assert.equal(saved.messages.length, 1);
 });
 
 test("pasted commands ask what to do and do not alter the running task", async () => {

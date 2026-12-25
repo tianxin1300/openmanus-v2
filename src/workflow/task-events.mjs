@@ -2,7 +2,7 @@
 export const EVENT_RETENTION = 5000;
 export const CLAIM_WINDOW_MS = 30 * 60 * 1000;
 export const STREAM_TOKEN_TTL_MS = 15 * 60 * 1000;
-const EVENT_TYPES = new Set(["status", "step", "ci", "deploy", "exec.started", "exec.finished", "command.started", "output", "command.finished", "stream.warning"]);
+const EVENT_TYPES = new Set(["status", "step", "ci", "deploy", "exec.started", "exec.finished", "command.started", "output", "command.finished", "stream.warning", "tool.mounted", "tool.mount.failed", "tool.call.started", "tool.call.finished", "tool.approval.requested", "tool.approval.approved", "tool.approval.rejected", "router.classified", "task.spawned"]);
 const MAX_LINE = 2000;
 const MAX_LINES = 200;
 const META_KEY = "evMeta";

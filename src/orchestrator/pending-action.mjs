@@ -176,7 +176,7 @@ export function buildPendingAction({ actionType = "modify_file", knownParams = {
       prUrl: knownParams.prUrl || null,
       branch: knownParams.branch || null,
       targetPaths: Array.isArray(knownParams.targetPaths) ? [...new Set(knownParams.targetPaths)] : [],
-      ...(typeof knownParams.command === "string" ? { command: knownParams.command.slice(0, 2000) } : {}),
+      ...(typeof knownParams.command === "string" ? { command: knownParams.command.slice(0, 2000) } : {}), ...(typeof knownParams.toolName === "string" ? { toolName: knownParams.toolName.slice(0, 80) } : {}), ...(knownParams.args && typeof knownParams.args === "object" ? { args: knownParams.args } : {}),
     },
     missingSlots: Array.isArray(missingSlots) && missingSlots.length ? [...new Set(missingSlots)] : ["targetPath"],
     candidateOptions: (Array.isArray(candidateOptions) ? candidateOptions : []).slice(0, 20).map((o) => ({

@@ -3,9 +3,9 @@ import { isTerminalStatus, formatStepDuration, localizeStatusLabel } from "./pro
 import { createTaskStreams } from "./task-stream.mjs";
 
 const MAX_LINES = 2000;
-const REFRESH_TYPES = new Set(["status", "step", "ci", "deploy", "exec.finished"]);
+const REFRESH_TYPES = new Set(["status", "step", "ci", "deploy", "exec.finished", "tool.call.finished", "tool.mount.failed", "tool.approval.requested", "task.spawned"]);
 const isAwaitingApproval = (status) => status === "AWAITING_APPROVAL";
-const KIND_LABELS = { exec: "命令执行", command: "命令输出", status: "状态变更", step: "执行步骤", ci: "自动检查", deploy: "生产部署", warning: "实时日志提醒" };
+const KIND_LABELS = { exec: "命令执行", command: "命令输出", status: "状态变更", step: "执行步骤", ci: "自动检查", deploy: "生产部署", warning: "实时日志提醒", tool: "工具调用", approval: "操作审批", router: "语义路由", spawn: "独立任务" };
 const CI_LABELS = { pending: "进行中", queued: "排队中", in_progress: "进行中", completed: "已完成", success: "已通过", failure: "未通过", cancelled: "已取消", timed_out: "已超时", skipped: "已跳过", failed: "失败", unconfirmed: "未确认" };
 const locCi = (s) => CI_LABELS[String(s || "").toLowerCase()] || "处理中";
 const isPanelFinished = (status, deployStatus = null) =>
@@ -72,6 +72,36 @@ export function reduceTaskEvent(state, event) {
       else if (isPanelFinished(state.status, state.deployStatus)) state.finishedAt = event.at || state.finishedAt || new Date().toISOString();
     }
     upsertStep(state, event.type, { kind: event.type, title: t(event.type === "ci" ? "bgCi" : "bgDeploy", { status: locCi(data.conclusion || data.status) }), status: data.status === "pending" ? "in_progress" : done ? "completed" : "failed", url: data.runUrl || null });
+  } else if (event.type === "tool.mounted") {
+    const label = "工具已挂载（" + (data.count || 0) + " 项）";
+    pushLines(state.lines, ["[工具] " + label]);
+    upsertStep(state, "tool:mounted", { kind: "tool", title: label, status: "completed" });
+  } else if (event.type === "tool.mount.failed") {
+    const label = data.message || "工具清单拉取失败，工具未挂载。";
+    pushLines(state.lines, ["⚠ [工具未挂载] " + label]);
+    upsertStep(state, "tool:mount-failed", { kind: "warning", title: label, status: "failed" });
+  } else if (event.type === "tool.call.started") {
+    const label = "调用工具：" + (data.tool || "unknown");
+    pushLines(state.lines, ["→ " + label + (data.args ? " " + data.args : "")]);
+    upsertStep(state, "tool:" + (call || event.seq), { kind: "tool", title: label, status: "in_progress" });
+  } else if (event.type === "tool.call.finished") {
+    const ok = Boolean(data.ok), txt = ok ? (data.result || "成功") : (data.error || "失败");
+    pushLines(state.lines, [(ok ? "✓ " : "✗ ") + (data.tool || "unknown") + "：" + String(txt).slice(0, 300)]);
+    const step = upsertStep(state, "tool:" + (call || event.seq), { kind: "tool", title: (data.tool || "tool") + (ok ? "（已完成）" : "（失败）"), status: ok ? "completed" : "failed" });
+    pushLines(step.lines, [String(txt).slice(0, 600)]);
+  } else if (event.type === "tool.approval.requested" || event.type === "tool.approval.approved" || event.type === "tool.approval.rejected") {
+    const tag = event.type.endsWith("requested") ? "等待批准" : event.type.endsWith("approved") ? "已批准" : "已拒绝";
+    const status = event.type.endsWith("requested") ? "in_progress" : event.type.endsWith("approved") ? "completed" : "failed";
+    const title = "[" + tag + "] " + (data.tool || data.command || "写操作");
+    pushLines(state.lines, [title]);
+    upsertStep(state, "approval:" + (call || event.seq), { kind: "approval", title, status });
+  } else if (event.type === "router.classified") {
+    const label = "语义路由：" + (data.label || data.route || "需澄清") + "（" + (data.confidence ?? 0) + "）";
+    upsertStep(state, "router:" + event.seq, { kind: "router", title: label, status: "completed" });
+  } else if (event.type === "task.spawned") {
+    const label = "已拆出独立任务：" + String(data.spawnedTaskId || "").slice(0, 12);
+    pushLines(state.lines, ["↗ " + label]);
+    upsertStep(state, "spawn:" + event.seq, { kind: "spawn", title: label, status: "completed" });
   }
   return state;
 }

@@ -1,0 +1,116 @@
+export function toOpenAIToolDefs(specs = []) {
+  return (Array.isArray(specs) ? specs : []).map((spec) => ({
+    type: "function",
+    function: {
+      name: spec.name,
+      description: String(spec.description || "").slice(0, 320),
+      parameters: spec.inputSchema || spec.parameters || { type: "object", properties: {} },
+    },
+  }));
+}
+
+function toGeminiSchema(schema) {
+  if (!schema || typeof schema !== "object") return { type: "OBJECT", properties: {} };
+  const out = {};
+  if (schema.type) out.type = String(schema.type).toUpperCase();
+  if (schema.description) out.description = String(schema.description).slice(0, 320);
+  if (Array.isArray(schema.enum)) out.enum = [...schema.enum];
+  if (Array.isArray(schema.required)) out.required = [...schema.required];
+  if (schema.items) out.items = toGeminiSchema(schema.items);
+  if (schema.properties && typeof schema.properties === "object") {
+    out.properties = {};
+    for (const [k, v] of Object.entries(schema.properties)) {
+      out.properties[k] = toGeminiSchema(v);
+    }
+  }
+  return out;
+}
+
+export function toGeminiToolDefs(specs = []) {
+  const decls = (Array.isArray(specs) ? specs : []).map((spec) => ({
+    name: spec.name,
+    description: String(spec.description || "").slice(0, 320),
+    parameters: toGeminiSchema(spec.inputSchema || spec.parameters),
+  }));
+  return decls.length ? [{ functionDeclarations: decls }] : [];
+}
+
+export function toAnthropicToolDefs(specs = []) {
+  return (Array.isArray(specs) ? specs : []).map((spec) => ({
+    name: spec.name,
+    description: String(spec.description || "").slice(0, 320),
+    input_schema: spec.inputSchema || spec.parameters || { type: "object", properties: {} },
+  }));
+}
+
+export function safeParseToolArgs(raw) {
+  if (raw && typeof raw === "object") return raw;
+  if (typeof raw !== "string" || !raw.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function normalizeOpenAIToolCalls(choice) {
+  const raw = choice?.message?.tool_calls;
+  if (!Array.isArray(raw) || !raw.length) return [];
+  return raw.map((item, idx) => ({
+    id: String(item?.id || ("call_" + idx)),
+    name: String(item?.function?.name || item?.name || "").trim(),
+    arguments: safeParseToolArgs(item?.function?.arguments ?? item?.arguments),
+  })).filter((item) => item.name);
+}
+
+export function formatOpenAIMessages(messages = []) {
+  return messages.map((msg) => {
+    if (msg.role === "tool") {
+      return {
+        role: "tool",
+        tool_call_id: String(msg.tool_call_id || msg.toolCallId || "call_0"),
+        content: typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content ?? null),
+      };
+    }
+    if (msg.role === "assistant" && Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
+      return {
+        role: "assistant",
+        content: msg.content || null,
+        tool_calls: msg.tool_calls.map((c, idx) => ({
+          id: String(c.id || ("call_" + idx)),
+          type: "function",
+          function: {
+            name: c.name || c.function?.name || "",
+            arguments: typeof c.arguments === "string" ? c.arguments : JSON.stringify(c.arguments ?? c.function?.arguments ?? {}),
+          },
+        })),
+      };
+    }
+    return { role: msg.role, content: String(msg.content ?? "") };
+  });
+}
+
+export function normalizeGeminiToolCalls(candidate) {
+  const parts = candidate?.content?.parts;
+  if (!Array.isArray(parts)) return [];
+  return parts
+    .filter((p) => p?.functionCall?.name)
+    .map((p, idx) => ({
+      id: String(p.functionCall.id || ("gemini_call_" + idx)),
+      name: String(p.functionCall.name).trim(),
+      arguments: safeParseToolArgs(p.functionCall.args),
+    }));
+}
+
+export function normalizeAnthropicToolCalls(result) {
+  const blocks = result?.content;
+  if (!Array.isArray(blocks)) return [];
+  return blocks
+    .filter((b) => b?.type === "tool_use" && b.name)
+    .map((b, idx) => ({
+      id: String(b.id || ("anthropic_call_" + idx)),
+      name: String(b.name).trim(),
+      arguments: safeParseToolArgs(b.input),
+    }));
+}

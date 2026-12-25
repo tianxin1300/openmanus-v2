@@ -2,7 +2,7 @@ import { createExecutionEnvelope } from "../contracts/v1/execution-context.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
 import { executeWorkspaceTool } from "../workspace/executor.mjs";
-import { getTaskRecord } from "../workflow/task-store.mjs";
+import { appendTaskEvents, getTaskRecord } from "../workflow/task-store.mjs";
 import { json } from "../shared/http.mjs";
 import { extractRollbackVersionId, isDeploymentCommand } from "./command-confirmation.mjs";
 import { deployRuntimeManual, rollbackRuntimeManual } from "./deploy.mjs";
@@ -83,13 +83,29 @@ export async function handleConfirmedChatCommand({
     ? await getTaskRecord(env, user.userId, repo, conversationThread.taskId).catch(() => conversationThread)
     : conversationThread;
   const saved = await persist({ reply: result.reply, kind: result.kind, thread: refreshedThread });
+  const exec = result.execution;
+  const outputLines = exec && Array.isArray(exec.logs)
+    ? exec.logs.flatMap((line) => redactAllSecrets(String(line), env).split(/\r?\n/)).filter((l) => l.length > 0).slice(-200)
+    : [];
+  const targetEventTask = saved || refreshedThread || task;
+  if (exec && targetEventTask?.taskId && targetEventTask.taskId !== task?.taskId) {
+    const callId = exec.tool_call_id || ("cmd-" + crypto.randomUUID().slice(0, 8));
+    await appendTaskEvents(env, targetEventTask, [
+      { type: "exec.started", data: { toolCallId: callId, branch: branch || "", commands: [command] } },
+      { type: "command.started", data: { toolCallId: callId, index: 0, command } },
+      ...(outputLines.length ? [{ type: "output", data: { toolCallId: callId, index: 0, stream: "stdout", lines: outputLines } }] : []),
+      { type: "command.finished", data: { toolCallId: callId, index: 0, exitCode: exec.ok ? 0 : 1 } },
+      { type: "exec.finished", data: { toolCallId: callId, status: exec.status || (exec.ok ? "completed" : "failed"), runUrl: exec.run_url || null } },
+    ]);
+  }
   return json({
     kind: result.kind, reply: result.reply, pendingAction: null, pendingActionCleared: true,
-    ...(result.execution ? { commandExecution: {
-      status: result.execution.status, runId: result.execution.run_id,
-      runUrl: result.execution.run_url, changedPaths: result.execution.changed_paths || [],
+    ...(exec ? { hasEvents: true, commandExecution: {
+      status: exec.status, runId: exec.run_id,
+      runUrl: exec.run_url, changedPaths: exec.changed_paths || [],
+      output: outputLines.join("\n"),
     } } : {}),
     ...boundPayload,
-    ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}),
+    ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: Boolean(exec) } : {}),
   }, result.status || 200);
 }
