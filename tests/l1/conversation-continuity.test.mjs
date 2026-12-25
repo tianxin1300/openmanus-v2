@@ -239,7 +239,7 @@ test("3-state branch resolution: merged PR resolves to latest main even after an
 });
 
 test("messages during awaiting approval stay in the same conversation and do not create a new work task", async () => {
-  const env = makeEnv({ GROQ_API_KEY: "fixture-approval-hold" });
+  const env = makeEnv({ GROQ_API_KEY: "test" });
   const now = new Date().toISOString();
   await createTaskRecord(env, {
     taskId: "thread-approval-hold", threadType: "chat", userId: USER.userId, repo: REPO,
