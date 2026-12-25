@@ -120,6 +120,8 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
   const status = task.status || "RECEIVED";
   const awaiting = status === "AWAITING_APPROVAL";
   const ciReady = task.ci?.status === "completed" && task.ci?.conclusion === "success" && Boolean(task.headSha) && task.ci?.headSha === task.headSha;
+  const ciPending = task.ci?.status === "pending" || task.ci?.runStatus === "in_progress";
+  const awaitingLabel = ciReady ? "等待审批" : ciPending ? "等待 CI 检查" : "CI 未通过或证据未匹配当前提交";
   const failed = ["FAILED", "BLOCKED", "TIMED_OUT"].includes(status);
   const cancelled = status === "CANCELLED";
   const partial = status === "PARTIALLY_DELIVERED" || task.auditState === "partial";
