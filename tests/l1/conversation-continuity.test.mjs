@@ -337,6 +337,7 @@ test("frontend renders #thread-binding-bar and forwards rootThreadId", () => {
   const api = readFileSync(join(REPO_ROOT, "frontend/js/api.mjs"), "utf8");
   const app = readFileSync(join(REPO_ROOT, "frontend/js/app.mjs"), "utf8");
   const memory = readFileSync(join(REPO_ROOT, "docs/PROJECT_MEMORY.md"), "utf8");
+  const fixture = readFileSync(join(REPO_ROOT, "frontend/js/fixture.mjs"), "utf8");
   assert.ok(html.includes('id="thread-binding-bar"'));
   assert.ok(api.includes("rootThreadId"));
   assert.ok(app.includes("syncThreadBindingBar") && app.includes("rootThreadId"));
