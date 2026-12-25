@@ -30,15 +30,16 @@
 
 ## 3. 扫描覆盖范围
 
-已检查当前 PR 分支的生产运行时模块：
+已检查当前 PR 分支中实际生成或呈现聊天回复的生产运行时模块：
 - `src/orchestrator/*.mjs`
-- `src/tools/*.mjs`、`src/workspace/*.mjs`
-- `src/workflow/*.mjs`、`src/audit/*.mjs`、`src/contracts/v1/*.mjs`
-- `src/providers/*.mjs`、`src/identity/*.mjs`、`src/policy/*.mjs`
+- `src/tools/github.mjs`、`src/workspace/*.mjs`
+- `src/workflow/*.mjs`、`src/audit/*.mjs`
+- `src/contracts/v1/event-schema.mjs`、`task-state.mjs`、`manifest.mjs`
+- `src/providers/index.mjs`、`keys.mjs`、`src/identity/access.mjs`、`src/policy/*.mjs`
 - `frontend/js/*.mjs`
 - `integrations/my-github-mcp/worker.js`
 
-另外抽查了相关 L1 测试与 fixture。纯展示状态、UI 空状态、错误目录、安全确认、模型提示和 fixture 预置消息均分类保留；没有把它们误报为“成功回执”。
+另检查相关 L1 测试与 fixture。部署脚本、供应商协议适配器和纯文档不负责生成任务聊天回执，不纳入回执候选项；UI 状态、空状态、错误目录、安全确认、模型提示和 fixture 预置消息均分类保留。
 
 ## 4. 回归约束
 
