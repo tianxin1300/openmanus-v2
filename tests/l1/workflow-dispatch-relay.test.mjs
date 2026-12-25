@@ -5,10 +5,12 @@ import { execFileSync } from "node:child_process";
 
 const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
 
-test("V2 dispatch relay is limited to the authorized app, repository, and minimum token scopes", async () => {
+test("V2 dispatch relay is limited to workflow_dispatch by repository owner and minimum token scopes", async () => {
   const relay = await read("../../.github/workflows/controlled-workflow-dispatch-relay.yml");
   assert.match(relay, /^name: controlled-workflow-dispatch-relay/m);
-  assert.match(relay, /github\.actor == 'openmanus-gateway-app\[bot\]'/);
+  assert.match(relay, /github\.event_name == 'workflow_dispatch' && github\.actor == github\.repository_owner/);
+  assert.match(relay, /actor != repo\.split\("\/", 1\)\[0\]/);
+  assert.doesNotMatch(relay, /openmanus-gateway-app\[bot\]/);
   assert.match(relay, /actions: write/);
   assert.match(relay, /contents: read/);
   assert.doesNotMatch(relay, /^\s+contents: write$/m);
@@ -43,7 +45,9 @@ test("MCP relay source validation matches V2 contract and rejects the frozen com
   const end = worker.indexOf("\nfunction workbenchSourceContractValid", start);
   assert.ok(start >= 0 && end > start);
   const contract = worker.slice(start, end);
-  assert.match(contract, /openmanus-gateway-app/);
+  assert.match(contract, /github\.repository_owner/);
+  assert.match(contract, /actor != repo/);
+  assert.doesNotMatch(contract, /openmanus-gateway-app/);
   assert.ok(contract.includes(String.raw`workspace-runner\.yml`));
   assert.ok(contract.includes(String.raw`git-ops-runner\.yml`));
   assert.ok(contract.includes("relay_git_ops_input_schema_invalid"));
@@ -74,6 +78,8 @@ test("Git Ops Runner executes trusted main code in an isolated PR worktree", asy
     read("../../integrations/my-github-mcp/worker.js")
   ]);
   assert.ok(workflow.includes("request_id:"));
+  assert.ok(workflow.includes("github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner"));
+  assert.doesNotMatch(workflow, /openmanus-gateway-app\[bot\]/);
   assert.ok(workflow.includes("run-name: Git Ops"));
   assert.ok(workflow.includes('test "$GITHUB_REF" = "refs/heads/main"'));
   assert.ok(workflow.includes("Checkout trusted Runner source on main"));
