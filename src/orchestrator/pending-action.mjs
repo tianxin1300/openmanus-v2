@@ -281,6 +281,14 @@ export function resolveDirectDeleteBeforeClassifier({ message, repo, continuity,
   return null;
 }
 
+function parseCandidateSelection(message, candidates) {
+  if (!Array.isArray(candidates) || !candidates.length) return [];
+  const numbers = [...String(message || "").matchAll(/\d{1,2}/g)].map((m) => Number(m[0]));
+  const indexes = numbers.length ? numbers : (/全部|全选|都要|所有|all/i.test(String(message || "")) ? candidates.map((_, i) => i + 1) : []);
+  if (!indexes.length || indexes.some((n) => n < 1 || n > candidates.length)) return [];
+  return [...new Set(indexes)];
+}
+
 export function resolvePendingActionTurn({ pendingAction, message, repo, continuity, resolvedPrCtx, hasPrRef = false }) {
   if (!pendingAction || pendingAction.status !== "pending") return null;
   const trimmed = String(message || "").trim();
