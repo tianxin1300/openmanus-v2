@@ -186,3 +186,60 @@ test("git_ops rejects main as a source branch before any GitHub or Git side effe
   }), /main_source_branch_forbidden/);
   assert.equal(fetchCalls, 0);
 });
+
+// Regression for PR #105 acceptance (run 51848504617): the rebase pushed
+// successfully (ls-remote already returned the new head), but the single
+// immediate GET /pulls/{n} read-back still returned the pre-push head
+// because GitHub's PR REST view is eventually consistent after a
+// force-push. The runner must poll the post-push PR head with a bounded
+// budget instead of failing the whole operation on the first stale read.
+test("git_ops retries the post-push PR head read-back until the REST view catches up", async (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  let postPushReads = 0;
+  const laggingFetch = async (...args) => {
+    const response = await f.fetchImpl(...args);
+    // executeGitOps calls verifyPullRequest twice before the push; the
+    // third call is the post-push read-back. Simulate REST lag there:
+    // return the pre-push head for the first two post-push reads.
+    postPushReads += 1;
+    if (postPushReads <= 4) {
+      const stale = await response.clone().json();
+      stale.head = { ...stale.head, sha: f.sourceHead };
+      return Response.json(stale);
+    }
+    return response;
+  };
+  const result = await executeGitOps({ input: input(f.sourceHead), cwd: f.runner, token: "test-token", runId: "907", fetchImpl: laggingFetch, postPushVerify: { delayMs: 10 } });
+  assert.equal(result.status, "success");
+  assert.equal(result.push_result, "pushed_and_verified");
+  // 2 pre-push verifies + 3 post-push reads (2 stale + 1 caught up).
+  assert.equal(postPushReads, 5);
+  const remoteHead = command(f.root, ["--git-dir=" + f.remote, "rev-parse", "refs/heads/" + SOURCE]);
+  assert.equal(remoteHead, result.new_head);
+});
+
+test("git_ops still fails closed when the post-push PR head never catches up", async (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  let calls = 0;
+  const alwaysStaleFetch = async (...args) => {
+    const response = await f.fetchImpl(...args);
+    calls += 1;
+    if (calls > 2) {
+      const stale = await response.clone().json();
+      stale.head = { ...stale.head, sha: f.sourceHead };
+      return Response.json(stale);
+    }
+    return response;
+  };
+  await assert.rejects(
+    () => executeGitOps({ input: input(f.sourceHead), cwd: f.runner, token: "test-token", runId: "908", fetchImpl: alwaysStaleFetch, postPushVerify: { delayMs: 10 } }),
+    /post_push_pr_head_verification_failed/
+  );
+  // The push itself succeeded (remote ref moved); only the PR REST view
+  // lagged beyond the bounded retry budget, so the run fails closed
+  // without claiming pushed_and_verified.
+  const remoteHead = command(f.root, ["--git-dir=" + f.remote, "rev-parse", "refs/heads/" + SOURCE]);
+  assert.notEqual(remoteHead, f.sourceHead);
+});

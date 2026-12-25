@@ -102,7 +102,45 @@ function applyExplicitResolutions(cwd, files, resolutions, resolvedPaths) {
   return true;
 }
 
-export async function executeGitOps({ input: rawInput, cwd = process.cwd(), token, runId = null, fetchImpl = fetch }) {
+const POST_PUSH_PR_VERIFY_ATTEMPTS = 12;
+const POST_PUSH_PR_VERIFY_DELAY_MS = 1000;
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+// GitHub's REST PR view is eventually consistent after a force-push: the
+// ref (verified via ls-remote above) updates immediately, but
+// GET /pulls/{n}.head.sha can lag for a few seconds (observed on PR #105,
+// run 51848504617, where the rebase had already pushed successfully yet the
+// single immediate read-back still returned the pre-push head). Poll with a
+// bounded budget instead of failing the whole operation on the first stale
+// read; a persistent mismatch still fails closed with the same error code.
+async function verifyPostPushPullRequestHead(input, token, fetchImpl, newHead, { attempts = POST_PUSH_PR_VERIFY_ATTEMPTS, delayMs = POST_PUSH_PR_VERIFY_DELAY_MS, sleepImpl = sleep } = {}) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const prResponse = await fetchImpl("https://api.github.com/repos/" + input.repo + "/pulls/" + input.pr_number, {
+        headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "openmanus-v2-git-ops-runner" }
+      });
+      if (!prResponse.ok) throw new Error("post_push_pr_verification_failed_http_" + prResponse.status);
+      const updatedPr = await prResponse.json();
+      if (updatedPr.state === "open" && updatedPr.head?.ref === input.source_branch &&
+          String(updatedPr.head?.sha || "").toLowerCase() === String(newHead).toLowerCase()) {
+        return updatedPr;
+      }
+      lastError = new Error("post_push_pr_head_verification_failed");
+    } catch (error) {
+      // Transient HTTP errors (5xx / network) are retried within the same
+      // bounded budget; the last error is rethrown if the budget expires.
+      lastError = error;
+    }
+    if (attempt < attempts) await sleepImpl(delayMs);
+  }
+  throw lastError || new Error("post_push_pr_head_verification_failed");
+}
+
+export async function executeGitOps({ input: rawInput, cwd = process.cwd(), token, runId = null, fetchImpl = fetch, postPushVerify = {} }) {
   const input = validateInput(rawInput);
   await verifyPullRequest(input, token, fetchImpl);
   const currentBranch = requireGit(cwd, ["branch", "--show-current"], "source_branch_read_failed");
@@ -166,13 +204,7 @@ export async function executeGitOps({ input: rawInput, cwd = process.cwd(), toke
   if (push.code !== 0) throw new Error("source_branch_push_failed:" + push.stderr.slice(0, 240));
   const remoteHead = requireGit(cwd, ["ls-remote", "origin", "refs/heads/" + input.source_branch], "pushed_head_verification_failed").split(/\s+/)[0];
   if (remoteHead !== newHead) throw new Error("pushed_head_mismatch");
-  const prResponse = await fetchImpl("https://api.github.com/repos/" + input.repo + "/pulls/" + input.pr_number, {
-    headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "openmanus-v2-git-ops-runner" }
-  });
-  if (!prResponse.ok) throw new Error("post_push_pr_verification_failed_http_" + prResponse.status);
-  const updatedPr = await prResponse.json();
-  if (updatedPr.state !== "open" || updatedPr.head?.ref !== input.source_branch ||
-      String(updatedPr.head?.sha || "").toLowerCase() !== newHead) throw new Error("post_push_pr_head_verification_failed");
+  await verifyPostPushPullRequestHead(input, token, fetchImpl, newHead, postPushVerify);
   return { status: "success", request_id: input.request_id, repository: input.repo, operation: input.operation, operation_result: operationResult, source_branch: input.source_branch, target_branch: input.target_branch, old_head: currentHead, target_head: targetSha, new_head: newHead, conflict_files: [], resolved_paths: resolvedPaths, run_id: runId, push_result: "pushed_and_verified", pr_number: input.pr_number };
 }
 

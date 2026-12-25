@@ -634,15 +634,22 @@ async function dispatchThroughRelay(context, targetWorkflow, targetRef, targetIn
     targetJobs.jobs.every(job => job.status === "completed" && job.conclusion === "success");
   let gitOpsArtifactValid = false;
   if (targetWorkflow === "git-ops-runner.yml" && gitOpsResult && targetRun?.id) {
-    const [branchState, pullState] = await Promise.all([
-      gh("/repos/" + repo + "/branches/" + encodeURIComponent(inputs.source_branch), context.installation_token),
-      gh("/repos/" + repo + "/pulls/" + encodeURIComponent(inputs.pr_number), context.installation_token)
-    ]);
-    gitOpsArtifactValid = branchState.response.ok && pullState.response.ok && validateGitOpsArtifact({
-      artifact: gitOpsResult, requestId: context.request_id, repo, inputs, targetRunId: targetRun.id,
-      remoteHead: branchState.data?.commit?.sha, prHead: pullState.data?.head?.sha,
-      prState: pullState.data?.state, prHeadRef: pullState.data?.head?.ref, prBaseRef: pullState.data?.base?.ref
-    });
+    // The PR REST view can lag the pushed ref by a few seconds (see
+    // git-ops-runner.mjs). Retry the read-back with a bounded budget
+    // instead of failing closed on the first eventually-consistent read;
+    // a persistent mismatch still leaves gitOpsArtifactValid false.
+    for (let attempt = 0; attempt < 6 && !gitOpsArtifactValid; attempt++) {
+      const [branchState, pullState] = await Promise.all([
+        gh("/repos/" + repo + "/branches/" + encodeURIComponent(inputs.source_branch), context.installation_token),
+        gh("/repos/" + repo + "/pulls/" + encodeURIComponent(inputs.pr_number), context.installation_token)
+      ]);
+      gitOpsArtifactValid = branchState.response.ok && pullState.response.ok && validateGitOpsArtifact({
+        artifact: gitOpsResult, requestId: context.request_id, repo, inputs, targetRunId: targetRun.id,
+        remoteHead: branchState.data?.commit?.sha, prHead: pullState.data?.head?.sha,
+        prState: pullState.data?.state, prHeadRef: pullState.data?.head?.ref, prBaseRef: pullState.data?.base?.ref
+      });
+      if (!gitOpsArtifactValid && attempt < 5) await new Promise(resolve => setTimeout(resolve, 1000));
+    }
   }
   const evidenceValid = targetWorkflow === "workbench-github-write.yml"
     ? (!(targetRun && targetRun.status === "completed" && targetRun.conclusion === "success") || (artifactValid && targetJobsValid))
