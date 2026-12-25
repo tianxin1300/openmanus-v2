@@ -30,7 +30,7 @@ test("MCP relay source validation matches V2 contract and rejects the frozen com
   assert.ok(contract.includes(String.raw`workspace-runner\.yml`));
   assert.ok(contract.includes(String.raw`ci\.yml`));
   assert.ok(contract.includes(String.raw`contents:\s*read`));
-  assert.doesNotMatch(contract, /issue_comment/);
+  assert.match(contract, /issue_comment/);
 });
 
 test("target workflows expose request_id correlation required by the controlled relay", async () => {
