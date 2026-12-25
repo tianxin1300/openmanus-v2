@@ -157,12 +157,30 @@ jobs:
             await browser.close();
           }
           NODE
-          /tmp/pw/node_modules/.bin/playwright screenshot --browser chromium --viewport-size "390,844" "http://127.0.0.1:4173/?fixture=awaiting-approval" artifacts/mobile.png
-          /tmp/pw/node_modules/.bin/playwright screenshot --browser chromium --viewport-size "1440,1000" "http://127.0.0.1:4173/?fixture=diff" artifacts/desktop.png
-          for name in changed-card file-diff file-menu settings plain-chat tokens empty-chat plus-sheet tools-sheet preview-files md-preview partial-delivery; do
-            /tmp/pw/node_modules/.bin/playwright screenshot --browser chromium --viewport-size "390,844" "http://127.0.0.1:4173/?fixture=${name}" "artifacts/${name}.png"
-          done
-          /tmp/pw/node_modules/.bin/playwright screenshot --browser chromium --viewport-size "428,926" "http://127.0.0.1:4173/?fixture=tools-sheet" artifacts/tools-sheet-428.png
+          PLAYWRIGHT_MODULE=/tmp/pw/node_modules/playwright node --input-type=module <<'NODE'
+          import { createRequire } from "node:module";
+          const require = createRequire(import.meta.url);
+          const { chromium } = require(process.env.PLAYWRIGHT_MODULE);
+          const browser = await chromium.launch();
+          const shots = [
+            { name: "mobile", fixture: "awaiting-approval", width: 390, height: 844 },
+            { name: "desktop", fixture: "diff", width: 1440, height: 1000 },
+            ...["changed-card", "file-diff", "file-menu", "settings", "plain-chat", "tokens", "empty-chat", "plus-sheet", "tools-sheet", "preview-files", "md-preview", "partial-delivery"].map((fixture) => ({ name: fixture, fixture, width: 390, height: 844 })),
+            { name: "tools-sheet-428", fixture: "tools-sheet", width: 428, height: 926 },
+          ];
+          try {
+            for (const shot of shots) {
+              const page = await browser.newPage({ viewport: { width: shot.width, height: shot.height }, locale: "zh-CN" });
+              await page.goto("http://127.0.0.1:4173/?fixture=" + shot.fixture, { waitUntil: "networkidle" });
+              if (["diff", "file-diff", "file-menu"].includes(shot.fixture)) await page.waitForSelector(".fv-code-wrap");
+              if (shot.fixture === "md-preview") await page.waitForSelector(".fv-md-view h2");
+              if (shot.fixture === "preview-files") await page.waitForSelector(".preview-file-row");
+              if (shot.fixture === "partial-delivery") await page.waitForSelector("#audit-recover-btn");
+              await page.screenshot({ path: "artifacts/" + shot.name + ".png", fullPage: false });
+              await page.close();
+            }
+          } finally { await browser.close(); }
+          NODE
           PLAYWRIGHT_MODULE=/tmp/pw/node_modules/playwright node --input-type=module <<'NODE'
           import assert from "node:assert/strict";
           import { createRequire } from "node:module";
