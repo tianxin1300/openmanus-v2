@@ -56,6 +56,22 @@ test("merge_guard parses the real multiline APPROVED_FILES markers and requires 
   assert.deepEqual(body.result.checks.files.approved, ["src/a.js", "tests/a.test.mjs"]);
 });
 
+test("merge_guard blocks when only successful workflow_dispatch Runs exist for the same SHA", async () => {
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith("/pulls/77")) return githubResponse(url.pathname, { body: ["<!-- APPROVED_FILES_START -->", "- src/a.js", "<!-- APPROVED_FILES_END -->"].join("\\n"), head: { sha: HEAD } });
+    if (url.pathname.endsWith("/actions/workflows")) return githubResponse(url.pathname, { workflows: [{ id: 1, path: ".github/workflows/ci.yml", state: "active" }, { id: 2, path: ".github/workflows/deploy-mcp-worker.yml", state: "active" }] });
+    if (url.pathname.endsWith("/actions/runs")) return githubResponse(url.pathname, { workflow_runs: [{ id: 771, workflow_id: 1, status: "completed", conclusion: "success", head_sha: HEAD, event: "workflow_dispatch", pull_requests: [] }, { id: 772, workflow_id: 2, status: "completed", conclusion: "success", head_sha: HEAD, event: "workflow_dispatch", pull_requests: [] }] });
+    if (url.pathname.endsWith("/pulls/77/files")) return githubResponse(url.pathname, [{ filename: "src/a.js" }]);
+    throw new Error("unexpected " + url.pathname);
+  };
+  const body = await call("merge_guard", { repo: REPO, pr_number: 77, locked_head: HEAD });
+  assert.ok(body.result.blocked_at.includes("required_workflow_runs_missing"));
+  assert.ok(body.result.blocked_at.includes("ci_not_all_success"));
+  assert.equal(body.result.checks.ci.runs.length, 0);
+  assert.equal(body.result.merged, false);
+});
+
 test("merge_guard blocks missing required workflow and SKIPPED jobs", async () => {
   globalThis.fetch = async (input) => {
     const url = new URL(typeof input === "string" ? input : input.url);
