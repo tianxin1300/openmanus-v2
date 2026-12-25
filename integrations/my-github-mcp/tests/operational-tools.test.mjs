@@ -1,0 +1,162 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import worker from "../worker.js";
+
+const TOKEN = "dispatch-test-token";
+const GH_TOKEN = "github-test-token";
+const REPO = "tianxin1300/openmanus-v2";
+const HEAD = "a".repeat(40);
+const env = (overrides = {}) => ({ MCP_DISPATCH_TOKEN: TOKEN, GATEWAY_GITHUB_TOKEN: GH_TOKEN, MCP_ALLOWED_REPOSITORIES: JSON.stringify(["tianxin1300/*"]), CLOUDFLARE_API_TOKEN: "cf-test-token", CF_ACCOUNT_ID: "0".repeat(32), CI_WATCH_POLL_MS: 0, ...overrides });
+const request = (name, args) => new Request("https://mcp.internal/mcp", { method: "POST", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: name, method: "tools/call", params: { name, arguments: args } }) });
+async function call(name, args, overrides = {}) { return (await (await worker.fetch(request(name, args), env(overrides))).json()); }
+function githubResponse(path, data, status = 200) { return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } }); }
+
+const originalFetch = globalThis.fetch;
+test.afterEach(() => { globalThis.fetch = originalFetch; });
+
+test("tools/list exposes exactly four operational tools with strict schemas", async () => {
+  const response = await worker.fetch(new Request("https://mcp.internal/mcp", { method: "POST", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) }), env());
+  const data = await response.json();
+  const tools = data.result.tools.filter((tool) => ["merge_guard", "ci_watch", "deploy_verify", "log_search"].includes(tool.name));
+  assert.equal(tools.length, 4);
+  assert.ok(tools.every((tool) => tool.inputSchema.additionalProperties === false));
+});
+
+test("merge_guard normal read-only check passes and does not merge by default", async () => {
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith(`/pulls/7`)) return githubResponse(url.pathname, { number: 7, body: "APPROVED_FILES: [\"src/a.js\", \"tests/a.test.mjs\"]", head: { sha: HEAD } });
+    if (url.pathname.endsWith("/actions/runs")) return githubResponse(url.pathname, { workflow_runs: [{ id: 11, name: "CI", status: "completed", conclusion: "success", head_sha: HEAD }] });
+    if (url.pathname.endsWith("/jobs")) return githubResponse(url.pathname, { jobs: [{ id: 12, name: "l1", status: "completed", conclusion: "success" }] });
+    if (url.pathname.endsWith("/pulls/7/files")) return githubResponse(url.pathname, [{ filename: "src/a.js" }, { filename: "tests/a.test.mjs" }]);
+    throw new Error(`unexpected ${url.pathname} ${init.method || "GET"}`);
+  };
+  const body = await call("merge_guard", { repo: REPO, pr_number: 7, locked_head: HEAD });
+  assert.equal(body.result.merged, false);
+  assert.deepEqual(body.result.blocked_at, []);
+  assert.equal(body.result.checks.ci.skipped_jobs.length, 0);
+});
+
+test("merge_guard failure reports head and CI blockers", async () => {
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith(`/pulls/8`)) return githubResponse(url.pathname, { body: "APPROVED_FILES: []", head: { sha: "b".repeat(40) } });
+    if (url.pathname.endsWith("/actions/runs")) return githubResponse(url.pathname, { workflow_runs: [] });
+    if (url.pathname.endsWith("/pulls/8/files")) return githubResponse(url.pathname, []);
+    if (url.pathname.endsWith("/jobs")) return githubResponse(url.pathname, { jobs: [] });
+    throw new Error(`unexpected ${url.pathname}`);
+  };
+  const body = await call("merge_guard", { repo: REPO, pr_number: 8, locked_head: HEAD });
+  assert.equal(body.result.merged, false);
+  assert.ok(body.result.blocked_at.includes("head_mismatch"));
+  assert.ok(body.result.blocked_at.includes("ci_not_all_success"));
+});
+
+test("merge_guard boundary separates SKIPPED and blocks missing APPROVED_FILES", async () => {
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith(`/pulls/9`)) return githubResponse(url.pathname, { body: "no approval manifest", head: { sha: HEAD } });
+    if (url.pathname.endsWith("/actions/runs")) return githubResponse(url.pathname, { workflow_runs: [{ id: 91, status: "completed", conclusion: "success", head_sha: HEAD }] });
+    if (url.pathname.endsWith("/jobs")) return githubResponse(url.pathname, { jobs: [{ id: 92, name: "optional", status: "completed", conclusion: "skipped" }] });
+    if (url.pathname.endsWith("/pulls/9/files")) return githubResponse(url.pathname, []);
+    throw new Error(`unexpected ${url.pathname}`);
+  };
+  const body = await call("merge_guard", { repo: REPO, pr_number: 9, locked_head: HEAD });
+  assert.ok(body.result.blocked_at.includes("approved_files_missing"));
+  assert.equal(body.result.checks.ci.skipped_jobs.length, 1);
+  assert.equal(body.result.merged, false);
+});
+
+test("ci_watch normal terminal result returns required and skipped jobs separately", async () => {
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith("/actions/runs/101")) return githubResponse(url.pathname, { id: 101, status: "completed", conclusion: "success" });
+    if (url.pathname.endsWith("/jobs")) return githubResponse(url.pathname, { jobs: [{ id: 1, name: "build", status: "completed", conclusion: "success" }, { id: 2, name: "deploy", status: "completed", conclusion: "skipped" }] });
+    throw new Error(`unexpected ${url.pathname}`);
+  };
+  const body = await call("ci_watch", { repo: REPO, run_id: 101, timeout_seconds: 10 });
+  assert.equal(body.result.completed, true);
+  assert.equal(body.result.success, true);
+  assert.equal(body.result.jobs.length, 1);
+  assert.equal(body.result.skipped_jobs.length, 1);
+});
+
+test("ci_watch failed terminal result is not success", async () => {
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith("/actions/runs/102")) return githubResponse(url.pathname, { id: 102, status: "completed", conclusion: "failure" });
+    if (url.pathname.endsWith("/jobs")) return githubResponse(url.pathname, { jobs: [{ id: 3, name: "build", status: "completed", conclusion: "failure" }] });
+    throw new Error(`unexpected ${url.pathname}`);
+  };
+  const body = await call("ci_watch", { repo: REPO, run_id: 102, timeout_seconds: 10 });
+  assert.equal(body.result.completed, true);
+  assert.equal(body.result.success, false);
+});
+
+test("ci_watch timeout explicitly reports unfinished state", async () => {
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith("/actions/runs/103")) return githubResponse(url.pathname, { id: 103, status: "in_progress", conclusion: null });
+    if (url.pathname.endsWith("/jobs")) return githubResponse(url.pathname, { jobs: [{ id: 4, name: "build", status: "in_progress", conclusion: null }] });
+    throw new Error(`unexpected ${url.pathname}`);
+  };
+  const body = await call("ci_watch", { repo: REPO, run_id: 103, timeout_seconds: 1 }, { CI_WATCH_POLL_MS: 1000 });
+  assert.equal(body.result.timed_out, true);
+  assert.equal(body.result.completed, false);
+  assert.match(body.result.message, /未在超时上限内完成/);
+});
+
+test("deploy_verify returns current version, traffic, time, and matching merge SHA", async () => {
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith("/deployments")) return githubResponse(url.pathname, { success: true, result: { deployments: [{ id: "dep-1", created_on: "2026-12-25T10:00:00Z", versions: [{ version_id: "v-1", percentage: 100, metadata: { git_commit_sha: HEAD } }] }] } });
+    if (url.pathname.endsWith("/versions/v-1")) return githubResponse(url.pathname, { success: true, result: { metadata: { git_commit_sha: HEAD } } });
+    throw new Error(`unexpected ${url.pathname}`);
+  };
+  const body = await call("deploy_verify", { script_name: "openmanus-v2", expected_merge_sha: HEAD });
+  assert.equal(body.result.version_id, "v-1");
+  assert.equal(body.result.traffic_percent, 100);
+  assert.equal(body.result.matched, true);
+});
+
+test("deploy_verify fails closed without Cloudflare token", async () => {
+  const body = await call("deploy_verify", {}, { CLOUDFLARE_API_TOKEN: "" });
+  assert.match(body.error.message, /cloudflare_api_token_unavailable/);
+});
+
+test("deploy_verify boundary returns matched false for a different SHA", async () => {
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith("/deployments")) return githubResponse(url.pathname, { success: true, result: { deployments: [{ id: "dep-2", versions: [{ version_id: "v-2", percentage: 50 }] }] } });
+    if (url.pathname.endsWith("/versions/v-2")) return githubResponse(url.pathname, { success: true, result: { metadata: {} } });
+    throw new Error(`unexpected ${url.pathname}`);
+  };
+  const body = await call("deploy_verify", { expected_merge_sha: HEAD });
+  assert.equal(body.result.matched, false);
+  assert.equal(body.result.traffic_percent, 50);
+});
+
+test("log_search returns matching lines and count", async () => {
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    assert.equal(url.pathname, "/client/v4/accounts/00000000000000000000000000000000/workers/observability/telemetry/query");
+    assert.equal(init.method, "POST");
+    return githubResponse(url.pathname, { success: true, result: { events: [{ message: "deploy ok" }, { message: "other" }] } });
+  };
+  const body = await call("log_search", { keyword: "deploy", since: "2026-12-25T00:00:00Z", until: "2026-12-25T01:00:00Z", service_name: "openmanus-v2" });
+  assert.equal(body.result.count, 1);
+  assert.match(body.result.lines[0], /deploy/);
+});
+
+test("log_search reports zero matches and exact range", async () => {
+  globalThis.fetch = async () => githubResponse("/logs", { success: true, result: { events: [{ message: "healthy" }] } });
+  const body = await call("log_search", { keyword: "missing", since: "2026-12-25T00:00:00Z", until: "2026-12-25T01:00:00Z", service_name: "openmanus-v2" });
+  assert.equal(body.result.count, 0);
+  assert.match(body.result.message, /0 条/);
+  assert.match(body.result.message, /2026-12-25T00:00:00Z/);
+});
+
+test("log_search boundary rejects reversed time range", async () => {
+  const body = await call("log_search", { keyword: "x", since: "2026-12-25T02:00:00Z", until: "2026-12-25T01:00:00Z", service_name: "openmanus-v2" });
+  assert.match(body.error.message, /invalid_time_range/);
+});
