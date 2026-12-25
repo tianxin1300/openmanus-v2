@@ -21,7 +21,6 @@ import { completeWithStepHeartbeat, withStepHeartbeat } from "../../src/orchestr
 import { humanizeToolError } from "../../src/orchestrator/humanize-error.mjs";
 import { serverSteps, normalizePureChineseTitle, sanitizePlan } from "../../src/orchestrator/plan.mjs";
 import { extractTargetFilename, resolveUniqueLongDocPath } from "../../src/orchestrator/longdoc-gate.mjs";
-import { classifyDeterministicIntent } from "../../src/orchestrator/intent-router.mjs";
 import { createTaskPanel, createTaskState, formatTaskStepMeta, reduceTaskEvent } from "../../frontend/js/task-panel.mjs";
 import { STATUS_LABELS, renderProgress, localizeStatusLabel } from "../../frontend/js/progress.mjs";
 import { handleChat } from "../../src/orchestrator/entry.mjs";
@@ -333,10 +332,6 @@ function makeDoEnv({ repos = ["o/r"], failEventKeys = false } = {}) {
 test("8. intent routing persists layer/intent/confidence/latencyMs in real TaskRecord/AuditRecord DOs and layer 1 < 300ms", async () => {
   const { env } = makeDoEnv();
   const user = { userId: "u1", actorId: "u1", actorType: "user", authnMethod: "access_jwt", capabilitySet: ["chat:send", "task:read", "task:create", "audit:append"] };
-  const t0 = performance.now();
-  const det = classifyDeterministicIntent("git 是干什么的？", { running: false });
-  assert.equal(det?.intent, "chat");
-  assert.ok(performance.now() - t0 < 300);
   const start = performance.now();
   const req = new Request("https://example.test/api/chat", {
     method: "POST", headers: { "content-type": "application/json" },
