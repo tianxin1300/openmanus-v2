@@ -260,7 +260,7 @@ test("messages during awaiting approval stay in the same conversation and do not
   try {
     const response = await handleChat(new Request("https://v2.example.com/api/chat", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "你修改了哪些文件？", repo: REPO, threadId: "thread-approval-hold" }),
+      body: JSON.stringify({ message: "再新增一个文件 docs/new.md", repo: REPO, threadId: "thread-approval-hold" }),
     }), env, USER);
     assert.equal(response.status, 200);
     const body = await response.json();
