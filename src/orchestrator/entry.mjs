@@ -140,10 +140,8 @@ export async function handleChat(request, env, user) {
     await audit(env, chatTask, "intent.routed", { layer: 1, intent: "pending_action_" + detTurn.decision, confidence: 1, latencyMs: Date.now() - routeStartMs, running: false });
     if (detTurn.decision === "cancel") {
       let reply = detTurn.reply;
-      const cancellable = new Set(["RECEIVED", "CONTEXT_BOUND", "PLANNED", "AUTHORIZED", "ASSIGNED", "EXECUTING", "VERIFYING"]);
-      if (activePendingAction?.actionType === "command_confirmation" && continuity?.ancestorTaskId && cancellable.has(continuity.ancestorStatus)) {
-        const cancelUrl = new URL("https://task.internal/api/tasks/" + encodeURIComponent(continuity.ancestorTaskId) + "?repo=" + encodeURIComponent(repo));
-        const cancelled = await cancelTask(continuity.ancestorTaskId, cancelUrl, env, user);
+      if (activePendingAction?.actionType === "command_confirmation" && continuity?.ancestorTaskId && new Set(["RECEIVED", "CONTEXT_BOUND", "PLANNED", "AUTHORIZED", "ASSIGNED", "EXECUTING", "VERIFYING"]).has(continuity.ancestorStatus)) {
+        const cancelled = await cancelTask(continuity.ancestorTaskId, new URL("https://task.internal/api/tasks/" + encodeURIComponent(continuity.ancestorTaskId) + "?repo=" + encodeURIComponent(repo)), env, user);
         if (!cancelled.ok) return cancelled;
         reply = "已取消当前运行任务并撤销待确认命令。任务状态为“已取消”；已写入分支的文件改动仍保留，没有自动删除。";
       }
