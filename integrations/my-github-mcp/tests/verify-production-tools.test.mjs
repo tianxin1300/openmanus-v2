@@ -5,19 +5,20 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { compareToolInventory, declaredToolNames } from "../verify-production-tools.mjs";
 
-const source = await readFile(join(dirname(fileURLToPath(import.meta.url)), "../worker.js"), "utf8");
+const directory = dirname(fileURLToPath(import.meta.url));
+const source = (await readFile(join(directory, "../worker.js"), "utf8")) + "\n" + (await readFile(join(directory, "../operational-tools.js"), "utf8"));
 
-test("source declares exactly 70 unique MCP tools", () => {
+test("source declares exactly 74 unique MCP tools", () => {
   const names = declaredToolNames(source);
-  assert.equal(names.length, 70);
-  assert.equal(new Set(names).size, 70);
+  assert.equal(names.length, 74);
+  assert.equal(new Set(names).size, 74);
 });
 
 test("production inventory must match source names and count exactly", () => {
   const names = declaredToolNames(source);
   const result = compareToolInventory(source, names.map((name) => ({ name })));
-  assert.equal(result.declared_count, 70);
-  assert.equal(result.production_count, 70);
+  assert.equal(result.declared_count, 74);
+  assert.equal(result.production_count, 74);
   assert.deepEqual(result.names, names);
 });
 
@@ -48,5 +49,5 @@ test("live verifier requests tools/list with a bearer token and validates the ex
   assert.equal(request.init.method, "POST");
   assert.equal(request.init.headers.Authorization, "Bearer fixture-token-never-logged");
   assert.equal(JSON.parse(request.init.body).method, "tools/list");
-  assert.equal(result.production_count, 70);
+  assert.equal(result.production_count, 74);
 });

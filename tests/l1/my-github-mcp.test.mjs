@@ -80,13 +80,13 @@ test("my-github-mcp enforces HTTP methods, dispatch token auth, and JSON-RPC 2.0
   assert.equal(initData.result?.protocolVersion, "2024-11-05");
 });
 
-test("tools/list declares 70 tools with strict schemas and includes the expanded GitHub operations", async () => {
+test("tools/list declares 74 tools with strict schemas and includes the expanded GitHub operations", async () => {
   const env = makeEnv();
   const res = await mcpWorker.fetch(rpc("tools/list"), env);
   assert.equal(res.status, 200);
   const data = await res.json();
   const tools = data.result?.tools || [];
-  assert.equal(tools.length, 70, "must expose all 70 tools");
+  assert.equal(tools.length, 74, "must expose all 74 tools");
 
   const names = new Set(tools.map((t) => t.name));
   for (const required of [

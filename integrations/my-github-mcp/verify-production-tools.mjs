@@ -4,11 +4,18 @@ import { dirname, join, resolve } from "node:path";
 import { readFile } from "node:fs/promises";
 
 export function declaredToolNames(source) {
-  const start = source.indexOf("const TOOLS = [");
-  const end = source.indexOf("\n];", start);
-  if (start < 0 || end < 0) throw new Error("source_tool_declaration_not_found");
-  const block = source.slice(start, end);
-  const names = [...block.matchAll(/\{\s*name:"([^"]+)"/g)].map((match) => match[1]);
+  const workerStart = source.indexOf("const TOOLS = [");
+  const workerEnd = source.indexOf("\n];", workerStart);
+  if (workerStart < 0 || workerEnd < 0) throw new Error("source_tool_declaration_not_found");
+  const workerBlock = source.slice(workerStart, workerEnd);
+  const names = [...workerBlock.matchAll(/\{\s*name:\s*"([^"]+)"/g)].map((match) => match[1]);
+  const operationalStart = source.indexOf("export const OPERATIONAL_TOOLS = [");
+  if (operationalStart >= 0) {
+    const operationalEnd = source.indexOf("\n];", operationalStart);
+    if (operationalEnd < 0) throw new Error("operational_tool_declaration_not_found");
+    const operationalBlock = source.slice(operationalStart, operationalEnd);
+    names.unshift(...[...operationalBlock.matchAll(/\{\s*name:\s*"([^"]+)"/g)].map((match) => match[1]));
+  }
   if (!names.length || new Set(names).size !== names.length) {
     throw new Error("source_tool_declaration_invalid_or_duplicate");
   }
@@ -77,7 +84,7 @@ export async function verifyProductionTools({
 
 async function main() {
   const directory = dirname(fileURLToPath(import.meta.url));
-  const source = await readFile(join(directory, "worker.js"), "utf8");
+  const source = (await readFile(join(directory, "worker.js"), "utf8")) + "\n" + (await readFile(join(directory, "operational-tools.js"), "utf8"));
   const report = await verifyProductionTools({
     source,
     endpoint: process.env.MCP_WORKER_URL,
