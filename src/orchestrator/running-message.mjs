@@ -98,6 +98,7 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
   if (!allowed(user, "audit:append", resource)) return json({ error: "policy_denied", message: "当前账号没有记录任务操作的权限，任务未被修改。" }, 403);
 
   const progress = progressFor(task);
+  const routeStartMs = Date.now();
   const provider = getProvider(env, {
     preferredProvider: task.preferredProvider || undefined,
     preferredModel: task.preferredModel || undefined,
