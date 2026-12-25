@@ -75,7 +75,7 @@ function fixture({ conflict = false, sequentialConflict = false } = {}) {
       base: { ref: "main", repo: { full_name: REPO } }
     });
   };
-  return { root, remote, runner, sourceHead, targetHead, fetchImpl };
+  return { root, remote, seed, runner, sourceHead, targetHead, fetchImpl };
 }
 
 function input(sourceHead, operation = "rebase", resolutions = []) {
