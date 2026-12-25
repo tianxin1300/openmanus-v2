@@ -121,6 +121,29 @@ test("requiresDeployment classifies docs-only vs V2 runtime code paths", () => {
   assert.equal(requiresDeployment(["docs/note.md", "frontend/js/app.mjs"]), true);
 });
 
+test("approve rejects missing, pending, failed and stale-head CI evidence before any merge side effect", async () => {
+  const { jwt, publicJwk } = await makeSignedUserToken();
+  const cases = [
+    { name: "missing", ci: null },
+    { name: "pending", ci: { status: "pending", conclusion: "pending", headSha: "a".repeat(40) } },
+    { name: "failed", ci: { status: "completed", conclusion: "failure", headSha: "a".repeat(40) } },
+    { name: "stale-head", ci: { status: "completed", conclusion: "success", headSha: "b".repeat(40) } },
+  ];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => { if (String(url) === ISSUER + "/cdn-cgi/access/certs") return Response.json({ keys: [publicJwk] }); throw new Error("unexpected_fetch:" + url); };
+  try {
+    for (const item of cases) {
+      const task = { ...awaitingTask("task-ci-" + item.name, "docs/hello.md"), ci: item.ci };
+      const harness = makeHarness({ initialTask: task, mergeHandler: () => ({ merged: true, sha: "f".repeat(40) }) });
+      const response = await worker.fetch(new Request("https://v2.example/api/tasks/" + task.taskId + "/approve?repo=" + encodeURIComponent(REPO), { method: "POST", headers: { "cf-access-jwt-assertion": jwt }, body: "{}" }), harness.env);
+      assert.equal(response.status, 409, item.name);
+      assert.equal((await response.json()).error, "ci_not_green", item.name);
+      assert.equal(harness.mcpCalls.some((call) => call.name === "merge_pr"), false, item.name);
+      assert.equal((await harness.getTask()).approvedAt ?? null, null, item.name);
+    }
+  } finally { globalThis.fetch = origFetch; }
+});
+
 test("approve merges docs-only PR directly to DELIVERED 4/4 without needing deploy", async () => {
   const { jwt, publicJwk } = await makeSignedUserToken();
   const mergeSha = "f".repeat(40);
