@@ -58,7 +58,22 @@ export function githubAppTestBindings(repositoryNames = DEFAULT_REPOSITORIES) {
       };
     },
   };
+  const auditEvents = [];
+  const audit = {
+    idFromName: (name) => name,
+    get: (name) => ({
+      async fetch(input, init = {}) {
+        const request = input instanceof Request ? input : new Request(input, init);
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/append")) { auditEvents.push(JSON.parse(init.body || "{}")); return Response.json({ ok: true }, { status: 201 }); }
+        if (path.endsWith("/events")) return Response.json({ events: auditEvents });
+        if (path.endsWith("/evidence")) return Response.json({ ledger: null });
+        return Response.json({ ok: true });
+      },
+    }),
+  };
   return {
+    AUDIT: audit,
     GITHUB_APP_ID: APP_ID,
     GITHUB_APP_CLIENT_ID: "c".repeat(24),
     GITHUB_APP_CLIENT_SECRET: "s".repeat(40),
