@@ -411,7 +411,7 @@ test("frontend renders #thread-binding-bar and forwards rootThreadId", () => {
   assert.ok(app.includes("mergeConversationMessages(rootThread.messages, latest.messages)"));
   assert.ok(app.includes("result.toolCache?.status === \"hit\""));
   assert.ok(progress.includes("\"CHAT\""));
-  assert.ok(app.includes("toolListCache"));
+  assert.ok(app.includes("toolCache"));
   assert.ok(app.includes("instruction: userPrompt.slice(0, 140)"));
   assert.ok(app.includes("const activeRepo = currentTask?.repo || activeChatThread?.repo ||"));
   assert.ok(memory.includes("会话连续性不变量（PR #79）"));
