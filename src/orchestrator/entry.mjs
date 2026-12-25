@@ -25,7 +25,7 @@ import { withStepHeartbeat } from "./step-heartbeat.mjs";
 import { handleRunningTaskMessage } from "./running-message.mjs";
 import { routeIntent, classifyDeterministicIntent } from "./intent-router.mjs";
 import { buildCommandConfirmationQuestion, isCommandExplainIntent } from "./command-confirmation.mjs";
-import { handleConfirmedChatCommand } from "./chat-command-execution.mjs";
+import { handleConfirmedChatCommand } from "./command-execution.mjs";
 async function audit(env, task, type, payload) {
   await auditFor(env, task).write(buildEventEnvelope(task, type, payload));
 }
