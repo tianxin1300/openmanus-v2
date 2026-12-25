@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { isTerminalStatus } from "../../frontend/js/progress.mjs";
+import { buildStatusSummaryText } from "../../frontend/js/task-actions.mjs";
 
 test("task card keeps polling during awaiting-approval CI pending and paints terminal CI state", async () => {
   const source = await readFile(new URL("../../frontend/js/app.mjs", import.meta.url), "utf8");
