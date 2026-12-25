@@ -249,35 +249,38 @@ test("2. clarify persists pendingAction, slot-fill skips classifier & clears pen
   let llmCalls = 0;
   globalThis.fetch = async () => { llmCalls++; return Response.json({ choices: [{ message: { content: JSON.stringify({ kind: "work" }) } }] }); };
   try {
+    const rollbackCommand = 'npx --yes wrangler@4 rollback 484299ef-2f18-442d-9725-b340bb251aa9 --name openmanus-v2 --message "Automatic rollback: production smoke or candidate verification failed"';
     const r1 = await handleChat(new Request("https://v2.example.com/api/chat", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "删掉", repo: REPO, threadId: "task-multi-1" }),
+      body: JSON.stringify({ message: rollbackCommand, repo: REPO, threadId: "task-multi-1" }),
     }), env, USER);
     assert.equal(r1.status, 200);
-    assert.equal(llmCalls, 0);
     const d1 = await r1.json();
     assert.equal(d1.kind, "clarify");
-    assert.equal(d1.pendingAction?.status, "pending");
-    assert.equal(d1.pendingAction?.actionType, "delete_file");
-    assert.deepEqual(d1.pendingAction?.missingSlots, ["targetPath"]);
-    assert.ok(d1.reply.includes("1. notes.md") && d1.reply.includes("2. thesis.md"));
+    assert.equal(d1.pendingAction?.actionType, "command_confirmation");
+    assert.equal(d1.threadId, "task-multi-1");
 
-    const rCancel = await handleChat(new Request("https://v2.example.com/api/chat", {
+    const rExplain = await handleChat(new Request("https://v2.example.com/api/chat", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "算了", repo: REPO, threadId: d1.threadId }),
+      body: JSON.stringify({ message: "解释", repo: REPO, threadId: d1.threadId }),
     }), env, USER);
-    assert.equal(rCancel.status, 200);
-    const dCancel = await rCancel.json();
-    assert.equal(dCancel.kind, "chat");
-    assert.equal(dCancel.pendingAction, null);
-    assert.equal(dCancel.pendingActionCleared, true);
+    assert.equal(rExplain.status, 200);
+    const dExplain = await rExplain.json();
+    assert.equal(dExplain.kind, "chat");
+    assert.equal(dExplain.threadId, d1.threadId);
+    assert.equal((await getTaskRecord(env, USER.userId, REPO, d1.threadId)).pendingAction, null);
 
     const r2 = await handleChat(new Request("https://v2.example.com/api/chat", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "删掉", repo: REPO, threadId: d1.threadId }),
+      body: JSON.stringify({ message: "删掉", repo: REPO, threadId: dExplain.threadId }),
     }), env, USER);
+    assert.equal(r2.status, 200);
     const d2 = await r2.json();
     assert.equal(d2.pendingAction?.status, "pending");
+    assert.equal(d2.pendingAction?.actionType, "delete_file");
+    assert.equal(d2.threadId, d1.threadId);
+    assert.ok(d2.reply.includes("1. notes.md") && d2.reply.includes("2. thesis.md"));
+    const llmBeforeSelection = llmCalls;
 
     const r3a = await handleChat(new Request("https://v2.example.com/api/chat", {
       method: "POST", headers: { "content-type": "application/json" },
