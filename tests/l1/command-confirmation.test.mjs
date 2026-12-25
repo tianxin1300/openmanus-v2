@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { buildPendingAction, resolvePendingActionTurn } from "../../src/orchestrator/pending-action.mjs";
 import {
   buildCommandConfirmationQuestion,
-  buildCommandExecutionUnavailableReply,
+  commandNeedsImpactConfirmation,
+  isExplicitHighImpactConfirmation,
+  isDeploymentCommand,
 } from "../../src/orchestrator/command-confirmation.mjs";
 
 test("pasted dangerous commands retain a pending confirmation with explicit impact scope", () => {
@@ -21,7 +23,10 @@ test("pasted dangerous commands retain a pending confirmation with explicit impa
   assert.equal(decision.clearPendingAction, true);
   assert.equal(decision.pendingAction, null);
   assert.match(decision.question, /没有触发部署/);
-  assert.match(buildCommandExecutionUnavailableReply("wrangler deploy", "tianxin1300/openmanus-v2", "main"), /应用内手动部署入口/);
+  assert.equal(commandNeedsImpactConfirmation("wrangler deploy"), true);
+  assert.equal(isExplicitHighImpactConfirmation("确认影响并执行"), true);
+  assert.equal(isExplicitHighImpactConfirmation("执行"), false);
+  assert.equal(isDeploymentCommand("wrangler rollback --deployment-id abc"), true);
 });
 
 test("ambiguous command replies keep the confirmation open; explanation and cancellation are distinct", () => {
