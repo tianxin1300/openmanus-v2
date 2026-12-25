@@ -18,7 +18,7 @@ keep_vars = true
 # Direct external MCP_DISPATCH_TOKEN calls use this explicit repository scope.
 # V2 server calls additionally enforce the requesting user's GitHub App scope.
 [vars]
-MCP_ALLOWED_REPOSITORIES = '["tianxin1300/openmanus-v2"]'
+MCP_ALLOWED_REPOSITORIES = '["tianxin1300/*"]'
 
 [[services]]
 binding = "GATEWAY"
