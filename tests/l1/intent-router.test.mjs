@@ -41,6 +41,31 @@ test("layer two semantic examples cover prior failure phrases without invoking t
   assert.equal(called, false);
 });
 
+test("layer-two routing accuracy covers historical failure phrases and synonym rewrites", async () => {
+  const provider = { async complete() { throw new Error("layer_three_not_expected"); } };
+  const cases = [
+    { phrase: "你能讲讲它的原理吗", intent: "chat", running: false },
+    { phrase: "闲聊一下最近的技术趋势", intent: "chat", running: false },
+    { phrase: "帮我修这个模块并加上回归测试", intent: "work", running: false },
+    { phrase: "把配置文件更新一下", intent: "work", running: false },
+    { phrase: "就那个文件", intent: "clarify_slot", running: false },
+    { phrase: "PR 号是哪个", intent: "clarify_slot", running: false },
+    { phrase: "目前进度怎么样", intent: "running_question", running: true },
+    { phrase: "还要等什么结果", intent: "running_question", running: true },
+    { phrase: "后续章节补充安全风险", intent: "correction", running: true },
+    { phrase: "下一章把安全问题写进去", intent: "correction", running: true },
+    { phrase: "执行 npm run test", intent: "command_execution", running: true },
+    { phrase: "把 git status 跑一下", intent: "command_execution", running: true },
+  ];
+  let passed = 0;
+  for (const item of cases) {
+    const result = await routeIntent({ message: item.phrase, provider, running: item.running });
+    if (result.layer === 2 && result.intent === item.intent && result.confidence >= 0.34) passed += 1;
+  }
+  const accuracy = passed / cases.length;
+  assert.ok(accuracy >= 0.9, `layer-two accuracy ${passed}/${cases.length} = ${accuracy}`);
+});
+
 test("layer three uses structured confidence and asks instead of guessing below the threshold", async () => {
   let calls = 0;
   const provider = {
