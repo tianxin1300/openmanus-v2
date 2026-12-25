@@ -119,6 +119,7 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
   const pct = totalChapters > 0 ? Math.round((completedChapters / totalChapters) * 100) : (steps.length ? Math.round((done / steps.length) * 100) : 0);
   const status = task.status || "RECEIVED";
   const awaiting = status === "AWAITING_APPROVAL";
+  const ciReady = task.ci?.status === "completed" && task.ci?.conclusion === "success" && Boolean(task.headSha) && task.ci?.headSha === task.headSha;
   const failed = ["FAILED", "BLOCKED", "TIMED_OUT"].includes(status);
   const cancelled = status === "CANCELLED";
   const partial = status === "PARTIALLY_DELIVERED" || task.auditState === "partial";
