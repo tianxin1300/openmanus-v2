@@ -177,7 +177,7 @@ export async function handleChat(request, env, user) {
         resolvedPrCtx,
         skipReplayHistory: Boolean(detTurn.skipReplayHistory),
         pendingActionCleared: Boolean(detTurn.clearPendingAction),
-        fastLane: detTurn.resolvedAction?.actionType || "deterministic",
+        fastLane: detTurn.resolvedAction?.actionType || "deterministic", conversationThread: canonicalThread,
         routeStartMs,
       });
     }
