@@ -72,8 +72,9 @@ test("target workflows expose request_id correlation required by the controlled 
 
 
 test("Git Ops Runner executes trusted main code in an isolated PR worktree", async () => {
-  const [workflow, runnerScript, worker] = await Promise.all([
+  const [workflow, relay, runnerScript, worker] = await Promise.all([
     read("../../.github/workflows/git-ops-runner.yml"),
+    read("../../.github/workflows/controlled-workflow-dispatch-relay.yml"),
     read("../../integrations/my-github-mcp/git-ops-runner.mjs"),
     read("../../integrations/my-github-mcp/worker.js")
   ]);
