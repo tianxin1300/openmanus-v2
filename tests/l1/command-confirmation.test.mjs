@@ -39,7 +39,7 @@ test("rollback commands are routed through the production deployment workflow, n
   assert.match(deploy, /mode: "rollback-manual"/);
   assert.match(deploy, /target_version_id/);
   assert.match(workflow, /TARGET_VERSION_ID/);
-  assert.match(workflow, /npx wrangler rollback/);
+  assert.match(workflow, /npx --yes wrangler@4 rollback/);
   assert.match(workflow, /Run authenticated production smoke checks after rollback/);
 });
 
