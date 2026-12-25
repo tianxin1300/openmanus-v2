@@ -125,6 +125,7 @@ export async function executeGitOps({ input: rawInput, cwd = process.cwd(), toke
   } else {
     let rebase = git(cwd, ["rebase", targetRef]);
     let iterations = 0;
+    const resolvedPaths = new Set();
     while (rebase.code !== 0) {
       const files = conflicts(cwd);
       if (!files.length) {
