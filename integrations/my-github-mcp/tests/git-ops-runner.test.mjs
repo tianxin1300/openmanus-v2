@@ -1,0 +1,122 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { executeGitOps } from "../git-ops-runner.mjs";
+
+const REPO = "tianxin1300/openmanus-v2";
+const SOURCE = "feature/git-ops-check";
+const REQUEST = "mcp-" + "a".repeat(48);
+
+function command(cwd, args) {
+  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+
+function configure(cwd) {
+  command(cwd, ["config", "user.name", "Git Ops Test"]);
+  command(cwd, ["config", "user.email", "git-ops-test@example.invalid"]);
+}
+
+function fixture({ conflict = false } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "git-ops-test-"));
+  const remote = join(root, "origin.git");
+  const seed = join(root, "seed");
+  const runner = join(root, "runner");
+  mkdirSync(seed);
+  command(root, ["init", "--bare", remote]);
+  command(seed, ["init", "-b", "main"]);
+  configure(seed);
+  writeFileSync(join(seed, conflict ? "shared.txt" : "base.txt"), conflict ? "base\n" : "base\n");
+  command(seed, ["add", "."]);
+  command(seed, ["commit", "-m", "initial"]);
+  command(seed, ["remote", "add", "origin", remote]);
+  command(seed, ["push", "-u", "origin", "main"]);
+  command(seed, ["checkout", "-b", SOURCE]);
+  if (conflict) writeFileSync(join(seed, "shared.txt"), "source change\n");
+  else writeFileSync(join(seed, "source.txt"), "source branch\n");
+  command(seed, ["add", "."]);
+  command(seed, ["commit", "-m", "source change"]);
+  command(seed, ["push", "-u", "origin", SOURCE]);
+  const sourceHead = command(seed, ["rev-parse", "HEAD"]);
+  command(seed, ["checkout", "main"]);
+  if (conflict) writeFileSync(join(seed, "shared.txt"), "target change\n");
+  else writeFileSync(join(seed, "target.txt"), "target branch\n");
+  command(seed, ["add", "."]);
+  command(seed, ["commit", "-m", "target change"]);
+  command(seed, ["push", "origin", "main"]);
+  const targetHead = command(seed, ["rev-parse", "HEAD"]);
+  command(root, ["clone", remote, runner]);
+  command(runner, ["checkout", "-b", SOURCE, "origin/" + SOURCE]);
+  configure(runner);
+  const fetchImpl = async (url) => {
+    assert.equal(String(url), "https://api.github.com/repos/" + REPO + "/pulls/17");
+    const head = command(root, ["--git-dir=" + remote, "rev-parse", "refs/heads/" + SOURCE]);
+    return Response.json({
+      state: "open", merged_at: null,
+      head: { ref: SOURCE, sha: head, repo: { full_name: REPO } },
+      base: { ref: "main", repo: { full_name: REPO } }
+    });
+  };
+  return { root, remote, runner, sourceHead, targetHead, fetchImpl };
+}
+
+function input(sourceHead, operation = "rebase", resolutions = []) {
+  return {
+    repo: REPO, source_branch: SOURCE, target_branch: "main", pr_number: 17,
+    operation, expected_head_sha: sourceHead, resolutions, request_id: REQUEST
+  };
+}
+
+test("git_ops rebases a behind open-PR branch and pushes the verified new Head", async (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const result = await executeGitOps({ input: input(f.sourceHead), cwd: f.runner, token: "test-token", runId: "901", fetchImpl: f.fetchImpl });
+  assert.equal(result.status, "success");
+  assert.equal(result.run_id, "901");
+  assert.equal(result.old_head, f.sourceHead);
+  assert.notEqual(result.new_head, f.sourceHead);
+  assert.equal(result.target_head, f.targetHead);
+  assert.equal(result.push_result, "pushed_and_verified");
+  assert.deepEqual(result.conflict_files, []);
+  const remoteHead = command(f.root, ["--git-dir=" + f.remote, "rev-parse", "refs/heads/" + SOURCE]);
+  assert.equal(remoteHead, result.new_head);
+  command(f.root, ["--git-dir=" + f.remote, "merge-base", "--is-ancestor", f.targetHead, remoteHead]);
+});
+
+test("git_ops aborts a conflicted rebase, reports exact paths, and does not push", async (t) => {
+  const f = fixture({ conflict: true });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const result = await executeGitOps({ input: input(f.sourceHead), cwd: f.runner, token: "test-token", runId: "902", fetchImpl: f.fetchImpl });
+  assert.equal(result.status, "conflict_aborted");
+  assert.deepEqual(result.conflict_files, ["shared.txt"]);
+  assert.equal(result.new_head, f.sourceHead);
+  assert.equal(result.push_result, "not_attempted");
+  assert.equal(command(f.runner, ["rev-parse", "HEAD"]), f.sourceHead);
+  assert.equal(command(f.root, ["--git-dir=" + f.remote, "rev-parse", "refs/heads/" + SOURCE]), f.sourceHead);
+  assert.equal(command(f.runner, ["status", "--porcelain"]), "");
+});
+
+test("git_ops continue requires explicit per-file resolution before rebase and push", async (t) => {
+  const f = fixture({ conflict: true });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const result = await executeGitOps({
+    input: input(f.sourceHead, "continue", [{ path: "shared.txt", strategy: "theirs" }]),
+    cwd: f.runner, token: "test-token", runId: "903", fetchImpl: f.fetchImpl
+  });
+  assert.equal(result.status, "success");
+  assert.equal(result.operation_result, "rebased_with_explicit_resolutions");
+  assert.equal(result.push_result, "pushed_and_verified");
+  assert.equal(command(f.runner, ["show", "HEAD:shared.txt"]), "source change");
+});
+
+test("git_ops rejects main as a source branch before any GitHub or Git side effect", async () => {
+  let fetchCalls = 0;
+  await assert.rejects(() => executeGitOps({
+    input: { ...input("a".repeat(40)), source_branch: "main" },
+    cwd: tmpdir(), token: "test-token",
+    fetchImpl: async () => { fetchCalls++; return Response.json({}); }
+  }), /main_source_branch_forbidden/);
+  assert.equal(fetchCalls, 0);
+});
