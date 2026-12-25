@@ -150,8 +150,6 @@ test("regression: acceptance task with deterministic planner steps runs branch -
       llmCalls += 1;
       let content;
       if (llmCalls === 1) {
-        content = JSON.stringify({ intent: "work", confidence: 0.95, missingSlots: [] });
-      } else if (llmCalls === 2) {
         content = JSON.stringify({
           steps: [
             { id: "create-branch", title: "创建分支" },
@@ -162,7 +160,7 @@ test("regression: acceptance task with deterministic planner steps runs branch -
             { id: "deploy-worker", title: "部署 Worker" },
           ],
         });
-      } else if (llmCalls === 3) {
+      } else if (llmCalls === 2) {
         content = JSON.stringify({ readPaths: ["README.md"] });
       } else {
         content = JSON.stringify({
