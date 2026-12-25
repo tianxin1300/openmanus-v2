@@ -139,9 +139,21 @@ function relaySourceContractValid(source) {
     /actions\/workflows\//,
     /target_dispatch_accepted=true/
   ];
-  return checks.every(pattern => pattern.test(String(source || ""))) &&
+  const text = String(source || "");
+  return checks.every(pattern => pattern.test(text)) &&
+    !/github\.actor\s*==\s*['"]openmanus-gateway-app\[bot\]['"]/.test(text) &&
     !/^\s+contents:\s*write\s*$/m.test(String(source || "")) &&
     !/^\s+issue_comment:/m.test(String(source || ""));
+}
+function gitOpsRunnerBotContractReserved(runnerWorkflowSource) {
+  // #106 changes the Relay-dispatched Runner actor to github-actions[bot].
+  // Accept either the current Owner gate (main, #103) or the #106 bot gate so
+  // landing #104 and #106 in either order keeps dispatch contracts valid.
+  const text = String(runnerWorkflowSource || "");
+  const ownerGate = "if: github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner";
+  const botGate = "if: github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]'";
+  return (text.includes(ownerGate) || text.includes(botGate)) &&
+    !text.includes("openmanus-gateway-app[bot]");
 }
 function workbenchSourceContractValid(source, validator, runnerScript) {
   const workflowChecks = [
@@ -217,6 +229,7 @@ function gitOpsRunnerContractValid(workflow, runnerScript, evidenceSource) {
   ];
   const evidenceChecks = ["export function validateGitOpsArtifact", "artifact.run_id", "artifact.old_head", "artifact.pr_number", "artifact.push_result", "remoteHead !== expectedRemoteHead", "prHead !== expectedRemoteHead", "prState !=="];
   return workflowChecks.every(value => source.includes(value)) &&
+    gitOpsRunnerBotContractReserved(source) &&
     scriptChecks.every(value => script.includes(value)) &&
     evidenceChecks.every(value => evidence.includes(value)) &&
     !/shell_command|commands_json|arbitrary_shell/i.test(source + script + evidence);
@@ -243,10 +256,16 @@ async function directBearerContext(env, operation, args = {}) {
     throw new Error("direct_bearer_github_token_unavailable");
   }
   const taskId = "task-mcp-" + crypto.randomUUID();
-  const suppliedRequestId = operation === "dispatch_workflow"
-    ? String(args?.target_inputs?.request_id || args?.request_id || "").trim()
-    : "";
-  if (suppliedRequestId && !/^mcp-[0-9a-f]{48}$/.test(suppliedRequestId)) throw new Error("invalid_request_id");
+  let suppliedRequestId = "";
+  if (operation === "dispatch_workflow") {
+    const outerRequestId = String(args?.request_id ?? "").trim();
+    const innerRequestId = String(args?.target_inputs?.request_id ?? "").trim();
+    if (outerRequestId && innerRequestId && outerRequestId !== innerRequestId) {
+      throw new Error("request_id_mismatch");
+    }
+    suppliedRequestId = outerRequestId || innerRequestId;
+    if (suppliedRequestId && !/^mcp-[0-9a-f]{48}$/.test(suppliedRequestId)) throw new Error("invalid_request_id");
+  }
   const random = crypto.getRandomValues(new Uint8Array(24));
   const requestId = suppliedRequestId || "mcp-" + Array.from(random, value => value.toString(16).padStart(2, "0")).join("");
   return {

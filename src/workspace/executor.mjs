@@ -415,10 +415,13 @@ export async function executeWorkspaceTool({
   ];
   const startPersist = await appendTaskEvents(env, task, startEvents);
   if (startPersist && startPersist.ok === false) warnings.push({ code: startPersist.error || "event_persist_failed", message: startPersist.message || "事件日志持久化失败。" });
-  const contextRequestId = scope?.request_id || scope?.requestId || task?.executionContext?.request_id || task?.request_id || "";
-  const requestId = /^mcp-[0-9a-f]{48}$/.test(String(contextRequestId))
-    ? String(contextRequestId)
-    : "mcp-" + [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  // Only an explicitly supplied mcp- id binds; internal UUID correlation ids do not.
+  const suppliedRequestId = String(task?.request_id || task?.requestId || "").trim();
+  const boundRequestId = suppliedRequestId.startsWith("mcp-") ? suppliedRequestId : "";
+  if (boundRequestId && !/^mcp-[0-9a-f]{48}$/.test(boundRequestId)) {
+    return { ok: false, status: "failed", error: "invalid_request_id", request_id: boundRequestId, branch: execBranch, run_url: null, logs: ["invalid_request_id"], ...(warnings.length ? { warnings } : {}) };
+  }
+  const requestId = boundRequestId || ("mcp-" + [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join(""));
   let execResult;
   try {
     execResult = await dispatch({

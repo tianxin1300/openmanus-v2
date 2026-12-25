@@ -138,16 +138,82 @@ test("update_ref and cancel_run execute real readback verification via get_ref a
 
 test("workspace dispatch preserves supplied request_id in direct MCP context", async () => {
   const worker = await readFile(new URL("../../integrations/my-github-mcp/worker.js", import.meta.url), "utf8");
-  assert.match(worker, /suppliedRequestId = operation === "dispatch_workflow"/);
-  assert.match(worker, /requestId = suppliedRequestId \\|\\| "mcp-"/);
+  assert.match(worker, /outerRequestId && innerRequestId && outerRequestId !== innerRequestId/);
+  assert.match(worker, /request_id_mismatch/);
+  assert.match(worker, /requestId = suppliedRequestId \|\| "mcp-"/);
   assert.match(worker, /invalid_request_id/);
 });
 
 test("workspace executor dispatches request_id matching workspace-runner contract", async () => {
   const execSrc = await readFile(new URL("../../src/workspace/executor.mjs", import.meta.url), "utf8");
   assert.match(execSrc, /request_id:\s*reqId/);
-  assert.match(execSrc, /contextRequestId = scope\?\.request_id/);
+  assert.match(execSrc, /boundRequestId = suppliedRequestId\.startsWith\("mcp-"\)/);
+  assert.match(execSrc, /if \(boundRequestId && !\/\^mcp-\[0-9a-f\]\{48\}\$\/\.test\(boundRequestId\)\)/);
+  assert.match(execSrc, /error: "invalid_request_id"/);
   assert.match(execSrc, /"mcp-" \+ \[\.\.\.crypto\.getRandomValues\(new Uint8Array\(24\)\)\]/);
+});
+
+test("runChatToolLoop treats workspace_exec failure as terminal without retrying the model", async () => {
+  const env = makeEnv();
+  const thread = { taskId: "chat-ws-fail-terminal", userId: USER.userId, repo: REPO, status: "CHAT", threadType: "chat", messages: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+  await createTaskRecord(env, thread);
+  let modelRounds = 0;
+  let execCalls = 0;
+  const provider = {
+    provider: "stub", model: "stub-1", lastUsed: { provider: "stub", model: "stub-1" },
+    async completeDetailed() {
+      modelRounds += 1;
+      return { text: "", tool_calls: [{ id: "tc-ws-1", name: "workspace_exec", arguments: { commands: ["git status"] } }] };
+    },
+  };
+  const res = await runChatToolLoop({
+    env, user: USER, repo: REPO, chatTask: thread, canonicalThread: thread, provider,
+    message: "查看 git 状态",
+    persist: async ({ reply }) => ({ ...thread, reply }),
+    listSpecs: async () => SAMPLE_SPECS,
+    executeWorkspace: async () => {
+      execCalls += 1;
+      return { ok: false, status: "failed", error: "github_mcp_tool_error:request_id_mismatch", logs: ["github_mcp_tool_error:request_id_mismatch"] };
+    },
+  });
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(modelRounds, 1);
+  assert.equal(execCalls, 1);
+  assert.match(body.reply, /workspace_exec 执行失败/);
+  assert.match(body.reply, /request_id_mismatch/);
+  assert.equal(body.toolCalls.length, 1);
+  assert.equal(body.toolCalls[0].ok, false);
+});
+
+test("runChatToolLoop continues after a successful read-only workspace_exec", async () => {
+  const env = makeEnv();
+  const thread = { taskId: "chat-ws-ok-continue", userId: USER.userId, repo: REPO, status: "CHAT", threadType: "chat", messages: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+  await createTaskRecord(env, thread);
+  let modelRounds = 0;
+  const provider = {
+    provider: "stub", model: "stub-1", lastUsed: { provider: "stub", model: "stub-1" },
+    async completeDetailed(messages) {
+      modelRounds += 1;
+      if (modelRounds === 1) {
+        return { text: "", tool_calls: [{ id: "tc-ws-ok", name: "workspace_exec", arguments: { commands: ["git status"] } }] };
+      }
+      const toolMsg = messages.find((m) => m.role === "tool");
+      assert.ok(toolMsg && toolMsg.content.includes("working tree clean"));
+      return { text: "工作区干净。", tool_calls: [] };
+    },
+  };
+  const res = await runChatToolLoop({
+    env, user: USER, repo: REPO, chatTask: thread, canonicalThread: thread, provider,
+    message: "查看 git 状态",
+    persist: async ({ reply }) => ({ ...thread, reply }),
+    listSpecs: async () => SAMPLE_SPECS,
+    executeWorkspace: async () => ({ ok: true, status: "completed", logs: ["working tree clean"], branch: "main" }),
+  });
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(modelRounds, 2);
+  assert.match(body.reply, /工作区干净/);
 });
 
 test("runChatToolLoop surfaces honest failure when tools/list fails and logs tool.mount.failed", async () => {
