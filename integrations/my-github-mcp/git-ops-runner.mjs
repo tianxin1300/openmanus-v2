@@ -151,6 +151,7 @@ export async function executeGitOps({ input: rawInput, cwd = process.cwd(), toke
     operationResult = input.operation === "continue" ? "rebased_with_explicit_resolutions" : "rebased";
   }
   const newHead = requireGit(cwd, ["rev-parse", "HEAD"], "new_head_read_failed");
+  await verifyPullRequest(input, token, fetchImpl);
   const auth = Buffer.from("x-access-token:" + token).toString("base64");
   const push = git(cwd, [
     "push", "--force-with-lease=refs/heads/" + input.source_branch + ":" + input.expected_head_sha,
