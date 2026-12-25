@@ -38,36 +38,53 @@ function list(value, keys) {
   return [];
 }
 
+const REQUIRED_WORKFLOW_PATHS = [".github/workflows/ci.yml", ".github/workflows/deploy-mcp-worker.yml"];
+
+async function fetchAllPages(path, token, keys) {
+  const output = [];
+  for (let page = 1; page <= 100; page++) {
+    const separator = path.includes("?") ? "&" : "?";
+    const data = await github(`${path}${separator}per_page=100&page=${page}`, token);
+    const batch = list(data, keys);
+    output.push(...batch);
+    if (batch.length < 100) return output;
+  }
+  throw new Error("github_pagination_limit_exceeded");
+}
+
 function approvedFiles(body) {
-  const match = String(body || "").match(/^APPROVED_FILES\s*:\s*(.+)$/im);
+  const match = String(body || "").match(/<!--\\s*APPROVED_FILES_START\\s*-->([\\s\\S]*?)<!--\\s*APPROVED_FILES_END\\s*-->/i);
   if (!match) return null;
-  const raw = match[1].trim();
-  try {
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) return parsed.map(String).sort();
-  } catch {}
-  return raw.split(",").map((item) => item.trim()).filter(Boolean).sort();
+  const lines = match[1].split(/\\r?\\n/).map((line) => line.trim()).filter(Boolean);
+  if (!lines.length) return null;
+  const files = [];
+  for (const line of lines) {
+    const item = line.match(/^[-*]\\s+(`[^\`]+`|[^\\s]+)\\s*$/);
+    if (!item) return null;
+    files.push(item[1].replace(/^`|`$/g, ""));
+  }
+  if (new Set(files).size !== files.length) return null;
+  return files.sort();
 }
 
 async function latestRuns(repo, head, token) {
-  const data = await github(`/repos/${repo}/actions/runs?head_sha=${encodeURIComponent(head)}&per_page=100`, token);
-  const runs = list(data, ["workflow_runs", "runs"]).filter((run) => run?.head_sha === head);
+  const runs = (await fetchAllPages(`/repos/${repo}/actions/runs?head_sha=${encodeURIComponent(head)}`, token, ["workflow_runs", "runs"])).filter((run) => run?.head_sha === head);
   const byWorkflow = new Map();
   for (const run of runs) {
     const key = String(run.workflow_id || run.path || run.name || run.id);
     const previous = byWorkflow.get(key);
-    if (!previous || String(run.updated_at || run.created_at || "") > String(previous.updated_at || previous.created_at || "")) byWorkflow.set(key, run);
+    if (!previous || Number(run.run_attempt || 1) > Number(previous.run_attempt || 1) ||
+      (Number(run.run_attempt || 1) === Number(previous.run_attempt || 1) && String(run.updated_at || run.created_at || "") > String(previous.updated_at || previous.created_at || ""))) byWorkflow.set(key, run);
   }
   return [...byWorkflow.values()];
 }
 
 async function jobReport(repo, runId, token) {
-  const data = await github(`/repos/${repo}/actions/runs/${encodeURIComponent(runId)}/jobs?filter=latest&per_page=100`, token);
-  const jobs = list(data, ["jobs"]);
+  const jobs = await fetchAllPages(`/repos/${repo}/actions/runs/${encodeURIComponent(runId)}/jobs?filter=latest`, token, ["jobs"]);
   const skipped = jobs.filter((job) => job.conclusion === "skipped").map((job) => ({ id: job.id, name: job.name, status: job.status, conclusion: job.conclusion }));
   const required = jobs.filter((job) => job.conclusion !== "skipped").map((job) => ({ id: job.id, name: job.name, status: job.status, conclusion: job.conclusion }));
   const failed = required.filter((job) => job.status !== "completed" || job.conclusion !== "success");
-  return { jobs, required, skipped, failed, passed: required.length > 0 && failed.length === 0 };
+  return { jobs, required, skipped, failed, passed: required.length > 0 && failed.length === 0 && skipped.length === 0 };
 }
 
 async function mergeGuard(args, context) {
