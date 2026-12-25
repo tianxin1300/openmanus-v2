@@ -263,7 +263,7 @@ export async function executeCodeTask(env, task, provider) {
           const discoveryMessages = [
             { role: "system", content: "Return JSON {readPaths:[...],steps?:[{id,title}]}. Select up to 8 existing repository files needed for the current implementation step. Use exact paths from the supplied file list. You may revise/add/remove future model-owned file-edit steps. Never create branch, verification, test-running, CI, PR, approval, merge or deployment nodes." + (continuityBlock ? "\n\n" + continuityBlock : "") },
             { role: "user", content: JSON.stringify({ instruction: task.instruction, corrections: corrections(task), attachments: attachmentContext(task), currentStep: next, plan: current, branch, inheritedFiles: (Array.isArray(task.inheritDiff) ? task.inheritDiff : []).map((d) => ({ path: d.path, status: d.status })), associatedPr: task.boundPr || task.inheritPr || null, repositoryFiles: files }) },
-          ]));
+          ];
           const discoveryRaw = await completeWithStepHeartbeat({ task, step: "发现当前步骤所需文件", save: (patch) => save(env, task, "EXECUTING", patch), read: () => readTask(env, task), provider, messages: discoveryMessages, timeoutMs: 60000 });
            const discovery = parseModelJson(discoveryRaw);
            const readPaths = Array.isArray(discovery.readPaths) ? discovery.readPaths.slice(0, 8) : [];
