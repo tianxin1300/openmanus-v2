@@ -365,7 +365,7 @@ async function gitOps(args, context, dispatch) {
   if (protection.status !== 404) throw new Error(protection.ok ? "protected_source_branch_git_ops_denied" : "source_branch_protection_check_failed_http_" + protection.status);
   if (!targetBranch?.commit?.sha) throw new Error("target_branch_head_unavailable");
   const targetInputs = {
-    repo, source_branch: source, target_branch: target, pr_number: prNumber, operation,
+    repo, source_branch: source, target_branch: target, pr_number: String(prNumber), operation,
     expected_head_sha: expectedHead, resolutions_json: JSON.stringify(resolutions), task_id: context.task_id,
     tool_call_id: context.request_id, request_id: context.request_id
   };
