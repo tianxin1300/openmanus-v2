@@ -4,10 +4,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 const als = new AsyncLocalStorage();
 const TOOLS_TTL_MS = 10 * 60 * 1000;
 const modelNames = new Map();
-let toolsCache = null;
+let toolsCache = new WeakMap();
 let originalFetch = null;
 
-export function clearTurnCaches() { toolsCache = null; }
+export function clearTurnCaches() { toolsCache = new WeakMap(); }
 
 export function createTurn(env = {}) {
   const external = Number(env.SUBREQUEST_LIMIT_EXTERNAL) || 50;
