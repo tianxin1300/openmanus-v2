@@ -22,7 +22,7 @@ const TOKEN_RE = /[a-z0-9_./:-]+|[\u3400-\u9fff]/giu;
 const COMMAND_RE = /^(?:\$\s*)?(?:git|gh|wrangler|npm|npx|pnpm|yarn|node|bun|curl|wget|bash|sh|rm|mv|cp|mkdir|cat|grep|find|sed|awk|docker|kubectl|terraform)\b/im;
 const PR_RE = /(?:https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+|(?:^|\s)#\d{1,7}\b|\bpull\s*request\s*#?\d+)/i;
 const QUESTION_RE = /^(?:[？?。.!！…]+|什么意思[？?。.!！…]*|为什么[？?。.!！…]*|怎么回事[？?。.!！…]*|现在到哪一步了[？?。.!！…]*|什么是.{1,80}[？?。.!！…]*|什么叫.{1,80}[？?。.!！…]*|解释一下.{1,80}|说明一下.{1,80}|如何.{1,80}[？?。.!！…]*|怎么.{1,80}[？?。.!！…]*)$/u;
-const CORRECTION_RE = /(?:补充|纠偏|改成|改为|不要|别再|增加|删去|保留|下一步|按这个|按照|另外要求|更正|修正|把.{1,30}(?:改|换|加|补))/u;
+const CORRECTION_RE = /(?:补充|纠偏|改成|改为|不要|别再|增加|新增|添加|修改|更新|修复|重构|编写|撰写|删去|保留|下一步|按这个|按照|另外要求|更正|修正|把.{1,30}(?:改|换|加|补))/u;
 const WORK_RE = /(?:修复|修改|更新|新增|添加|创建|实现|删除|移除|重构|编写|撰写|写一篇|补测试|改代码|改文件|部署|上线|fix|update|create|implement|delete|refactor|write|deploy)/iu;
 const FILE_RE = /(?:^|[\s`"'(])(?:[\w.-]+\/)*[\w.-]+\.(?:mjs|js|ts|tsx|jsx|py|go|rs|md|mdx|json|yml|yaml|toml|css|html|sh)(?=$|[\s`"')。，,！!？?])/iu;
 
@@ -111,7 +111,7 @@ export function classifyDeterministicIntent(message, { running = false } = {}) {
   if (running && CORRECTION_RE.test(text)) {
     return { intent: "correction", layer: 1, confidence: 0.98, missingSlots: [] };
   }
-  if (running && WORK_RE.test(text)) {
+  if (running && WORK_RE.test(text) && FILE_RE.test(text)) {
     return { intent: running ? "correction" : "work", layer: 1, confidence: 0.96, missingSlots: [] };
   }
   return null;
