@@ -79,9 +79,9 @@ export async function handleConfirmedChatCommand({
   env, user, repo, task, conversationThread = task, command, branch, provider, principal, boundPayload, persist,
 }) {
   const result = await executeConfirmedCommand({ env, user, repo, task, command, branch, provider, principal });
-  const refreshedThread = task?.taskId
-    ? await getTaskRecord(env, user.userId, repo, task.taskId).catch(() => task)
-    : task;
+  const refreshedThread = conversationThread?.taskId
+    ? await getTaskRecord(env, user.userId, repo, conversationThread.taskId).catch(() => conversationThread)
+    : conversationThread;
   const saved = await persist({ reply: result.reply, kind: result.kind, thread: refreshedThread });
   return json({
     kind: result.kind, reply: result.reply, pendingAction: null, pendingActionCleared: true,
