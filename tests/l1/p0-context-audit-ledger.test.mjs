@@ -151,7 +151,7 @@ test("P0-4, P0-5 & P0-7: isolation, pre-effect audit 503, post-effect partial re
   const crossUser = await readTask("t-p0-merge", new URL("https://v2/api/tasks/t-p0-merge?repo=" + encodeURIComponent(REPO_A)), env, USER_B);
   assert.equal(crossUser.status, 404);
   const crossRepo = await readTaskEvidence("t-p0-merge", new URL("https://v2/api/tasks/t-p0-merge/evidence?repo=" + encodeURIComponent(REPO_B)), env, USER_A);
-  assert.equal(crossRepo.status, 404);
+  assert.equal(crossRepo.status, 404, await crossRepo.clone().text());
   const unauthRepo = await readTaskEvidence("t-p0-merge", new URL("https://v2/api/tasks/t-p0-merge/evidence?repo=" + encodeURIComponent(REPO_UNAUTH)), env, USER_A);
   assert.equal(unauthRepo.status, 403);
 
