@@ -81,6 +81,21 @@
       "currentMainSha256": "27b8e8bc70eee0828178957fe7884b7368baeb82",
       "baselineSha256": "85182cab4ff99f5d6f8ea092578ff6f060b461841c3ed1f003ecee8d0993de9a",
       "reason": "Instrument step duration display and task timing summary in task card progress view"
+    },
+    "frontend/js/task-panel.mjs": {
+      "currentMainSha256": "db97f3143f84abdb6ee9f21495b3c0246320c61e391bba75a3e952d23b9c6106",
+      "baselineSha256": null,
+      "reason": "Added for Background task panel: SSE task event stream replaces polling"
+    },
+    "frontend/js/task-stream.mjs": {
+      "currentMainSha256": "b2cb715fcbe750c513351969b3ef1509ec076f673a671a6e36e4994642d0bb79",
+      "baselineSha256": null,
+      "reason": "Added for Background task panel: SSE task event stream replaces polling"
+    },
+    "frontend/styles/task-panel.css": {
+      "currentMainSha256": "58a8ce7f1fb0a6207aa420ab2cbef5566ed09de6752d59fe59f22344ec1f1aac",
+      "baselineSha256": null,
+      "reason": "Added for Background task panel: SSE task event stream replaces polling"
     }
   }
 }
