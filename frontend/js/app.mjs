@@ -39,7 +39,6 @@ let activeChatThreadId = null;
 let activeChatThread = null, rootThreadId = null, lastWorkTaskId = null, boundBranch = "", boundPr = null, boundBranchState = "none";
 const getActiveThread = () => currentTask || activeChatThread;
 let lastDiffData = null;
-let pollController = null;
 let sending = false;
 let expanded = false;
 let loadSeq = 0;
