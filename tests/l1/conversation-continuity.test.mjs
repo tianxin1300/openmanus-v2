@@ -162,7 +162,7 @@ test("regression: create thesis.md -> clarify turn -> delete keeps same rootThre
       }),
     }), env, USER);
     assert.equal(r3.status, 200);
-    assert.equal(callIdx, 1, "approval-waiting messages skip the intent classifier and only receive a chat answer");
+    assert.equal(callIdx, 2, "approval-waiting messages may be classified but only receive a chat answer");
     const d3 = await r3.json();
     assert.equal(d3.kind, "chat");
     assert.equal(d3.threadId, d2.threadId);
