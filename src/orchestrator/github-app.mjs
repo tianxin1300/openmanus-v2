@@ -519,8 +519,8 @@ export async function githubAppAccess(env, user, repositoryFullName) {
     const tokenExpiresAt = Number(tokenEntry?.expiresAt || 0);
     const expiresAt = Math.min(Date.now() + INSTALLATION_ACCESS_TTL_MS, tokenExpiresAt - TOKEN_MARGIN_MS);
     if (expiresAt > Date.now()) {
-      installationAccessCache.set(cacheKey, { value, expiresAt, tokenExpiresAt });
-      if (installationAccessCache.size > 1000) installationAccessCache.delete(installationAccessCache.keys().next().value);
+      cache?.set(cacheKey, { value, expiresAt, tokenExpiresAt });
+      if (cache && cache.size > 1000) cache.delete(cache.keys().next().value);
     }
     return value;
   } catch (error) {
