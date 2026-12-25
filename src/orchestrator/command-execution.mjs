@@ -14,7 +14,7 @@ export async function executeConfirmedCommand({ env, user, repo, task, command, 
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo, ...(task?.status === "DELIVERED" && task?.mergeSha ? { taskId: task.taskId } : {}) }),
       }), env, user);
       const data = await response.json().catch(() => ({}));
-      const link = data.runUrl ? "\n\nActions Run: " + data.runUrl : "";
+      const link = data.runUrl ? "\n\n执行记录：" + data.runUrl : "";
       return { kind: "chat", status: response.status, reply: String(data.message || data.error || "部署请求已交由生产部署通道处理。") + link, data };
     }
     const targetVersionId = extractRollbackVersionId(command);
