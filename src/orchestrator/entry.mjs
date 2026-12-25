@@ -147,7 +147,7 @@ export async function handleChat(request, env, user) {
       return json({ kind: "chat", reply: detTurn.reply, pendingAction: null, pendingActionCleared: true, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
     }
     if (detTurn.decision === "clarify") {
-      const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread, instruction: message, userPrompt, reply: detTurn.question, kind: "clarify", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction: detTurn.pendingAction } });
+      const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread: canonicalThread, instruction: message, userPrompt, reply: detTurn.question, kind: "clarify", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction: detTurn.pendingAction } });
       return json({ kind: "clarify", reply: detTurn.question, question: detTurn.question, pendingAction: detTurn.pendingAction, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
     }
     if (detTurn.decision === "execute") {
