@@ -147,7 +147,9 @@ test("workspace dispatch preserves supplied request_id in direct MCP context", a
 test("workspace executor dispatches request_id matching workspace-runner contract", async () => {
   const execSrc = await readFile(new URL("../../src/workspace/executor.mjs", import.meta.url), "utf8");
   assert.match(execSrc, /request_id:\s*reqId/);
-  assert.match(execSrc, /boundRequestId = suppliedRequestId\.startsWith\("mcp-"\)/);
+  assert.match(execSrc, /const boundRequestId = explicitRequestId \|\| explicitRequestIdCamel;/);
+  assert.match(execSrc, /explicitRequestId !== explicitRequestIdCamel/);
+  assert.match(execSrc, /error: "request_id_mismatch"/);
   assert.match(execSrc, /if \(boundRequestId && !\/\^mcp-\[0-9a-f\]\{48\}\$\/\.test\(boundRequestId\)\)/);
   assert.match(execSrc, /error: "invalid_request_id"/);
   assert.match(execSrc, /"mcp-" \+ \[\.\.\.crypto\.getRandomValues\(new Uint8Array\(24\)\)\]/);
