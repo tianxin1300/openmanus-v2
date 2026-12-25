@@ -192,8 +192,8 @@ jobs:
           });
           STREAMER
           set +e
-          sudo -u nobody -- /usr/bin/env HOME="$SANDBOX_HOME" PATH="$SAFE_PATH" CI=true NODE_ENV=test TIMEOUT_SEC="$TIMEOUT_SEC" COMMANDS_JSON="$COMMANDS_JSON" TASK_ID="$TASK_ID" TOOL_CALL_ID="$TOOL_CALL_ID" RUNNER_TEMP="$RESULT_DIR" node --input-type=module -e '
-            import { spawnSync } from "node:child_process";
+          sudo -u nobody -- /usr/bin/env -i HOME="$SANDBOX_HOME" PATH="$SAFE_PATH" CI=true NODE_ENV=test TIMEOUT_SEC="$TIMEOUT_SEC" COMMANDS_JSON="$COMMANDS_JSON" TASK_ID="$TASK_ID" TOOL_CALL_ID="$TOOL_CALL_ID" RUNNER_TEMP="$RESULT_DIR" node --input-type=module -e '
+            import { spawn, spawnSync } from "node:child_process";
             import { writeFileSync } from "node:fs";
             import { join } from "node:path";
             const commands = JSON.parse(process.env.COMMANDS_JSON || "[]");
