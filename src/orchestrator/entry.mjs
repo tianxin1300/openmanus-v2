@@ -60,7 +60,8 @@ async function runConfirmedChatCommand({ env, user, repo, task, command, branch,
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo }),
       }), env, user);
       const data = await response.json().catch(() => ({}));
-      return { kind: "chat", status: response.status, reply: String(data.message || data.error || "部署请求已交由生产部署通道处理。"), data };
+      const runLink = data.runUrl ? "\n\nActions Run: " + data.runUrl : "";
+      return { kind: "chat", status: response.status, reply: String(data.message || data.error || "部署请求已交由生产部署通道处理。") + runLink, data };
     }
     const targetVersionId = extractRollbackVersionId(command);
     if (!targetVersionId) {
@@ -75,7 +76,8 @@ async function runConfirmedChatCommand({ env, user, repo, task, command, branch,
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo, targetVersionId }),
     }), env, user);
     const data = await response.json().catch(() => ({}));
-    return { kind: "chat", status: response.status, reply: String(data.message || data.error || "回滚请求已交由生产部署通道处理。"), data };
+    const runLink = data.runUrl ? "\n\nActions Run: " + data.runUrl : "";
+    return { kind: "chat", status: response.status, reply: String(data.message || data.error || "回滚请求已交由生产部署通道处理。") + runLink, data };
   }
   if (!branch || branch === "main") {
     const question = String(await provider.complete([
@@ -98,7 +100,7 @@ async function runConfirmedChatCommand({ env, user, repo, task, command, branch,
     env, principal, task: commandTask, toolName: "workspace_exec",
     args: { commands: [command] }, agentProvider: "user", toolCallId: "cmd-" + crypto.randomUUID(),
   });
-  const output = (execution.logs || []).join("\n").trim();
+  const output = (execution.logs || []).map((line) => redactAllSecrets(String(line), env)).join("\n").trim();
   const runLink = execution.run_url ? "\n\nActions Run: " + execution.run_url : "";
   const reply = execution.ok
     ? "命令已在分支「" + branch + "」执行（" + execution.status + "）。输出：" + (output ? "\n\n" + output : "（Runner 未返回文本输出。）")
