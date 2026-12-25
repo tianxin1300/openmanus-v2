@@ -460,6 +460,15 @@ export async function executeCodeTask(env, task, provider) {
     if (asyncCiPending) await requestCiFollowUpSchedule(env, savedAwaiting || task, 12000);
   } catch (error) {
     const rawMessage = error instanceof Error ? error.message : String(error);
+    if (rawMessage.startsWith("ci_alarm_")) {
+      const latest = await readTask(env, task);
+      if (latest?.status === "AWAITING_APPROVAL" && latest.ci?.status === "pending") {
+        const at = new Date().toISOString(), message = "系统未能安排 CI 自动回查，任务已停止在超时状态；当前 PR 未批准、未合并。请检查任务调度服务后重新发起验证。";
+        await audit(env, latest, "task.verification.schedule_failed", { error: rawMessage, runIds: latest.ci.runIds || [] });
+        await save(env, latest, "TIMED_OUT", { error: message, ci: { ...latest.ci, status: "completed", conclusion: "failure", error: "ci_alarm_schedule_failed", completedAt: at }, messages: [...(latest.messages || []), { role: "assistant", metaType: "async_ci_schedule_failed", content: message, at }] });
+      }
+      return;
+    }
     if (rawMessage === "task_cancelled") return;
     const { machineCode, humanMessage } = humanizeToolError(rawMessage, { repo: task?.repo, branch: task?.branch });
     try {
