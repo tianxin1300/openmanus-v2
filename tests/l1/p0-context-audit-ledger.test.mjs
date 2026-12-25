@@ -151,6 +151,7 @@ test("P0-4, P0-5 & P0-7: isolation, pre-effect audit 503, post-effect partial re
   // Cross-user, cross-repo, and unselected-repo isolation
   const crossUser = await readTask("t-p0-merge", new URL("https://v2/api/tasks/t-p0-merge?repo=" + encodeURIComponent(REPO_A)), env, USER_B);
   assert.equal(crossUser.status, 404);
+  failAudit = false;
   const appStatus = await getGitHubAppStatus(env, USER_A);
   assert.equal(appStatus.status, 200, await appStatus.clone().text());
   const repoAccess = await githubAppAccess(env, USER_A, REPO_B);
