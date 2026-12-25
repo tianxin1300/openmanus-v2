@@ -123,7 +123,7 @@ test("git_ops merge refuses to overwrite a concurrent source update with a stale
     calls += 1;
     if (calls === 2) {
       command(f.seed, ["checkout", SOURCE]);
-      writeFileSync(join(f.seed, "concurrent.txt"), "concurrent source update\\n");
+      writeFileSync(join(f.seed, "concurrent.txt"), "concurrent source update\n");
       command(f.seed, ["add", "."]);
       command(f.seed, ["commit", "-m", "concurrent source update"]);
       command(f.seed, ["push", "origin", SOURCE]);
