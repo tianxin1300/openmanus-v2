@@ -43,7 +43,7 @@
       "reason": "Registered deviation from 056fe8e1 for GitHub App connection card, repository settings dialog, and callback redirect handling"
     },
     "frontend/js/i18n.mjs": {
-      "currentMainSha256": "e4fe4101db5d13c26de8ee198060c554239ea11c360e21cbf0257458f9fe3ff2",
+      "currentMainSha256": "ab04ae561821c3407fc8411fb86abaad8e3659103f4041ae2dd2160da36d9364",
       "baselineSha256": null,
       "reason": "Added after 056fe8e1 for bilingual GitHub connection and repository settings copy; Add bilingual i18n keys for file viewer menu actions and copy-path success/fallback notices"
     },
