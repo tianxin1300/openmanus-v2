@@ -78,6 +78,9 @@ export function applyEventToLedger(current, event) {
   if (typeof p.agent_provider === "string" && p.agent_provider && String(event.type || "").startsWith("workspace.")) {
     base.last_workspace_provider = p.agent_provider;
   }
+  if (typeof p.tool_call_id === "string" && p.tool_call_id && String(event.type || "").startsWith("workspace.")) {
+    base.last_workspace_tool_call_id = p.tool_call_id;
+  }
     if (typeof p.needsDeploy === "boolean") base.needs_deploy = p.needsDeploy;
   if (typeof p.versionId === "string" && p.versionId) {
     base.deploy_version = {

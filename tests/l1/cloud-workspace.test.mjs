@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { AuditRecord } from "../../src/audit/audit-record.mjs";
 import { auditFor } from "../../src/audit/index.mjs";
+import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 import { createExecutionEnvelope } from "../../src/contracts/v1/execution-context.mjs";
 import { validateWorkspaceCommand, validateCommandBatch } from "../../src/workspace/command-policy.mjs";
@@ -379,3 +381,75 @@ test("secret write API writes CF and GH targets with zero plaintext in response 
   assert.equal(metaRes.status, 200);
   assert.equal((await metaRes.text()).includes(dummyVal), false);
 });
+
+test("workspace_exec cancels timed-out runner run and records tool_call_id in Evidence Ledger", async () => {
+  const { env, principal, task, harness, initialSha, readAuditEvents, readLedger } = await makeWorkspaceEnv();
+  const res = await executeWorkspaceTool({
+    env,
+    principal,
+    task,
+    toolName: "workspace_exec",
+    agentProvider: "gemini-2.5-pro",
+    toolCallId: "tc-timeout-9",
+    args: { commands: ["npm test"], timeout_ms: 10000 },
+    runnerDispatch: async () => ({
+      status: "timed_out",
+      runId: 987654,
+      afterSha: initialSha,
+      changedPaths: [],
+      logs: [{ command: "npm test", timedOut: true, exitCode: 124, stdout: "", stderr: "timed out" }],
+    }),
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.status, "timed_out");
+  assert.equal(res.cancelled, true);
+  assert.equal(res.run_id, 987654);
+  const cancelCall = harness.mcpCalls.find((c) => c.name === "cancel_run");
+  assert.ok(cancelCall, "cancel_run must be invoked on timed_out runner run");
+  assert.equal(cancelCall.args.run_id, 987654);
+  assert.equal(cancelCall.args.repo, task.repo);
+
+  const events = await readAuditEvents();
+  const execEv = events.find((e) => e.type === "workspace.tool.executed");
+  assert.equal(execEv.payload.cancelled, true);
+  assert.equal(execEv.payload.run_id, 987654);
+  assert.equal(execEv.payload.tool_call_id, "tc-timeout-9");
+  assert.equal(execEv.payload.agent_provider, "gemini");
+
+  const ledger = await readLedger();
+  assert.equal(ledger.last_workspace_tool_call_id, "tc-timeout-9");
+  assert.equal(ledger.last_workspace_provider, "gemini");
+});
+
+test("secret metadata is isolated per user ID in TASKS DO without storing plaintext", async () => {
+  const { env, principal: userA } = await makeWorkspaceEnv({ userId: "u-alpha" });
+  env.TASKS = makeDoNamespace(TaskRecord);
+  const userB = { ...userA, userId: "u-beta", actorId: "actor-server-u-beta" };
+  const secretVal = ["sec", "userA", "only"].join("-");
+  const fetchFn = async () => Response.json({ success: true });
+
+  const wRes = await writeSecretBinding(new Request("https://app.internal/api/settings/secrets", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "USER_A_KEY", value: secretVal, target: "cloudflare", kind: "secret" }),
+  }), env, userA, { fetchFn });
+  assert.equal(wRes.status, 200);
+
+  const listA = await (await listSecretBindingsMetadata(env, userA)).json();
+  const listB = await (await listSecretBindingsMetadata(env, userB)).json();
+  assert.equal(listA.userBindings.length, 1);
+  assert.equal(listA.userBindings[0].keyName, "USER_A_KEY");
+  assert.equal(listA.userBindings[0].valueLength, secretVal.length);
+  assert.equal(JSON.stringify(listA).includes(secretVal), false);
+  assert.equal(listB.userBindings.length, 0);
+});
+
+test("workspace-runner workflow enforces command policy parity and writes summary to RUNNER_TEMP", () => {
+  const wf = readFileSync(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
+  assert.ok(wf.includes("gitAllowed"), "runner must allowlist git subcommands");
+  assert.ok(wf.includes("npmAllowed"), "runner must allowlist npm subcommands");
+  assert.ok(wf.includes("nodeDenied"), "runner must block inline node eval flags");
+  assert.ok(wf.includes("RUNNER_TEMP"), "runner must store result JSON in RUNNER_TEMP");
+  assert.ok(wf.includes("CHANGED_PATHS="), "runner must emit changed paths");
+});
+

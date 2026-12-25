@@ -377,8 +377,18 @@ export async function executeWorkspaceTool({
     timeoutSec,
     snapshotSha: beforeSha,
   });
+  let cancelled = false;
+  if (execResult?.status === "timed_out" && execResult?.runId) {
+    try {
+      await callGithubMcpTool(env, "cancel_run", { repo, run_id: Number(execResult.runId) }, scope);
+      cancelled = true;
+    } catch {
+      cancelled = false;
+    }
+  }
   const afterSha = execResult?.afterSha || (await adapter.getBranchHead()) || beforeSha;
   const changedPaths = Array.isArray(execResult?.changedPaths) ? execResult.changedPaths : [];
+  const execStatus = execResult?.status || "completed";
   await auditFor(env, task).writeBound("workspace.tool.executed", {
     actor_id: actorId,
     agent_provider: providerName,
@@ -389,10 +399,12 @@ export async function executeWorkspaceTool({
     after_sha: afterSha,
     changed_paths: changedPaths,
     snapshot_id: snap.snapshot_id,
-    exec_status: execResult?.status || "completed",
+    exec_status: execStatus,
+    ...(execResult?.runId ? { run_id: execResult.runId } : {}),
+    ...(cancelled ? { cancelled: true } : {}),
   });
   return {
-    ok: execResult?.status !== "failed" && execResult?.status !== "timed_out",
+    ok: execStatus !== "failed" && execStatus !== "timed_out",
     tool: toolName,
     actor_id: actorId,
     agent_provider: providerName,
@@ -401,7 +413,9 @@ export async function executeWorkspaceTool({
     before_sha: beforeSha,
     after_sha: afterSha,
     changed_paths: changedPaths,
-    status: execResult?.status || "completed",
+    status: execStatus,
+    ...(execResult?.runId ? { run_id: execResult.runId } : {}),
+    ...(cancelled ? { cancelled: true } : {}),
     logs: Array.isArray(execResult?.logs) ? execResult.logs : [],
   };
 }
