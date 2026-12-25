@@ -196,6 +196,8 @@ jobs:
             const titles = await page.locator(".step-title").allInnerTexts();
             assert.ok(titles.length > 0 && titles.every((title) => /[\\u3400-\\u9fff]/u.test(title)), "all visible progress step titles must be Chinese");
             assert.doesNotMatch(conversation, /(?:github_api_http_|step_timeout|unrecognized_tool_failure|unknown_error)/i);
+            await page.locator("#conversation").evaluate((el) => { el.style.flex = "none"; el.style.height = el.scrollHeight + "px"; el.style.maxHeight = "none"; el.style.overflow = "visible"; });
+            await page.evaluate(() => { document.body.style.height = "auto"; document.body.style.overflow = "visible"; const view = document.querySelector("#chat-view"); if (view) { view.style.height = "auto"; view.style.minHeight = "100vh"; view.style.overflow = "visible"; } });
             await page.screenshot({ path: "artifacts/running-message-flow.png", fullPage: true });
             console.log(JSON.stringify({ check: "running_message_flow_copy_and_progress", status: "PASS", visible_step_titles: titles, conversation_chars: conversation.length }));
           } finally { await browser.close(); }
