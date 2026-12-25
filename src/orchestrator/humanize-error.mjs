@@ -65,16 +65,26 @@ export function humanizeToolError(rawError, context = {}) {
   }
   if (/^github_mcp_(?:tool_failed|tool_error|pull_request_merge_failed):(.+)$/i.test(msg)) {
     const inner = msg.replace(/^github_mcp_[^:]+:/i, "").trim();
-    if (/^[a-z][a-z0-9_.:-]+$/i.test(inner)) {
-      return { machineCode, humanMessage: "错误代码：" + machineCode + "；详细原因已记录到审计日志。" };
+    if (/http_403|resource_not_accessible|permission_denied/i.test(inner)) {
+      return { machineCode, humanMessage: "GitHub 拒绝了这次仓库操作，当前步骤没有完成，也没有确认写入成功。请检查 GitHub App 是否获准访问目标仓库，以及当前账号是否具备所需权限，再重试。" };
     }
-    return { machineCode, humanMessage: `操作失败：${inner}` };
+    if (/http_404|not_found|file_not_found/i.test(inner)) {
+      return { machineCode, humanMessage: pathHint ? `GitHub 上找不到「${pathHint}」或关联资源，本次修改没有应用。请确认仓库、分支和文件路径后重试。` : "GitHub 上找不到目标资源，本次操作没有完成。请确认仓库、分支或 PR 编号后重试。" };
+    }
+    if (/http_5\d\d|rate_limit|timeout|temporarily_unavailable/i.test(inner)) {
+      return { machineCode, humanMessage: "GitHub 服务暂时没有完成请求，本次步骤未能确认成功。请查看任务运行记录，等待服务恢复后重试。" };
+    }
+    return { machineCode, humanMessage: "GitHub 仓库操作未能完成，当前步骤没有交付成功。请查看任务详情中的失败步骤和目标仓库/分支，修正权限或目标后重试。" };
   }
   if (/github_mcp_/i.test(msg)) {
-    return { machineCode, humanMessage: "错误代码：" + machineCode + "；详细原因已记录到审计日志。" };
+    return { machineCode, humanMessage: "GitHub 工具调用未能完成，当前步骤没有交付成功。请查看任务详情中的失败步骤与审计记录，确认目标仓库、分支和授权范围后重试。" };
   }
   if (/^[a-z][a-z0-9_.:-]+$/i.test(msg)) {
-    return { machineCode, humanMessage: "错误代码：" + machineCode + "；详细原因已记录到审计日志。" };
+    return { machineCode, humanMessage: "当前步骤未能完成，任务尚未交付；系统没有确认本次操作成功。请打开任务详情查看失败步骤和审计记录，修正目标或权限后重试。" };
   }
-  return { machineCode, humanMessage: msg };
+  const detail = /[\u3400-\u9fff]/u.test(msg) ? msg : "系统未能完成当前操作";
+  const guidance = /请|建议|重试|检查|确认|查看/u.test(detail)
+    ? ""
+    : "本次步骤未完成，任务尚未交付；请查看失败步骤和审计记录，确认目标文件、仓库授权及当前分支后重试。";
+  return { machineCode, humanMessage: detail + guidance };
 }
