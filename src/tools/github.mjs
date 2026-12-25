@@ -218,6 +218,7 @@ export async function checkRunsOnce(env, repo, sha, scope) {
     const incomplete = Number(raw?.total_count) > jobs.length;
     const applicable = jobs.filter((job) => !(job.conclusion === "skipped" && ["credential-preflight", "deploy", "rollback", "smoke-only-production"].includes(job.name)));
     const bad = applicable.filter((job) => job.status !== "completed" || job.conclusion !== "success");
+    if (incomplete) bad.push({ name: "job_listing_incomplete" });
     return { run, jobs, bad };
   }));
   const badResult = jobResults.find((result) => !result.jobs.length || result.bad.length);
