@@ -133,6 +133,6 @@ export async function handleChatTurn(request, env, user) {
   try {
     return await runTurn(turn, async () => scrubResponse(await runChat(request, counted, user, turn)));
   } finally {
-    console.log("turn_subrequests", JSON.stringify({ external: turn.external, internal: turn.internal, limits: turn.limits, modelAttempts: turn.attempts.length, stoppedEarly: turn.stopped }));
+    console.log("turn_subrequests", JSON.stringify({ external: turn.external, internal: turn.internal, externalByKind: turn.externalByKind, internalByKind: turn.internalByKind, limits: turn.limits, modelAttempts: turn.attempts.length, stoppedEarly: turn.stopped }));
   }
 }
