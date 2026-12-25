@@ -327,7 +327,7 @@ test("2. pasted rollback command, explanation, multi-file selection and deletion
 });
 
 test("cancelling a pending command from the chat thread cancels its active work task too", async () => {
-  const env = makeEnv({ GROQ_API_KEY: "fixture-command-cancel", MCP_DISPATCH_TOKEN: "test-token" });
+  const env = makeEnv({ MCP_DISPATCH_TOKEN: "test-token" });
   const now = new Date().toISOString();
   const threadId = "thread-active-command-cancel";
   const taskId = "task-active-command-cancel";
