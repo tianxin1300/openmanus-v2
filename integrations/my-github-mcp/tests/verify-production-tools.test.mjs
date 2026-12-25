@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { compareToolInventory, declaredToolNames } from "../verify-production-tools.mjs";
 
-const source = await readFile(join(dirname(fileURLToPath(import.meta.url)), "../worker.js"), "utf8");
+const directory = dirname(fileURLToPath(import.meta.url));
+const source = (await readFile(join(directory, "../worker.js"), "utf8")) + "\n" + (await readFile(join(directory, "../operational-tools.js"), "utf8"));
 
 test("source declares exactly 74 unique MCP tools", () => {
   const names = declaredToolNames(source);
