@@ -120,7 +120,13 @@ test("semantic routing: ambiguous request returns clarify question without start
   const access = await makeAccessFixture();
   const mcpCalls = [];
   const env = makeEnv(access, mcpCalls);
-  const restore = mockFetch(access, () => JSON.stringify({ intent: "clarify_slot", confidence: 0.92, missingSlots: ["intent"] }));
+  let modelCalls = 0;
+  const restore = mockFetch(access, () => {
+    modelCalls += 1;
+    return modelCalls === 1
+      ? JSON.stringify({ intent: "clarify_slot", confidence: 0.92, missingSlots: ["intent"] })
+      : "你希望我分析说明哪个具体对象，还是修改某个文件？请提供目标。";
+  });
   try {
     const res = await worker.fetch(new Request("https://v2.example/api/chat", {
       method: "POST",
@@ -131,6 +137,7 @@ test("semantic routing: ambiguous request returns clarify question without start
     const data = await res.json();
     assert.equal(data.kind, "clarify");
     assert.match(data.question, /分析|修改/);
+    assert.equal(modelCalls, 2, "one model call classifies intent and the next generates contextual clarification");
     assert.equal(data.taskId, undefined);
     assert.equal(mcpCalls.length, 0);
   } finally {
