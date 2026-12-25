@@ -108,6 +108,7 @@ function awaitingTask(taskId, diffPath) {
     diff: [{ path: diffPath, status: "added", before: "", after: "content\n" }],
     branch: "code/task-" + taskId.slice(0, 12),
     headSha: "a".repeat(40),
+    ci: { status: "completed", conclusion: "success", headSha: "a".repeat(40), runId: 123, runUrl: "https://github.com/" + REPO + "/actions/runs/123" },
     pr: { number: 31, url: "https://github.com/" + REPO + "/pull/31" },
     error: null,
   };
