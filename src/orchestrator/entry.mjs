@@ -448,10 +448,10 @@ export async function startTask(instruction, repo, env, user, provider, options 
       modelSteps = sanitizePlan(plan);
     } catch (err) {
       if (!String(err?.message || "").startsWith("model_plan_has_no_usable_steps:")) throw err;
-      const retryPlan = parseModelJson(await provider.complete([
+      const retryPlan = parseModelJson(await runPlan([
         ...planMessages,
         { role: "user", content: "Your previous plan only included server-owned workflow steps (branch, verification, PR, approval, or deploy). Return 1 to 3 concrete file-change steps only." },
-      ], { switchProviderOrKey: true, timeoutMs: 60000 }));
+      ], true));
       try {
         modelSteps = sanitizePlan(retryPlan);
       } catch {
