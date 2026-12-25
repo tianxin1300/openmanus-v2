@@ -216,7 +216,7 @@ export async function handleChat(request, env, user) {
       resolvedAction: fastWork.resolvedAction,
       resolvedPrCtx,
       skipReplayHistory: true,
-      fastLane: fastWork.fastLane,
+      fastLane: fastWork.fastLane, conversationThread: canonicalThread,
       routeStartMs,
       pendingActionCleared: Boolean(canonicalThread?.pendingAction),
     });
