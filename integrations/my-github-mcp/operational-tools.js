@@ -1,0 +1,190 @@
+const SHA_RE = /^[0-9a-f]{40}$/i;
+const API = "https://api.github.com";
+const CF_API = "https://api.cloudflare.com/client/v4";
+
+export const OPERATIONAL_TOOL_NAMES = new Set(["merge_guard", "ci_watch", "deploy_verify", "log_search"]);
+
+const json = (value) => JSON.stringify(value);
+const int = (value, name, min = 1, max = Number.MAX_SAFE_INTEGER) => {
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n < min || n > max) throw new Error("invalid_" + name);
+  return n;
+};
+const repoName = (value) => {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value)) throw new Error("invalid_repository");
+  return value;
+};
+const sha = (value, name) => {
+  if (typeof value !== "string" || !SHA_RE.test(value)) throw new Error("invalid_" + name);
+  return value.toLowerCase();
+};
+
+async function github(path, token, options = {}) {
+  if (typeof token !== "string" || !token) throw new Error("github_token_unavailable");
+  const response = await fetch(API + path, {
+    ...options,
+    headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "my-github-mcp", ...(options.headers || {}) },
+  });
+  const raw = await response.text();
+  let data = null;
+  try { data = raw ? JSON.parse(raw) : null; } catch {}
+  if (!response.ok) throw new Error("github_api_http_" + response.status + ":" + String(data?.message || raw || "request_failed").replace(/\s+/g, " ").slice(0, 180));
+  return data;
+}
+
+function list(value, keys) {
+  if (Array.isArray(value)) return value;
+  for (const key of keys) if (Array.isArray(value?.[key])) return value[key];
+  return [];
+}
+
+function approvedFiles(body) {
+  const match = String(body || "").match(/^APPROVED_FILES\s*:\s*(.+)$/im);
+  if (!match) return null;
+  const raw = match[1].trim();
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return parsed.map(String).sort();
+  } catch {}
+  return raw.split(",").map((item) => item.trim()).filter(Boolean).sort();
+}
+
+async function latestRuns(repo, head, token) {
+  const data = await github(`/repos/${repo}/actions/runs?head_sha=${encodeURIComponent(head)}&per_page=100`, token);
+  const runs = list(data, ["workflow_runs", "runs"]).filter((run) => run?.head_sha === head);
+  const byWorkflow = new Map();
+  for (const run of runs) {
+    const key = String(run.workflow_id || run.path || run.name || run.id);
+    const previous = byWorkflow.get(key);
+    if (!previous || String(run.updated_at || run.created_at || "") > String(previous.updated_at || previous.created_at || "")) byWorkflow.set(key, run);
+  }
+  return [...byWorkflow.values()];
+}
+
+async function jobReport(repo, runId, token) {
+  const data = await github(`/repos/${repo}/actions/runs/${encodeURIComponent(runId)}/jobs?filter=latest&per_page=100`, token);
+  const jobs = list(data, ["jobs"]);
+  const skipped = jobs.filter((job) => job.conclusion === "skipped").map((job) => ({ id: job.id, name: job.name, status: job.status, conclusion: job.conclusion }));
+  const required = jobs.filter((job) => job.conclusion !== "skipped").map((job) => ({ id: job.id, name: job.name, status: job.status, conclusion: job.conclusion }));
+  const failed = required.filter((job) => job.status !== "completed" || job.conclusion !== "success");
+  return { jobs, required, skipped, failed, passed: required.length > 0 && failed.length === 0 };
+}
+
+async function mergeGuard(args, context) {
+  const repo = repoName(args.repo || context.repo);
+  const prNumber = int(args.pr_number, "pr_number");
+  const lockedHead = sha(args.locked_head, "locked_head");
+  const token = context.installation_token;
+  const pr = await github(`/repos/${repo}/pulls/${prNumber}`, token);
+  const headMatches = String(pr.head?.sha || "").toLowerCase() === lockedHead;
+  const runs = await latestRuns(repo, lockedHead, token);
+  const ciRuns = [];
+  const requiredJobs = [];
+  const skippedJobs = [];
+  for (const run of runs) {
+    const report = await jobReport(repo, run.id, token);
+    ciRuns.push({ id: run.id, name: run.name || run.path || null, status: run.status, conclusion: run.conclusion, head_sha: run.head_sha, url: run.html_url || null });
+    requiredJobs.push(...report.required);
+    skippedJobs.push(...report.skipped);
+  }
+  const ciPass = ciRuns.length > 0 && ciRuns.every((run) => run.status === "completed" && run.conclusion === "success") && requiredJobs.length > 0 && requiredJobs.every((job) => job.status === "completed" && job.conclusion === "success");
+  const files = (await github(`/repos/${repo}/pulls/${prNumber}/files?per_page=100`, token)).map((file) => String(file.filename || file.path || "")).filter(Boolean).sort();
+  const approved = approvedFiles(pr.body);
+  const filesMatch = Array.isArray(approved) && json(files) === json(approved);
+  const blocked = [];
+  if (!headMatches) blocked.push("head_mismatch");
+  if (!ciPass) blocked.push("ci_not_all_success");
+  if (skippedJobs.length) blocked.push("skipped_jobs_present");
+  if (!Array.isArray(approved)) blocked.push("approved_files_missing");
+  else if (!filesMatch) blocked.push("changed_files_outside_approved_files");
+  const checks = { head: { locked: lockedHead, actual: pr.head?.sha || null, passed: headMatches }, ci: { passed: ciPass, runs: ciRuns, required_jobs: requiredJobs, skipped_jobs: skippedJobs }, files: { changed: files, approved: approved || [], passed: filesMatch } };
+  const shouldMerge = args.merge === true;
+  if (blocked.length || !shouldMerge) return { repository: repo, pr_number: prNumber, merge_requested: shouldMerge, merged: false, blocked_at: blocked, checks };
+  const result = await github(`/repos/${repo}/pulls/${prNumber}/merge`, token, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sha: lockedHead, merge_method: "squash" }) });
+  if (!result.merged || typeof result.sha !== "string") throw new Error("merge_not_confirmed");
+  return { repository: repo, pr_number: prNumber, merge_requested: true, merged: true, merge_sha: result.sha, blocked_at: [], checks };
+}
+
+async function ciWatch(args, context, env) {
+  const repo = repoName(args.repo || context.repo);
+  const runId = int(args.run_id, "run_id");
+  const timeout = int(args.timeout_seconds ?? 300, "timeout_seconds", 1, 900);
+  const started = Date.now();
+  let run;
+  while (true) {
+    run = await github(`/repos/${repo}/actions/runs/${runId}`, context.installation_token);
+    if (run.status === "completed") break;
+    if (Date.now() - started >= timeout * 1000) {
+      const report = await jobReport(repo, runId, context.installation_token);
+      return { repository: repo, run_id: runId, status: run.status, conclusion: run.conclusion || null, timed_out: true, completed: false, jobs: report.required, skipped_jobs: report.skipped, message: "Run 未在超时上限内完成，未报告成功" };
+    }
+    await new Promise((resolve) => setTimeout(resolve, Number(env?.CI_WATCH_POLL_MS || 2000)));
+  }
+  const report = await jobReport(repo, runId, context.installation_token);
+  return { repository: repo, run_id: runId, status: run.status, conclusion: run.conclusion || null, timed_out: false, completed: true, jobs: report.required, skipped_jobs: report.skipped, success: run.conclusion === "success" && report.passed };
+}
+
+function cloudflareConfig(env) {
+  const token = String(env?.CLOUDFLARE_API_TOKEN || "").trim();
+  const account = String(env?.CF_ACCOUNT_ID || env?.CLOUDFLARE_ACCOUNT_ID || "").trim();
+  if (!token) throw new Error("cloudflare_api_token_unavailable");
+  if (!/^[0-9a-f]{32}$/i.test(account)) throw new Error("cloudflare_account_id_unavailable");
+  return { token, account };
+}
+
+async function cloudflare(path, token, account, options = {}) {
+  const response = await fetch(CF_API + "/accounts/" + account + path, { ...options, headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", ...(options.headers || {}) } });
+  const raw = await response.text();
+  let data = null;
+  try { data = raw ? JSON.parse(raw) : null; } catch {}
+  if (!response.ok || data?.success === false) throw new Error("cloudflare_api_http_" + response.status);
+  return data?.result ?? data;
+}
+
+async function deployVerify(args, env) {
+  const { token, account } = cloudflareConfig(env);
+  const script = String(args.script_name || env.CF_WORKER_NAME || "openmanus-v2").trim();
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(script)) throw new Error("invalid_script_name");
+  const deployments = await cloudflare(`/workers/scripts/${encodeURIComponent(script)}/deployments?per_page=1`, token, account);
+  const active = Array.isArray(deployments?.deployments) ? deployments.deployments[0] : null;
+  const version = active?.versions?.[0] || null;
+  if (!active || !version?.version_id) throw new Error("active_production_version_unavailable");
+  let details = {};
+  try { details = await cloudflare(`/workers/scripts/${encodeURIComponent(script)}/versions/${encodeURIComponent(version.version_id)}`, token, account); } catch {}
+  const metadata = { ...(version.metadata || {}), ...(details?.metadata || {}), ...(details?.annotations || {}) };
+  const candidates = [metadata.git_commit_sha, metadata.commit_sha, metadata.source_sha, metadata.commit_hash, active.source?.sha].filter(Boolean).map(String);
+  const expected = args.expected_merge_sha ? sha(args.expected_merge_sha, "expected_merge_sha") : null;
+  return { account_id: account, script_name: script, deployment_id: active.id, version_id: version.version_id, traffic_percent: Number(version.percentage), deployed_at: active.created_on || active.modified_on || null, expected_merge_sha: expected, matched: expected ? candidates.some((value) => value.toLowerCase() === expected) : null, source_sha_candidates: candidates };
+}
+
+async function logSearch(args, env) {
+  const { token, account } = cloudflareConfig(env);
+  const keyword = String(args.keyword || "").trim();
+  const service = String(args.service_name || "").trim();
+  const since = String(args.since || "").trim();
+  const until = String(args.until || "").trim();
+  if (!keyword) throw new Error("keyword_required");
+  if (!service) throw new Error("service_name_required");
+  if (!since || !until || Number.isNaN(Date.parse(since)) || Number.isNaN(Date.parse(until)) || Date.parse(since) > Date.parse(until)) throw new Error("invalid_time_range");
+  const queryPath = String(env.CF_OBSERVABILITY_QUERY_PATH || "/workers/observability/telemetry/query");
+  const result = await cloudflare(queryPath, token, account, { method: "POST", body: JSON.stringify({ query: { source: service, timeRange: { from: since, to: until }, filter: { keyword } } }) });
+  const events = list(result, ["events", "rows", "logs", "data"]);
+  const lines = events.map((event) => typeof event === "string" ? event : json(event)).filter((line) => line.toLowerCase().includes(keyword.toLowerCase()));
+  return { account_id: account, service_name: service, keyword, time_range: { since, until }, count: lines.length, lines, message: lines.length ? undefined : `未找到匹配日志：0 条，查询范围 ${since} 至 ${until}` };
+}
+
+export async function handleOperationalTool(name, args, context, env) {
+  if (!OPERATIONAL_TOOL_NAMES.has(name)) throw new Error("operational_tool_not_supported");
+  if (name === "merge_guard") return mergeGuard(args, context);
+  if (name === "ci_watch") return ciWatch(args, context, env);
+  if (name === "deploy_verify") return deployVerify(args, env);
+  return logSearch(args, env);
+}
+
+const repoProperty = { type: "string", pattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" };
+export const OPERATIONAL_TOOLS = [
+  { name: "merge_guard", description: "Risk: write only when explicitly requested. Verify locked PR head, latest CI/jobs, SKIPPED jobs, and APPROVED_FILES before optional squash merge.", inputSchema: { type: "object", properties: { repo: repoProperty, pr_number: { type: "integer", minimum: 1 }, locked_head: { type: "string", pattern: "^[0-9a-fA-F]{40}$" }, merge: { type: "boolean", default: false } }, required: ["repo", "pr_number", "locked_head"], additionalProperties: false } },
+  { name: "ci_watch", description: "Risk: read. Wait for one GitHub Actions Run to reach a terminal state; SKIPPED jobs are reported separately and timeout is never success.", inputSchema: { type: "object", properties: { repo: repoProperty, run_id: { type: "integer", minimum: 1 }, timeout_seconds: { type: "integer", minimum: 1, maximum: 900, default: 300 } }, required: ["repo", "run_id"], additionalProperties: false } },
+  { name: "deploy_verify", description: "Risk: read. Read current production Worker Version, traffic percentage, deployment time, and optionally compare a merge SHA. Never deploys or rolls back.", inputSchema: { type: "object", properties: { script_name: { type: "string" }, expected_merge_sha: { type: "string", pattern: "^[0-9a-fA-F]{40}$" } }, required: [], additionalProperties: false } },
+  { name: "log_search", description: "Risk: read. Query production telemetry by keyword, time range, and service; zero matches are reported explicitly.", inputSchema: { type: "object", properties: { keyword: { type: "string", minLength: 1, maxLength: 256 }, since: { type: "string" }, until: { type: "string" }, service_name: { type: "string", minLength: 1, maxLength: 128 } }, required: ["keyword", "since", "until", "service_name"], additionalProperties: false } },
+];
