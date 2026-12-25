@@ -247,7 +247,7 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
   lastDiffData = null;
   $("#conversation").replaceChildren();
   if (isChatThread(task)) {
-    activeChatThreadId = id; activeChatThread = task; rootThreadId = task.rootThreadId || id; lastWorkTaskId = task.lastWorkTaskId || task.parentTaskId || null; boundBranch = task.boundBranch || task.inheritBranch || ""; boundPr = task.boundPr || task.inheritPr || null; boundBranchState = task.branchState || "none"; expanded = false;
+    activeChatThreadId = conversationThreadId; activeChatThread = task; rootThreadId = task.rootThreadId || conversationThreadId; lastWorkTaskId = task.lastWorkTaskId || task.parentTaskId || null; boundBranch = task.boundBranch || task.inheritBranch || ""; boundPr = task.boundPr || task.inheritPr || null; boundBranchState = task.branchState || "none"; expanded = false;
     renderIdleProgress(panel); syncComposerMode(); syncTopbar(); syncThreadBindingBar();
     if (!selectedModel.provider && task.modelUsed?.model) menus.renderModelLabel(task.modelUsed);
     restoreTaskThread({ task, notifiedStates, addMessage, api });
