@@ -147,7 +147,7 @@ test("regression: create thesis.md -> clarify turn -> delete keeps same rootThre
       callIdx++;
       const body = JSON.parse(init.body);
       seenPrompts.push(JSON.stringify(body.messages));
-      return Response.json({ choices: [{ message: { content: JSON.stringify({ intent: "work", confidence: 0.95, missingSlots: [] }) } }], model: "openai/gpt-oss-120b" });
+      return Response.json({ choices: [{ message: { content: "当前 PR #65 仍在等待审批；这条消息留在原对话，没有启动新工作任务。" } }], model: "openai/gpt-oss-120b" });
     };
     const r3 = await handleChat(new Request("https://v2.example.com/api/chat", {
       method: "POST",
@@ -158,21 +158,16 @@ test("regression: create thesis.md -> clarify turn -> delete keeps same rootThre
         threadId: d2.threadId,
       }),
     }), env, USER);
-    assert.equal(r3.status, 202);
-    assert.equal(callIdx, 0, "pendingAction slot-fill must NOT re-call classifier");
+    assert.equal(r3.status, 200);
+    assert.equal(callIdx, 1, "approval-waiting messages skip the intent classifier and only receive a chat answer");
     const d3 = await r3.json();
-    assert.equal(d3.kind, "work");
-    assert.equal(d3.pendingActionCleared, true);
-    assert.equal(d3.resolvedAction?.actionType, "delete_file");
-    assert.deepEqual(d3.resolvedAction?.targetPaths, ["docs/thesis.md"]);
+    assert.equal(d3.kind, "chat");
+    assert.equal(d3.threadId, d2.threadId);
+    assert.equal(d3.task.taskId, d2.task.taskId);
     assert.equal(d3.rootThreadId, "thread-thesis-1");
-    assert.equal(d3.ref, "code/task-29a2b7674897");
-    assert.equal(d3.branchState, "unmerged_branch");
-    assert.equal(d3.boundPr?.number, 65);
-    const task3 = await getTaskRecord(env, USER.userId, REPO, d3.taskId);
-    assert.equal(task3.inheritBranch, "code/task-29a2b7674897");
-    assert.equal(task3.lastWorkTaskId, "task-29a2b7674897");
-    assert.ok(task3.inheritDiff.some((f) => f.path === "docs/thesis.md"));
+    assert.equal(d3.task.status, "AWAITING_APPROVAL");
+    assert.equal(d3.task.pendingAction?.status, "pending", "the pending action is preserved until approval is resolved");
+    assert.equal((await listTaskRecords(env, USER.userId, REPO)).length, 1, "no child work task is created while approval is pending");
   } finally {
     globalThis.fetch = origFetch;
   }
