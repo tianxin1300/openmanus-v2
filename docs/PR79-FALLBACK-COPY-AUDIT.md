@@ -51,3 +51,32 @@
 ## 5. PR 范围与治理门禁
 
 本账本、两个新增审计/编码辅助模块及两份新增 L1 测试均已登记在 PR #79 的 `APPROVED_FILES` 清单中；本轮只更新该 PR 原分支，不创建第二条交付 PR，不触碰 `main`、生产部署或 Secret。
+
+## 6. 2026-12-25 全量源码扫描与截图复核
+
+扫描 Head：`be001000d31e0c13d015d4c4130d6fbeec141ae1`。
+
+- 对 `src/`、`frontend/`、`integrations/`、`scripts/` 下 97 个受跟踪的 JS/MJS/HTML/CSS 文件逐文件扫描七条禁用回执句式。
+- 生产聊天、任务、工作区和前端运行时代码：禁用句式命中 0。
+- `scripts/compare-ui-baseline.mjs` 中保留三条禁用句式作为截图回归的负向断言；它们不是用户可见文案。
+- 机器码只保留在内部错误识别、审计和 MCP 协议层。新增 `humanizeToolError` 对中文前缀中的嵌入机器码进行识别；`frontend/js/api.mjs` 将无说明的 API 错误码转换为中文影响说明和恢复建议。
+- `scripts/verify-task-layout.mjs` 的失败任务样例已从机器码改为可读中文说明，并断言截图中不出现机器码。
+- `scripts/verify-mobile-layout.mjs`、`scripts/verify-menu-layout.mjs` 与 CI 截图统一使用 `zh-CN`；菜单断言同步改为中文。
+
+截图复核证据：
+
+- CI Run [51728034929](https://github.com/tianxin1300/openmanus-v2/actions/runs/51728034929)，UI 截图 Job SUCCESS。
+- Artifact：`openmanus-v2-ui-screenshots`，44 张 PNG，Artifact ID `17825842220`。
+- 已逐张检查 44 张截图；文件菜单、插件面板、设置、任务错误、移动端和桌面布局均无机器码或英文步骤名。
+- 新增 `running-message-flow.png`：完整呈现连续三次提问、真实章节进度、具体纠偏内容、取消结果和文件保留说明。
+- `running_message_flow_copy_and_progress` 检查 SUCCESS；步骤名均为中文。
+- 与基线 `056fe8e1f46c93fa95aa7a8f29ede8805f4bd6f2` 比较：390px 与 428px 两个首页视口均为 0 像素差异。
+
+## 7. 本轮错误文案回归
+
+`tests/l1/runtime-fallback-copy.test.mjs` 另验证：
+1. 中文错误前缀中夹带机器码时，用户仍只看到中文解释。
+2. 60 秒步骤超时说明模型切换重试和当前步骤未完成。
+3. 浏览器 API 对机器码和混合错误消息统一返回中文影响说明与恢复建议。
+4. 初始任务计划失败写入任务卡的是可读错误说明，机器码仅保留在内部 `errorCode` 字段。
+
