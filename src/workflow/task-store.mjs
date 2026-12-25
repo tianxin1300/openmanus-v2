@@ -6,6 +6,10 @@ export function taskIndexObjectKey(userId, repo) {
   return userId + "\u0000" + repo + "\u0000__index__";
 }
 
+export function runnerClaimPointerKey(repo, taskId, toolCallId) {
+  return "__runner_claim__\u0000" + repo + "\u0000" + taskId + "\u0000" + toolCallId;
+}
+
 function stubFor(env, userId, repo, taskId) {
   return env.TASKS.get(env.TASKS.idFromName(taskObjectKey(userId, repo, taskId)));
 }
