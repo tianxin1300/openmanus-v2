@@ -323,6 +323,7 @@ export async function checkTaskRestore(page) {
   await page.waitForFunction(() => (document.querySelector("#conversation")?.textContent || "").includes("PR 待审批"));
   assert.ok((await page.locator("#conversation").textContent()).includes("补充：确保消息和文件卡完整恢复"));
   assert.ok((await page.locator("#conversation").textContent()).includes("PR 待审批"));
+  await page.waitForFunction((taskId) => document.querySelector("#progress-panel")?.dataset.taskId === taskId && document.querySelector("#approve-task") && !document.querySelector("#approve-task").hidden, awaitingTask.taskId);
   assert.equal(await page.locator("#approve-task").isVisible(), true);
   await page.waitForSelector(".changed-files-card");
   assert.ok(await page.locator(".changed-files-card").isVisible());
