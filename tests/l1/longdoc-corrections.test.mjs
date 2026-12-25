@@ -1,4 +1,5 @@
 import test from "node:test";
+import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { generateChapterWithContinuation, getLongDocCorrections } from "../../src/orchestrator/longdoc.mjs";
 
@@ -37,4 +38,12 @@ test("task corrections are read and injected into the next chapter model input",
   });
   assert.equal(result.gatePassed, true);
   assert.ok(seen.includes(correction), "correction must be present in the actual model input");
+});
+
+test("longdoc orchestration reads task corrections for planning and passes them to each chapter", async () => {
+  const source = await readFile(new URL("../../src/orchestrator/longdoc.mjs", import.meta.url), "utf8");
+  assert.match(source, /const correctionText = getLongDocCorrections\(task\)/);
+  assert.match(source, /corrections: getLongDocCorrections\(task\)/);
+  assert.match(source, /用户后续纠偏要求（必须应用）/);
+  assert.match(source, /用户后续纠偏要求（必须应用于本章）/);
 });
