@@ -161,7 +161,7 @@ async function listInstallationRepositoriesWithRefresh(env, installationId, toke
   try { return { repositories: await listInstallationRepositories(env, token), token }; }
   catch (error) {
     if (error?.status !== 401) throw error;
-    tokenCache.delete(appConfig(env).appId + ":" + installationId);
+    invalidateInstallationToken(appConfig(env).appId, installationId);
     const refreshedToken = await installationToken(env, installationId);
     return { repositories: await listInstallationRepositories(env, refreshedToken), token: refreshedToken };
   }
