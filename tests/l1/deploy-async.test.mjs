@@ -40,7 +40,7 @@ function makeEnv(taskId, jobLogs = null) {
         : name === "list_run_jobs"
           ? { jobs: [{ id: 991, name: "deploy", status: "completed", conclusion: "success" }] }
           : name === "get_job_logs"
-            ? { logs: "candidate_version_id=" + versionId + "\ncandidate_deployment_id=" + deploymentId + "\ncandidate_traffic_percent=100\nProduction smoke PASS; candidate remains active." }
+            ? { logs: jobLogs ?? ("candidate_version_id=" + versionId + "\ncandidate_deployment_id=" + deploymentId + "\ncandidate_traffic_percent=100\nProduction smoke PASS; candidate remains active." }
             : {};
       return Response.json({
         jsonrpc: "2.0", id: rpc.id,
