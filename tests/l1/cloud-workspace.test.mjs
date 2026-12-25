@@ -37,6 +37,7 @@ function makeRepoHarness({ repo, branch, initialSha, initialFiles = {} }) {
   const files = new Map(Object.entries(initialFiles));
   const commits = new Map([[initialSha, new Map(files)]]);
   const mcpCalls = [];
+  let dispatchedToolCallId = "";
   const nextSha = () => {
     seq += 1;
     const s = ("0000000000000000000000000000000000000000" + seq.toString(16)).slice(-40);
@@ -88,6 +89,20 @@ function makeRepoHarness({ repo, branch, initialSha, initialFiles = {} }) {
         }
         return ok({ ok: true, sha: headSha });
       }
+      if (name === "dispatch_workflow") {
+        dispatchedToolCallId = args.target_inputs.tool_call_id;
+        return ok({ dispatched: true });
+      }
+      if (name === "list_runs") {
+        return ok({ workflow_runs: [{
+          id: 7001, display_title: "Workspace Exec " + dispatchedToolCallId,
+          path: ".github/workflows/workspace-runner.yml@refs/heads/main",
+          created_at: new Date().toISOString(), status: "completed", conclusion: "success",
+          html_url: "https://github.com/acme-org/ws-repo/actions/runs/7001",
+        }] });
+      }
+      if (name === "list_run_jobs") return ok({ jobs: [{ id: 7002, name: "exec", status: "completed", conclusion: "success" }] });
+      if (name === "get_job_logs") return ok("AFTER_SHA=" + headSha + "\\nCHANGED_PATHS=src/demo.mjs\\nSTDOUT: PASS");
       return ok({ ok: true });
     },
   };
@@ -173,6 +188,21 @@ test("command policy blocks dangerous commands and shell injection while permitt
   ]) {
     assert.equal(validateWorkspaceCommand(bad).ok, false, "must block: " + bad);
   }
+});
+
+test("default Workspace Runner dispatch waits for completion and returns stdout and run identity", async () => {
+  const { env, principal, task } = await makeWorkspaceEnv();
+  const result = await executeWorkspaceTool({
+    env, principal, task, toolName: "workspace_exec",
+    args: { commands: ["npm test"], timeout_ms: 10000 },
+    agentProvider: "gpt", toolCallId: "tc-default-runner",
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.status, "completed");
+  assert.equal(result.run_id, 7001);
+  assert.match(result.run_url, /actions\\/runs\\/7001/);
+  assert.match(result.logs.join("\\n"), /STDOUT: PASS/);
+  assert.deepEqual(result.changed_paths, ["src/demo.mjs"]);
 });
 
 test("workspace_exec runs batched commands via runner, blocks injection, and records audit", async () => {
