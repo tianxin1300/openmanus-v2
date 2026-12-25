@@ -332,7 +332,7 @@ export function resolvePendingActionTurn({ pendingAction, message, repo, continu
   // General non-file clarify (e.g. "要只说明还是改代码？") with no candidates: allow explicit full sentence re-routing while clearing pending.
   const isGeneralClarify = pendingAction.actionType === "clarify_general" && !pendingAction.candidateOptions?.length && !(pendingAction.knownParams?.targetPaths?.length);
   const explicitPaths = extractExplicitPathsFromText(trimmed, candidates);
-  const idxMatch = trimmed.match(/^(?:第\s*)?(\d{1,2})(?:\s*(?:个|项|号))?$/);
+  const selectedIndexes = parseCandidateSelection(trimmed, candidates);
   const idxChoice = idxMatch && candidates.length ? candidates[Number(idxMatch[1]) - 1] : null;
   const chooseAll = /^(?:全部|都要|所有|都删了?|all)[！!。.\s]*$/i.test(trimmed) && candidates.length > 0;
   const confirmed = looksLikeConfirmIntent(trimmed) || (looksLikeDeleteIntent(trimmed) && (pendingAction.actionType === "delete_file" || (pendingAction.actionType === "clarify_general" && candidates.length > 0)));
