@@ -144,6 +144,7 @@ export async function checkTaskRestore(page) {
     status: "AWAITING_APPROVAL",
     branch: "code/restore-001",
     headSha: "a".repeat(40),
+    ci: { status: "completed", conclusion: "success", headSha: "a".repeat(40), runId: 31, runIds: [31] },
     pr: { number: 31, url: "https://github.com/tianxin1300/openmanus-v2/pull/31" },
     prNumber: 31,
     prUrl: "https://github.com/tianxin1300/openmanus-v2/pull/31",
