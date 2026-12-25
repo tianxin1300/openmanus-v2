@@ -8,6 +8,9 @@ directory = "./frontend"
 binding = "ASSETS"
 run_worker_first = ["/api/*"]
 
+[vars]
+RUNNER_ACCESS_SERVICE_NAME = "openmanus-runner"
+
 [version_metadata]
 binding = "CF_VERSION_METADATA"
 
