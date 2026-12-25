@@ -28,7 +28,7 @@ export function extractRollbackVersionId(command) {
 
 export function isDryRunCommand(command) {
   const text = String(command || "");
-  return /\bwrangler\s+deploy\b/i.test(text) && /(?:^|\s)--dry-run(?:\s|$)/i.test(text);
+  return /\bwrangler(?:@4)?\s+deploy\b/i.test(text) && /(?:^|\s)--dry-run(?:\s|$)/i.test(text);
 }
 
 export function isDeploymentCommand(command) {
