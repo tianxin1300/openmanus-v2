@@ -3,7 +3,7 @@ import { authenticate } from "../identity/access.mjs";
 import { auditFor } from "../audit/index.mjs";
 import { json, readJson } from "../shared/http.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
-import { writeInstallationStage } from "./github-app-audit.mjs";
+import { logInstallationValidationFailed, writeInstallationStage } from "./github-app-audit.mjs";
 import { privateKeyBytes } from "./github-app-crypto.mjs";
 const API = "https://api.github.com";
 const API_VERSION = "2022-11-28";
@@ -492,7 +492,7 @@ export async function githubAppAccess(env, user, repositoryFullName) {
   } catch (error) {
     const status = error.status || 503, detail = safeError(error, env);
     await writeInstallationStage(env, user.userId, stage, { outcome: "failure", error, installationId: record?.installationId, repositoryFullName }).catch(() => {});
-    await writeAudit(env, user, "github.app.installation.validation_failed", { status, reason: detail }).catch(() => {});
+    logInstallationValidationFailed({ error, status, installationId: record?.installationId, repositoryFullName, stage }); await writeAudit(env, user, "github.app.installation.validation_failed", { status, reason: detail }).catch(() => {});
     const missingConfig = /github_app_not_configured:([A-Z0-9_,]+)/.exec(detail)?.[1];
     const reason = missingConfig ? "GitHub App 配置缺少 " + missingConfig.split(",").join("、") + "，请补齐对应部署绑定。" : /github_app_config_missing|private_key_missing|app_id_missing/i.test(detail) ? "GitHub App 的应用编号或私钥配置不完整，请检查部署环境配置。" : /resource not accessible|integration.*permission|insufficient.*permission/i.test(detail) ? "GitHub App 安装无权访问目标仓库：安装令牌缺少所需权限，请补齐内容读取权限并重新授权。" : /inactive_or_account_mismatch|suspended/i.test(detail) ? "GitHub App 安装已暂停或账号不匹配，请重新连接正确的安装。" : status === 401 ? "GitHub App 身份或安装令牌已失效；系统已尝试刷新，请重新连接后重试。" : status === 403 ? "GitHub App 安装无权访问该仓库，请检查安装账号、仓库选择和 App 权限。" : status === 404 ? "找不到 GitHub App 安装或目标仓库，请确认安装仍存在且仓库名称正确。" : "暂时无法验证 GitHub App 安装状态（HTTP " + status + "）；底层原因已记录在审计中。";
     return { ok: false, status, reason: "github_installation_validation_failed", message: reason };

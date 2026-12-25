@@ -20,6 +20,8 @@ import { classifyDeterministicIntent } from "../../src/orchestrator/intent-route
 import { createTaskState, formatTaskStepMeta, reduceTaskEvent } from "../../frontend/js/task-panel.mjs";
 import { STATUS_LABELS, renderProgress, localizeStatusLabel } from "../../frontend/js/progress.mjs";
 import { handleChat } from "../../src/orchestrator/entry.mjs";
+import { githubAppAccess } from "../../src/orchestrator/github-app.mjs";
+import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 
 function makeFakeElement(tag = "div") {
   const node = {
@@ -366,4 +368,44 @@ test("10. step titles are forced to pure Chinese and machineCode stays audit-onl
   const runner = readFileSync(new URL("../../src/orchestrator/runner.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(entry, /updateTaskRecord\([^;]*machineCode/);
   assert.doesNotMatch(runner, /save\([^;]*machineCode/);
+});
+
+test("11. github_installation_validation_failed emits structured console log without tokens or private keys", async () => {
+  const bindings = githubAppTestBindings(["o/r"]);
+  const leakedToken = "ghs_" + "LEAK_TOKEN_123456";
+  const leakedKey = "-----BEGIN " + "PRIVATE KEY-----";
+  const env = {
+    ...bindings,
+    GITHUB_APP_FETCH: async (input, init = {}) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/installation/repositories") {
+        return Response.json({ message: "Resource not accessible " + leakedToken + " " + leakedKey }, { status: 403 });
+      }
+      return bindings.GITHUB_APP_FETCH(input, init);
+    },
+  };
+  const user = { userId: "u-log", actorId: "u-log", actorType: "user" };
+  const originalConsoleError = console.error;
+  const capturedLogs = [];
+  console.error = (...args) => capturedLogs.push(args.map((a) => String(a)).join(" "));
+  try {
+    const denied = await githubAppAccess(env, user, "o/r");
+    assert.equal(denied.ok, false);
+    assert.equal(denied.reason, "github_installation_validation_failed");
+    assert.equal(denied.status, 403);
+
+    const parsed = capturedLogs
+      .map((line) => { try { return JSON.parse(line); } catch { return null; } })
+      .find((obj) => obj && obj.event === "github_installation_validation_failed");
+    assert.ok(parsed, "expected structured console.error log for github_installation_validation_failed");
+    assert.equal(parsed.errorCategory, "permission_denied");
+    assert.equal(parsed.httpStatus, 403);
+    assert.equal(parsed.hasInstallationId, true);
+    assert.equal(parsed.repository, "o/r");
+
+    const serialized = JSON.stringify(parsed);
+    assert.doesNotMatch(serialized, /ghs_LEAK_TOKEN_123456|PRIVATE KEY|193439823/i);
+  } finally {
+    console.error = originalConsoleError;
+  }
 });
