@@ -7,8 +7,7 @@ import { getProvider } from "../providers/index.mjs";
 import { routeIntent } from "./intent-router.mjs";
 import { buildPendingAction, looksLikeCancelIntent } from "./pending-action.mjs";
 import { buildCommandConfirmationQuestion, commandNeedsImpactConfirmation, extractRollbackVersionId, isCommandExplainIntent, isCommandExecuteIntent, isDeploymentCommand, isExplicitHighImpactConfirmation } from "./command-confirmation.mjs";
-import { executeWorkspaceTool } from "../workspace/executor.mjs";
-import { deployRuntimeManual, rollbackRuntimeManual } from "./deploy.mjs";
+
 import { redactAllSecrets } from "../providers/keys.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
 import { json } from "../shared/http.mjs";
@@ -136,40 +135,15 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
         reply: "该命令涉及删除、覆盖、权限变更或生产影响。目标仓库「" + repo + "」、分支「" + (task.branch || "未创建") + "」。请再次明确回复「确认影响并执行」；未收到二次确认前不会执行。" + "\n\n" + formatProgress(progress),
       });
     }
-    if (isDeploymentCommand(command)) {
-      if (/\bwrangler\s+deploy\b/i.test(command)) {
-        const deployResponse = await deployRuntimeManual(new Request("https://app.internal/api/runtime/deploy", {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo }),
-        }), env, user);
-        const deployResult = await deployResponse.json().catch(() => ({}));
-        const next = await updateTaskRecord(env, task, null, { pendingAction: null });
-        return json({ kind: "running_chat", taskId, status: next.status, task: next, progress, reply: String(deployResult.message || deployResult.error || "部署请求已交由生产部署通道处理。") + "\n\n" + formatProgress(progress) });
-      }
-      const targetVersionId = extractRollbackVersionId(command);
-      if (!targetVersionId) {
-        const next = await updateTaskRecord(env, task, null, { pendingAction: null });
-        return json({ kind: "running_clarify", taskId, status: next.status, task: next, progress, reply: "回滚命令不会在 Workspace Runner 或 Shell 中执行。请重新提交包含完整 Cloudflare Worker Version ID 的回滚命令；该目标会先核验生产部署历史，再要求二次确认并交给部署流水线。" + "\n\n" + formatProgress(progress) });
-      }
-      const rollbackResponse = await rollbackRuntimeManual(new Request("https://app.internal/api/runtime/rollback", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ repo, targetVersionId, taskId }),
-      }), env, user);
-      const rollbackResult = await rollbackResponse.json().catch(() => ({}));
-      const next = await updateTaskRecord(env, task, null, { pendingAction: null });
-      return json({ kind: "running_chat", taskId, status: next.status, task: next, progress, reply: String(rollbackResult.message || rollbackResult.error || "回滚请求已交由生产部署流水线处理。") + "\n\n" + formatProgress(progress) }, rollbackResponse.status);
-    }
-    if (!allowed(user, "workspace:exec", resource)) return json({ error: "policy_denied", message: "当前账号没有工作区命令执行权限；命令未运行。" }, 403);
-    const execution = await executeWorkspaceTool({
-      env, principal: user, task, toolName: "workspace_exec",
-      args: { commands: [command] }, agentProvider: "user", toolCallId: "cmd-" + crypto.randomUUID(),
+    const executionResult = await executeConfirmedCommand({
+      env, user, repo, task, command, branch: task.branch, provider, principal: actor(user),
     });
-    const next = await updateTaskRecord(env, task, null, { pendingAction: null, workspaceSnapshots: task.workspaceSnapshots || [] });
-    const commandOutput = (execution.logs || []).map((line) => redactAllSecrets(String(line), env)).join("\n").trim();
-    const runLink = execution.run_url ? "\n\nActions Run: " + execution.run_url : "";
-    const reply = execution.ok
-      ? "命令已在任务分支工作区执行（" + execution.status + "）。退出日志如下：" + (commandOutput ? "\n\n" + commandOutput : "（Runner 未返回文本输出。）")
-      : "命令未执行成功，工作区策略或 Runner 返回：" + String(execution.error || execution.status || "unknown") + (commandOutput ? "\n\n" + commandOutput : "");
-    return json({ kind: "running_chat", taskId, status: next.status, task: next, progress, reply: reply + runLink + "\n\n" + formatProgress(progress) });
+    const next = await updateTaskRecord(env, task, null, { pendingAction: null });
+    const kind = executionResult.kind === "clarify" ? "running_clarify" : "running_chat";
+    return json({
+      kind, taskId, status: next.status, task: next, progress,
+      reply: executionResult.reply + "\n\n" + formatProgress(progress),
+    }, executionResult.status || 200);
   }
 
   const routed = await routeIntent({
