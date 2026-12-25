@@ -225,7 +225,6 @@ export async function runTaskCancel({ api, task, addMessage, paint }) {
   btn.disabled = true;
   try {
     await api.cancel(task.taskId, task.repo);
-    pollController?.abort();
     const latest = await api.task(task.taskId, task.repo);
     const summary = buildStatusSummaryText(latest);
     if (summary) addMessage("assistant", summary);
