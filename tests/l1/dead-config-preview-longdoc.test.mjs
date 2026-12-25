@@ -163,9 +163,9 @@ test("long-document requests use the dedicated chapter pipeline instead of gener
     readFile(new URL("../../src/orchestrator/runner.mjs", import.meta.url), "utf8"),
     readFile(new URL("../../src/orchestrator/longdoc-gate.mjs", import.meta.url), "utf8"),
   ]);
-  assert.match(gate, /long-form document\\/article\\/novel\\/paper\\/report/);
+  assert.match(gate, /long-form document\/article\/novel\/paper\/report/);
   assert.match(entry, /isLongDocRequest/);
   assert.match(entry, /longDocIntent/);
-  assert.match(runner, /task\\.longDoc\\?\\.enabled/);
+  assert.match(runner, /task\.longDoc\?\.enabled/);
   assert.match(runner, /executeLongDocWorkStep/);
 });
