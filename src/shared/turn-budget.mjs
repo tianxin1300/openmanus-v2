@@ -12,7 +12,7 @@ export function clearTurnCaches() { toolsCache = new WeakMap(); }
 export function createTurn(env = {}) {
   const external = Number(env.SUBREQUEST_LIMIT_EXTERNAL) || 50;
   const internal = Number(env.SUBREQUEST_LIMIT_INTERNAL) || 1000;
-  return { limits: { external, internal }, external: 0, internal: 0, externalByKind: {}, internalByKind: {}, attempts: [], stopped: false };
+  return { limits: { external, internal }, external: 0, internal: 0, externalByKind: {}, internalByKind: {}, attempts: [], stopped: false, toolListCache: null, lastSuccessfulModel: null };
 }
 
 export function nearLimit(turn) {
@@ -55,6 +55,7 @@ async function countedFetch(input, init) {
     try {
       const response = await originalFetch.call(globalThis, input, init);
       attempt.outcome = response.ok ? "ok" : String(response.status);
+      if (response.ok) turn.lastSuccessfulModel = model;
       if (response.ok && model.startsWith("ep-")) {
         const data = await response.clone().json().catch(() => null);
         if (typeof data?.model === "string" && data.model && !data.model.startsWith("ep-")) modelNames.set(model, data.model);
