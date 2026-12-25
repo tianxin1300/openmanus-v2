@@ -89,14 +89,15 @@ function abortOperation(cwd, operation) {
   else git(cwd, ["merge", "--abort"]);
 }
 
-function applyExplicitResolutions(cwd, files, resolutions) {
+function applyExplicitResolutions(cwd, files, resolutions, resolvedPaths) {
   const byPath = new Map(resolutions.map(item => [item.path, item.strategy]));
-  if (files.some(path => !byPath.has(path)) || [...byPath.keys()].some(path => !files.includes(path))) return false;
+  if (files.some(path => !byPath.has(path))) return false;
   for (const path of files) {
     const result = git(cwd, ["checkout", "--" + byPath.get(path), "--", path]);
     if (result.code !== 0) throw new Error("explicit_conflict_resolution_failed:" + path);
     const staged = git(cwd, ["add", "--", path]);
     if (staged.code !== 0) throw new Error("conflict_stage_failed:" + path);
+    resolvedPaths.add(path);
   }
   return true;
 }
