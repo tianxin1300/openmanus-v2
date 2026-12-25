@@ -59,7 +59,7 @@ function approvedFiles(body) {
   if (!lines.length) return null;
   const files = [];
   for (const line of lines) {
-    const item = line.match(/^[-*]\\s+(`[^\`]+`|[^\\s]+)\\s*$/);
+    const item = line.match(/^[-*]\s+([^\s]+)\s*$/);/^[-*]\\s+(`[^\`]+`|[^\\s]+)\\s*$/);
     if (!item) return null;
     files.push(item[1].replace(/^`|`$/g, ""));
   }
