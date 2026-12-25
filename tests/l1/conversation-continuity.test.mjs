@@ -9,6 +9,7 @@ import {
   buildContinuityPromptBlock,
 } from "../../src/orchestrator/continuity.mjs";
 import { handleChat, startTask } from "../../src/orchestrator/entry.mjs";
+import { handleChatTurn } from "../../src/orchestrator/chat-turn.mjs";
 import { locateFileAcrossCandidates } from "../../src/tools/github.mjs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { createTaskRecord, getTaskRecord, listTaskRecords } from "../../src/workflow/task-store.mjs";
