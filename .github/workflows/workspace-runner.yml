@@ -172,22 +172,6 @@ jobs:
           sudo chmod -R u+rwX "$RESULT_DIR"
           exit "$EXEC_STATUS"
 
-      - name: Emit command output to runner logs
-        if: always()
-        run: |
-          if [ -f workspace-exec-result.json ]; then
-            node --input-type=module -e '
-              import { readFileSync } from "node:fs";
-              const result = JSON.parse(readFileSync("workspace-exec-result.json", "utf8"));
-              for (const item of result.results || []) {
-                console.log("COMMAND: " + item.command);
-                console.log("EXIT_CODE: " + item.exitCode);
-                if (item.stdout) console.log("STDOUT:\n" + item.stdout);
-                if (item.stderr) console.log("STDERR:\n" + item.stderr);
-              }
-            '
-          fi
-
       - name: Commit task branch updates without credentials
         id: commit_task_branch
         env:
@@ -285,14 +269,37 @@ jobs:
           echo "AFTER_SHA=$(git rev-parse HEAD)"
           echo "CHANGED_PATHS=${{ steps.commit_task_branch.outputs.changed_paths }}"
 
+      - name: Emit command output to runner logs
+        if: always()
+        env:
+          RESULT_PATH: ${{ runner.temp }}/workspace-exec-result/workspace-exec-result.json
+        run: |
+          if [ -f "$RESULT_PATH" ]; then
+            node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              const result = JSON.parse(readFileSync(process.env.RESULT_PATH, "utf8"));
+              console.log("BEFORE_SHA=" + (result.beforeSha || ""));
+              console.log("AFTER_SHA=" + (result.afterSha || ""));
+              console.log("CHANGED_PATHS=" + (result.changedPaths || []).join(","));
+              for (const item of result.results || []) {
+                console.log("COMMAND: " + item.command);
+                console.log("EXIT_CODE: " + item.exitCode);
+                if (item.stdout) console.log("STDOUT:\\n" + item.stdout);
+                if (item.stderr) console.log("STDERR:\\n" + item.stderr);
+              }
+            '
+          fi
+
       - name: Upload execution log summary
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: workspace-exec-${{ inputs.tool_call_id }}
-          path: workspace-exec-result.json
+          path: ${{ runner.temp }}/workspace-exec-result/workspace-exec-result.json
           if-no-files-found: ignore
 
       - name: Cleanup execution result
         if: always()
-        run: rm -f workspace-exec-result.json
+        env:
+          RESULT_DIR: ${{ runner.temp }}/workspace-exec-result
+        run: rm -rf "$RESULT_DIR"
