@@ -1,8 +1,7 @@
-import { checkRunsOnce, mergePullRequest, requiresDeployment } from "../tools/github.mjs";
+import { checkRunsOnce } from "../tools/github.mjs";
 import { updateTaskRecord } from "../workflow/task-store.mjs";
 import { auditFor } from "../audit/index.mjs";
 import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
-import { persistTerminalAuditOrPartial } from "./evidence.mjs";
 import { completeStepTiming, computeTaskTimings } from "./fast-lane.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
 
@@ -114,60 +113,8 @@ export async function syncPendingDocsCi(env, task, scope) {
     headSha: task.headSha, runId: nextCi.runId, runUrl: nextCi.runUrl, conclusion: "success", async: true,
   })).catch(() => {});
 
-  const changedPaths = Array.isArray(task.diff) ? task.diff.map((d) => d?.path).filter(Boolean) : [];
-  const docsOnly = changedPaths.length > 0 && !requiresDeployment(changedPaths);
   const prUrl = task.pr?.url || null;
   const prNum = task.pr?.number || null;
-
-  if (task.approvalMode === "auto_merge_docs" && docsOnly && Number.isInteger(prNum) && !task.mergeSha) {
-    try {
-      const merged = await mergePullRequest(env, task.repo, prNum, {
-        sha: task.headSha,
-        mergeMethod: "squash",
-        commitTitle: "[V2 Task] " + String(task.instruction || ("PR #" + prNum)).slice(0, 72),
-      }, scope);
-      const mergedSteps = steps.map((s) =>
-        s.id === "server-approval"
-          ? completeStepTiming(s, { evidence: { autoMerged: true, mode: "auto_merge_docs", at: checkedAt, prNumber: prNum, mergeSha: merged.sha } }, nowMs)
-          : s
-      );
-      const messages = hasAsyncMessage(task.messages, "async_ci_merged")
-        ? task.messages
-        : [...(task.messages || []), {
-            role: "assistant",
-            metaType: "async_ci_merged",
-            content: `CI 异步检查已通过并自动合并 PR #${prNum}（\`${merged.sha.slice(0, 8)}\`）。${prUrl ? "\n" + prUrl : ""}`,
-            at: checkedAt,
-          }];
-      const persisted = await persistTerminalAuditOrPartial({
-        env,
-        task,
-        events: [{ type: "git.pr.merged", payload: { prNumber: prNum, url: prUrl, branch: task.branch, headSha: task.headSha, mergeSha: merged.sha, autoMerged: true, needsDeploy: false, async: true } }],
-        patch: {
-          steps: mergedSteps,
-          ci: nextCi,
-          pr: { ...task.pr, merged: true, mergeSha: merged.sha },
-          approvedAt: checkedAt,
-          approvedBy: "policy:auto_merge_docs",
-          mergedAt: checkedAt,
-          mergeSha: merged.sha,
-          needsDeploy: false,
-          autoMerged: true,
-          messages,
-          timings: computeTaskTimings({ ...task, steps: mergedSteps }, {}, nowMs),
-        },
-        sideEffect: "pr_merge",
-        completeOp: "task.delivered",
-        partialOp: "git.pr.merge.audit_partial",
-        partialMessage: "PR 已自动合并但终态审计写入失败。",
-      });
-      if (persisted?.task) return persisted.task;
-    } catch (mergeErr) {
-      await auditFor(env, task).write(buildEventEnvelope(task, "git.pr.auto_merge_failed", {
-        prNumber: prNum, error: mergeErr instanceof Error ? mergeErr.message : String(mergeErr), async: true,
-      })).catch(() => {});
-    }
-  }
 
   const messages = hasAsyncMessage(task.messages, "async_ci_passed")
     ? task.messages
