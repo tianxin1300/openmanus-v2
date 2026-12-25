@@ -136,7 +136,7 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
   try {
     routed = await routeIntent({
       message, provider, running: true,
-      context: "任务：" + task.instruction + "\n状态：" + task.status + "\n进度：" + formatProgress(progress),
+      context: "任务：" + task.instruction + "\n状态：" + task.status + "\n进度：" + formatProgress(progress), env,
     });
   } catch {
     routed = { intent: "clarify_slot", layer: 3, confidence: 0, missingSlots: ["intent"], latencyMs: null };
