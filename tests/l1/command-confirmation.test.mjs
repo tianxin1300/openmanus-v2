@@ -9,7 +9,9 @@ import {
   isExplicitHighImpactConfirmation,
   isCommandExecuteIntent,
   isDeploymentCommand,
+  isDryRunCommand,
 } from "../../src/orchestrator/command-confirmation.mjs";
+import { validateWorkspaceCommand } from "../../src/workspace/command-policy.mjs";
 
 test("pasted dangerous commands retain a scoped pending confirmation", () => {
   const question = buildCommandConfirmationQuestion("wrangler deploy", "tianxin1300/openmanus-v2", "main");
