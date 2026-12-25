@@ -73,7 +73,7 @@
       "reason": "Approved test-only intent-flow fixture for real end-to-end progress, correction, cancellation and long-document screenshots"
     },
     "frontend/js/task-actions.mjs": {
-      "currentMainSha256": null,
+      "currentMainSha256": "3cc41150a613a35d333b9323f2fafd10b0cd102530c22b046c6e3f52b9f8a0e7",
       "baselineSha256": "cba9194a3677b16889c02b4a7dc6d9263f562b3f36886cfd6e81e8e729da3305",
       "reason": "Approved dynamic cancellation and restored-file status copy; derive visible status from actual task progress and branch file state"
     },
