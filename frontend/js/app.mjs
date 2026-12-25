@@ -252,7 +252,7 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
   paint(task, { notify: false });
   restoreTaskThread({ task, notifiedStates, addMessage, api, onDiffReady: (d) => { lastDiffData = d; } });
   syncThreadUrl(targetRepo, activeChatThreadId || conversationThreadId);
-  if (!isTerminalStatus(task.status)) poll(task.taskId, targetRepo);
+  followTask(task, targetRepo);
 }
 const handleCancel = () => runTaskCancel({ api, task: currentTask, pollController, addMessage, paint });
 const handleShowDiff = () => runShowDiff({ api, task: currentTask, addMessage, fileViewer });
