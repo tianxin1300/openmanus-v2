@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { isTerminalStatus } from "../../frontend/js/progress.mjs";
 import { buildStatusSummaryText } from "../../frontend/js/task-actions.mjs";
+import { buildPendingCiTimeoutUpdate, isPendingCiExpired } from "../../src/orchestrator/async-ci.mjs";
 
 test("awaiting approval copy reflects pending, failed and exact-head successful CI", () => {
   const base = { status: "AWAITING_APPROVAL", headSha: "a".repeat(40), pr: { number: 79, url: "https://github.com/org/repo/pull/79" } };
