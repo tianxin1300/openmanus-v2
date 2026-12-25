@@ -27,7 +27,7 @@ permissions:
 
 jobs:
   dispatch:
-    if: github.actor == 'openmanus-gateway-app[bot]'
+    if: github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -55,7 +55,7 @@ jobs:
           token = os.environ.get("GITHUB_TOKEN", "")
           if repo != "tianxin1300/openmanus-v2":
               raise SystemExit("relay_repository_scope_denied")
-          if actor != "openmanus-gateway-app[bot]":
+          if actor != repo.split("/", 1)[0]:
               raise SystemExit("relay_actor_not_authorized")
           if not re.fullmatch(r"mcp-[0-9a-f]{48}", request_id):
               raise SystemExit("relay_request_id_invalid")
