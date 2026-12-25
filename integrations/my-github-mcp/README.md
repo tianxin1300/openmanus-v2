@@ -103,6 +103,12 @@ The Worker currently declares **75 MCP tools** in its `tools/list` response. `ge
 | Other | `get_branch_protection`, `get_rate_limit`, `get_token_permissions`, `codespaces_list` |
 | Git Data | `get_ref`, `get_tree`, `create_blob`, `create_tree`, `create_commit`, `update_ref` |
 | Git operations | `git_ops` (Runner-backed `rebase`, `merge`, explicit conflict-resolution `continue`, and verified source-branch push) |
+### `git_ops` safety contract
+
+`git_ops` accepts only `{repo, pr_number, source_branch, target_branch, operation, resolutions?}`. The MCP validates that the source is the same-repository head of the named OPEN PR, that the PR base matches the target, and that the source branch is not protected. The controlled Relay admits only `.github/workflows/git-ops-runner.yml` with an exact structured input schema; the workflow rechecks PR state, repository, branch names and the locked source Head before executing fixed Git subcommands. It never accepts a shell command.
+
+`rebase` rebases the PR head onto the target; `merge` merges the target into the PR head. A conflict is reported by exact unmerged paths and the operation is aborted without pushing. `continue` is a fresh, explicit retry: every conflicting path must be named with an `ours` or `theirs` choice; unlisted or extra paths abort. Successful operations push only to the verified PR source branch using `--force-with-lease` locked to the old Head SHA, then verify the remote ref and PR Head. `main` is never a source or push target. The result artifact binds request ID, operation, old/new Head, conflict files, Run ID and push result.
+
 ### New and expanded tool risk levels
 
 | Tool | Risk | Contract |
