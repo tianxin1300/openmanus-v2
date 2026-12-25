@@ -55,7 +55,7 @@ async function fetchAllPages(path, token, keys) {
 function approvedFiles(body) {
   const match = String(body || "").match(/<!--\s*APPROVED_FILES_START\s*-->([\s\S]*?)<!--\s*APPROVED_FILES_END\s*-->/i);
   if (!match) return null;
-  const lines = match[1].split(/\\r?\\n/).map((line) => line.trim()).filter(Boolean);
+  const lines = match[1].split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (!lines.length) return null;
   const files = [];
   for (const line of lines) {
