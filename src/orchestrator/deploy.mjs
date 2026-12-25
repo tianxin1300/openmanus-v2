@@ -195,7 +195,7 @@ export async function syncPendingDeployment(env, task) {
     });
     await auditFor(env, completed).write(buildEventEnvelope(completed, "task.deploy.completed", {
       source: completed.deploySource || "task-deploy", versionId, deploymentId: deploymentId || null,
-      trafficPercent: 100, runId: run.id, runUrl: run.html_url || null,
+      trafficPercent, runId: run.id, runUrl: run.html_url || null,
     }));
     return completed;
   } catch (error) {
