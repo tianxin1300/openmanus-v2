@@ -33,19 +33,20 @@ function workflowUrl(repo) {
   return "https://github.com/" + repo + "/actions/workflows/ci.yml";
 }
 
-async function dispatchProductionWorkflow(env, repo, { source, taskId = "", expectedMergeSha = "" } = {}) {
+async function dispatchProductionWorkflow(env, repo, { source, taskId = "", expectedMergeSha = "", mode = "deploy-manual", targetVersionId = "" } = {}) {
   await callGithubMcpTool(env, "dispatch_workflow", {
     repo,
     target_workflow: "ci.yml",
     target_ref: "main",
     target_inputs: {
-      mode: "deploy-manual",
+      mode: String(mode),
       source: String(source || "app-manual"),
       task_id: String(taskId || ""),
       expected_merge_sha: String(expectedMergeSha || ""),
+      target_version_id: String(targetVersionId || ""),
     },
   }, { authorizedRepos: [repo] });
-  return { workflowUrl: workflowUrl(repo), source: String(source || "app-manual") };
+  return { workflowUrl: workflowUrl(repo), source: String(source || "app-manual"), mode: String(mode), targetVersionId: String(targetVersionId || "") };
 }
 
 export async function listWorkerDeployments(env) {
