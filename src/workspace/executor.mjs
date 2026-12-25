@@ -12,22 +12,27 @@ import {
 import { validateCommandBatch } from "./command-policy.mjs";
 import { applyWorkspaceChanges, sliceFileLineRange } from "./file-ops.mjs";
 import { normalizeProviderName, WORKSPACE_TOOL_NAMES } from "./tools.mjs";
+
 const ALLOWED_TOOL_SET = new Set(WORKSPACE_TOOL_NAMES);
 const WORKSPACE_RUNNER_WORKFLOW = "workspace-runner.yml";
+
 function fail(message, code = "workspace_error") {
   const err = new Error(message);
   err.code = code;
   throw err;
 }
+
 function sha256Hex(text) {
   return crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(text ?? ""))).then((buf) =>
     [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("")
   );
 }
+
 function isProtectedBranch(branch) {
   const b = String(branch || "").trim();
   return !b || b === "main" || b === "master" || b.startsWith("main/") || b.startsWith("master/");
 }
+
 function stripModelActorFields(rawArgs) {
   if (!rawArgs || typeof rawArgs !== "object" || Array.isArray(rawArgs)) return {};
   const clean = { ...rawArgs };
@@ -39,6 +44,7 @@ function stripModelActorFields(rawArgs) {
   delete clean.tenantId;
   return clean;
 }
+
 function deriveCapability(toolName) {
   if (toolName === "workspace_read_range") return "github:read";
   if (toolName === "workspace_exec") return "workspace:exec";
@@ -46,10 +52,12 @@ function deriveCapability(toolName) {
   if (toolName === "workspace_rollback") return "workspace:rollback";
   return "github:file:write";
 }
+
 function resolveSnapshotStore(task) {
   if (!Array.isArray(task.workspaceSnapshots)) task.workspaceSnapshots = [];
   return task.workspaceSnapshots;
 }
+
 export function createWorkspaceMcpAdapter({ env, repo, branch, scope, onMissingFile = null }) {
   const validatePath = (p) => {
     if (typeof p !== "string" || !p || p.startsWith("/") || p.includes("\\") || p.split("/").includes("..")) {
@@ -86,6 +94,7 @@ export function createWorkspaceMcpAdapter({ env, repo, branch, scope, onMissingF
     },
   };
 }
+
 async function createSnapshotRecord({ env, task, repo, branch, label, actorId, agentProvider, toolCallId, beforeSha, adapter }) {
   const headSha = beforeSha || (await adapter.getBranchHead());
   if (!headSha) fail("branch_head_missing", "branch_head_missing");
@@ -118,6 +127,7 @@ async function createSnapshotRecord({ env, task, repo, branch, label, actorId, a
   });
   return record;
 }
+
 export async function executeWorkspaceTool({
   env,
   principal,
@@ -135,6 +145,7 @@ export async function executeWorkspaceTool({
   if (!principal?.userId) return { ok: false, error: "authenticated_principal_required", status: 401 };
   if (!task?.taskId || !task?.repo) return { ok: false, error: "task_context_required", status: 400 };
   if (!isValidRepoFormat(task.repo)) return { ok: false, error: "invalid_repository", status: 400 };
+
   // Server-enforced actor_id: never trust model-supplied identity fields.
   const actorId = String(principal.actorId || principal.userId);
   const providerName = normalizeProviderName(agentProvider);
@@ -144,6 +155,7 @@ export async function executeWorkspaceTool({
   const branch = String(task.branch || "");
   const capability = deriveCapability(toolName);
   const resource = { tenantId: principal.userId, projectId: repo, resourceId: task.taskId };
+
   const policyDecision = evaluatePolicy({
     principal: {
       tenantId: principal.userId,
@@ -167,6 +179,7 @@ export async function executeWorkspaceTool({
     }).catch(() => {});
     return { ok: false, error: "policy_denied:" + policyDecision.reason, status: 403 };
   }
+
   const execCtx = task.executionContext || createExecutionEnvelope({
     user: principal.userId,
     repo,
@@ -184,6 +197,7 @@ export async function executeWorkspaceTool({
   if (!bindCheck.ok) {
     return { ok: false, error: "policy_binding_denied:" + bindCheck.reason, status: 403 };
   }
+
   if (toolName !== "workspace_read_range" && isProtectedBranch(branch)) {
     await auditFor(env, task).writeBound("workspace.exec.blocked", {
       actor_id: actorId,
@@ -197,6 +211,7 @@ export async function executeWorkspaceTool({
     }).catch(() => {});
     return { ok: false, error: "protected_branch_write_denied", status: 403 };
   }
+
   const scope = { task };
   const adapter = createWorkspaceMcpAdapter({
     env,
@@ -205,6 +220,7 @@ export async function executeWorkspaceTool({
     scope,
     onMissingFile: (missingPath) => describeMissingFile(env, repo, branch || "main", missingPath, scope),
   });
+
   if (toolName === "workspace_read_range") {
     const path = String(cleanArgs.path || "").trim();
     adapter.validatePath(path);
@@ -227,6 +243,7 @@ export async function executeWorkspaceTool({
     });
     return { ok: true, tool: toolName, actor_id: actorId, agent_provider: providerName, tool_call_id: callId, path, sha: full?.sha || null, ...range };
   }
+
   if (toolName === "workspace_snapshot") {
     const snap = await createSnapshotRecord({
       env, task, repo, branch, label: cleanArgs.label || "manual",
@@ -234,6 +251,7 @@ export async function executeWorkspaceTool({
     });
     return { ok: true, tool: toolName, actor_id: actorId, agent_provider: providerName, tool_call_id: callId, ...snap };
   }
+
   if (toolName === "workspace_rollback") {
     const snapshotId = String(cleanArgs.snapshot_id || "").trim();
     const snap = resolveSnapshotStore(task).find((s) => s.snapshot_id === snapshotId && s.repo === repo && s.branch === branch);
@@ -278,6 +296,7 @@ export async function executeWorkspaceTool({
       snapshot_id: snapshotId, before_sha: beforeSha, after_sha: afterSha, content_hash: actualHash, hash_verified: true,
     };
   }
+
   if (toolName === "workspace_edit" || toolName === "workspace_delete") {
     const beforeSha = await adapter.getBranchHead();
     const snap = await createSnapshotRecord({
@@ -307,6 +326,7 @@ export async function executeWorkspaceTool({
       changed_paths: changedPaths, changes: result.changes,
     };
   }
+
   // workspace_exec via GitHub Actions Runner
   const cmdCheck = validateCommandBatch(cleanArgs.commands);
   if (!cmdCheck.ok) {
@@ -365,9 +385,13 @@ export async function executeWorkspaceTool({
     const job = jobs.find((item) => item.name === "exec") || jobs[0];
     const logResult = job ? await callGithubMcpTool(env, "get_job_logs", { repo: payload.repo, job_id: job.id }, scope) : null;
     const parsedLogs = logResult ? parseResult(logResult) : "";
-    const logText = typeof parsedLogs === "string" ? parsedLogs : typeof parsedLogs?.logs === "string" ? parsedLogs.logs : (logResult?.content || []).map((item) => item.text || "").join("\n");
+    const logText = typeof parsedLogs === "string"
+      ? parsedLogs
+      : typeof parsedLogs?.logs === "string"
+        ? parsedLogs.logs
+        : (logResult?.content || []).map((item) => item.text || "").join("\\n");
     const afterSha = logText.match(/AFTER_SHA=([0-9a-f]{40})/i)?.[1] || payload.snapshotSha;
-    const changedPaths = logText.match(/CHANGED_PATHS=([^\r\n]+)/)?.[1]?.split(",").filter(Boolean) || [];
+    const changedPaths = logText.match(/CHANGED_PATHS=([^\\r\\n]+)/)?.[1]?.split(",").filter(Boolean) || [];
     return {
       status: run.conclusion === "success" && job?.conclusion === "success" ? "completed" : "failed",
       afterSha, changedPaths, logs: logText ? [logText.slice(-16000)] : [],
