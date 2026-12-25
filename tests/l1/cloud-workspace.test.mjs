@@ -261,6 +261,8 @@ test("workspace_exec runs batched commands via runner, blocks injection, and rec
   assert.equal(okRes.agent_provider, "openai");
   assert.deepEqual(okRes.logs, ["PASS 1/1"]);
   assert.equal(dispatched.branch, task.branch);
+  assert.match(dispatched.requestId, /^mcp-[0-9a-f]{48}$/);
+  assert.equal(okRes.request_id, dispatched.requestId);
   assert.equal(dispatched.timeoutSec, 45);
   assert.deepEqual(dispatched.commands.map((item) => item.command), ["npm test", "git status"]);
   assert.deepEqual(dispatched.commands[0].args, ["test"]);
@@ -274,6 +276,13 @@ test("workspace_exec runs batched commands via runner, blocks injection, and rec
   assert.equal(execEv.payload.snapshot_id, okRes.snapshot_id);
   const blockEv = events.find((e) => e.payload.tool_call_id === "tc-block-1" && e.type === "workspace.exec.blocked");
   assert.ok(blockEv);
+});
+
+test("workspace_exec dispatch failures become terminal results with the original error", async () => {
+  const { env, principal, task } = await makeWorkspaceEnv();
+  const failed = await executeWorkspaceTool({ env, principal, task, toolName: "workspace_exec", args: { commands: ["git branch --show-current"], timeout_ms: 10000 }, agentProvider: "gpt", toolCallId: "tc-dispatch-failed", runnerDispatch: async () => { throw new Error("github_mcp_tool_error:request_id_mismatch"); } });
+  assert.equal(failed.ok, false); assert.equal(failed.status, "failed");
+  assert.equal(failed.error, "github_mcp_tool_error:request_id_mismatch"); assert.deepEqual(failed.logs, ["github_mcp_tool_error:request_id_mismatch"]);
 });
 
 test("workspace_edit auto-snapshots, workspace_delete audits, and workspace_rollback verifies hash", async () => {
