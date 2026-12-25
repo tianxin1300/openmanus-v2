@@ -66,6 +66,7 @@ jobs:
         with:
           ref: ${{ inputs.branch }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Verify snapshot SHA
         if: inputs.snapshot_sha != ''
@@ -90,6 +91,7 @@ jobs:
           TIMEOUT_SEC: ${{ inputs.timeout_sec }}
           TASK_ID: ${{ inputs.task_id }}
           TOOL_CALL_ID: ${{ inputs.tool_call_id }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           node --input-type=module -e '
             import { spawnSync } from "node:child_process";
@@ -98,19 +100,27 @@ jobs:
             if (!Array.isArray(commands) || commands.length < 1 || commands.length > 20) {
               throw new Error("commands_count_out_of_range");
             }
-            const allowedBins = new Set(["node", "npm", "npx", "git", "ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "echo", "pwd", "test", "mkdir", "cp", "mv"]);
-            const deniedRe = /\b(?:curl|wget|nc|ncat|ssh|scp|sudo|chmod|chown|mkfs|dd|shutdown|reboot)\b|rm\s+-[a-zA-Z]*r[a-zA-Z]*f|\$\(|`|;|\|\||&&|\||>/;
+            const allowedBins = new Set(["node", "npm", "git", "ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "echo", "pwd", "test", "mkdir", "cp", "mv"]);
+            const allowedGit = new Set(["status", "diff", "log", "show", "rev-parse", "ls-files", "add", "checkout", "branch", "grep", "stash"]);
+            const allowedNpm = new Set(["test", "run", "ci", "ls", "audit", "--version"]);
+            const allowedNpmScripts = new Set(["test", "build", "lint", "typecheck", "check"]);
+            const nodeDeniedFlags = new Set(["-e", "--eval", "-p", "--print"]);
+            const deniedRe = /(?:\b(?:curl|wget|fetch|nc|ncat|netcat|telnet|ssh|scp|sftp|rsync|sudo|su|doas|chmod|chown|chgrp|mount|umount|chroot|mkfs|fdisk|dd|shutdown|reboot|halt|poweroff|killall|pkill|eval|exec|source|printenv|env|export|set)\b|\brm\b|\bgit\s+push\b|\bgit\s+reset\s+--hard\b|\bterraform\s+destroy\b|\bkubectl\s+delete\b|(?:^|[\s/])(?:\.env|\.ssh|\.aws|\.npmrc|\.git-credentials|id_rsa|id_ed25519|secrets?\.json)(?:$|[\s/])|\.\.(?:/|$)|[;&|\x60<>]|\$\(|\$\{)/i;
             const timeoutMs = Number(process.env.TIMEOUT_SEC || "120") * 1000;
             const results = [];
-            for (const cmd of commands) {
-              if (typeof cmd !== "string" || !cmd.trim() || deniedRe.test(cmd)) {
-                throw new Error("command_blocked_by_runner_policy:" + String(cmd).slice(0, 80));
+            for (const item of commands) {
+              const cmd = typeof item?.command === "string" ? item.command : "";
+              const binary = typeof item?.binary === "string" ? item.binary : "";
+              const args = Array.isArray(item?.args) ? item.args : null;
+              if (!cmd || !allowedBins.has(binary) || !args || args.some((arg) => typeof arg !== "string" || arg.length > 512 || /[\r\n\0]/.test(arg)) || deniedRe.test(cmd)) {
+                throw new Error("command_blocked_by_runner_policy:" + String(cmd || item).slice(0, 80));
               }
-              const parts = cmd.trim().split(/\s+/);
-              if (!allowedBins.has(parts[0])) {
-                throw new Error("command_binary_not_allowlisted:" + parts[0]);
+              if (binary === "git" && !allowedGit.has(args[0])) throw new Error("git_subcommand_not_allowlisted:" + String(args[0] || "none"));
+              if (binary === "npm" && (!allowedNpm.has(args[0]) || (args[0] === "run" && !allowedNpmScripts.has(args[1])))) {
+                throw new Error("npm_subcommand_not_allowlisted:" + String(args[0] || "none") + ":" + String(args[1] || ""));
               }
-              const res = spawnSync(parts[0], parts.slice(1), { encoding: "utf8", timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 });
+              if (binary === "node" && args.some((arg) => nodeDeniedFlags.has(arg))) throw new Error("node_inline_eval_blocked");
+              const res = spawnSync(binary, args, { encoding: "utf8", timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 });
               results.push({
                 command: cmd,
                 exitCode: res.status ?? 1,
@@ -146,6 +156,7 @@ jobs:
           TARGET_BRANCH: ${{ inputs.branch }}
           TASK_ID: ${{ inputs.task_id }}
           TOOL_CALL_ID: ${{ inputs.tool_call_id }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           CHANGED_PATHS="$(git status --porcelain | awk '$NF != "workspace-exec-result.json" {print $NF}' | paste -sd, -)"
           rm -f workspace-exec-result.json
@@ -155,7 +166,8 @@ jobs:
             git add -A
             git reset -- .env .env.* 2>/dev/null || true
             git commit -m "chore(workspace): task ${TASK_ID} tool ${TOOL_CALL_ID}"
-            git push origin "HEAD:refs/heads/${TARGET_BRANCH}"
+            AUTH_HEADER="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+            git -c http.extraheader="AUTHORIZATION: basic ${AUTH_HEADER}" push origin "HEAD:refs/heads/${TARGET_BRANCH}"
           fi
           echo "AFTER_SHA=$(git rev-parse HEAD)"
           echo "CHANGED_PATHS=$CHANGED_PATHS"
