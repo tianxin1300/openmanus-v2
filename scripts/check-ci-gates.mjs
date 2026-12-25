@@ -157,6 +157,8 @@ function gitDiffData(repoRoot, baseRef) {
   }
   const changedRaw = execFileSync("git", ["-C", repoRoot, "diff", "--name-only", `${target}...HEAD`], { encoding: "utf8" });
   const changedFiles = changedRaw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const addedRaw = execFileSync("git", ["-C", repoRoot, "diff", "--name-only", "--diff-filter=A", `${target}...HEAD`], { encoding: "utf8" });
+  const addedFiles = addedRaw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   const numstatRaw = execFileSync("git", ["-C", repoRoot, "diff", "--numstat", `${target}...HEAD`], { encoding: "utf8" });
   const numstatRows = numstatRaw
     .split(/\r?\n/)
