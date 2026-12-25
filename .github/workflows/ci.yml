@@ -1,5 +1,5 @@
 name: CI
-run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'rollback-manual' && format('生产回滚 {0}', inputs.target_version_id) || github.event_name == 'workflow_dispatch' && inputs.task_id != '' && format('手动部署 {0}', inputs.task_id) || github.event_name == 'workflow_dispatch' && '应用内手动部署' || '主线自动部署' }}
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'rollback-manual' && format('生产回滚 {0} · {1}', inputs.target_version_id, inputs.request_id) || github.event_name == 'workflow_dispatch' && inputs.task_id != '' && format('手动部署 {0} · {1}', inputs.task_id, inputs.request_id) || github.event_name == 'workflow_dispatch' && format('应用内手动部署 · {0}', inputs.request_id) || '主线自动部署' }}
 on:
   pull_request:
   push:
@@ -36,6 +36,11 @@ on:
         type: string
       target_version_id:
         description: Existing production Worker Version ID to roll back to
+        required: false
+        default: ""
+        type: string
+      request_id:
+        description: Gateway-generated relay correlation and idempotency key
         required: false
         default: ""
         type: string
