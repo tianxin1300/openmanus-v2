@@ -10,6 +10,7 @@ test("chat UI does not synthesize generic task acknowledgement receipts", async 
   const entry = await readFile(new URL("../../src/orchestrator/entry.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(app, /任务消息已处理|任务状态已更新/);
   assert.doesNotMatch(actions, /任务状态已更新，请查看当前步骤和文件改动/);
+  assert.match(entry, /const failure = humanizeToolError\(error\)/);
   assert.match(app, /if \(typeof result\.reply === "string" && result\.reply\.trim\(\)\)/);
   assert.match(actions, /const summary = buildStatusSummaryText\(latest\);/);
 });
