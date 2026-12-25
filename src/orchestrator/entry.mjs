@@ -211,7 +211,7 @@ export async function handleChat(request, env, user) {
   const fastWork = repo ? tryFastLaneWork({ message, continuity, resolvedPrCtx }) : null;
   if (fastWork?.kind === "work") {
     await audit(env, chatTask, "intent.routed", { layer: 1, intent: "work", confidence: 1, latencyMs: Date.now() - routeStartMs, running: false });
-    if (existingThread?.pendingAction) await updateTaskRecord(env, existingThread, null, { pendingAction: null }).catch(() => {});
+    if (canonicalThread?.pendingAction) await updateTaskRecord(env, canonicalThread, null, { pendingAction: null });
     return startTask(fastWork.instruction, repo, env, user, provider, {
       preferredProvider, preferredModel, providerOrder, rotateKeysOn429, approvalMode,
       attachments: parsedAtt.items, priorThread: existingThread,
