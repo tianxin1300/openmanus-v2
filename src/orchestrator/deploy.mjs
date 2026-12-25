@@ -306,22 +306,28 @@ export async function deployRuntimeManual(request, env, user) {
   const linkedTask = taskId ? await getTaskRecord(env, user.userId, repo, taskId) : null;
   if (taskId && (!linkedTask || linkedTask.userId !== user.userId || linkedTask.repo !== repo || linkedTask.status !== "DELIVERED" || !linkedTask.mergeSha)) return json({ error: "deploy_task_not_ready", message: "只能将手动部署关联到当前账号下已合并交付的任务；未触发部署。" }, 409);
   const auditTask = linkedTask || { userId: user.userId, repo, taskId: "manual-deploy-" + crypto.randomUUID() };
+  let dispatched;
   try {
     await auditFor(env, auditTask).write(buildEventEnvelope(auditTask, "runtime.deploy.requested", { source: "app-manual", taskId: linkedTask?.taskId || null, mergeSha: linkedTask?.mergeSha || null }));
-    const requestedAt = new Date().toISOString();
-    const dispatched = await dispatchProductionWorkflow(env, repo, { source: "app-manual", taskId: linkedTask?.taskId || "", expectedMergeSha: linkedTask?.mergeSha || "" });
-    if (linkedTask) {
-      const pending = await updateTaskRecord(env, linkedTask, null, { deployStatus: "pending", deploySource: "app-manual", deployRequestedAt: requestedAt, deployExpectedMergeSha: linkedTask.mergeSha, deployRunUrl: dispatched.workflowUrl, deployError: null });
-      await scheduleDeployFollowUp(env, pending);
-    }
-    return json({
-      deployed: false, deployRequested: true, status: "pending", taskId: linkedTask?.taskId || null,
-      source: dispatched.source, workflowUrl: dispatched.workflowUrl,
-      message: "已提交应用内手动部署请求。它与 main 自动部署共用同一生产队列，不会并发覆盖；任务卡已记录部署来源与等待状态，完成后会核验本次运行的 Version 和流量。查看：[部署流水线](" + dispatched.workflowUrl + ")。",
-    }, 202);
+    dispatched = await dispatchProductionWorkflow(env, repo, { source: "app-manual", taskId: linkedTask?.taskId || "", expectedMergeSha: linkedTask?.mergeSha || "" });
   } catch (error) {
     const detail = redactAllSecrets(error instanceof Error ? error.message : String(error), env);
     await auditFor(env, auditTask).write(buildEventEnvelope(auditTask, "runtime.deploy.dispatch_failed", { reason: detail })).catch(() => {});
-    return json({ message: "无法提交手动部署请求，生产环境没有被本次请求修改。请检查 GitHub Actions 部署权限后重试；底层原因已记录在审计中。" }, 502);
+    return json({ message: "无法提交手动部署请求，尚未确认生产流水线已启动。请检查 GitHub Actions 部署权限后重试；底层原因已记录在审计中。" }, 502);
   }
+  let trackingWarning = "";
+  if (linkedTask) {
+    try {
+      const pending = await updateTaskRecord(env, linkedTask, null, { deployStatus: "pending", deploySource: "app-manual", deployRequestedAt: new Date().toISOString(), deployExpectedMergeSha: linkedTask.mergeSha, deployRunUrl: dispatched.workflowUrl, deployError: null });
+      await scheduleDeployFollowUp(env, pending);
+    } catch (error) {
+      trackingWarning = "部署请求已提交，但任务卡状态回写或状态回查调度失败，请人工核验本次流水线；系统没有把它标记为部署完成。";
+      await auditFor(env, auditTask).write(buildEventEnvelope(auditTask, "runtime.deploy.tracking_failed", { reason: redactAllSecrets(error instanceof Error ? error.message : String(error), env) })).catch(() => {});
+    }
+  }
+  return json({
+    deployed: false, deployRequested: true, status: "pending", taskId: linkedTask?.taskId || null,
+    source: dispatched.source, workflowUrl: dispatched.workflowUrl,
+    message: "已提交应用内手动部署请求。它与 main 自动部署共用同一生产队列，不会并发覆盖；任务卡会记录部署来源与等待状态，完成后会核验本次运行的 Version 和流量。" + (trackingWarning ? " " + trackingWarning : "") + " 查看：[部署流水线](" + dispatched.workflowUrl + ")。",
+  }, 202);
 }
