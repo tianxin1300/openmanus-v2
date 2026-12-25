@@ -123,6 +123,7 @@ async function writeConnection(env, userId, record) {
 async function deleteConnection(env, userId) {
   const response = await connectionStub(env, userId).fetch("https://connection.internal/connection/delete", { method: "DELETE" });
   if (!response.ok) throw new Error("github_app_connection_storage_failed");
+  invalidateInstallationAccessCache(userId, env);
 }
 function permitted(user, capability, resourceId) {
   if (user?.actorType !== "user" || user?.authnMethod !== "cloudflare-access") return false;
