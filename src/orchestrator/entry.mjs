@@ -230,6 +230,30 @@ export async function handleChat(request, env, user) {
           prNumber: detTurn.resolvedAction?.prNumber || null,
         });
       }
+      if (detTurn.resolvedAction?.actionType === "workspace_exec" || detTurn.resolvedAction?.actionType === "deployment_command") {
+        const command = String(detTurn.resolvedAction.command || "").trim();
+        const commandBranch = detTurn.resolvedAction.branch || continuity?.boundBranch || resolvedPrCtx?.branch || null;
+        const commandResult = await runConfirmedChatCommand({
+          env, user, repo, task: existingThread || chatTask, command, branch: commandBranch, provider,
+        });
+        const refreshedThread = existingThread
+          ? await getTaskRecord(env, user.userId, repo, existingThread.taskId).catch(() => existingThread)
+          : existingThread;
+        const saved = await persistChatTurn({
+          env, user, repo, chatTask, existingThread: refreshedThread, instruction: message, userPrompt,
+          reply: commandResult.reply, kind: commandResult.kind, attachments: parsedAtt.items,
+          modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction: null },
+        });
+        return json({
+          kind: commandResult.kind, reply: commandResult.reply, pendingAction: null, pendingActionCleared: true,
+          ...(commandResult.execution ? { commandExecution: {
+            status: commandResult.execution.status, runId: commandResult.execution.run_id,
+            runUrl: commandResult.execution.run_url, changedPaths: commandResult.execution.changed_paths || [],
+          } } : {}),
+          ...boundPayload,
+          ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}),
+        }, commandResult.status || 200);
+      }
       return startTask(detTurn.instruction || message, repo, env, user, provider, {
         preferredProvider, preferredModel, providerOrder, rotateKeysOn429, approvalMode,
         attachments: parsedAtt.items, priorThread: existingThread,
