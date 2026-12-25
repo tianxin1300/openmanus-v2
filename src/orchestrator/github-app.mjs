@@ -4,6 +4,7 @@ import { auditFor } from "../audit/index.mjs";
 import { json, readJson } from "../shared/http.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
 import { writeInstallationStage } from "./github-app-audit.mjs";
+import { privateKeyBytes } from "./github-app-crypto.mjs";
 const API = "https://api.github.com";
 const API_VERSION = "2022-11-28";
 const STATE_TTL_MS = 10 * 60 * 1000;
@@ -30,31 +31,7 @@ function appConfig(env) {
   if (!config.callbackUrl) missing.push("GITHUB_APP_CALLBACK_URL");
   return { ...config, missing, ok: missing.length === 0 };
 }
-function derLength(size) {
-  if (size < 128) return new Uint8Array([size]);
-  const bytes = [];
-  while (size > 0) { bytes.unshift(size & 255); size >>>= 8; }
-  return new Uint8Array([0x80 | bytes.length, ...bytes]);
-}
-function der(tag, value) {
-  return new Uint8Array([tag, ...derLength(value.length), ...value]);
-}
-function concat(...parts) {
-  const output = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
-  let offset = 0;
-  for (const part of parts) { output.set(part, offset); offset += part.length; }
-  return output;
-}
-function privateKeyBytes(pem) {
-  const text = String(pem || "").replace(/\\n/g, "\n").trim();
-  const match = /-----BEGIN (RSA PRIVATE KEY|PRIVATE KEY)-----([\s\S]+?)-----END \1-----/.exec(text);
-  const encoded = match ? match[2] : text;
-  if (!match && !/^[A-Za-z0-9+/=\s]+$/.test(encoded)) throw new Error("github_app_private_key_invalid");
-  const raw = Uint8Array.from(atob(encoded.replace(/\s/g, "")), (char) => char.charCodeAt(0));
-  if (!match || match[1] === "PRIVATE KEY") return raw;
-  const algorithm = new Uint8Array([0x30,0x0d,0x06,0x09,0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x01,0x05,0x00]);
-  return der(0x30, concat(der(0x02, new Uint8Array([0])), algorithm, der(0x04, raw)));
-}
+
 const base64url = (bytes) => {
   let binary = "";
   for (const byte of new Uint8Array(bytes)) binary += String.fromCharCode(byte);
@@ -154,11 +131,7 @@ function permitted(user, capability, resourceId) {
 }
 async function writeAudit(env, user, type, payload = {}) {
   const task = { userId: user.userId, repo: "__connections__", taskId: "github-app-installation" };
-  await auditFor(env, task).write({
-    eventId: crypto.randomUUID(), type, occurredAt: new Date().toISOString(),
-    tenantId: user.userId, taskId: task.taskId, correlationId: crypto.randomUUID(),
-    schemaVersion: "v1", payload,
-  });
+  await auditFor(env, task).write({ eventId: crypto.randomUUID(), type, occurredAt: new Date().toISOString(), tenantId: user.userId, taskId: task.taskId, correlationId: crypto.randomUUID(), schemaVersion: "v1", payload });
 }
 async function installationToken(env, installationId) {
   const config = appConfig(env);
