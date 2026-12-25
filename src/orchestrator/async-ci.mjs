@@ -92,7 +92,7 @@ export async function syncPendingDocsCi(env, task, scope) {
       ? task.messages
       : [...(task.messages || []), { role: "assistant", metaType: "async_ci_failed", content: `CI 异步检查未通过：${humanMessage}`, at: checkedAt }];
     await auditFor(env, task).write(buildEventEnvelope(task, "task.verification.failed", {
-      headSha: task.headSha, runId: nextCi.runId, runUrl: nextCi.runUrl, conclusion: probe.conclusion, async: true,
+      headSha: task.headSha, runId: nextCi.runId, runIds: nextCi.runIds, checkedRunCount: nextCi.checkedRunCount, runUrl: nextCi.runUrl, conclusion: probe.conclusion, async: true,
     })).catch(() => {});
     return updateTaskRecord(env, task, null, {
       steps,
