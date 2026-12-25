@@ -128,7 +128,7 @@ export async function executeGitOps({ input: rawInput, cwd = process.cwd(), toke
       }
       if (input.operation !== "continue" || iterations >= 20 || !applyExplicitResolutions(cwd, files, input.resolutions)) {
         abortOperation(cwd, "rebase");
-        return { status: "conflict_aborted", repository: input.repo, operation: input.operation, source_branch: input.source_branch, target_branch: input.target_branch, old_head: currentHead, target_head: targetSha, new_head: currentHead, conflict_files: files, run_id: runId, push_result: "not_attempted" };
+        return { status: "conflict_aborted", request_id: input.request_id, repository: input.repo, operation: input.operation, source_branch: input.source_branch, target_branch: input.target_branch, old_head: currentHead, target_head: targetSha, new_head: currentHead, conflict_files: files, run_id: runId, push_result: "not_attempted" };
       }
       rebase = git(cwd, ["-c", "core.editor=true", "rebase", "--continue"]);
       iterations += 1;
