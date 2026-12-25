@@ -33,7 +33,7 @@ function workflowUrl(repo) {
   return "https://github.com/" + repo + "/actions/workflows/ci.yml";
 }
 
-async function dispatchProductionWorkflow(env, repo, { source, taskId = "", expectedMergeSha = "", mode = "deploy-manual", targetVersionId = "" } = {}) {
+async function dispatchProductionWorkflow(env, repo, { source, taskId = "", expectedMergeSha = "", mode = "deploy-manual", rollbackDeploymentId = "" } = {}) {
   await callGithubMcpTool(env, "dispatch_workflow", {
     repo,
     target_workflow: "ci.yml",
@@ -43,10 +43,10 @@ async function dispatchProductionWorkflow(env, repo, { source, taskId = "", expe
       source: String(source || "app-manual"),
       task_id: String(taskId || ""),
       expected_merge_sha: String(expectedMergeSha || ""),
-      target_version_id: String(targetVersionId || ""),
+      rollback_deployment_id: String(rollbackDeploymentId || ""),
     },
   }, { authorizedRepos: [repo] });
-  return { workflowUrl: workflowUrl(repo), source: String(source || "app-manual"), mode: String(mode), targetVersionId: String(targetVersionId || "") };
+  return { workflowUrl: workflowUrl(repo), source: String(source || "app-manual"), mode: String(mode), rollbackDeploymentId: String(rollbackDeploymentId || "") };
 }
 
 export async function listWorkerDeployments(env) {
@@ -269,16 +269,17 @@ export async function rollbackRuntimeManual(request, env, user) {
   if (deployment.apiError || !deployment.deployments.length) {
     return json({ error: "rollback_history_unavailable", message: "无法读取生产 Worker Version 历史；未触发回滚。请先恢复只读部署历史访问。" }, 503);
   }
-  if (!deployment.deployments.some((item) => item.versionId === targetVersionId)) {
+  const targetDeployment = deployment.deployments.find((item) => item.versionId === targetVersionId);
+  if (!targetDeployment?.deploymentId) {
     return json({ error: "rollback_version_not_found", message: "目标 Version 不在最近可核验的生产部署历史中；未触发回滚。" }, 404);
   }
   const auditTask = { userId: user.userId, repo, taskId: String(body?.taskId || "manual-rollback-" + crypto.randomUUID()) };
   try {
     await auditFor(env, auditTask).write(buildEventEnvelope(auditTask, "runtime.rollback.requested", {
-      source: "app-manual", targetVersionId, currentVersionId: deployment.versionId || null,
+      source: "app-manual", targetVersionId, targetDeploymentId: targetDeployment.deploymentId, currentVersionId: deployment.versionId || null,
     }));
     const dispatched = await dispatchProductionWorkflow(env, repo, {
-      source: "app-manual-rollback", taskId: auditTask.taskId, mode: "rollback-manual", targetVersionId,
+      source: "app-manual-rollback", taskId: auditTask.taskId, mode: "rollback-manual", rollbackDeploymentId: targetDeployment.deploymentId,
     });
     return json({
       rollbackRequested: true, status: "pending", targetVersionId,
