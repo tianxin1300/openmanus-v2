@@ -95,6 +95,7 @@ export async function generateChapterWithContinuation({
   onGateRejected = null,
   onHeartbeat = null,
   withHeartbeat = null,
+  corrections = "",
 }) {
   const routed = resolveLongDocProvider(env, provider);
   const modelsUsed = [];
