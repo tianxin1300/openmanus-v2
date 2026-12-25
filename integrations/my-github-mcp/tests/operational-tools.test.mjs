@@ -220,14 +220,39 @@ test("deploy_verify returns matched false only for a confirmed different SHA", a
   assert.equal(body.result.traffic_percent, 50);
 });
 
-test("log_search returns matching lines and count", async () => {
+test("log_search sends Cloudflare Observability telemetry/query schema and parses nested result.events.events", async () => {
+  let sentBody = null;
   globalThis.fetch = async (input, init = {}) => {
     const url = new URL(typeof input === "string" ? input : input.url);
     assert.equal(url.pathname, "/client/v4/accounts/00000000000000000000000000000000/workers/observability/telemetry/query");
     assert.equal(init.method, "POST");
-    return githubResponse(url.pathname, { success: true, result: { events: [{ message: "deploy ok" }, { message: "other" }] } });
+    sentBody = JSON.parse(init.body);
+    return githubResponse(url.pathname, {
+      success: true,
+      result: {
+        events: {
+          events: [{ source: { message: "deploy ok" } }, { source: { message: "other" } }],
+          count: 2,
+        },
+      },
+    });
   };
-  const body = await call("log_search", { keyword: "deploy", since: "2026-12-25T00:00:00Z", until: "2026-12-25T01:00:00Z", service_name: "openmanus-v2" });
+  const since = "2026-12-25T00:00:00Z";
+  const until = "2026-12-25T01:00:00Z";
+  const body = await call("log_search", { keyword: "deploy", since, until, service_name: "openmanus-v2" });
+  assert.equal(typeof sentBody.queryId, "string");
+  assert.ok(sentBody.queryId.length > 0);
+  assert.equal(sentBody.view, "events");
+  assert.equal(sentBody.dry, true);
+  assert.equal(sentBody.limit, 100);
+  assert.deepEqual(sentBody.timeframe, { from: Date.parse(since), to: Date.parse(until) });
+  assert.equal(sentBody.query, undefined);
+  assert.deepEqual(sentBody.parameters, {
+    datasets: ["cloudflare-workers"],
+    filterCombination: "and",
+    filters: [{ key: "$metadata.service", operation: "eq", type: "string", value: "openmanus-v2" }],
+    needle: { value: "deploy", isRegex: false, matchCase: false },
+  });
   assert.equal(body.result.count, 1);
   assert.match(body.result.lines[0], /deploy/);
 });
@@ -240,9 +265,11 @@ test("log_search reports zero matches and exact range", async () => {
   assert.match(body.result.message, /2026-12-25T00:00:00Z/);
 });
 
-test("log_search boundary rejects reversed time range", async () => {
-  const body = await call("log_search", { keyword: "x", since: "2026-12-25T02:00:00Z", until: "2026-12-25T01:00:00Z", service_name: "openmanus-v2" });
-  assert.match(body.error.message, /invalid_time_range/);
+test("log_search boundary rejects reversed or equal time range", async () => {
+  const reversed = await call("log_search", { keyword: "x", since: "2026-12-25T02:00:00Z", until: "2026-12-25T01:00:00Z", service_name: "openmanus-v2" });
+  assert.match(reversed.error.message, /invalid_time_range/);
+  const equal = await call("log_search", { keyword: "x", since: "2026-12-25T01:00:00Z", until: "2026-12-25T01:00:00Z", service_name: "openmanus-v2" });
+  assert.match(equal.error.message, /invalid_time_range/);
 });
 
 test("deploy_verify reports unverifiable when source SHA metadata is missing", async () => {

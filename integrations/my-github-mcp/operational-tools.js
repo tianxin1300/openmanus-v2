@@ -242,10 +242,25 @@ async function logSearch(args, env) {
   const until = String(args.until || "").trim();
   if (!keyword) throw new Error("keyword_required");
   if (!service) throw new Error("service_name_required");
-  if (!since || !until || Number.isNaN(Date.parse(since)) || Number.isNaN(Date.parse(until)) || Date.parse(since) > Date.parse(until)) throw new Error("invalid_time_range");
+  const fromMs = Date.parse(since);
+  const toMs = Date.parse(until);
+  if (!since || !until || Number.isNaN(fromMs) || Number.isNaN(toMs) || fromMs >= toMs) throw new Error("invalid_time_range");
   const queryPath = String(env.CF_OBSERVABILITY_QUERY_PATH || "/workers/observability/telemetry/query");
-  const result = await cloudflare(queryPath, token, account, { method: "POST", body: JSON.stringify({ query: { source: service, timeRange: { from: since, to: until }, filter: { keyword } } }) });
-  const events = list(result, ["events", "rows", "logs", "data"]);
+  const queryPayload = {
+    queryId: "log-search",
+    view: "events",
+    dry: true,
+    limit: 100,
+    timeframe: { from: fromMs, to: toMs },
+    parameters: {
+      datasets: ["cloudflare-workers"],
+      filterCombination: "and",
+      filters: [{ key: "$metadata.service", operation: "eq", type: "string", value: service }],
+      needle: { value: keyword, isRegex: false, matchCase: false },
+    },
+  };
+  const result = await cloudflare(queryPath, token, account, { method: "POST", body: JSON.stringify(queryPayload) });
+  const events = Array.isArray(result?.events?.events) ? result.events.events : list(result, ["events", "rows", "logs", "data"]);
   const rawLines = events.map((event) => typeof event === "string" ? event : json(event)).filter((line) => line.toLowerCase().includes(keyword.toLowerCase())).map(redactLogLine);
   const begin = "<<<BEGIN_UNTRUSTED_LOG_DATA>>>";
   const end = "<<<END_UNTRUSTED_LOG_DATA>>>";
