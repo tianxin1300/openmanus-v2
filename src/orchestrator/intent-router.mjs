@@ -149,11 +149,17 @@ export async function routeIntent({
   };
   if (!provider) return { intent: "clarify_slot", layer: 3, confidence: 0, missingSlots: ["intent"], latencyMs: Date.now() - startedAt };
   const schema = "Return JSON only: {intent:'chat'|'work'|'clarify_slot'|'running_question'|'correction'|'command_execution',confidence:0..1,missingSlots:string[]}. Do not execute commands. In a running task, questions and small talk are running_question, only explicit new requirements are correction, and pasted shell/git/wrangler commands are command_execution requiring confirmation. Outside a running task, repository changes are work; questions are chat; unclear targets are clarify_slot.";
-  const raw = await provider.complete([
-    { role: "system", content: schema + (context ? "\n\nCurrent context:\n" + context : "") },
-    { role: "user", content: String(message || "") },
-  ], { jsonMode: true, timeoutMs: 15000 });
-  const parsed = parseModelJson(raw);
+  let raw;
+  try {
+    raw = await provider.complete([
+      { role: "system", content: schema + (context ? "\n\nCurrent context:\n" + context : "") },
+      { role: "user", content: String(message || "") },
+    ], { jsonMode: true, timeoutMs: 15000 });
+  } catch {
+    return { intent: "clarify_slot", layer: 3, confidence: 0, missingSlots: ["intent"], latencyMs: Date.now() - startedAt, needsClarification: true, fallbackReason: "classifier_unavailable" };
+  }
+  let parsed;
+  try { parsed = parseModelJson(raw); } catch { parsed = null; }
   const intent = INTENT_TYPES.includes(parsed?.intent) ? parsed.intent : "clarify_slot";
   const confidence = Math.max(0, Math.min(1, Number(parsed?.confidence) || 0));
   const missingSlots = Array.isArray(parsed?.missingSlots) ? parsed.missingSlots.map(String).slice(0, 8) : [];
