@@ -430,6 +430,7 @@ export async function startTask(instruction, repo, env, user, provider, options 
   }
   const providerDecision = authorize(user, "provider:invoke", resource);
   if (!providerDecision.allowed) return json({ error: "policy_denied", reason: providerDecision.reason }, 403);
+  await createTaskRecord(env, task);
   let modelSteps;
   if (resolvedAction?.actionType === "delete_file" && Array.isArray(resolvedAction.targetPaths) && resolvedAction.targetPaths.length) {
     modelSteps = [{ id: "delete-target-files", title: "删除目标文件：" + resolvedAction.targetPaths.join("、"), status: "pending", source: "model" }];
@@ -442,16 +443,13 @@ export async function startTask(instruction, repo, env, user, provider, options 
       { role: "system", content: "Return JSON {steps:[{id,title}]} using lowercase hyphenated slug ids (e.g. add-smoke-note). Make a concrete ordered implementation plan for FILE MODIFICATIONS ONLY. Write every step title in natural Chinese. Every step must create, modify, or delete repository files. Never include branch creation, test-running, verification, CI, PR, approval, merge, or deployment steps — the server executes those deterministically." + (continuity ? "\n\n" + buildContinuityPromptBlock(continuity, instruction, resolvedPrCtx) : "") + (longDocSpec.enabled ? "\n\n" + LONGDOC_SYSTEM_RULES : "") },
       { role: "user", content: instruction + (skipReplayHistory ? "" : formatConversationContext(priorMessages)) + formatAttachmentSummary(attachments) },
     ];
-    const runPlan = (messages, switchProviderOrKey = false) => withStepHeartbeat({ task, step: "生成初始任务计划", save: async (patch) => Object.assign(task, patch), read: async () => task, timeoutMs: 60000 }, (signal) => provider.complete(messages, { timeoutMs: 60000, signal, switchProviderOrKey }));
-    const plan = parseModelJson(await runPlan(planMessages));
+    const runPlan = async (messages, switchProviderOrKey = false) => { try { return parseModelJson(await withStepHeartbeat({ task, step: "生成初始任务计划", save: async (patch) => Object.assign(task, await updateTaskRecord(env, task, null, patch)), read: async () => await getTaskRecord(env, user.userId, repo, id) || task, timeoutMs: 60000 }, (signal) => provider.complete(messages, { timeoutMs: 60000, signal, switchProviderOrKey }))); } catch (error) { await updateTaskRecord(env, task, "FAILED", { error: String(error?.message || error).slice(0, 500) }).catch(() => {}); throw error; } };
+    const plan = await runPlan(planMessages);
     try {
       modelSteps = sanitizePlan(plan);
     } catch (err) {
       if (!String(err?.message || "").startsWith("model_plan_has_no_usable_steps:")) throw err;
-      const retryPlan = parseModelJson(await runPlan([
-        ...planMessages,
-        { role: "user", content: "Your previous plan only included server-owned workflow steps (branch, verification, PR, approval, or deploy). Return 1 to 3 concrete file-change steps only." },
-      ], true));
+      const retryPlan = await runPlan([...planMessages, { role: "user", content: "Your previous plan only included server-owned workflow steps (branch, verification, PR, approval, or deploy). Return 1 to 3 concrete file-change steps only." }], true);
       try {
         modelSteps = sanitizePlan(retryPlan);
       } catch {
@@ -462,13 +460,13 @@ export async function startTask(instruction, repo, env, user, provider, options 
   task.steps = serverSteps(modelSteps);
   const routeMs = options.routeStartMs ? Math.max(1, Date.now() - options.routeStartMs) : null;
   task.timings = { ...(options.fastLane ? { fastLane: options.fastLane } : {}), ...(routeMs !== null ? { routeMs } : {}) };
+  Object.assign(task, await updateTaskRecord(env, task, null, { steps: task.steps, timings: task.timings, longDoc: task.longDoc }));
   try {
     await audit(env, task, "task.context_bound", { repo, ref, contextVersion: "v1", modelStepCount: task.steps.filter((s) => s.source === "model").length });
   } catch {
     return json({ error: "audit_unavailable", message: "审计写入失败，任务未创建。" }, 503);
   }
   await Promise.all([
-    createTaskRecord(env, task),
     registerCorrelationTask(env, task),
     ...(priorThread?.taskId ? [
       updateTaskRecord(env, priorThread, null, { upgradedToTaskId: id, pendingAction: null }).catch(() => {}),
