@@ -78,7 +78,7 @@ test("Git Ops Runner executes trusted main code in an isolated PR worktree", asy
     read("../../integrations/my-github-mcp/worker.js")
   ]);
   assert.ok(workflow.includes("request_id:"));
-  assert.ok(workflow.includes("github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner"));
+  assert.ok(workflow.includes("github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]'"));
   assert.doesNotMatch(workflow, /openmanus-gateway-app\[bot\]/);
   assert.ok(workflow.includes("run-name: Git Ops"));
   assert.ok(workflow.includes('test "$GITHUB_REF" = "refs/heads/main"'));
