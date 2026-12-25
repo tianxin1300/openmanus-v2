@@ -1,4 +1,5 @@
 name: Workspace Runner
+run-name: Workspace Exec ${{ inputs.tool_call_id }}
 
 on:
   workflow_dispatch:
@@ -124,13 +125,28 @@ jobs:
             if (failed) process.exit(1);
           '
 
+      - name: Emit command output to runner logs
+        if: always()
+        run: |
+          if [ -f workspace-exec-result.json ]; then
+            node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              const result = JSON.parse(readFileSync("workspace-exec-result.json", "utf8"));
+              for (const item of result.results || []) {
+                console.log("COMMAND: " + item.command);
+                console.log("EXIT_CODE: " + item.exitCode);
+                if (item.stdout) console.log("STDOUT:\\n" + item.stdout);
+                if (item.stderr) console.log("STDERR:\\n" + item.stderr);
+              }
+            '
+          fi
+
       - name: Commit and push task branch updates
         env:
           TARGET_BRANCH: ${{ inputs.branch }}
           TASK_ID: ${{ inputs.task_id }}
           TOOL_CALL_ID: ${{ inputs.tool_call_id }}
         run: |
-          rm -f workspace-exec-result.json
           if [ -n "$(git status --porcelain)" ]; then
             git config user.name "workspace-runner"
             git config user.email "workspace-runner@users.noreply.github.com"
@@ -148,3 +164,7 @@ jobs:
           name: workspace-exec-${{ inputs.tool_call_id }}
           path: workspace-exec-result.json
           if-no-files-found: ignore
+
+      - name: Cleanup execution result
+        if: always()
+        run: rm -f workspace-exec-result.json
