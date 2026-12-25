@@ -254,7 +254,7 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
     syncThreadUrl(targetRepo, task.taskId);
     return;
   }
-  activeChatThreadId = id;
+  activeChatThreadId = conversationThreadId;
   activeChatThread = null;
   expanded = true;
   paint(task, { notify: false });
