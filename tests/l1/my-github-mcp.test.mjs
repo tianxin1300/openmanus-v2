@@ -188,12 +188,13 @@ test("get_file_range reads exact lines, reports middle offsets, enforces caps, a
       },
     }), cappedEnv);
     const cappedBody = await cappedRes.json();
-    const cappedText = cappedBody.result.content[0].text;
-    assert.match(cappedText, /^end_line: 3$/m);
-    assert.match(cappedText, new RegExp("^total_lines: " + (lines.length - (lines.at(-1) === "" ? 1 : 0)) + "$", "m"));
-    assert.match(cappedText, /^truncated: true$/m);
-    assert.match(cappedText, /^next_start_line: 4$/m);
-    assert.equal(cappedText.split("content:\n")[1].split("\n").length, 3);
+    const cappedData = cappedBody.result.structuredContent;
+    assert.equal(cappedData.end_line, 3);
+    assert.equal(cappedData.total_lines, lines.length - (lines.at(-1) === "" ? 1 : 0));
+    assert.equal(cappedData.truncated, true);
+    assert.equal(cappedData.next_start_line, 4);
+    assert.equal(cappedData.content.split("\n").length, 3);
+    assert.deepEqual(JSON.parse(cappedBody.result.content[0].text), cappedData);
 
     const outOfRange = await call({
       repo: "tianxin1300/openmanus-v2",
