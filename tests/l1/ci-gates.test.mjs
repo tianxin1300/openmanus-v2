@@ -199,6 +199,8 @@ test("repository governance baseline and hardcode allowlist match approved contr
     "frontend/js/i18n.mjs",
     "frontend/js/progress.mjs",
     "frontend/js/task-actions.mjs",
+    "frontend/js/task-panel.mjs",
+    "frontend/js/task-stream.mjs",
     "frontend/js/tools-sheet.mjs",
     "frontend/styles/app.css",
   ]);
