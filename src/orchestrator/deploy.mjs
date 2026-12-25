@@ -174,6 +174,8 @@ export async function syncPendingDeployment(env, task) {
         const logs = typeof logData === "string" ? logData : String(logData?.logs || "");
         versionId = logs.match(/candidate_version_id=([0-9a-f-]{36})/i)?.[1] || "";
         deploymentId = logs.match(/candidate_deployment_id=([0-9a-f-]{36})/i)?.[1] || "";
+        const trafficMatch = logs.match(/candidate_traffic_percent=(\\d{1,3})/i);
+        trafficPercent = trafficMatch ? Number(trafficMatch[1]) : null;
       }
     } catch {}
     if (!versionId) versionId = (await listWorkerDeployments(env)).versionId || "";
