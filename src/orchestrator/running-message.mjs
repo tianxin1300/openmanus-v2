@@ -155,10 +155,11 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     });
     const next = await updateTaskRecord(env, task, null, { pendingAction: null, workspaceSnapshots: task.workspaceSnapshots || [] });
     const commandOutput = (execution.logs || []).join("\\n").trim();
+    const runLink = execution.run_url ? "\\n\\nActions Run: " + execution.run_url : "";
     const reply = execution.ok
-      ? "命令已在任务分支工作区执行（" + execution.status + "）。退出日志如下：" + (commandOutput ? "\n\n" + commandOutput : "（Runner 未返回文本输出。）")
-      : "命令未执行成功，工作区策略或 Runner 返回：" + String(execution.error || execution.status || "unknown") + (commandOutput ? "\n\n" + commandOutput : "");
-    return json({ kind: "running_chat", taskId, status: next.status, task: next, progress, reply: reply + "\n\n" + formatProgress(progress) });
+      ? "命令已在任务分支工作区执行（" + execution.status + "）。退出日志如下：" + (commandOutput ? "\\n\\n" + commandOutput : "（Runner 未返回文本输出。）")
+      : "命令未执行成功，工作区策略或 Runner 返回：" + String(execution.error || execution.status || "unknown") + (commandOutput ? "\\n\\n" + commandOutput : "");
+    return json({ kind: "running_chat", taskId, status: next.status, task: next, progress, reply: reply + runLink + "\\n\\n" + formatProgress(progress) });
   }
 
   let routed;
