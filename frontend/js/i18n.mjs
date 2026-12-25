@@ -56,7 +56,7 @@ const COPY = {
     fvSearch: "文件内搜索", fvIgnoreWhitespace: "隐藏空白变化",
     fvExpandAll: "全部展开", fvCollapseAll: "全部收起", fvOn: "开", fvOff: "关",
     bgTasks: "后台任务", bgTasksCount: "后台任务 {count}", bgTerminal: "终端", bgSteps: "工作步骤",
-    bgTerminalEmpty: "暂无输出", bgRuntime: "运行 {time}", bgFinished: "用时 {time}", bgExit: "退出码 {code}",
+    bgTerminalEmpty: "暂无输出", bgRuntime: "运行 {time}", bgFinished: "用时 {time}", bgAwaitingApproval: "等待批准 · {time}", bgExit: "退出码 {code}",
     bgStatusChange: "状态 {from} → {to}", bgCi: "CI：{status}", bgDeploy: "部署：{status}", bgUntitled: "未命名任务",
   },
   en: {
@@ -116,7 +116,7 @@ const COPY = {
     fvSearch: "Find in file", fvIgnoreWhitespace: "Hide whitespace changes",
     fvExpandAll: "Expand all", fvCollapseAll: "Collapse all", fvOn: "On", fvOff: "Off",
     bgTasks: "Background tasks", bgTasksCount: "Tasks {count}", bgTerminal: "Terminal", bgSteps: "Steps",
-    bgTerminalEmpty: "No output yet", bgRuntime: "Running {time}", bgFinished: "Took {time}", bgExit: "exit {code}",
+    bgTerminalEmpty: "No output yet", bgRuntime: "Running {time}", bgFinished: "Took {time}", bgAwaitingApproval: "Awaiting approval · {time}", bgExit: "exit {code}",
     bgStatusChange: "Status {from} → {to}", bgCi: "CI: {status}", bgDeploy: "Deploy: {status}", bgUntitled: "Untitled task",
   }
 };

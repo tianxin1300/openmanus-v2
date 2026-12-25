@@ -6,8 +6,8 @@ export function taskIndexObjectKey(userId, repo) {
   return userId + "\u0000" + repo + "\u0000__index__";
 }
 
-export function runnerClaimPointerKey(repo, taskId, toolCallId) {
-  return "__runner_claim__\u0000" + repo + "\u0000" + taskId + "\u0000" + toolCallId;
+export function runnerClaimPointerKey(tenantKey, claimId) {
+  return "__runner_claim__\u0000" + tenantKey + "\u0000" + claimId;
 }
 
 function stubFor(env, userId, repo, taskId) {

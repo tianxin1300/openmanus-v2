@@ -101,8 +101,14 @@ export class TaskRecord {
     }
     if (url.pathname.endsWith("/claim/pointer")) {
       const body = await request.json().catch(() => ({}));
+      if (!body?.userId || !body?.tenantKey || !body?.claimId || !body?.repo || !body?.taskId || !body?.toolCallId) {
+        return Response.json({ error: "invalid_claim_pointer" }, { status: 400 });
+      }
       const existing = await this.state.storage.get("claimPointer");
-      if (existing && existing.userId !== body?.userId && Date.now() < existing.claimDeadline) return Response.json({ error: "claim_pointer_conflict" }, { status: 409 });
+      const conflict = existing && Date.now() < existing.claimDeadline
+        && (existing.userId !== body.userId || existing.tenantKey !== body.tenantKey || existing.claimId !== body.claimId
+          || existing.repo !== body.repo || existing.taskId !== body.taskId || existing.toolCallId !== body.toolCallId);
+      if (conflict) return Response.json({ error: "claim_pointer_conflict" }, { status: 409 });
       await this.state.storage.put("claimPointer", body);
       return Response.json({ ok: true });
     }
@@ -119,7 +125,9 @@ export class TaskRecord {
       const events = (Array.isArray(body.events) ? body.events : []).slice(0, 100).filter((event) => RUNNER_EVENT_TYPES.has(event?.type))
         .map((event) => ({ ...event, data: { ...(event.data || {}), toolCallId: body.toolCallId } }));
       const stored = await this.publish(events);
-      await this.state.storage.put("claim:" + body.toolCallId, { ...check.claim, received: (check.claim.received || 0) + stored.length });
+      const degraded = Boolean(check.claim.degraded || body.degraded);
+      const streamComplete = Boolean(check.claim.streamComplete || (body.final === true && !degraded));
+      await this.state.storage.put("claim:" + body.toolCallId, { ...check.claim, degraded, streamComplete, received: (check.claim.received || 0) + stored.length });
       return Response.json({ ok: true, appended: stored.length });
     }
     if (url.pathname.endsWith("/settings/write")) {

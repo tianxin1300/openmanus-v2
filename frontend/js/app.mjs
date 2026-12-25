@@ -256,7 +256,7 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
 }
 const handleCancel = () => runTaskCancel({ api, task: currentTask, addMessage, paint });
 const handleShowDiff = () => runShowDiff({ api, task: currentTask, addMessage, fileViewer });
-const executeApprove = () => runTaskApprove({ api, task: currentTask, approveBtn, approveCancelBtn, resetApproveArm, notifiedStates, addMessage, paint });
+const executeApprove = () => runTaskApprove({ api, task: currentTask, approveBtn, approveCancelBtn, resetApproveArm, notifiedStates, addMessage, paint, onTaskUpdated: (latest, opts) => taskPanel.refresh(latest, opts) });
 const contextSheet = createContextSheet({
   api,
   getRepo: repo,
@@ -425,7 +425,7 @@ approveBtn.addEventListener("click", async () => {
   }
   await executeApprove();
 });
-deployBtn?.addEventListener("click", () => runTaskDeploy({ api, task: currentTask, deployBtn, addMessage, paint }));
+deployBtn?.addEventListener("click", () => runTaskDeploy({ api, task: currentTask, deployBtn, addMessage, paint, onTaskUpdated: (latest, opts) => taskPanel.refresh(latest, opts) }));
 const approvalMenus = createApprovalMenus({
   getMode: () => userSettings.approvalMode,
   getArmed: () => confirmApproveArmed,

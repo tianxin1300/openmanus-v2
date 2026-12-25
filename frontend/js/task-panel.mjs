@@ -4,9 +4,18 @@ import { createTaskStreams } from "./task-stream.mjs";
 
 const MAX_LINES = 2000;
 const REFRESH_TYPES = new Set(["status", "step", "ci", "deploy", "exec.finished"]);
+const isAwaitingApproval = (status) => status === "AWAITING_APPROVAL";
+const isPanelFinished = (status, deployStatus = null) =>
+  isTerminalStatus(status) && !isAwaitingApproval(status) && deployStatus !== "pending";
 
 export function createTaskState(summary = {}) {
-  return { taskId: summary.taskId, repo: summary.repo, title: summary.customTitle || summary.instruction || "", status: summary.status || "", createdAt: summary.createdAt || null, finishedAt: null, lastSeq: 0, steps: [], lines: [] };
+  return {
+    taskId: summary.taskId, repo: summary.repo,
+    title: summary.customTitle || summary.instruction || "",
+    status: summary.status || "", deployStatus: summary.deployStatus || null,
+    createdAt: summary.createdAt || null, finishedAt: null,
+    lastSeq: 0, steps: [], lines: [],
+  };
 }
 
 function pushLines(target, lines) {
@@ -42,13 +51,32 @@ export function reduceTaskEvent(state, event) {
     upsertStep(state, "exec:" + call, { kind: "exec", status: data.status === "completed" ? "completed" : "failed", durationMs: data.durationMs ?? null });
   } else if (event.type === "status") {
     state.status = data.to || state.status;
-    if (isTerminalStatus(state.status)) state.finishedAt = event.at;
+    state.finishedAt = isPanelFinished(state.status, state.deployStatus) ? (event.at || new Date().toISOString()) : null;
     upsertStep(state, "status:" + event.seq, { kind: "status", title: t("bgStatusChange", { from: data.from || "-", to: data.to || "-" }), status: "completed", durationMs: data.durationMs ?? null });
   } else if (event.type === "step") {
     upsertStep(state, "step:" + data.id, { kind: "step", title: data.title || data.id, status: data.status || "pending", durationMs: data.durationMs ?? null });
   } else if (event.type === "ci" || event.type === "deploy") {
     const done = data.status === "completed" && (data.conclusion || "success") === "success";
+    if (event.type === "deploy") {
+      state.deployStatus = data.status || state.deployStatus;
+      if (state.deployStatus === "pending") state.finishedAt = null;
+      else if (isPanelFinished(state.status, state.deployStatus)) state.finishedAt = event.at || state.finishedAt || new Date().toISOString();
+    }
     upsertStep(state, event.type, { kind: event.type, title: t(event.type === "ci" ? "bgCi" : "bgDeploy", { status: data.conclusion || data.status }), status: data.status === "pending" ? "in_progress" : done ? "completed" : "failed", url: data.runUrl || null });
+  }
+  return state;
+}
+
+export function applyTaskSummary(state, summary = {}) {
+  if (!state || !summary) return state;
+  if (summary.status) state.status = summary.status;
+  if (Object.hasOwn(summary, "deployStatus")) state.deployStatus = summary.deployStatus || null;
+  if (summary.customTitle || summary.instruction) state.title = summary.customTitle || summary.instruction;
+  if (summary.createdAt && !state.createdAt) state.createdAt = summary.createdAt;
+  if (isPanelFinished(state.status, state.deployStatus)) {
+    state.finishedAt = state.finishedAt || summary.updatedAt || new Date().toISOString();
+  } else {
+    state.finishedAt = null;
   }
   return state;
 }
@@ -56,9 +84,10 @@ export function reduceTaskEvent(state, event) {
 export function runtimeLabel(state, nowMs = Date.now()) {
   const start = Date.parse(state.createdAt || "");
   if (!Number.isFinite(start)) return "";
-  const end = state.finishedAt ? Date.parse(state.finishedAt) : nowMs;
+  const end = state.finishedAt && !isAwaitingApproval(state.status) ? Date.parse(state.finishedAt) : nowMs;
   const seconds = Math.max(0, Math.round((end - start) / 1000));
   const text = seconds >= 60 ? Math.floor(seconds / 60) + "m" + String(seconds % 60).padStart(2, "0") + "s" : seconds + "s";
+  if (isAwaitingApproval(state.status)) return t("bgAwaitingApproval", { time: text });
   return t(state.finishedAt ? "bgFinished" : "bgRuntime", { time: text });
 }
 
@@ -100,7 +129,12 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
       if (REFRESH_TYPES.has(event.type)) { onTaskEvent?.(taskId, state.repo, event); notifyList(); }
       scheduleRender();
     },
-    onEnd: (taskId) => { const state = states.get(taskId); if (state && !state.finishedAt) state.finishedAt = new Date().toISOString(); notifyList(); scheduleRender(); },
+    onEnd: (taskId) => {
+      const state = states.get(taskId);
+      if (state && !state.finishedAt && isPanelFinished(state.status, state.deployStatus)) state.finishedAt = new Date().toISOString();
+      notifyList();
+      scheduleRender();
+    },
   });
 
   function debounce(fn, ms) {
@@ -112,19 +146,26 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
     renderQueued = true;
     requestAnimationFrame(() => { renderQueued = false; render(); });
   }
-  function track(summary, { focus = false } = {}) {
+  function track(summary, { focus = false, resubscribe = false } = {}) {
     if (!summary?.taskId || !summary.repo) return;
-    if (!states.has(summary.taskId)) states.set(summary.taskId, createTaskState(summary));
-    else Object.assign(states.get(summary.taskId), { status: summary.status || states.get(summary.taskId).status });
-    streams.open(summary.taskId, summary.repo);
+    if (!states.has(summary.taskId)) states.set(summary.taskId, applyTaskSummary(createTaskState(summary), summary));
+    else applyTaskSummary(states.get(summary.taskId), summary);
+    streams.open(summary.taskId, summary.repo, { restart: resubscribe });
     if (focus || !activeId) activeId = summary.taskId;
+    scheduleRender();
+  }
+  function refresh(summary, { resubscribe = false, focus = false } = {}) {
+    if (!summary?.taskId || !summary.repo) return;
+    if (!states.has(summary.taskId)) { track(summary, { focus, resubscribe }); return; }
+    applyTaskSummary(states.get(summary.taskId), summary);
+    if (resubscribe) streams.open(summary.taskId, summary.repo, { restart: true });
     scheduleRender();
   }
   async function discover() {
     try {
       const data = await api.tasks(getRepo());
       const items = Array.isArray(data) ? data : data?.tasks || [];
-      items.filter((item) => item?.threadType !== "chat" && !isTerminalStatus(item.status)).slice(0, 4).forEach((item) => track(item));
+      items.filter((item) => item?.threadType !== "chat" && !isPanelFinished(item.status, item.deployStatus)).slice(0, 4).forEach((item) => track(item));
     } catch { /* Signed-out or offline: the panel stays hidden. */ }
   }
   function renderStep(step) {
@@ -142,9 +183,9 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
   }
   function render() {
     toggle.hidden = states.size === 0;
-    const running = [...states.values()].filter((s) => !isTerminalStatus(s.status)).length;
-    toggle.textContent = t("bgTasksCount", { count: running || states.size });
-    toggle.dataset.running = running ? "true" : "false";
+    const active = [...states.values()].filter((s) => !isPanelFinished(s.status, s.deployStatus)).length;
+    toggle.textContent = t("bgTasksCount", { count: active || states.size });
+    toggle.dataset.running = active ? "true" : "false";
     panel.hidden = !open || states.size === 0;
     if (panel.hidden) return;
     tabs.replaceChildren(...[...states.values()].map((state) => {
@@ -152,7 +193,8 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
       tab.type = "button";
       tab.setAttribute("role", "tab");
       tab.setAttribute("aria-selected", String(state.taskId === activeId));
-      tab.dataset.running = String(!isTerminalStatus(state.status));
+      tab.dataset.status = state.status;
+      tab.dataset.running = String(!isPanelFinished(state.status, state.deployStatus));
       tab.dataset.taskId = state.taskId;
       tab.append(el("span", "bg-tab-title", (state.title || t("bgUntitled")).slice(0, 24)), el("small", "bg-tab-time", runtimeLabel(state)));
       tab.addEventListener("click", () => { activeId = state.taskId; streams.open(state.taskId, state.repo); render(); });
@@ -177,5 +219,5 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
     }
   }, 1000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { discover(); notifyList(); } });
-  return { track, discover, has: (taskId) => states.has(taskId), state: (taskId) => states.get(taskId) };
+  return { track, refresh, discover, has: (taskId) => states.has(taskId), state: (taskId) => states.get(taskId) };
 }

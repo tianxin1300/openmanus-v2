@@ -6,7 +6,8 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTaskStreams } from "../../frontend/js/task-stream.mjs";
-import { createTaskState, reduceTaskEvent, runtimeLabel } from "../../frontend/js/task-panel.mjs";
+import { createTaskState, reduceTaskEvent, runtimeLabel, applyTaskSummary } from "../../frontend/js/task-panel.mjs";
+import { runTaskApprove, runTaskDeploy } from "../../frontend/js/task-actions.mjs";
 
 class FakeEventSource {
   static all = [];
@@ -82,7 +83,7 @@ test("workspace runner emits command output line by line and the streamer forwar
       COMMANDS_JSON: JSON.stringify([{ command: "echo first", binary: "echo", args: ["first"] }, { command: "ls missing-dir", binary: "ls", args: ["missing-dir-xyz"] }]) };
     const exec = spawn(process.execPath, ["--input-type=module", "-e", command], { env, stdio: ["ignore", "pipe", "inherit"] });
     const pipe = spawn(process.execPath, [join(dir, "streamer.mjs")], {
-      env: { PATH: process.env.PATH, STREAM_DIR: dir, WORKER_URL: "http://127.0.0.1:" + server.address().port, INPUT_REPO: "o/r", TASK_ID: "task-1", TOOL_CALL_ID: "tc-1", CF_ACCESS_CLIENT_ID: "id", CF_ACCESS_CLIENT_SECRET: "secret" },
+      env: { PATH: process.env.PATH, STREAM_DIR: dir, WORKER_URL: "http://127.0.0.1:" + server.address().port, INPUT_REPO: "o/r", TASK_ID: "task-1", TOOL_CALL_ID: "tc-1", CLAIM_ID: "c".repeat(32), TENANT_KEY: "a".repeat(64), CF_ACCESS_CLIENT_ID: "id", CF_ACCESS_CLIENT_SECRET: "secret" },
       stdio: ["pipe", "ignore", "inherit"] });
     exec.stdout.pipe(pipe.stdin);
     const [execCode] = await Promise.all([new Promise((r) => exec.on("close", r)), new Promise((r) => pipe.on("close", r))]);
@@ -90,6 +91,8 @@ test("workspace runner emits command output line by line and the streamer forwar
     const events = batches.flatMap((b) => b.body.events);
     assert.ok(batches.every((b) => b.url === "/api/runner/events" && b.headers.authorization === "Bearer " + "t".repeat(43) && b.headers["cf-access-client-id"] === "id"));
     assert.deepEqual(batches.map((b) => b.body.seq), batches.map((_, i) => i + 1));
+    assert.equal(batches.at(-1).body.final, true);
+    assert.equal(batches.at(-1).body.degraded, false);
     assert.equal(batches[0].body.tool_call_id, "tc-1");
     assert.deepEqual(events.filter((e) => e.type === "command.started").map((e) => e.data.command), ["echo first", "ls missing-dir"]);
     assert.ok(events.some((e) => e.type === "output" && e.data.lines.includes("first")));
@@ -102,4 +105,77 @@ test("workspace runner emits command output line by line and the streamer forwar
     server.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("AWAITING_APPROVAL displays waiting-for-approval state instead of finished", () => {
+  const state = createTaskState({ taskId: "t-await", repo: "o/r", status: "EXECUTING", createdAt: "2026-01-01T00:00:00.000Z" });
+  reduceTaskEvent(state, { seq: 1, type: "status", at: "2026-01-01T00:00:45.000Z", data: { from: "EXECUTING", to: "AWAITING_APPROVAL" } });
+  assert.equal(state.status, "AWAITING_APPROVAL");
+  assert.equal(state.finishedAt, null);
+  const label = runtimeLabel(state, Date.parse("2026-01-01T00:01:00.000Z"));
+  assert.match(label, /Awaiting approval|等待批准/);
+  assert.doesNotMatch(label, /Took|用时/);
+  // Transition to DELIVERED marks finished
+  applyTaskSummary(state, { status: "DELIVERED", updatedAt: "2026-01-01T00:02:00.000Z" });
+  assert.equal(state.finishedAt, "2026-01-01T00:02:00.000Z");
+  assert.match(runtimeLabel(state), /Took|用时/);
+});
+
+test("runTaskApprove refreshes terminal state and runTaskDeploy triggers SSE resubscribe and replay", async () => {
+  FakeEventSource.all = [];
+  const eventsSeen = [];
+  const streams = createTaskStreams({
+    urlFor: (id, repo) => "/api/tasks/" + id + "/events?repo=" + repo,
+    onEvent: (id, ev) => eventsSeen.push(ev.seq),
+    EventSourceImpl: FakeEventSource,
+  });
+  streams.open("t-dep", "o/r");
+  FakeEventSource.all[0].emit("task", { seq: 1 });
+  FakeEventSource.all[0].emit("end", {});
+  assert.equal(streams.has("t-dep"), false);
+
+  const updates = [];
+  const api = {
+    approve: async () => ({ status: "DELIVERED", prNumber: 88, mergeSha: "abc123", needsDeploy: true }),
+    deploy: async () => ({ status: "pending", message: "deploy queued" }),
+    task: async (id) => ({ taskId: id, repo: "o/r", status: "DELIVERED", deployStatus: "pending", updatedAt: "2026-01-01T00:03:00.000Z" }),
+  };
+  await runTaskApprove({
+    api, task: { taskId: "t-dep", repo: "o/r", pr: { number: 88 } },
+    approveBtn: { disabled: false }, approveCancelBtn: { hidden: false },
+    resetApproveArm: () => {}, notifiedStates: new Set(), addMessage: () => {}, paint: () => {},
+    onTaskUpdated: (latest, opts) => updates.push({ phase: opts.reason, status: latest.status, resubscribe: opts.resubscribe }),
+  });
+  await runTaskDeploy({
+    api, task: { taskId: "t-dep", repo: "o/r" },
+    deployBtn: { disabled: false, textContent: "申请部署" },
+    addMessage: () => {}, paint: () => {},
+    onTaskUpdated: (latest, opts) => {
+      updates.push({ phase: opts.reason, deployStatus: latest.deployStatus, resubscribe: opts.resubscribe });
+      if (opts.resubscribe) streams.open(latest.taskId, latest.repo, { restart: true });
+    },
+  });
+  assert.deepEqual(updates, [
+    { phase: "approve", status: "DELIVERED", resubscribe: false },
+    { phase: "deploy", deployStatus: "pending", resubscribe: true },
+  ]);
+  assert.equal(FakeEventSource.all.length, 2);
+  const panelState = createTaskState({ taskId: "t-dep", repo: "o/r", status: "DELIVERED", createdAt: "2026-01-01T00:00:00.000Z" });
+  reduceTaskEvent(panelState, { seq: 1, type: "status", at: "2026-01-01T00:01:00.000Z", data: { from: "AWAITING_APPROVAL", to: "DELIVERED" } });
+  const beforeReplay = panelState.steps.length;
+  FakeEventSource.all[1].emit("task", { seq: 1, type: "status", at: "2026-01-01T00:01:00.000Z", data: { from: "AWAITING_APPROVAL", to: "DELIVERED" } });
+  reduceTaskEvent(panelState, { seq: 1, type: "status", at: "2026-01-01T00:01:00.000Z", data: { from: "AWAITING_APPROVAL", to: "DELIVERED" } });
+  assert.equal(panelState.steps.length, beforeReplay);
+  const deployEv = { seq: 2, type: "deploy", at: "2026-01-01T00:03:01.000Z", data: { status: "pending" } };
+  FakeEventSource.all[1].emit("task", deployEv);
+  reduceTaskEvent(panelState, deployEv);
+  assert.equal(panelState.deployStatus, "pending");
+  assert.equal(panelState.finishedAt, null);
+  assert.equal(panelState.steps.find((s) => s.key === "deploy").status, "in_progress");
+  assert.deepEqual(eventsSeen, [1, 1, 2]);
+});
+
+test("workspace-runner workflow preserves traversal regex fix", () => {
+  const yml = readFileSync(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
+  assert.ok(yml.includes(String.raw`\.\.(?:\/|$)`));
 });

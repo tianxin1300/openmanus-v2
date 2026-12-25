@@ -4,12 +4,26 @@ import { taskRecordStub, runnerClaimPointerKey } from "../workflow/task-store.mj
 import { CLAIM_WINDOW_MS, sha256Hex } from "../workflow/task-events.mjs";
 
 const ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+const CLAIM_ID_RE = /^[A-Za-z0-9_-]{32,128}$/;
+const TENANT_KEY_RE = /^[0-9a-f]{64}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const RUNNER_WORKFLOW_PATH = ".github/workflows/workspace-runner.yml";
 const TASK_URL = "https://task.internal";
 
-function pointerStub(env, repo, taskId, toolCallId) {
-  return env.TASKS.get(env.TASKS.idFromName(runnerClaimPointerKey(repo, taskId, toolCallId)));
+function base64url(bytes) {
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+export async function runnerTenantKey(userId) {
+  return sha256Hex("runner-tenant\u0000" + String(userId || ""));
+}
+
+function generateClaimId() {
+  return base64url(crypto.getRandomValues(new Uint8Array(24)));
+}
+
+function pointerStub(env, tenantKey, claimId) {
+  return env.TASKS.get(env.TASKS.idFromName(runnerClaimPointerKey(tenantKey, claimId)));
 }
 
 function post(stub, path, body) {
@@ -18,21 +32,32 @@ function post(stub, path, body) {
 
 export async function registerRunnerClaim(env, task, toolCallId) {
   try {
-    if (!env?.TASKS || !ID_RE.test(String(toolCallId || ""))) return false;
-    const pointer = { userId: task.userId, repo: task.repo, taskId: task.taskId, toolCallId, claimDeadline: Date.now() + CLAIM_WINDOW_MS };
-    if (!(await post(pointerStub(env, task.repo, task.taskId, toolCallId), "/claim/pointer", pointer)).ok) return false;
-    return (await post(taskRecordStub(env, task.userId, task.repo, task.taskId), "/claim/register", { toolCallId })).ok;
+    if (!env?.TASKS || !task?.userId || !REPO_RE.test(String(task.repo || "")) || !ID_RE.test(String(task.taskId || "")) || !ID_RE.test(String(toolCallId || ""))) return null;
+    const claimId = generateClaimId();
+    const tenantKey = await runnerTenantKey(task.userId);
+    const pointer = { userId: task.userId, tenantKey, claimId, repo: task.repo, taskId: task.taskId, toolCallId, claimDeadline: Date.now() + CLAIM_WINDOW_MS };
+    if (!(await post(pointerStub(env, tenantKey, claimId), "/claim/pointer", pointer)).ok) return null;
+    const reg = await post(taskRecordStub(env, task.userId, task.repo, task.taskId), "/claim/register", { toolCallId, claimId, userId: task.userId });
+    if (!reg.ok) return null;
+    return { ok: true, claimId, tenantKey };
   } catch {
-    return false;
+    return null;
   }
 }
 
 export async function closeRunnerClaim(env, task, toolCallId) {
+  const empty = { received: 0, tokenExpired: false, degraded: false, streamComplete: false };
   try {
-    if (!env?.TASKS || !ID_RE.test(String(toolCallId || ""))) return { received: 0 };
-    return await (await post(taskRecordStub(env, task.userId, task.repo, task.taskId), "/claim/close", { toolCallId })).json();
+    if (!env?.TASKS || !ID_RE.test(String(toolCallId || ""))) return empty;
+    const data = await (await post(taskRecordStub(env, task.userId, task.repo, task.taskId), "/claim/close", { toolCallId })).json();
+    return {
+      received: Number(data?.received) || 0,
+      tokenExpired: Boolean(data?.tokenExpired),
+      degraded: Boolean(data?.degraded),
+      streamComplete: Boolean(data?.streamComplete),
+    };
   } catch {
-    return { received: 0 };
+    return empty;
   }
 }
 
@@ -43,10 +68,11 @@ function isRunnerPrincipal(principal, env) {
 
 async function resolveClaim(env, body) {
   const repo = String(body?.repo || ""), taskId = String(body?.task_id || ""), toolCallId = String(body?.tool_call_id || "");
-  if (!REPO_RE.test(repo) || !ID_RE.test(taskId) || !ID_RE.test(toolCallId)) return null;
-  const pointer = await (await pointerStub(env, repo, taskId, toolCallId).fetch(TASK_URL + "/claim/pointer")).json().catch(() => null);
-  if (!pointer || pointer.repo !== repo || pointer.taskId !== taskId || pointer.toolCallId !== toolCallId) return null;
-  return { pointer, toolCallId, stub: taskRecordStub(env, pointer.userId, pointer.repo, pointer.taskId) };
+  const claimId = String(body?.claim_id || ""), tenantKey = String(body?.tenant_key || "");
+  if (!REPO_RE.test(repo) || !ID_RE.test(taskId) || !ID_RE.test(toolCallId) || !CLAIM_ID_RE.test(claimId) || !TENANT_KEY_RE.test(tenantKey)) return null;
+  const pointer = await (await pointerStub(env, tenantKey, claimId).fetch(TASK_URL + "/claim/pointer")).json().catch(() => null);
+  if (!pointer || !pointer.userId || pointer.tenantKey !== tenantKey || pointer.claimId !== claimId || pointer.repo !== repo || pointer.taskId !== taskId || pointer.toolCallId !== toolCallId) return null;
+  return { pointer, claimId, tenantKey, toolCallId, stub: taskRecordStub(env, pointer.userId, pointer.repo, pointer.taskId) };
 }
 
 function runObject(result) {
@@ -58,18 +84,17 @@ function runObject(result) {
 export function runMatchesClaim(run, { runId, repo, toolCallId }) {
   const fullName = run?.repository?.full_name;
   return Boolean(run)
+    && Number.isSafeInteger(runId) && runId > 0
     && Number(run.id) === runId
-    && String(run.path || "").startsWith(RUNNER_WORKFLOW_PATH)
+    && typeof run.path === "string" && run.path === RUNNER_WORKFLOW_PATH
     && run.event === "workflow_dispatch"
     && run.head_branch === "main"
     && (run.status === "queued" || run.status === "in_progress")
-    && Number(run.run_attempt || 1) === 1
-    && String(run.display_title || "").startsWith("Workspace Exec " + toolCallId + " · ")
-    && (!fullName || fullName === repo);
-}
-
-function base64url(bytes) {
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    && Number(run.run_attempt) === 1
+    && typeof toolCallId === "string" && toolCallId.length > 0
+    && typeof run.display_title === "string" && run.display_title.startsWith("Workspace Exec " + toolCallId + " · ")
+    && typeof repo === "string" && repo.length > 0
+    && typeof fullName === "string" && fullName === repo;
 }
 
 export async function handleRunnerClaim(request, env, principal) {
@@ -81,7 +106,7 @@ export async function handleRunnerClaim(request, env, principal) {
   const runId = Number(body.run_id);
   if (!Number.isSafeInteger(runId) || runId < 1 || Number(body.run_attempt) !== 1) return json({ error: "invalid_run_identity" }, 400);
   const task = await (await resolved.stub.fetch(TASK_URL + "/read")).json().catch(() => null);
-  if (!task || task.taskId !== resolved.pointer.taskId) return json({ error: "task_not_found" }, 404);
+  if (!task || task.taskId !== resolved.pointer.taskId || task.userId !== resolved.pointer.userId) return json({ error: "task_not_found" }, 404);
   let run;
   try {
     run = runObject(await callGithubMcpTool(env, "get_run", { repo: resolved.pointer.repo, run_id: runId }, { task }));
@@ -90,7 +115,10 @@ export async function handleRunnerClaim(request, env, principal) {
   }
   if (!runMatchesClaim(run, { runId, repo: resolved.pointer.repo, toolCallId: resolved.toolCallId })) return json({ error: "run_not_verified" }, 403);
   const token = base64url(crypto.getRandomValues(new Uint8Array(32)));
-  const response = await post(resolved.stub, "/claim/accept", { toolCallId: resolved.toolCallId, runId, runCreatedAt: run.created_at, tokenHash: await sha256Hex(token) });
+  const response = await post(resolved.stub, "/claim/accept", {
+    toolCallId: resolved.toolCallId, claimId: resolved.claimId, userId: resolved.pointer.userId,
+    runId, runCreatedAt: run.created_at, tokenHash: await sha256Hex(token),
+  });
   const accepted = await response.json().catch(() => ({}));
   if (!response.ok) return json({ error: accepted.error || "claim_rejected" }, response.status);
   return json({ token, expiresAt: accepted.expiresAt });
@@ -103,6 +131,10 @@ export async function handleRunnerEvents(request, env, principal) {
   const body = await readJson(request);
   const resolved = await resolveClaim(env, body);
   if (!resolved) return json({ error: "claim_not_found" }, 404);
-  const response = await post(resolved.stub, "/claim/ingest", { toolCallId: resolved.toolCallId, tokenHash: await sha256Hex(token), seq: body.seq, events: body.events });
+  const response = await post(resolved.stub, "/claim/ingest", {
+    toolCallId: resolved.toolCallId, claimId: resolved.claimId, userId: resolved.pointer.userId,
+    tokenHash: await sha256Hex(token), seq: body.seq, events: body.events,
+    final: body.final === true, degraded: body.degraded === true,
+  });
   return json(await response.json().catch(() => ({})), response.status);
 }

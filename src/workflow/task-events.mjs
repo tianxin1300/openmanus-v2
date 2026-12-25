@@ -105,7 +105,12 @@ export async function sha256Hex(text) {
 
 // Runner claim state lives in the task's own TaskRecord under "claim:<toolCallId>".
 export async function registerClaim(storage, body, nowMs = Date.now()) {
-  const claim = { toolCallId: body.toolCallId, dispatchedAt: nowMs, claimDeadline: nowMs + CLAIM_WINDOW_MS, claimed: false, runId: null, tokenHash: null, tokenExpiresAt: null, closed: false, lastBatch: 0, received: 0 };
+  const claim = {
+    toolCallId: body.toolCallId, claimId: body.claimId || null, userId: body.userId || null,
+    dispatchedAt: nowMs, claimDeadline: nowMs + CLAIM_WINDOW_MS, claimed: false, runId: null,
+    tokenHash: null, tokenExpiresAt: null, closed: false, lastBatch: 0, received: 0,
+    tokenExpired: false, degraded: false, streamComplete: false,
+  };
   await storage.put("claim:" + body.toolCallId, claim);
   return claim;
 }
@@ -113,6 +118,9 @@ export async function registerClaim(storage, body, nowMs = Date.now()) {
 export async function acceptClaim(storage, body, nowMs = Date.now()) {
   const claim = await storage.get("claim:" + body.toolCallId);
   if (!claim) return { status: 404, error: "claim_not_found" };
+  if ((claim.claimId && claim.claimId !== body.claimId) || (claim.userId && body.userId && claim.userId !== body.userId)) {
+    return { status: 403, error: "claim_identity_mismatch" };
+  }
   if (claim.claimed) return { status: 409, error: "claim_already_used" };
   if (claim.closed || nowMs > claim.claimDeadline) return { status: 410, error: "claim_window_expired" };
   const runCreatedMs = Date.parse(body.runCreatedAt || "");
@@ -125,7 +133,14 @@ export async function acceptClaim(storage, body, nowMs = Date.now()) {
 export async function verifyClaimBatch(storage, body, nowMs = Date.now()) {
   const claim = await storage.get("claim:" + body.toolCallId);
   if (!claim?.claimed || !claim.tokenHash || claim.tokenHash !== body.tokenHash) return { status: 401, error: "stream_token_invalid" };
-  if (claim.closed || nowMs > claim.tokenExpiresAt) return { status: 410, error: "stream_token_expired" };
+  if ((claim.claimId && body.claimId && claim.claimId !== body.claimId) || (claim.userId && body.userId && claim.userId !== body.userId)) {
+    return { status: 403, error: "claim_identity_mismatch" };
+  }
+  if (claim.closed || nowMs > claim.tokenExpiresAt) {
+    const expired = nowMs > claim.tokenExpiresAt;
+    await storage.put("claim:" + body.toolCallId, { ...claim, degraded: true, tokenExpired: Boolean(claim.tokenExpired || expired) });
+    return { status: 410, error: "stream_token_expired" };
+  }
   const seq = Number(body.seq);
   if (!Number.isInteger(seq) || seq < 1) return { status: 400, error: "invalid_batch_seq" };
   if (seq <= claim.lastBatch) return { status: 200, duplicate: true, claim };
@@ -136,7 +151,12 @@ export const RUNNER_EVENT_TYPES = new Set(["command.started", "output", "command
 
 export async function closeClaim(storage, toolCallId) {
   const claim = await storage.get("claim:" + toolCallId);
-  if (!claim) return { received: 0 };
+  if (!claim) return { received: 0, tokenExpired: false, degraded: false, streamComplete: false };
   await storage.put("claim:" + toolCallId, { ...claim, closed: true, tokenHash: null });
-  return { received: claim.received || 0 };
+  return {
+    received: claim.received || 0,
+    tokenExpired: Boolean(claim.tokenExpired),
+    degraded: Boolean(claim.degraded),
+    streamComplete: Boolean(claim.streamComplete),
+  };
 }

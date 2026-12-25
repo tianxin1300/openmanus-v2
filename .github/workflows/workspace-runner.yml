@@ -38,6 +38,16 @@ on:
         description: Gateway-generated relay correlation and idempotency key
         required: true
         type: string
+      claim_id:
+        description: Task-bound opaque random claim identifier
+        required: false
+        default: ""
+        type: string
+      tenant_key:
+        description: Opaque tenant dimension key for claim pointer isolation
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -81,13 +91,16 @@ jobs:
           INPUT_REPO: ${{ inputs.repo }}
           TASK_ID: ${{ inputs.task_id }}
           TOOL_CALL_ID: ${{ inputs.tool_call_id }}
+          CLAIM_ID: ${{ inputs.claim_id }}
+          TENANT_KEY: ${{ inputs.tenant_key }}
         run: |
           set -euo pipefail
           umask 077
           STREAM_DIR="$RUNNER_TEMP/task-stream"
           mkdir -p "$STREAM_DIR"
           if [ -z "$CF_ACCESS_CLIENT_ID" ] || [ -z "$CF_ACCESS_CLIENT_SECRET" ]; then echo "::warning::Runner Access credentials missing; live task stream disabled."; exit 0; fi
-          BODY="$(jq -cn --arg repo "$INPUT_REPO" --arg task "$TASK_ID" --arg call "$TOOL_CALL_ID" --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '{repo:$repo,task_id:$task,tool_call_id:$call,run_id:$run,run_attempt:$attempt}')"
+          if [ -z "$CLAIM_ID" ] || [ -z "$TENANT_KEY" ]; then echo "::warning::Runner claim identity missing; live task stream disabled."; exit 0; fi
+          BODY="$(jq -cn --arg repo "$INPUT_REPO" --arg task "$TASK_ID" --arg call "$TOOL_CALL_ID" --arg claim "$CLAIM_ID" --arg tenant "$TENANT_KEY" --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '{repo:$repo,task_id:$task,tool_call_id:$call,claim_id:$claim,tenant_key:$tenant,run_id:$run,run_attempt:$attempt}')"
           RESPONSE="$(curl -sS -m 20 -X POST "$WORKER_URL/api/runner/claim" -H "content-type: application/json" -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" --data "$BODY" || true)"
           TOKEN="$(printf '%s' "$RESPONSE" | jq -r '.token // empty' 2>/dev/null || true)"
           if [ -z "$TOKEN" ]; then echo "::warning::Task stream claim rejected: $(printf '%s' "$RESPONSE" | jq -r '.error // "no_response"' 2>/dev/null | head -c 80 || true)"; exit 0; fi
@@ -124,6 +137,8 @@ jobs:
           TIMEOUT_SEC: ${{ inputs.timeout_sec }}
           TASK_ID: ${{ inputs.task_id }}
           TOOL_CALL_ID: ${{ inputs.tool_call_id }}
+          CLAIM_ID: ${{ inputs.claim_id }}
+          TENANT_KEY: ${{ inputs.tenant_key }}
           INPUT_REPO: ${{ inputs.repo }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.RUNNER_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.RUNNER_ACCESS_CLIENT_SECRET }}
@@ -159,7 +174,7 @@ jobs:
           let token = "";
           try { token = readFileSync(process.env.STREAM_DIR + "/token", "utf8").trim(); } catch {}
           const endpoint = process.env.WORKER_URL + "/api/runner/events";
-          const identity = { repo: process.env.INPUT_REPO, task_id: process.env.TASK_ID, tool_call_id: process.env.TOOL_CALL_ID };
+          const identity = { repo: process.env.INPUT_REPO, task_id: process.env.TASK_ID, tool_call_id: process.env.TOOL_CALL_ID, claim_id: process.env.CLAIM_ID, tenant_key: process.env.TENANT_KEY };
           const headers = { "content-type": "application/json", authorization: "Bearer " + token, "CF-Access-Client-Id": process.env.CF_ACCESS_CLIENT_ID || "", "CF-Access-Client-Secret": process.env.CF_ACCESS_CLIENT_SECRET || "" };
           let queue = [], seq = 0, failures = 0, sending = Promise.resolve();
           const flush = () => {
@@ -188,6 +203,12 @@ jobs:
             clearInterval(timer);
             while (queue.length && token && failures < 5) await flush();
             await sending;
+            if (token && failures < 5) {
+              try {
+                const finalRes = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify({ ...identity, seq: ++seq, events: [], final: true, degraded: failures > 0 }), signal: AbortSignal.timeout(10000) });
+                if (!finalRes.ok) failures += 1;
+              } catch { failures += 1; }
+            }
             console.log("Task stream batches sent: " + seq + (failures ? " (delivery degraded)" : ""));
           });
           STREAMER

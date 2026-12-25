@@ -5,9 +5,12 @@ export function createTaskStreams({ urlFor, onEvent, onEnd, max = 4, EventSource
     streams.get(taskId)?.source.close();
     streams.delete(taskId);
   }
-  function open(taskId, repo) {
+  function open(taskId, repo, { restart = false } = {}) {
     if (!EventSourceImpl || !taskId || !repo) return false;
-    if (streams.has(taskId)) return true;
+    if (streams.has(taskId)) {
+      if (!restart) return true;
+      close(taskId);
+    }
     if (streams.size >= max) close(streams.keys().next().value);
     const entry = { source: new EventSourceImpl(urlFor(taskId, repo)), lastSeq: 0 };
     entry.source.addEventListener("task", (message) => {
