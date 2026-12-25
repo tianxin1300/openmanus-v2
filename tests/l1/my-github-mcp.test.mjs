@@ -183,12 +183,13 @@ test("get_file_range reads exact lines, reports middle offsets, enforces caps, a
         repo: "tianxin1300/openmanus-v2",
         path: "integrations/my-github-mcp/worker.js",
         start_line: 1,
-        end_line: 10,
+        end_line: lines.length + 5,
       },
     }), cappedEnv);
     const cappedBody = await cappedRes.json();
     const cappedText = cappedBody.result.content[0].text;
     assert.match(cappedText, /^end_line: 3$/m);
+    assert.match(cappedText, new RegExp("^total_lines: " + (lines.length - (lines.at(-1) === "" ? 1 : 0)) + "$", "m"));
     assert.match(cappedText, /^truncated: true$/m);
     assert.match(cappedText, /^next_start_line: 4$/m);
     assert.equal(cappedText.split("content:\n")[1].split("\n").length, 3);
