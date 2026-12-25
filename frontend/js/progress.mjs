@@ -228,7 +228,7 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
     for (const step of steps) {
       const li = document.createElement("li");
       const isWaitingApprovalStep =
-        awaiting && !approved && step.id === "server-approval" && step.status === "in_progress";
+        awaiting && ciReady && !approved && step.id === "server-approval" && step.status === "in_progress";
       const stepState =
         terminal && !awaiting && step.status === "in_progress"
           ? "stopped"
