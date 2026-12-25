@@ -376,7 +376,7 @@ async function gitOps(args, context, dispatch) {
     expected_head_sha: expectedHead, relay_run_id: result.relay_run_id || null,
     run_id: result.target_run_id || null, run_url: result.target_run_url || null,
     status: evidence?.status || (result.conclusion === "failure" ? "runner_failed" : result.status === "completed" && result.conclusion === "success" ? "evidence_unavailable" : result.status || "queued"), conclusion: result.conclusion || null,
-    new_head: evidence?.new_head || null, conflict_files: evidence?.conflict_files || [],
+    new_head: evidence?.new_head || null, conflict_files: evidence?.conflict_files || [], resolved_paths: evidence?.resolved_paths || [],
     push_result: evidence?.push_result || "not_confirmed",
     evidence_valid: result.evidence_valid === true && !!evidence,
     evidence_error: result.evidence_error || (!evidence ? "git_ops_result_artifact_unavailable" : "")
