@@ -209,7 +209,7 @@ function gitOpsRunnerContractValid(workflow, runnerScript) {
     "source_branch_not_matching_open_same_repo_pr", "main_source_branch_forbidden",
     'git(cwd, ["rebase", targetRef])', 'git(cwd, ["rebase", "--abort"])',
     "conflict_files", "--force-with-lease=refs/heads/", '"HEAD:refs/heads/" + input.source_branch',
-    "pushed_head_mismatch", 'input.operation === "merge"', '"push", "origin", "HEAD:refs/heads/"'
+    "pushed_head_mismatch", 'input.operation === "merge"', 'const pushArgs = ["push", "--force-with-lease=refs/heads/"'
   ];
   return workflowChecks.every(value => source.includes(value)) &&
     scriptChecks.every(value => script.includes(value)) &&
