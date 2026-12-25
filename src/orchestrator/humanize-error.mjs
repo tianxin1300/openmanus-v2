@@ -11,7 +11,7 @@ export function humanizeToolError(rawError, context = {}) {
   const pathMatch = msg.match(/:([^:\s]+)$/);
   const pathHint = context.path || (pathMatch ? pathMatch[1] : "");
 
-  if (!msg) return { machineCode, humanMessage: "错误代码：" + machineCode };
+  if (!msg) return { machineCode, humanMessage: "当前步骤没有返回错误详情，任务尚未交付；请查看任务审计记录和失败步骤后重试。" };
   if (/[\u4e00-\u9fa5]/.test(msg) && !/^[a-z][a-z0-9_]+:/i.test(msg)) {
     return { machineCode, humanMessage: msg };
   }
