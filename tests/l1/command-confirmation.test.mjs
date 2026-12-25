@@ -35,6 +35,7 @@ test("Wrangler deploy dry-run is not a production deployment and can only run as
   const command = "npx --yes wrangler@4 deploy --dry-run";
   assert.equal(isDryRunCommand(command), true);
   assert.equal(isDeploymentCommand(command), false);
+  assert.equal(commandNeedsImpactConfirmation(command), false);
   assert.doesNotMatch(buildCommandConfirmationQuestion(command, "tianxin1300/openmanus-v2", "code/test"), /生产环境|生产部署队列/);
   assert.equal(validateWorkspaceCommand(command).ok, true);
   assert.equal(validateWorkspaceCommand("npx --yes wrangler@4 deploy").ok, false);
