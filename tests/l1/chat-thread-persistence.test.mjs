@@ -95,9 +95,9 @@ test("chat and clarify threads persist in TaskRecord without branch, PR, taskId,
   const restore = mockFetch(access, (payload) => {
     seenPrompts.push(payload.messages);
     call += 1;
-    if (call === 1) return JSON.stringify({ kind: "chat", reply: "这里解释状态机。" });
-    if (call === 2) return JSON.stringify({ kind: "clarify", question: "要只说明还是改代码？" });
-    if (call === 3) return JSON.stringify({ kind: "work" });
+    if (call === 1) return "这里解释状态机。";
+    if (call === 2) return JSON.stringify({ intent: "clarify_slot", confidence: 0.92, missingSlots: ["intent"] });
+    if (call === 3) return JSON.stringify({ intent: "work", confidence: 0.95, missingSlots: [] });
     return JSON.stringify({ steps: [{ id: "apply-doc", title: "按讨论更新文档" }] });
   });
   try {
