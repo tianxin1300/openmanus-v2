@@ -11,6 +11,7 @@
 ## Target allowlist
 
 - `workspace-runner.yml`: exact input schema; repository must be `tianxin1300/openmanus-v2`; task branch must use `code/`; task ID and tool-call ID are bounded; snapshot SHA must be a full 40-character SHA; command batch is at most 20 structured, prevalidated commands; timeout is 10–300 seconds.
+- `git-ops-runner.yml`: exact structured schema for `rebase`, `merge`, or explicit `continue`; source must be a non-main same-repository head of an OPEN PR, target must match that PR's base, and only explicitly enumerated `ours`/`theirs` conflict choices are accepted. The Runner rechecks PR state and locked source SHA, aborts unresolved conflicts, and pushes only to the source branch with `--force-with-lease`.
 - `ci.yml`: exact deployment workflow input schema; only `smoke-only`, `deploy-manual`, and `rollback-manual` modes are admitted. Production jobs retain their own production Environment protection and server-side approval checks.
 
 No arbitrary workflow filename, URL, repository, branch ref, or extra target input is accepted.
