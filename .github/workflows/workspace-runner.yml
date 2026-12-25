@@ -150,6 +150,47 @@ jobs:
           sudo chown -R -h nobody:nogroup "$GITHUB_WORKSPACE"
           sudo chmod -R u+rwX "$GITHUB_WORKSPACE"
           sudo chown nobody:nogroup "$SANDBOX_HOME"
+          STREAM_DIR="$RUNNER_TEMP/task-stream"
+          mkdir -p "$STREAM_DIR"
+          chmod 700 "$STREAM_DIR"
+          cat > "$STREAM_DIR/streamer.mjs" <<'STREAMER'
+          import { readFileSync } from "node:fs";
+          import { createInterface } from "node:readline";
+          let token = "";
+          try { token = readFileSync(process.env.STREAM_DIR + "/token", "utf8").trim(); } catch {}
+          const endpoint = process.env.WORKER_URL + "/api/runner/events";
+          const identity = { repo: process.env.INPUT_REPO, task_id: process.env.TASK_ID, tool_call_id: process.env.TOOL_CALL_ID };
+          const headers = { "content-type": "application/json", authorization: "Bearer " + token, "CF-Access-Client-Id": process.env.CF_ACCESS_CLIENT_ID || "", "CF-Access-Client-Secret": process.env.CF_ACCESS_CLIENT_SECRET || "" };
+          let queue = [], seq = 0, failures = 0, sending = Promise.resolve();
+          const flush = () => {
+            if (!token || failures >= 5) { queue = []; return sending; }
+            if (!queue.length) return sending;
+            const events = queue.splice(0, 100), batchSeq = ++seq;
+            sending = sending.then(async () => {
+              for (let attempt = 0; attempt < 3; attempt++) {
+                try {
+                  const res = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify({ ...identity, seq: batchSeq, events }), signal: AbortSignal.timeout(10000) });
+                  if (res.ok) return;
+                  if (res.status < 500) { failures = 5; return; }
+                } catch {}
+              }
+              failures += 1;
+            });
+            return sending;
+          };
+          const timer = setInterval(flush, 500);
+          const lines = createInterface({ input: process.stdin });
+          lines.on("line", (line) => {
+            try { const event = JSON.parse(line); if (event && typeof event.type === "string") queue.push({ ...event, at: new Date().toISOString() }); } catch { return; }
+            if (queue.length >= 50) flush();
+          });
+          lines.on("close", async () => {
+            clearInterval(timer);
+            while (queue.length && token && failures < 5) await flush();
+            await sending;
+            console.log("Task stream batches sent: " + seq + (failures ? " (delivery degraded)" : ""));
+          });
+          STREAMER
           set +e
           sudo -u nobody -- /usr/bin/env HOME="$SANDBOX_HOME" PATH="$SAFE_PATH" CI=true NODE_ENV=test TIMEOUT_SEC="$TIMEOUT_SEC" COMMANDS_JSON="$COMMANDS_JSON" TASK_ID="$TASK_ID" TOOL_CALL_ID="$TOOL_CALL_ID" RUNNER_TEMP="$RESULT_DIR" node --input-type=module -e '
             import { spawnSync } from "node:child_process";
