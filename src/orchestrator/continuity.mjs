@@ -105,6 +105,10 @@ export async function resolveAncestorContext(env, userId, repo, startTask, { max
   const chain = [];
   const visited = new Set();
   let cur = startTask || null;
+  if (cur?.latestTaskId && env?.TASKS && userId && repo) {
+    const latest = await getTaskRecord(env, userId, repo, cur.latestTaskId).catch(() => null);
+    if (latest && latest.userId === userId && latest.repo === repo) cur = latest;
+  }
   let hops = 0;
 
   while (cur && hops < maxHops) {
