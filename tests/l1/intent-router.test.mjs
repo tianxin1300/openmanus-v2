@@ -121,6 +121,14 @@ test("layer three accepts a confident structured work classification", async () 
   assert.equal(result.confidence, 0.91);
 });
 
+test("layer-three provider failure returns a safe clarification instead of throwing", async () => {
+  const result = await routeIntent({ message: "一条没有示例的新请求", provider: { async complete() { throw new Error("provider_unavailable"); } }, examples: { chat: [], work: [], clarify_slot: [], command_execution: [] }, threshold: 1 });
+  assert.equal(result.intent, "clarify_slot");
+  assert.equal(result.layer, 3);
+  assert.equal(result.fallbackReason, "classifier_unavailable");
+  assert.equal(result.needsClarification, true);
+});
+
 test("semantic threshold is inclusive at the boundary and local routing stays below 300ms", async () => {
   const examples = { chat: ["边界样例"], work: [], clarify_slot: [], command_execution: [] };
   const provider = { async complete() { throw new Error("model_fallback_not_expected"); } };
