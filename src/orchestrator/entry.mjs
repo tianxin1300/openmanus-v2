@@ -243,7 +243,7 @@ export async function handleChat(request, env, user) {
     const question = command ? buildCommandConfirmationQuestion(commandText, repo, branch)
       : /^(?:删掉|删除|移除)[。！!？?]*$/u.test(message.trim())
         ? "你要删除哪个文件？请给出仓库内相对路径；在目标明确前不会删除任何文件。"
-        : "我还不能确定你的意思。请选择：1）直接回答问题；2）开始一项代码或文档任务；3）把要求补充到当前任务；4）查看或审查 PR。也可以补充缺少的文件路径或目标。";
+        : "我还不能确定你的意思。你是想先分析说明，还是直接修改代码或文档？也可以补充目标文件路径、期望结果，或说明你只是想查看 PR。";
     const pendingAction = command
       ? buildPendingAction({ actionType: "command_confirmation", knownParams: { repo, branch, command: commandText }, missingSlots: ["action"], question })
       : buildClarifyForResult({ message, question, repo, continuity, resolvedPrCtx });
