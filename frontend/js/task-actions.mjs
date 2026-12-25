@@ -8,14 +8,20 @@ function prStatusMapForTask(task) {
   return { [num]: merged ? "merged" : task.status === "CANCELLED" ? "closed" : "awaiting" };
 }
 
-function buildStatusSummaryText(task) {
+export function buildStatusSummaryText(task) {
   const pr = task.pr?.url || task.prUrl || "";
   const prNum = task.pr?.number ? "PR #" + task.pr.number : "PR";
   if (task.status === "AWAITING_APPROVAL") {
-    return pr ? "已完成修改与验证，PR 待审批：\n" + pr : "已完成修改与验证，等待审批。";
+    const ciReady = task.ci?.status === "completed" && task.ci?.conclusion === "success" && Boolean(task.headSha) && task.ci?.headSha === task.headSha;
+    const ciPending = task.ci?.status === "pending" || task.ci?.runStatus === "in_progress";
+    const ciText = ciReady ? "CI 已通过当前提交的全部必需检查。" : ciPending ? "CI 仍在检查当前提交，暂不能批准合并。" : "当前提交的 CI 未通过或缺少匹配的成功证据，暂不能批准合并。";
+    return ciText + (pr ? "\nPR 待审批：" + pr : "");
   }
   if (task.status === "DELIVERED" && task.mergeSha) {
-    return prNum + " 已合并（`" + task.mergeSha.slice(0, 8) + "`）。" + (pr ? "\n" + pr : "");
+    const deployNotice = task.deployStatus === "unconfirmed"
+      ? "\n部署结果未确认：" + (task.deployError || "未能从本次部署运行记录确认生产 Version 和流量。")
+      : "";
+    return prNum + " 已合并（`" + task.mergeSha.slice(0, 8) + "`）。" + deployNotice + (pr ? "\n" + pr : "");
   }
   if (task.status === "DELIVERED") {
     return pr ? "任务已完成，关联 " + prNum + "：\n" + pr : (task.summary || "任务已完成。");
@@ -26,7 +32,19 @@ function buildStatusSummaryText(task) {
   if (task.status === "FAILED") return "任务失败：" + (task.error || "未知错误");
   if (task.status === "BLOCKED") return "任务已阻塞：" + (task.error || "等待解除阻塞");
   if (task.status === "TIMED_OUT") return "任务已超时：" + (task.error || "超出执行时限");
-  if (task.status === "CANCELLED") return "任务已取消。";
+  if (task.status === "CANCELLED") {
+    const done = (task.steps || []).filter((step) => step.status === "completed").length;
+    const active = (task.steps || []).find((step) => step.status === "in_progress");
+    const files = [...new Set([...(task.diff || []).map((item) => item?.path), ...(task.longDocState?.writtenToBranch && task.longDocState.path ? [task.longDocState.path] : [])].filter(Boolean))];
+    const startedAt = Date.parse(task.createdAt || ""), endedAt = Date.parse(task.updatedAt || "");
+    const elapsed = Number.isFinite(startedAt) ? Math.max(1, Math.floor(((Number.isFinite(endedAt) ? endedAt : Date.now()) - startedAt) / 1000)) : null;
+    const chapters = task.longDocState ? "已完成 " + (task.longDocState.completedChapters || []).length + " 章，累计约 " + (task.longDocState.chaptersEvidence || []).reduce((sum, item) => sum + (Number(item.actualChars) || 0), 0) + " 字。" : "";
+    const fileState = files.length
+      ? "文件改动保留在分支「" + (task.branch || "当前分支") + "」：" + files.join("、") + "；没有自动删除。"
+      : "目前没有已落盘的文件改动。";
+    const nextStep = task.longDocState ? "下一步可从第 " + ((task.longDocState.completedChapters || []).length + 1) + " 章继续，或先检查已保留的论文文件。" : "下一步可先查看分支改动，再决定是否重新发起任务。";
+    return "任务已停止。已完成 " + done + " 项；" + (active?.title ? "停止时正在「" + active.title + "」。" : "停止时没有正在运行的步骤。") + chapters + fileState + (elapsed === null ? "" : "本次共耗时约 " + elapsed + " 秒。") + nextStep;
+  }
   return "";
 }
 
@@ -166,7 +184,13 @@ export function restoreTaskThread({ task, notifiedStates, addMessage, api, onDif
       });
     } else if (diff.length) {
       const pr = task.pr?.url || task.prUrl || "";
-      addMessage("assistant", pr ? "当前变更与 PR：\n" + pr : "已恢复任务变更文件。", {
+      const paths = diff.map((item) => item?.path).filter(Boolean);
+      const restoredText = pr
+        ? "当前分支「" + (task.branch || "main") + "」的变更关联 PR：" + pr
+        : paths.length
+          ? "已重新读取分支「" + (task.branch || "main") + "」上的文件改动：" + paths.join("、") + "。"
+          : "已重新读取任务记录，目前没有可展示的文件改动。";
+      addMessage("assistant", restoredText, {
         modelUsed: task.modelUsed,
         retryText: task.instruction,
         at: task.updatedAt || task.createdAt,
@@ -200,10 +224,12 @@ export async function runTaskCancel({ api, task, pollController, addMessage, pai
   const btn = document.querySelector("#cancel-task");
   btn.disabled = true;
   try {
-    const result = await api.cancel(task.taskId, task.repo);
+    await api.cancel(task.taskId, task.repo);
     pollController?.abort();
-    addMessage("assistant", "已发送取消请求：" + result.status);
-    paint(await api.task(task.taskId, task.repo), { notify: true });
+    const latest = await api.task(task.taskId, task.repo);
+    const summary = buildStatusSummaryText(latest);
+    if (summary) addMessage("assistant", summary);
+    paint(latest, { notify: false });
   } catch (error) {
     addMessage("assistant", "取消失败：" + error.message);
   } finally {
@@ -247,6 +273,9 @@ export async function runTaskApprove({ api, task, approveBtn, approveCancelBtn, 
       const merged = error.data?.mergeSha || latest.mergeSha;
       paint({ ...latest, status: "PARTIALLY_DELIVERED", auditState: "partial", auditRecovery: error.data?.auditRecovery || latest.auditRecovery, ...(merged ? { mergeSha: merged } : {}), error: "" });
       addMessage("assistant", t("partialMergeNotice", { message: error.data?.message || error.message }), { modelUsed: task.modelUsed });
+    } else if (error?.code === "ci_not_green") {
+      paint({ ...latest, error: "" });
+      addMessage("assistant", "CI 门禁阻止了批准：当前提交的必需检查尚未全部通过，任务仍停留在等待审批。 " + error.message);
     } else {
       paint({ ...latest, error: "PR 合并失败：" + error.message });
       addMessage("assistant", "PR 合并失败，任务仍停留在等待审批：" + error.message);

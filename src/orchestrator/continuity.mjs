@@ -42,24 +42,24 @@ export function extractPrNumberHint(text, associatedPrNumbers = []) {
 function mergeHistory(chainNewestFirst) {
   const combined = [];
   const seen = new Set();
+  let order = 0;
   for (let i = chainNewestFirst.length - 1; i >= 0; i--) {
-    const t = chainNewestFirst[i];
-    const msgs = Array.isArray(t?.messages) ? t.messages : [];
-    for (const m of msgs) {
+    for (const m of Array.isArray(chainNewestFirst[i]?.messages) ? chainNewestFirst[i].messages : []) {
       if (!m || typeof m.content !== "string" || !m.content.trim()) continue;
       const key = `${m.role}:${m.content.slice(0, 120)}:${m.at || ""}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      combined.push({ role: m.role === "assistant" ? "assistant" : "user", content: m.content.slice(0, 4000) });
+      combined.push({ role: m.role === "assistant" ? "assistant" : "user", content: m.content.slice(0, 4000), at: m.at || "", order: order++ });
     }
   }
+  combined.sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0) || a.order - b.order);
   const picked = [];
   let chars = 0;
   for (let i = combined.length - 1; i >= 0 && picked.length < MAX_HISTORY_MESSAGES; i--) {
     const m = combined[i];
     if (chars + m.content.length > MAX_HISTORY_CHARS) break;
     chars += m.content.length;
-    picked.unshift(m);
+    picked.unshift({ role: m.role, content: m.content });
   }
   return picked;
 }
@@ -105,6 +105,10 @@ export async function resolveAncestorContext(env, userId, repo, startTask, { max
   const chain = [];
   const visited = new Set();
   let cur = startTask || null;
+  if (cur?.latestTaskId && env?.TASKS && userId && repo) {
+    const latest = await getTaskRecord(env, userId, repo, cur.latestTaskId).catch(() => null);
+    if (latest && latest.userId === userId && latest.repo === repo) cur = latest;
+  }
   let hops = 0;
 
   while (cur && hops < maxHops) {
@@ -150,9 +154,7 @@ export async function resolveAncestorContext(env, userId, repo, startTask, { max
   const boundPr = associatedPrs[0] || ancestorTask?.pr || ancestorTask?.inheritPr || null;
   const boundBranch = branchInfo.inheritBranch || (branchInfo.branchState === "merged_main" ? "main" : (ancestorTask?.branch || null));
 
-  const activePendingAction = isChatOrClarify(startTask) && startTask?.pendingAction?.status === "pending"
-    ? startTask.pendingAction
-    : null;
+  const activePendingAction = chain.find((t) => t?.pendingAction?.status === "pending")?.pendingAction || null;
 
   return {
     chain,

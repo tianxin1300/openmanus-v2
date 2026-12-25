@@ -124,6 +124,8 @@ test("progress renderer formats elapsed seconds, collapses to 1 row, and expands
       taskId: "abcdef1234567890",
       repo: "tianxin1300/openmanus-v2",
       status: "AWAITING_APPROVAL",
+      headSha: "a".repeat(40),
+      ci: { status: "completed", conclusion: "success", headSha: "a".repeat(40) },
       createdAt: "2026-12-23T00:00:00.000Z",
       updatedAt: "2026-12-23T00:00:15.000Z",
       pr: { number: 10, url: "https://github.com/tianxin1300/openmanus-v2/pull/10" },

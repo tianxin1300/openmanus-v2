@@ -113,15 +113,15 @@ test("service principal remains restricted to AUTH_ALLOWED_REPOS when creating t
     AUDIT: fakeAudit
   };
   const origFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ kind: "work" }) } }] }), { status: 200 });
+  globalThis.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ intent: "work", confidence: 0.95, missingSlots: [] }) } }] }), { status: 200 });
   try {
     const res = await handleChat(new Request("https://openmanus-v2.example/api/chat", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ message: "Add a small test file", repo: "tianxin1300/not-allowed-repo" })
     }), fakeEnv, serviceUser);
-    assert.equal(res.status, 403);
-    assert.deepEqual(await res.json(), { error: "human_user_required" });
+    assert.equal(res.status, 403, await res.clone().text());
+    assert.deepEqual(await res.json(), { error: "human_user_required", message: "只有已登录用户可以使用 GitHub App 仓库授权。" });
   } finally {
     globalThis.fetch = origFetch;
   }

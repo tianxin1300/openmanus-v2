@@ -202,7 +202,7 @@ test("list_runs, list_run_jobs (accepting skipped optional jobs, rejecting failu
   });
 
   const ci = await waitForChecks(passing.env, repo, patchSha, { authorizedRepos: [repo] });
-  assert.deepEqual(ci, { runId: 51305643559, runUrl, artifacts: [] });
+  assert.deepEqual(ci, { runId: 51305643559, runIds: [51305643559], runUrl, artifacts: [] });
   const pr = await createPullRequest(passing.env, repo, "code/task-contract1234", "[V2 Task] sample", "body", "main", { authorizedRepos: [repo] });
   assert.equal(pr.number, 99);
   assert.equal(pr.html_url, "https://github.com/" + repo + "/pull/99");

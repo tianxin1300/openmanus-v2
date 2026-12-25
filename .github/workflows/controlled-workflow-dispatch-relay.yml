@@ -1,0 +1,157 @@
+name: controlled-workflow-dispatch-relay
+run-name: Dispatch relay ${{ inputs.request_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_workflow:
+        description: V2 allowlisted workflow filename
+        required: true
+        type: string
+      target_ref:
+        description: Target workflow ref (main only)
+        required: true
+        type: string
+      target_inputs:
+        description: JSON object of validated workflow inputs
+        required: true
+        type: string
+      request_id:
+        description: Gateway-generated idempotency key
+        required: true
+        type: string
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  dispatch:
+    if: github.actor == 'openmanus-gateway-app[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Validate request and dispatch one approved V2 workflow
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURRENT_REPOSITORY: ${{ github.repository }}
+          TRIGGER_ACTOR: ${{ github.actor }}
+          TARGET_WORKFLOW: ${{ inputs.target_workflow }}
+          TARGET_REF: ${{ inputs.target_ref }}
+          TARGET_INPUTS: ${{ inputs.target_inputs }}
+          REQUEST_ID: ${{ inputs.request_id }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, urllib.request, urllib.error
+
+          repo = os.environ.get("CURRENT_REPOSITORY", "")
+          actor = os.environ.get("TRIGGER_ACTOR", "")
+          workflow = os.environ.get("TARGET_WORKFLOW", "")
+          ref = os.environ.get("TARGET_REF", "")
+          request_id = os.environ.get("REQUEST_ID", "")
+          token = os.environ.get("GITHUB_TOKEN", "")
+          if repo != "tianxin1300/openmanus-v2":
+              raise SystemExit("relay_repository_scope_denied")
+          if actor != "openmanus-gateway-app[bot]":
+              raise SystemExit("relay_actor_not_authorized")
+          if not re.fullmatch(r"mcp-[0-9a-f]{48}", request_id):
+              raise SystemExit("relay_request_id_invalid")
+          if ref != "main" or not token:
+              raise SystemExit("relay_target_ref_or_token_invalid")
+          try:
+              inputs = json.loads(os.environ.get("TARGET_INPUTS", ""))
+          except Exception:
+              raise SystemExit("relay_target_inputs_invalid_json")
+          if not isinstance(inputs, dict) or inputs.get("request_id") != request_id:
+              raise SystemExit("relay_target_request_id_mismatch")
+
+          if workflow == "workspace-runner.yml":
+              required = {"repo", "branch", "task_id", "tool_call_id", "commands_json", "timeout_sec", "snapshot_sha", "request_id"}
+              if set(inputs) != required:
+                  raise SystemExit("relay_workspace_runner_input_schema_invalid")
+              branch = str(inputs["branch"])
+              branch_parts = branch.split("/")
+              if inputs["repo"] != repo or not re.fullmatch(r"code/[A-Za-z0-9._/-]{1,160}", branch) or any(part in {"", ".", ".."} for part in branch_parts):
+                  raise SystemExit("relay_workspace_branch_scope_denied")
+              if len(str(inputs["commands_json"])) > 8000:
+                  raise SystemExit("relay_workspace_command_payload_too_large")
+              if not re.fullmatch(r"task-[A-Za-z0-9][A-Za-z0-9._:-]{7,100}", str(inputs["task_id"])):
+                  raise SystemExit("relay_task_id_invalid")
+              if not re.fullmatch(r"[A-Za-z0-9._:-]{8,160}", str(inputs["tool_call_id"])):
+                  raise SystemExit("relay_tool_call_id_invalid")
+              if not re.fullmatch(r"[0-9a-f]{40}", str(inputs["snapshot_sha"])):
+                  raise SystemExit("relay_snapshot_sha_invalid")
+              try:
+                  timeout = int(inputs["timeout_sec"])
+                  commands = json.loads(str(inputs["commands_json"]))
+              except Exception:
+                  raise SystemExit("relay_workspace_command_payload_invalid")
+              if timeout < 10 or timeout > 300 or not isinstance(commands, list) or not 1 <= len(commands) <= 20:
+                  raise SystemExit("relay_workspace_command_bounds_invalid")
+              for command in commands:
+                  if not isinstance(command, dict) or set(command) != {"ok", "command", "binary", "args"}:
+                      raise SystemExit("relay_workspace_command_shape_invalid")
+                  if command.get("ok") is not True or not isinstance(command.get("command"), str) or len(command["command"]) > 512:
+                      raise SystemExit("relay_workspace_command_invalid")
+                  if command.get("binary") not in {"node", "npm", "git", "ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "echo", "pwd", "test", "mkdir", "cp", "mv"}:
+                      raise SystemExit("relay_workspace_binary_not_allowlisted")
+                  if not isinstance(command.get("args"), list) or any(not isinstance(arg, str) or len(arg) > 512 for arg in command["args"]):
+                      raise SystemExit("relay_workspace_args_invalid")
+          elif workflow == "ci.yml":
+              required = {"mode", "source", "task_id", "expected_merge_sha", "target_version_id", "request_id"}
+              if set(inputs) != required or inputs["mode"] not in {"smoke-only", "deploy-manual", "rollback-manual"}:
+                  raise SystemExit("relay_ci_input_schema_invalid")
+              if inputs["mode"] == "rollback-manual" and not re.fullmatch(r"[0-9a-fA-F-]{36}", str(inputs["target_version_id"])):
+                  raise SystemExit("relay_rollback_target_invalid")
+              if inputs["mode"] == "deploy-manual" and inputs["expected_merge_sha"] and not re.fullmatch(r"[0-9a-f]{40}", str(inputs["expected_merge_sha"])):
+                  raise SystemExit("relay_deploy_merge_sha_invalid")
+              if len(str(inputs["task_id"])) > 128 or len(str(inputs["source"])) > 80:
+                  raise SystemExit("relay_ci_input_bounds_invalid")
+          else:
+              raise SystemExit("relay_workflow_not_allowlisted")
+
+          # Verify the named workflow is active and the target ref resolves before dispatch.
+          headers = {
+              "Accept": "application/vnd.github+json",
+              "Authorization": "Bearer " + token,
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "openmanus-v2-controlled-relay",
+          }
+          def api(path, method="GET", body=None):
+              data = None if body is None else json.dumps(body).encode()
+              request = urllib.request.Request("https://api.github.com/repos/" + repo + path, data=data, headers=headers, method=method)
+              try:
+                  with urllib.request.urlopen(request, timeout=20) as response:
+                      return response.status, json.loads(response.read() or b"{}")
+              except urllib.error.HTTPError as error:
+                  raise SystemExit("relay_github_api_rejected_http_" + str(error.code))
+              except Exception:
+                  raise SystemExit("relay_github_api_request_failed")
+          status, workflow_info = api("/actions/workflows/" + workflow)
+          if status != 200 or workflow_info.get("state") != "active" or workflow_info.get("path") != ".github/workflows/" + workflow:
+              raise SystemExit("relay_target_workflow_unavailable")
+          status, ref_info = api("/git/ref/heads/main")
+          if status != 200 or not re.fullmatch(r"[0-9a-f]{40}", str(ref_info.get("object", {}).get("sha", ""))):
+              raise SystemExit("relay_target_ref_unavailable")
+
+          # Idempotency: the same request_id cannot dispatch the same target twice.
+          status, runs = api("/actions/workflows/" + workflow + "/runs?event=workflow_dispatch&per_page=100")
+          if status != 200:
+              raise SystemExit("relay_target_run_lookup_failed")
+          current_run_id = os.environ.get("CURRENT_RUN_ID", "")
+          duplicate = next((run for run in runs.get("workflow_runs", [])
+                            if request_id in str(run.get("display_title", ""))
+                            and str(run.get("id", "")) != current_run_id), None)
+          if duplicate:
+              raise SystemExit("relay_duplicate_request_id:" + str(duplicate.get("id")))
+          status, _ = api("/actions/workflows/" + workflow + "/dispatches", "POST", {"ref": ref, "inputs": inputs})
+          if status not in (200, 204):
+              raise SystemExit("relay_target_dispatch_failed")
+          print("target_workflow=" + workflow)
+          print("target_ref=" + ref)
+          print("request_id=" + request_id)
+          print("target_dispatch_accepted=true")
+          PY

@@ -45,7 +45,7 @@
 | 遥控入口 | `#home-remote-row` | 打开遥控面板 | `toolsSheet.open("remote")` | 一致 |
 | 项目区仓库标题 | `home.mjs` 动态生成 | 展开/收起项目区 | 切换 `projectsExpanded` 并重绘 | 一致 |
 | 项目区仓库项 | `home.mjs` 动态生成 | 进入仓库工作区 | `enterRepoWorkspace()`，更新仓库并刷新首页 | 一致 |
-| 项目区新建对话 | 动态生成 | 新建对话 | 调用 `onNewChat()` 聚焦输入框 | 一致 |
+| 项目区新建对话 | 动态生成 | 新建对话 | 显式调用 `onNewChat()`，清空当前会话、进入聊天区并聚焦输入框 | 一致 |
 | 对话列表主区域 | 动态生成 | 打开对话 | 调用 `onOpenTask()` | 一致 |
 | 对话长按 | 动态生成 | 打开操作菜单 | `pointerdown` 定时后调用 `onOpenItemMenu()` | 一致 |
 | 对话更多按钮 | 动态生成 | 打开操作菜单 | 调用 `onOpenItemMenu()` | 一致 |
@@ -66,6 +66,8 @@
 | 插件面板关闭 | `#tools-close` | 关闭面板 | `close()` | 一致 |
 | 插件面板返回 | `#tools-back` | 返回工具主菜单 | `setView("main")` | 一致 |
 | 插件面板搜索 | `#tools-search` | 搜索工具 | 过滤工具主菜单或插件工具列表 | 一致 |
+
+**会话连续性不变量（PR #79）：** `conversationThreadId` 是稳定的 TaskRecord 对话身份；`rootThreadId` 只记录服务端派生的任务谱系，不接受客户端覆盖。工作任务保存 `conversationThreadId`，对话主记录的 `latestTaskId` 指向最新任务。待澄清状态（候选选项、选择索引、待删路径）保存在主记录并跨回合恢复。首页继续发送复用当前线程；只有用户显式点击新建对话或清空对话入口才重置当前线程。
 
 对应代码位置：
 - 原版首页按钮结构：`frontend/index.html`（基线 056fe8e1）。
@@ -329,6 +331,20 @@ const selected = selectionInitialized
 - 当前仓库失效处理补充：`refreshGitHubApp()` 更新 `allowedRepos` 后只重绘顶部仓库菜单和首页分组，没有像 `onGitHubAppUpdated()` 那样检查当前 `repo()` 是否仍在 `allowedRepos` 中并切换/清空；因此刷新后当前仓库可能残留为不再允许的仓库。此处是前端状态同步缺口，不等同于服务端授权已被修改。
 - PKCE 阶段纠正：Installation 阶段 callback 消费 installation state 后生成 `codeVerifier` 与 S256 challenge，并保存新的 `phase: "oauth"` state；随后 OAuth callback 才使用该 verifier 交换 code。state 校验/消费贯穿阶段，PKCE verifier 属于 OAuth 阶段，不应笼统描述为 Installation 初始跳转本身的 PKCE。
 - 本次仅修正文档和证据边界；未修改业务代码、测试、CI、Secret 或生产资源，未部署。
+### 2.3 2026-12-25：运行中消息、长文流水线、异步部署与文案改造
+
+- 实时基线：GitHub API 回读 main 为 bb8765657601a8acd408bbbc292186a33ede4a62；创建本次工作分支前，开放 PR 列表为空。工作分支 code/runtime-intent-longdoc-unification 直接以该 SHA 为基底。
+- 本次用户明确授权 GPT 在一个 PR 内实施以下改造；未授权合并或生产部署。
+- 意图分流：增加确定性规则、配置化语义例句与结构化模型兜底；第二层使用本地字符/词元哈希向量和余弦相似度，不调用远程 embedding API；审计记录命中层级、意图、置信度和耗时。该实现是低延迟词元向量近似，不等同于预训练通用语义向量。运行中提问不写入任务消息，纠偏写入后续执行上下文，命令先询问解释或执行，模糊删除先询问目标。当前 Worker 没有通用终端执行器；用户选择执行时明确说明命令未运行，wrangler deploy 引导到应用内统一部署队列，危险命令先说明仓库/分支影响范围。
+- 取消反馈：任务取消后回读真实任务状态、已完成步骤、当前步骤、耗时和分支文件；已写入文件默认保留，不自动删除。
+- 长文：跳过通用动态规划；按章节逐章生成、逐章落盘和显示真实进度；文件名由标题生成；模型请求单次超时 60 秒并记录心跳；最终文件写入后 30 秒内进入验证，否则失败并说明卡点。
+- 异步交付：PR 创建后不等待 CI 完成；由任务记录现有 Durable Object alarm 后台回写 CI 状态。应用内手动部署与 main 自动部署均触发同一 ci.yml 生产部署 Job，共用 deploy-production concurrency 队列；任务卡后台回读部署运行、Version 和来源通道。
+- GitHub App 校验：安装仓库列表请求遇到 401 时清除缓存并刷新 Installation Token 后重试一次；错误码保留在审计，用户界面显示中文原因。
+- 文案与耗时：模型生成的纯英文步骤名转换为中文任务名；取消、纠偏和部署反馈引用真实状态；未测量的 0ms 耗时不再显示。
+- 验收资产：新增三层路由、运行中三类消息、长文单流水线、60 秒心跳/超时、30 秒验证交接、取消文件处置和耗时测试；UI 截图脚本新增桌面/移动端完整对话截图及模板句、英文步骤名、机器码检查。
+- 工具通道：本轮 mcp__my_github_mcp 对 V2 仓库的直接查询返回 repository_not_allowlisted；仓库文件操作通过已连接 GitHub Connector 完成。应用运行时仍复用既有 MY_GITHUB_MCP Service Binding 执行手动部署工作流分发，没有重建凭据或修改 allowlist。
+- 当前状态：代码已写入临时工作分支；本记录更新时尚未创建 PR、尚未运行 CI。待 PR CI、UI 截图和 500 行门禁完成后补录准确 Head/Run 证据。main 未修改，生产未部署。
+
 ## 3. 修复方案（全部待批准，未授权实施）
 
 以下是基于本次审计提出的方案，不是已实施事实。任何一项未获批准前，不得据此修改代码。用户已明确限定：`home.mjs`、`menus.mjs`、服务端存储结构不许动。
@@ -600,8 +616,8 @@ const selected = selectionInitialized
 ### 6.1 GitHub 代码状态
 
 - 当前分支：`main`。
-- 当前 main SHA（本次任务创建分支时回读）：`6e08bd6aa8a57824794dc2ef03411105264e18ba`。此前 PR #56 merge SHA `92a28cf696a7b8649b1344119df54a9a7dbad501` 为历史记录，不代表当前 main。
-- 最近合并：PR #56，Head `73de7a839713c8782187e324c4f5d6b02784dbfc`，merge SHA `92a28cf696a7b8649b1344119df54a9a7dbad501`。
+- 当前 main SHA（2026-12-25 GitHub branch API 实时回读）：`bb8765657601a8acd408bbbc292186a33ede4a62`。文档先前记录的 `6e08bd6aa8a57824794dc2ef03411105264e18ba` 已过期。
+- 最近合并：PR #77，Head `b3503dbcb359df5857781823e1f5a8ca0880a78b`，merge SHA `bb8765657601a8acd408bbbc292186a33ede4a62`。
 - 本次文档 PR：PR #55，分支 `docs/project-memory-github-callback-audit`；只更新 `docs/PROJECT_MEMORY.md` 并保持旧文件 `docs/PROJECT-MEMORY.md` 删除；未合并，等待 CI 和用户批准。
 
 ### 6.2 生产状态

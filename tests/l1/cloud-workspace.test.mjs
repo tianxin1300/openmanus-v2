@@ -1,9 +1,10 @@
 import test from "node:test";
+import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { AuditRecord } from "../../src/audit/audit-record.mjs";
-import { auditFor } from "../../src/audit/index.mjs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
+import { auditFor } from "../../src/audit/index.mjs";
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 import { createExecutionEnvelope } from "../../src/contracts/v1/execution-context.mjs";
 import { validateWorkspaceCommand, validateCommandBatch } from "../../src/workspace/command-policy.mjs";
@@ -39,6 +40,7 @@ function makeRepoHarness({ repo, branch, initialSha, initialFiles = {} }) {
   const files = new Map(Object.entries(initialFiles));
   const commits = new Map([[initialSha, new Map(files)]]);
   const mcpCalls = [];
+  let dispatchedToolCallId = "";
   const nextSha = () => {
     seq += 1;
     const s = ("0000000000000000000000000000000000000000" + seq.toString(16)).slice(-40);
@@ -90,6 +92,20 @@ function makeRepoHarness({ repo, branch, initialSha, initialFiles = {} }) {
         }
         return ok({ ok: true, sha: headSha });
       }
+      if (name === "dispatch_workflow") {
+        dispatchedToolCallId = args.target_inputs.tool_call_id;
+        return ok({ dispatched: true });
+      }
+      if (name === "list_runs") {
+        return ok({ workflow_runs: [{
+          id: 7001, display_title: "Workspace Exec " + dispatchedToolCallId,
+          path: ".github/workflows/workspace-runner.yml@refs/heads/main",
+          created_at: new Date().toISOString(), status: "completed", conclusion: "success",
+          html_url: "https://github.com/acme-org/ws-repo/actions/runs/7001",
+        }] });
+      }
+      if (name === "list_run_jobs") return ok({ jobs: [{ id: 7002, name: "exec", status: "completed", conclusion: "success" }] });
+      if (name === "get_job_logs") return ok("AFTER_SHA=" + headSha + "\nCHANGED_PATHS=src/demo.mjs\nSTDOUT: PASS");
       return ok({ ok: true });
     },
   };
@@ -172,9 +188,47 @@ test("command policy blocks dangerous commands and shell injection while permitt
     "git push --force origin main",
     "node -e console.log(1)",
     "cat ../../etc/passwd",
+    "npx playwright test",
+    "npm run deploy",
+    "git checkout main",
   ]) {
     assert.equal(validateWorkspaceCommand(bad).ok, false, "must block: " + bad);
   }
+});
+
+test("Workspace Runner consumes structured argv and isolates write credentials from commands", async () => {
+  const workflow = await readFile(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
+  const ciWorkflow = await readFile(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const commandStart = workflow.indexOf("Execute allowlisted commands");
+  const commitStart = workflow.indexOf("Commit task branch updates without credentials");
+  const commandStep = workflow.slice(commandStart, commitStart);
+  assert.ok(commandStart >= 0 && commitStart > commandStart);
+  assert.match(commandStep, /spawnSync\(binary, args/);
+  assert.equal(commandStep.includes("secrets.GITHUB_TOKEN"), false);
+  assert.match(commandStep, /GITHUB_TOKEN: ""/);
+  assert.match(commandStep, /ACTIONS_RUNTIME_TOKEN: ""/);
+  assert.match(commandStep, /sudo -u nobody/);
+  assert.doesNotMatch(commandStep, /split\(\/\\s\+\//);
+  assert.match(workflow, /persist-credentials: false/);
+  assert.match(workflow, /runner_repository_input_mismatch/);
+  assert.match(ciWorkflow, /Validate GitHub Actions workflow YAML/);
+  assert.match(workflow, /Push task branch updates with scoped token/);
+  assert.match(workflow, /core\.hooksPath=\/dev\/null/);
+});
+
+test("default Workspace Runner dispatch waits for completion and returns stdout and run identity", async () => {
+  const { env, principal, task } = await makeWorkspaceEnv();
+  const result = await executeWorkspaceTool({
+    env, principal, task, toolName: "workspace_exec",
+    args: { commands: ["npm test"], timeout_ms: 10000 },
+    agentProvider: "gpt", toolCallId: "tc-default-runner",
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.status, "completed");
+  assert.equal(result.run_id, 7001);
+  assert.match(result.run_url, /actions\/runs\/7001/);
+  assert.match(result.logs.join("\n"), /STDOUT: PASS/);
+  assert.deepEqual(result.changed_paths, ["src/demo.mjs"]);
 });
 
 test("workspace_exec runs batched commands via runner, blocks injection, and records audit", async () => {
@@ -208,6 +262,8 @@ test("workspace_exec runs batched commands via runner, blocks injection, and rec
   assert.deepEqual(okRes.logs, ["PASS 1/1"]);
   assert.equal(dispatched.branch, task.branch);
   assert.equal(dispatched.timeoutSec, 45);
+  assert.deepEqual(dispatched.commands.map((item) => item.command), ["npm test", "git status"]);
+  assert.deepEqual(dispatched.commands[0].args, ["test"]);
   assert.ok(okRes.snapshot_id.startsWith("snap-"));
 
   const events = await readAuditEvents();
@@ -382,74 +438,51 @@ test("secret write API writes CF and GH targets with zero plaintext in response 
   assert.equal((await metaRes.text()).includes(dummyVal), false);
 });
 
-test("workspace_exec cancels timed-out runner run and records tool_call_id in Evidence Ledger", async () => {
+
+test("workspace_exec cancels timed-out runner and records tool_call_id in the evidence ledger", async () => {
   const { env, principal, task, harness, initialSha, readAuditEvents, readLedger } = await makeWorkspaceEnv();
   const res = await executeWorkspaceTool({
-    env,
-    principal,
-    task,
-    toolName: "workspace_exec",
-    agentProvider: "gemini-2.5-pro",
-    toolCallId: "tc-timeout-9",
-    args: { commands: ["npm test"], timeout_ms: 10000 },
-    runnerDispatch: async () => ({
-      status: "timed_out",
-      runId: 987654,
-      afterSha: initialSha,
-      changedPaths: [],
-      logs: [{ command: "npm test", timedOut: true, exitCode: 124, stdout: "", stderr: "timed out" }],
-    }),
+    env, principal, task, toolName: "workspace_exec", agentProvider: "gemini-2.5-pro",
+    toolCallId: "tc-timeout-9", args: { commands: ["npm test"], timeout_ms: 10000 },
+    runnerDispatch: async () => ({ status: "timed_out", runId: 987654, afterSha: initialSha, changedPaths: [],
+      logs: [{ command: "npm test", timedOut: true, exitCode: 124, stdout: "", stderr: "timed out" }] }),
   });
-  assert.equal(res.ok, false);
-  assert.equal(res.status, "timed_out");
-  assert.equal(res.cancelled, true);
-  assert.equal(res.run_id, 987654);
-  const cancelCall = harness.mcpCalls.find((c) => c.name === "cancel_run");
-  assert.ok(cancelCall, "cancel_run must be invoked on timed_out runner run");
-  assert.equal(cancelCall.args.run_id, 987654);
-  assert.equal(cancelCall.args.repo, task.repo);
-
+  assert.equal(res.ok, false); assert.equal(res.status, "timed_out");
+  assert.equal(res.cancelled, true); assert.equal(res.run_id, 987654);
+  const cancel = harness.mcpCalls.find((call) => call.name === "cancel_run");
+  assert.ok(cancel); assert.equal(cancel.args.run_id, 987654); assert.equal(cancel.args.repo, task.repo);
   const events = await readAuditEvents();
-  const execEv = events.find((e) => e.type === "workspace.tool.executed");
-  assert.equal(execEv.payload.cancelled, true);
-  assert.equal(execEv.payload.run_id, 987654);
-  assert.equal(execEv.payload.tool_call_id, "tc-timeout-9");
-  assert.equal(execEv.payload.agent_provider, "gemini");
-
+  const event = events.find((item) => item.type === "workspace.tool.executed");
+  assert.equal(event.payload.cancelled, true); assert.equal(event.payload.run_id, 987654);
+  assert.equal(event.payload.tool_call_id, "tc-timeout-9"); assert.equal(event.payload.agent_provider, "gemini");
   const ledger = await readLedger();
   assert.equal(ledger.last_workspace_tool_call_id, "tc-timeout-9");
   assert.equal(ledger.last_workspace_provider, "gemini");
 });
 
-test("secret metadata is isolated per user ID in TASKS DO without storing plaintext", async () => {
+test("secret binding metadata is isolated per user and never stores plaintext in metadata", async () => {
   const { env, principal: userA } = await makeWorkspaceEnv({ userId: "u-alpha" });
   env.TASKS = makeDoNamespace(TaskRecord);
   const userB = { ...userA, userId: "u-beta", actorId: "actor-server-u-beta" };
-  const secretVal = ["sec", "userA", "only"].join("-");
+  const secretVal = "sec-userA-only";
   const fetchFn = async () => Response.json({ success: true });
-
-  const wRes = await writeSecretBinding(new Request("https://app.internal/api/settings/secrets", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
+  const response = await writeSecretBinding(new Request("https://app.internal/api/settings/secrets", {
+    method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name: "USER_A_KEY", value: secretVal, target: "cloudflare", kind: "secret" }),
   }), env, userA, { fetchFn });
-  assert.equal(wRes.status, 200);
-
-  const listA = await (await listSecretBindingsMetadata(env, userA)).json();
-  const listB = await (await listSecretBindingsMetadata(env, userB)).json();
-  assert.equal(listA.userBindings.length, 1);
-  assert.equal(listA.userBindings[0].keyName, "USER_A_KEY");
+  assert.equal(response.status, 200);
+  const [listA, listB] = await Promise.all([
+    listSecretBindingsMetadata(env, userA).then((res) => res.json()),
+    listSecretBindingsMetadata(env, userB).then((res) => res.json()),
+  ]);
+  assert.equal(listA.userBindings.length, 1); assert.equal(listA.userBindings[0].keyName, "USER_A_KEY");
   assert.equal(listA.userBindings[0].valueLength, secretVal.length);
-  assert.equal(JSON.stringify(listA).includes(secretVal), false);
-  assert.equal(listB.userBindings.length, 0);
+  assert.equal(JSON.stringify(listA).includes(secretVal), false); assert.equal(listB.userBindings.length, 0);
 });
 
-test("workspace-runner workflow enforces command policy parity and writes summary to RUNNER_TEMP", () => {
-  const wf = readFileSync(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
-  assert.ok(wf.includes("gitAllowed"), "runner must allowlist git subcommands");
-  assert.ok(wf.includes("npmAllowed"), "runner must allowlist npm subcommands");
-  assert.ok(wf.includes("nodeDenied"), "runner must block inline node eval flags");
-  assert.ok(wf.includes("RUNNER_TEMP"), "runner must store result JSON in RUNNER_TEMP");
-  assert.ok(wf.includes("CHANGED_PATHS="), "runner must emit changed paths");
+test("workspace runner enforces command policy parity and writes result summaries to RUNNER_TEMP", () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
+  assert.ok(workflow.includes("allowedGit")); assert.ok(workflow.includes("allowedNpm"));
+  assert.ok(workflow.includes("nodeDeniedFlags")); assert.ok(workflow.includes("RUNNER_TEMP"));
+  assert.ok(workflow.includes("CHANGED_PATHS=")); assert.ok(workflow.includes("STDOUT:"));
 });
-

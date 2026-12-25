@@ -1,5 +1,6 @@
 import { getPullRequestInfo, listPullRequestFiles } from "../tools/github.mjs";
 import { extractPrNumberHint } from "./continuity.mjs";
+import { commandNeedsImpactConfirmation, isCommandExecuteIntent, isCommandExplainIntent, isDeploymentCommand, isExplicitHighImpactConfirmation } from "./command-confirmation.mjs";
 
 const CODE_FILE_EXT_RE = "(?:md|markdown|mdx|txt|mjs|js|cjs|ts|tsx|jsx|json|yml|yaml|toml|html|css|sh|py|sql)";
 const GITHUB_PR_URL_RE = /https?:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/(\d{1,6})(?:[/?#][^\s]*)?/gi;
@@ -175,6 +176,7 @@ export function buildPendingAction({ actionType = "modify_file", knownParams = {
       prUrl: knownParams.prUrl || null,
       branch: knownParams.branch || null,
       targetPaths: Array.isArray(knownParams.targetPaths) ? [...new Set(knownParams.targetPaths)] : [],
+      ...(typeof knownParams.command === "string" ? { command: knownParams.command.slice(0, 2000) } : {}),
     },
     missingSlots: Array.isArray(missingSlots) && missingSlots.length ? [...new Set(missingSlots)] : ["targetPath"],
     candidateOptions: (Array.isArray(candidateOptions) ? candidateOptions : []).slice(0, 20).map((o) => ({
@@ -194,9 +196,7 @@ export function buildClarifyForResult({ message, question, repo, continuity, res
   const prNumber = resolvedPrCtx?.pr?.number || continuity?.boundPr?.number || null;
   const prUrl = resolvedPrCtx?.pr?.url || continuity?.boundPr?.url || null;
   const branch = resolvedPrCtx?.branch || continuity?.boundBranch || null;
-  let actionType = inferActionType(message, "");
-  if (!actionType) actionType = inferActionType(question, "clarify_general");
-  if (actionType === "clarify_general" && explicitPaths.length) actionType = "modify_file";
+  const actionType = inferActionType(message, "clarify_general");
   const missingSlots = [];
   if (!explicitPaths.length && actionType !== "clarify_general") missingSlots.push("targetPath");
   else if (explicitPaths.length && /吗[？?]?$|确认/.test(question)) missingSlots.push("confirmation");
@@ -246,13 +246,15 @@ export function resolveDirectDeleteBeforeClassifier({ message, repo, continuity,
   }
   if (candidates.length === 1) {
     const targetPaths = [candidates[0].path];
-    const resolvedAction = { actionType: "delete_file", targetPaths, prNumber: candidates[0].prNumber || prNumber, branch: candidates[0].branch || branch };
-    return {
-      kind: "work",
-      instruction: buildActionInstruction("delete_file", targetPaths, message),
-      resolvedAction,
-      skipReplayHistory: true,
-    };
+    const question = `确认删除 PR #${prNumber || candidates[0].prNumber || ""} 中的 ${targetPaths[0]} 吗？回复“确认删除”才会执行。`;
+    const pendingAction = buildPendingAction({
+      actionType: "delete_file",
+      knownParams: { repo, prNumber, prUrl, branch, targetPaths },
+      missingSlots: ["confirmation"],
+      candidateOptions: candidates,
+      question,
+    });
+    return { kind: "clarify", question, pendingAction };
   }
   if (candidates.length > 1) {
     const question = buildNumberedDeleteQuestion(candidates, prNumber);
@@ -279,6 +281,14 @@ export function resolveDirectDeleteBeforeClassifier({ message, repo, continuity,
   return null;
 }
 
+function parseCandidateSelection(message, candidates) {
+  if (!Array.isArray(candidates) || !candidates.length) return [];
+  const numbers = [...String(message || "").matchAll(/\d{1,2}/g)].map((m) => Number(m[0]));
+  const indexes = numbers.length ? numbers : (/全部|全选|都要|所有|all/i.test(String(message || "")) ? candidates.map((_, i) => i + 1) : []);
+  if (!indexes.length || indexes.some((n) => n < 1 || n > candidates.length)) return [];
+  return [...new Set(indexes)];
+}
+
 export function resolvePendingActionTurn({ pendingAction, message, repo, continuity, resolvedPrCtx, hasPrRef = false }) {
   if (!pendingAction || pendingAction.status !== "pending") return null;
   const trimmed = String(message || "").trim();
@@ -286,13 +296,31 @@ export function resolvePendingActionTurn({ pendingAction, message, repo, continu
 
   if (looksLikeCancelIntent(trimmed)) {
     return {
-      matched: true,
-      decision: "cancel",
-      clearPendingAction: true,
-      reply: "已取消该待办操作。",
+      matched: true, decision: "cancel", clearPendingAction: true,
+      reply: pendingAction.actionType === "command_confirmation" ? "已取消这条命令请求；命令尚未执行。" : "已取消待办操作，尚未对仓库文件做出改动。",
     };
   }
 
+  if (pendingAction.actionType === "command_confirmation") {
+    const command = String(pendingAction.knownParams?.command || "").trim();
+    if (!command || isCommandExplainIntent(trimmed) || !isCommandExecuteIntent(trimmed)) return null;
+    const needsSecondConfirmation = commandNeedsImpactConfirmation(command);
+    if (needsSecondConfirmation && (!pendingAction.impactConfirmed || !isExplicitHighImpactConfirmation(trimmed))) {
+      const confirmedPendingAction = { ...pendingAction, impactConfirmed: true };
+      return {
+        matched: true, decision: "clarify", clearPendingAction: false, pendingAction: confirmedPendingAction,
+        question: "该命令涉及删除、覆盖、权限或生产影响。目标仓库「" + String(pendingAction.knownParams?.repo || "") +
+          "」，分支「" + String(pendingAction.knownParams?.branch || "尚未绑定任务分支") +
+          "」。请再次明确回复「确认影响并执行」；未收到二次确认前不会运行命令。",
+      };
+    }
+    return {
+      matched: true, decision: "execute", clearPendingAction: true, skipReplayHistory: true,
+      instruction: "在任务工作区执行已确认命令：" + command,
+      resolvedAction: { actionType: isDeploymentCommand(command) ? "deployment_command" : "workspace_exec", command, branch: pendingAction.knownParams?.branch || continuity?.boundBranch || resolvedPrCtx?.branch || null, impactConfirmed: true },
+      auditType: "task.command.confirmed",
+    };
+  }
   const candidates = normalizeCandidateFiles(
     continuity,
     resolvedPrCtx?.files?.length ? resolvedPrCtx : { files: pendingAction.candidateOptions || [] },
@@ -304,12 +332,12 @@ export function resolvePendingActionTurn({ pendingAction, message, repo, continu
   // General non-file clarify (e.g. "要只说明还是改代码？") with no candidates: allow explicit full sentence re-routing while clearing pending.
   const isGeneralClarify = pendingAction.actionType === "clarify_general" && !pendingAction.candidateOptions?.length && !(pendingAction.knownParams?.targetPaths?.length);
   const explicitPaths = extractExplicitPathsFromText(trimmed, candidates);
-  const idxMatch = trimmed.match(/^(?:第\s*)?(\d{1,2})(?:\s*(?:个|项|号))?$/);
-  const idxChoice = idxMatch && candidates.length ? candidates[Number(idxMatch[1]) - 1] : null;
+  const selectedIndexes = parseCandidateSelection(trimmed, candidates);
+  const idxChoice = selectedIndexes.length === 1 ? candidates[selectedIndexes[0] - 1] : null;
   const chooseAll = /^(?:全部|都要|所有|都删了?|all)[！!。.\s]*$/i.test(trimmed) && candidates.length > 0;
-  const confirmed = looksLikeConfirmIntent(trimmed) || (pendingAction.actionType === "delete_file" && looksLikeDeleteIntent(trimmed));
+  const confirmed = looksLikeConfirmIntent(trimmed) || (looksLikeDeleteIntent(trimmed) && (pendingAction.actionType === "delete_file" || (pendingAction.actionType === "clarify_general" && candidates.length > 0)));
 
-  if (isGeneralClarify && !hasPrRef && !idxChoice && !(confirmed && candidates.length)) {
+  if (isGeneralClarify && !hasPrRef && !selectedIndexes.length && !idxChoice && !(confirmed && candidates.length)) {
     return null;
   }
 
@@ -327,7 +355,8 @@ export function resolvePendingActionTurn({ pendingAction, message, repo, continu
       };
     }
     if (candidates.length === 1) {
-      const actionType = pendingAction.actionType === "clarify_general" ? "delete_file" : pendingAction.actionType;
+      const actionType = pendingAction.actionType === "clarify_general" ? inferActionType(trimmed, "clarify_general") : pendingAction.actionType;
+      if (actionType === "clarify_general") return { matched: true, decision: "clarify", clearPendingAction: false, pendingAction, question: "请明确要查看、解释、修改还是删除这个文件；未确认前不会改动仓库。" };
       const targetPaths = [candidates[0].path];
       return {
         matched: true,
@@ -358,7 +387,27 @@ export function resolvePendingActionTurn({ pendingAction, message, repo, continu
 
   let resolvedPaths = [];
   if (explicitPaths.length) resolvedPaths = explicitPaths;
-  else if (idxChoice) resolvedPaths = [idxChoice.path];
+  else if (pendingAction.missingSlots?.includes("confirmation") && pendingAction.knownParams?.targetPaths?.length) {
+    const sameSelection = selectedIndexes.length && selectedIndexes.length === pendingAction.selectionIndexes?.length && selectedIndexes.every((n, i) => n === pendingAction.selectionIndexes[i]);
+    if (confirmed || sameSelection) resolvedPaths = pendingAction.knownParams.targetPaths;
+    else if (selectedIndexes.length) {
+      const selectedPaths = candidates.filter((_, i) => selectedIndexes.includes(i + 1)).map((c) => c.path); const nextPendingAction = { ...buildPendingAction({ actionType: pendingAction.actionType, knownParams: { repo, prNumber, prUrl, branch, targetPaths: selectedPaths }, missingSlots: ["confirmation"], candidateOptions: candidates, question: "已将选择更新为「" + selectedPaths.join("、") + "」。请再次回复「" + selectedIndexes.join("+") + "」确认删除。" }), selectionIndexes: selectedIndexes };
+      return { matched: true, decision: "clarify", clearPendingAction: false, pendingAction: nextPendingAction, question: nextPendingAction.question };
+    }
+  } else if (pendingAction.missingSlots?.includes("targetPath") && selectedIndexes.length > 1) {
+    const selectedPaths = candidates.filter((_, i) => selectedIndexes.includes(i + 1)).map((c) => c.path);
+    const nextPendingAction = {
+      ...buildPendingAction({
+        actionType: pendingAction.actionType,
+        knownParams: { repo, prNumber, prUrl, branch, targetPaths: selectedPaths },
+        missingSlots: ["confirmation"],
+        candidateOptions: candidates,
+        question: "已选择「" + selectedPaths.join("、") + "」。请再次回复「" + selectedIndexes.join("+") + "」确认删除；未确认前不会删除文件。",
+      }),
+      selectionIndexes: selectedIndexes,
+    };
+    return { matched: true, decision: "clarify", clearPendingAction: false, pendingAction: nextPendingAction, question: nextPendingAction.question };
+  } else if (idxChoice) resolvedPaths = [idxChoice.path];
   else if (chooseAll) resolvedPaths = candidates.map((c) => c.path);
   else if (confirmed) {
     if (pendingAction.knownParams?.targetPaths?.length) resolvedPaths = pendingAction.knownParams.targetPaths;

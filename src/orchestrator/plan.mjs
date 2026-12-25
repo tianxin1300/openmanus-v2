@@ -39,6 +39,18 @@ function normalizeStepId(value) {
     .replace(/[._-]+$/g, "");
 }
 
+function humanizeStepTitle(title, id) {
+  const value = String(title || "").trim().slice(0, 120);
+  if (/[\u3400-\u9fff]/u.test(value)) return value;
+  if (/(test|spec|check)/i.test(id)) return "补充并运行测试";
+  if (/(doc|readme|guide)/i.test(id)) return "更新项目文档";
+  if (/(api|route|handler|service)/i.test(id)) return "完善接口处理逻辑";
+  if (/(ui|page|component|style|css)/i.test(id)) return "调整界面与交互";
+  if (/(config|workflow|yaml|toml)/i.test(id)) return "更新项目配置";
+  if (/(security|auth|policy|permission)/i.test(id)) return "完善权限与安全检查";
+  return "完成当前代码改动";
+}
+
 function summarizeRawPlan(raw) {
   try {
     const text = JSON.stringify(raw);
@@ -75,7 +87,7 @@ export function sanitizePlan(raw) {
   for (const item of input) {
     if (!item || typeof item.id !== "string" || typeof item.title !== "string") continue;
     const id = normalizeStepId(item.id);
-    const title = item.title.trim().slice(0, 120);
+    const title = humanizeStepTitle(item.title, id);
     if (!id || !title || seen.has(id) || isDeterministicServerStep(item.id, title)) continue;
     seen.add(id);
     steps.push({ id, title, status: "pending", source: "model" });

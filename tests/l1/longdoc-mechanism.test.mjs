@@ -324,12 +324,8 @@ test("longdoc E2E writes .md via patchFiles, records per-chapter evidence, avoid
       const reqBody = JSON.parse(init.body);
       promptsSeen.push(reqBody.messages.map((m) => m.content).join("\n"));
       llmCall += 1;
-      // Call 1: classifier (even if model says chat, longdoc guard upgrades to work!)
-      if (llmCall === 1) return Response.json({ choices: [{ message: { content: JSON.stringify({ kind: "chat", reply: "outline" }) } }] });
-      // Call 2: task step plan
-      if (llmCall === 2) return Response.json({ choices: [{ message: { content: JSON.stringify({ steps: [{ id: "write-paper", title: "分章生成论文并写入 docs/consensus.md" }] }) } }] });
-      // Call 3: chapter outline inside executeLongDocWorkStep
-      if (llmCall === 3) {
+      // Call 1: chapter outline; long documents bypass the generic dynamic step planner.
+      if (llmCall === 1) {
         return Response.json({
           choices: [{
             message: {
@@ -345,11 +341,11 @@ test("longdoc E2E writes .md via patchFiles, records per-chapter evidence, avoid
         });
       }
       // Call 4: Chapter 1 part 1 (length truncated)
-      if (llmCall === 4) {
+      if (llmCall === 2) {
         return Response.json({ choices: [{ message: { content: "## 背景与问题定义\n\n" + makeRichParagraphs("背景分析：", 1, 1200) }, finish_reason: "length" }] });
       }
       // Call 5: Chapter 1 part 2 (completed)
-      if (llmCall === 5) {
+      if (llmCall === 3) {
         return Response.json({ choices: [{ message: { content: makeRichParagraphs("容错边界：", 1, 1100) + "\n<!-- CHAPTER_COMPLETE -->" }, finish_reason: "stop" }] });
       }
       // Call 6: Chapter 2 completes
@@ -394,10 +390,10 @@ test("longdoc E2E writes .md via patchFiles, records per-chapter evidence, avoid
     const created = await createRes.json();
     assert.equal(created.kind, "work");
     assert.equal(promptsSeen.some((p) => p.includes("concise engineering assistant")), false);
-    assert.equal(promptsSeen[0].includes("必须交付完整成品正文"), true);
 
     const stub = tasksBinding.get("user-ld\u0000" + REPO + "\u0000" + created.taskId);
     await stub.runAlarm();
+    assert.equal(promptsSeen.some((p) => p.includes("必须交付完整成品正文")), true);
 
     const taskRes = await worker.fetch(new Request("https://v2.example/api/tasks/" + created.taskId + "?repo=" + encodeURIComponent(REPO), {
       headers: { "cf-access-jwt-assertion": auth.jwt },
@@ -434,10 +430,8 @@ test("mid-chapter interruption writes partial .md to branch and saves resumable 
         return Response.json({ keys: [{ ...auth.pubJwk, kid: "kid-ld", kty: "RSA" }] });
       }
       llmCall += 1;
-      if (llmCall === 1) return Response.json({ choices: [{ message: { content: JSON.stringify({ kind: "work" }) } }] });
-      if (llmCall === 2) return Response.json({ choices: [{ message: { content: JSON.stringify({ steps: [{ id: "write-doc", title: "写作 docs/partial.md" }] }) } }] });
-      if (llmCall === 3) return Response.json({ choices: [{ message: { content: JSON.stringify({ chapters: [{ title: "第一章", summary: "", targetChars: 2200 }] }) } }] });
-      if (llmCall === 4) {
+      if (llmCall === 1) return Response.json({ choices: [{ message: { content: JSON.stringify({ chapters: [{ title: "第一章", summary: "", targetChars: 2200 }] }) } }] });
+      if (llmCall === 2) {
         return Response.json({ choices: [{ message: { content: "## 第一章\n\n已生成的珍贵半章正文绝对不能丢失。" + makeRichParagraphs("局部：", 1, 900) }, finish_reason: "length" }] });
       }
       return new Response("upstream failure", { status: 500 });

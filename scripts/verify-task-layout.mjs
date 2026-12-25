@@ -75,22 +75,22 @@ export async function checkTaskViewports(page) {
   const longTokenTask = {
     taskId: "overflow-check-007de4ae",
     repo: "tianxin1300/openmanus-v2",
-    instruction: "校验超长报错码_model_returned_no_patches_for_step:create-branch_和长路径换行",
+    instruction: "校验长错误说明与超长路径换行",
     status: "FAILED",
-    error: "步骤「创建分支」失败：model_returned_no_patches_for_step:create-branch-with-very-long-unbroken-identifier_007de4ae_abcdef0123456789abcdef0123456789",
+    error: "创建分支步骤未能完成，任务尚未交付；没有文件被写入。请检查 GitHub App 对目标仓库的访问权限、当前分支是否存在，以及目标文件路径是否正确，再重试。",
     branch: "code/task-007de4ae-long-unbroken-branch-name",
     headSha: "0ecba198a787cc10292ada6043c027e670863a48",
     pr: null,
     messages: [
       { role: "user", content: "检查 src/orchestrator/very/deeply/nested/module/runner-checkpoint-handler.mjs 的提交 0ecba198a787cc10292ada6043c027e670863a48" },
-      { role: "assistant", content: "报错：`model_returned_no_patches_for_step:create-branch-with-very-long-unbroken-identifier_007de4ae`，文件 `src/orchestrator/very/deeply/nested/module/runner-checkpoint-handler.mjs`，SHA `0ecba198a787cc10292ada6043c027e670863a48`。" },
+      { role: "assistant", content: "创建分支时，GitHub 没有确认目标分支创建成功；本次任务没有继续修改文件。请检查仓库授权和分支名称后重试。目标文件：`src/orchestrator/very/deeply/nested/module/runner-checkpoint-handler.mjs`，当前基线 SHA：`0ecba198a787cc10292ada6043c027e670863a48`。" },
     ],
     diff: [{ path: "src/orchestrator/very/deeply/nested/module/runner-checkpoint-handler.mjs", status: "modified", before: "a", after: "b", additions: 1, deletions: 1 }],
     createdAt: new Date(Date.now() - 60000).toISOString(),
     updatedAt: new Date().toISOString(),
     steps: [
       { id: "server-branch", title: "创建工作分支", status: "completed", source: "server" },
-      { id: "apply-file-changes", title: "修改目标文件", status: "failed", source: "model", error: "model_returned_no_patches_for_step:create-branch-with-very-long-unbroken-identifier_007de4ae" },
+      { id: "apply-file-changes", title: "修改目标文件", status: "failed", source: "model", error: "模型没有生成可应用的文件修改，任务尚未交付；请补充明确的修改内容后重试。" },
       { id: "server-verification", title: "服务端验证", status: "pending", source: "server" },
       { id: "server-pr", title: "创建 Pull Request", status: "pending", source: "server" },
       { id: "server-approval", title: "等待审批", status: "pending", source: "server" },
@@ -116,6 +116,11 @@ export async function checkTaskViewports(page) {
         await page.locator(".progress-summary").click();
       }
       await page.waitForSelector("#progress-details:not([hidden])");
+      const visibleErrorCopy = (await page.locator("#conversation").innerText()) + " " + (await page.locator("#progress-panel").innerText());
+      assert.match(visibleErrorCopy, /任务尚未交付/);
+      assert.doesNotMatch(visibleErrorCopy, /model_returned_no_patches|unrecognized_tool_failure|unknown_error|step_timeout/i);
+      const visibleStepTitles = await page.locator(".step-title").allInnerTexts();
+      assert.ok(visibleStepTitles.every((title) => /[\u3400-\u9fff]/u.test(title)), `non-Chinese progress title at ${vp.width}: ${visibleStepTitles.join(" | ")}`);
       assert.equal(await page.locator("#progress-pr").isVisible(), false, `task without PR must NOT show #progress-pr at ${vp.width}`);
       await assertNoTaskHorizontalOverflow(page, "long-tokens-no-pr", vp);
       if (vp.width === 428) {
@@ -139,6 +144,7 @@ export async function checkTaskRestore(page) {
     status: "AWAITING_APPROVAL",
     branch: "code/restore-001",
     headSha: "a".repeat(40),
+    ci: { status: "completed", conclusion: "success", headSha: "a".repeat(40), runId: 31, runIds: [31] },
     pr: { number: 31, url: "https://github.com/tianxin1300/openmanus-v2/pull/31" },
     prNumber: 31,
     prUrl: "https://github.com/tianxin1300/openmanus-v2/pull/31",
@@ -317,6 +323,7 @@ export async function checkTaskRestore(page) {
   await page.waitForFunction(() => (document.querySelector("#conversation")?.textContent || "").includes("PR 待审批"));
   assert.ok((await page.locator("#conversation").textContent()).includes("补充：确保消息和文件卡完整恢复"));
   assert.ok((await page.locator("#conversation").textContent()).includes("PR 待审批"));
+  await page.waitForFunction((taskId) => document.querySelector("#progress-panel")?.dataset.taskId === taskId && document.querySelector("#approve-task") && !document.querySelector("#approve-task").hidden, awaitingTask.taskId);
   assert.equal(await page.locator("#approve-task").isVisible(), true);
   await page.waitForSelector(".changed-files-card");
   assert.ok(await page.locator(".changed-files-card").isVisible());

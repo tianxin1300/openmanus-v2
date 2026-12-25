@@ -11,9 +11,10 @@ import { assertPolicyBinding } from "../../src/policy/index.mjs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { createTaskRecord, getTaskRecord } from "../../src/workflow/task-store.mjs";
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
+import { getGitHubAppStatus, githubAppAccess } from "../../src/orchestrator/github-app.mjs";
 
 const REPO_A = "tianxin1300/openmanus-v2";
-const REPO_B = "other-org/other-repo";
+const REPO_B = "tianxin1300/other-repo";
 const REPO_UNAUTH = "evil-org/unselected-repo";
 const USER_A = { tenantId: "user-a", userId: "user-a", actorId: "user-a", actorType: "user", authnMethod: "cloudflare-access" };
 const USER_B = { tenantId: "user-b", userId: "user-b", actorId: "user-b", actorType: "user", authnMethod: "cloudflare-access" };
@@ -139,7 +140,7 @@ test("P0-4, P0-5 & P0-7: isolation, pre-effect audit 503, post-effect partial re
     parentTaskId: null, correlationId: "corr-t-p0-merge", auditState: "complete",
     status: "AWAITING_APPROVAL", version: 1, instruction: "Update docs",
     branch: "code/task-p0merge", headSha: "a".repeat(40),
-    ci: { runId: 101, runUrl: "https://github.com/" + REPO_A + "/actions/runs/101", conclusion: "success" },
+    ci: { runId: 101, runUrl: "https://github.com/" + REPO_A + "/actions/runs/101", headSha: "a".repeat(40), conclusion: "success", status: "completed" },
     pr: { number: 42, url: "https://github.com/" + REPO_A + "/pull/42" },
     diff: [{ path: "docs/p0.md", status: "added" }],
     steps: [{ id: "server-approval", status: "in_progress", source: "server" }],
@@ -150,12 +151,18 @@ test("P0-4, P0-5 & P0-7: isolation, pre-effect audit 503, post-effect partial re
   // Cross-user, cross-repo, and unselected-repo isolation
   const crossUser = await readTask("t-p0-merge", new URL("https://v2/api/tasks/t-p0-merge?repo=" + encodeURIComponent(REPO_A)), env, USER_B);
   assert.equal(crossUser.status, 404);
+  failAudit = false;
+  const appStatus = await getGitHubAppStatus(env, USER_A);
+  assert.equal(appStatus.status, 200, await appStatus.clone().text());
+  const repoAccess = await githubAppAccess(env, USER_A, REPO_B);
+  assert.equal(repoAccess.ok, true, JSON.stringify(repoAccess));
   const crossRepo = await readTaskEvidence("t-p0-merge", new URL("https://v2/api/tasks/t-p0-merge/evidence?repo=" + encodeURIComponent(REPO_B)), env, USER_A);
-  assert.equal(crossRepo.status, 404);
+  assert.equal(crossRepo.status, 404, await crossRepo.clone().text());
   const unauthRepo = await readTaskEvidence("t-p0-merge", new URL("https://v2/api/tasks/t-p0-merge/evidence?repo=" + encodeURIComponent(REPO_UNAUTH)), env, USER_A);
   assert.equal(unauthRepo.status, 403);
 
   // Pre-merge audit failure returns 503 with ZERO merge_pr calls
+  failAudit = true;
   const preFail = await approveTask("t-p0-merge", new URL("https://v2/api/tasks/t-p0-merge/approve?repo=" + encodeURIComponent(REPO_A)), env, USER_A);
   assert.equal(preFail.status, 503);
   assert.equal(mergeCalls, 0);

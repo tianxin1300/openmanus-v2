@@ -70,9 +70,10 @@ export async function listTaskRecords(env, userId, repo) {
   if (!env?.TASKS || !userId || !repo) return [];
   const stub = env.TASKS.get(env.TASKS.idFromName(taskIndexObjectKey(userId, repo)));
   const response = await stub.fetch("https://task.internal/index/list");
-  if (!response.ok) return [];
+  if (!response.ok) throw new Error("task_index_http_" + response.status);
   const data = await response.json().catch(() => ({}));
-  return Array.isArray(data?.tasks) ? data.tasks : [];
+  if (!Array.isArray(data?.tasks)) throw new Error("task_index_response_invalid");
+  return data.tasks;
 }
 
 export async function createTaskRecord(env, task) {
@@ -129,15 +130,36 @@ export async function deleteTaskRecord(env, userId, repo, taskId) {
   return data;
 }
 
+function messageKey(message) {
+  return [message?.role || "", message?.content || "", message?.at || "", message?.metaType || ""].join("\\u0000");
+}
+
+function mergeAppendOnlyMessages(baseMessages, incomingMessages, currentMessages) {
+  if (!Array.isArray(baseMessages) || !Array.isArray(incomingMessages) || !Array.isArray(currentMessages) || incomingMessages.length < baseMessages.length) return null;
+  if (!baseMessages.every((message, index) => messageKey(message) === messageKey(incomingMessages[index]))) return null;
+  const merged = [...currentMessages];
+  const seen = new Set(merged.map(messageKey));
+  for (const message of incomingMessages.slice(baseMessages.length)) {
+    const key = messageKey(message);
+    if (!seen.has(key)) { merged.push(message); seen.add(key); }
+  }
+  return merged;
+}
+
 export async function updateTaskRecord(env, task, status = null, patch = {}) {
   const stub = stubFor(env, task.userId, task.repo, task.taskId);
   for (let attempt = 0; attempt < 5; attempt++) {
     const current = await (await stub.fetch("https://task.internal/read")).json();
     if (!current) throw new Error("task_not_found");
     if (current.status === "CANCELLED" && status !== "CANCELLED" && status !== null) throw new Error("task_cancelled");
+    const nextPatch = { ...patch };
+    if (Object.hasOwn(nextPatch, "messages")) {
+      const mergedMessages = mergeAppendOnlyMessages(task.messages, nextPatch.messages, current.messages);
+      if (mergedMessages) nextPatch.messages = mergedMessages;
+    }
     const response = await stub.fetch("https://task.internal/update", {
       method: "POST",
-      body: JSON.stringify({ taskId: task.taskId, expectedVersion: current.version, status, patch }),
+      body: JSON.stringify({ taskId: task.taskId, expectedVersion: current.version, status, patch: nextPatch }),
     });
     if (response.ok) {
       const next = await response.json();
@@ -152,4 +174,14 @@ export async function updateTaskRecord(env, task, status = null, patch = {}) {
     }
   }
   throw new Error("task_update_conflict");
+}
+
+
+export async function scheduleDeployFollowUp(env, task, delayMs = 15000) {
+  if (!env?.TASKS || !task?.userId || !task?.repo || !task?.taskId) return;
+  const response = await stubFor(env, task.userId, task.repo, task.taskId).fetch("https://task.internal/deploy/schedule", {
+    method: "POST",
+    body: JSON.stringify({ delayMs }),
+  });
+  if (!response.ok) throw new Error("task_deploy_schedule_http_" + response.status);
 }

@@ -7,9 +7,7 @@ import {
   createBranch,
   patchFiles,
   checkRunsOnce,
-  waitForChecks,
   createPullRequest,
-  mergePullRequest,
   requiresDeployment,
   isFileNotFoundError,
   describeMissingFile,
@@ -24,12 +22,13 @@ import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
 import { persistTerminalAuditOrPartial } from "./evidence.mjs";
 import { parseModelJson } from "../providers/keys.mjs";
 import { githubAppAccessForTask } from "./github-app.mjs";
-import { LONGDOC_SYSTEM_RULES, executeLongDocWorkStep, isLongDocRequest, preservePartialProseOnJsonError } from "./longdoc.mjs";
+import { LONGDOC_SYSTEM_RULES, executeLongDocWorkStep, isLongDocRequest, measureLongDocWriteToVerify, preservePartialProseOnJsonError } from "./longdoc.mjs";
 import { buildContinuityPromptBlock } from "./continuity.mjs";
 import { looksLikeDeleteIntent } from "./pending-action.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
 import { startStepTiming, completeStepTiming, computeTaskTimings } from "./fast-lane.mjs";
 import { requestCiFollowUpSchedule } from "./async-ci.mjs";
+import { completeWithStepHeartbeat, withStepHeartbeat } from "./step-heartbeat.mjs";
 
 const RESUME_STOP_STATES = new Set([
   "AWAITING_APPROVAL", "DELIVERED", "FAILED", "BLOCKED", "CANCELLED", "TIMED_OUT", "PARTIALLY_DELIVERED",
@@ -38,7 +37,7 @@ const RESUME_STOP_STATES = new Set([
 async function assertInstallationAccess(env, task) {
   const access = await githubAppAccessForTask(env, task, task.repo);
   if (!access.ok) {
-    const error = new Error(access.reason || "github_installation_access_denied");
+    const error = new Error(access.message || access.reason || "GitHub App 仓库授权校验未通过。");
     error.status = access.status || 403;
     throw error;
   }
@@ -89,7 +88,7 @@ async function checkCancel(env, task) {
   Object.assign(task, current);
 }
 
-function corrections(task) {
+export function corrections(task) {
   const start = Number.isInteger(task?.turnMessageStartIndex) ? task.turnMessageStartIndex + 1 : 1;
   return (task.messages || []).slice(start).map((m) => m.content).join("\n");
 }
@@ -129,7 +128,7 @@ export async function executeCodeTask(env, task, provider) {
       await save(env, task, "PLANNED", nextOpPatch(task, "task.planned"));
     }
     if (task.status === "PLANNED") {
-      if (!task.steps?.some((s) => s.source === "model")) throw new Error("model_plan_empty");
+      if (!task.steps?.some((s) => s.source === "model") && !task.longDoc?.enabled) throw new Error("model_plan_empty");
       await audit(env, task, "task.plan.authorized", { modelSteps: task.steps.filter((s) => s.source === "model").length });
       await save(env, task, "AUTHORIZED", { steps: task.steps, ...nextOpPatch(task, "task.authorized") });
     }
@@ -175,6 +174,9 @@ export async function executeCodeTask(env, task, provider) {
     if (task.status === "EXECUTING" && !isDeleteTask && !isDetPatch && isLongDocRequest(task.instruction, task)) {
       const longRes = await executeLongDocWorkStep({
         env, task, branch, provider, checkCancel, authorizeTask, assertInstallationAccess, audit, save, nextOpPatch, getBranch, patchFiles,
+        withHeartbeat: ({ step, timeoutMs, run }) => withStepHeartbeat({
+          task, step, timeoutMs, save: (patch) => save(env, task, "EXECUTING", patch), read: () => readTask(env, task),
+        }, run),
       });
       totalChanges += longRes.paths.length;
     } else if (task.status === "EXECUTING") {
@@ -258,11 +260,13 @@ export async function executeCodeTask(env, task, provider) {
         } else {
           const files = await listRepositoryFiles(env, task.repo, branchHead.commit.sha, { task });
           authorizeTask(task, "provider:invoke");
-          const discovery = parseModelJson(await provider.complete([
+          const discoveryMessages = [
             { role: "system", content: "Return JSON {readPaths:[...],steps?:[{id,title}]}. Select up to 8 existing repository files needed for the current implementation step. Use exact paths from the supplied file list. You may revise/add/remove future model-owned file-edit steps. Never create branch, verification, test-running, CI, PR, approval, merge or deployment nodes." + (continuityBlock ? "\n\n" + continuityBlock : "") },
             { role: "user", content: JSON.stringify({ instruction: task.instruction, corrections: corrections(task), attachments: attachmentContext(task), currentStep: next, plan: current, branch, inheritedFiles: (Array.isArray(task.inheritDiff) ? task.inheritDiff : []).map((d) => ({ path: d.path, status: d.status })), associatedPr: task.boundPr || task.inheritPr || null, repositoryFiles: files }) },
-          ]));
-          const readPaths = Array.isArray(discovery.readPaths) ? discovery.readPaths.slice(0, 8) : [];
+          ];
+          const discoveryRaw = await completeWithStepHeartbeat({ task, step: "发现当前步骤所需文件", save: (patch) => save(env, task, "EXECUTING", patch), read: () => readTask(env, task), provider, messages: discoveryMessages, timeoutMs: 60000 });
+           const discovery = parseModelJson(discoveryRaw);
+           const readPaths = Array.isArray(discovery.readPaths) ? discovery.readPaths.slice(0, 8) : [];
           authorizeTask(task, "github:read");
           let context;
           try {
@@ -292,11 +296,23 @@ export async function executeCodeTask(env, task, provider) {
             authorizeTask(task, "provider:invoke");
             let rawGen = "";
             try {
-              rawGen = await provider.complete(genMessages());
+              await save(env, task, "EXECUTING", {
+                heartbeatAt: new Date().toISOString(), heartbeatStep: next.title || next.id, heartbeatDetail: "正在请求模型生成改动",
+              });
+              rawGen = await completeWithStepHeartbeat({
+                task, step: next.title || next.id, save: (patch) => save(env, task, "EXECUTING", patch),
+                read: () => readTask(env, task), provider, messages: genMessages(), timeoutMs: 60000,
+              });
+              await save(env, task, "EXECUTING", {
+                heartbeatAt: new Date().toISOString(), heartbeatStep: next.title || next.id, heartbeatDetail: "模型已返回，正在检查结果",
+              });
               output = parseModelJson(rawGen);
-            } catch {
+            } catch (error) {
               if (rawGen && rawGen.trim().length >= 80 && !rawGen.trim().startsWith("{")) {
                 await preservePartialProseOnJsonError({ env, task, branch, rawText: rawGen, reason: "step_json_parse_failed", getBranch, patchFiles, audit, save }).catch(() => {});
+              }
+              if (/provider_all_unavailable|provider_timeout|timeout/i.test(String(error?.message || ""))) {
+                throw new Error("模型在当前步骤等待 60 秒后仍未返回。系统已自动尝试切换可用模型，但仍未获得有效结果；任务已停止在「" + (next.title || next.id) + "」。请稍后重试或切换模型供应商。");
               }
               output = {};
             }
@@ -324,7 +340,12 @@ export async function executeCodeTask(env, task, provider) {
             await audit(env, task, "task.step.empty_patches_retry", { stepId: next.id, previousProvider: provider.lastUsed || null });
             authorizeTask(task, "provider:invoke");
             try {
-              const retryOutput = parseModelJson(await provider.complete([...genMessages(), { role: "user", content: "上一次生成未返回有效文件修改补丁。请针对步骤「" + (next.title || next.id) + "」返回至少一条 patches 操作（create、patch 或 delete）。" }], { switchProviderOrKey: true }));
+              const retryMessages = [...genMessages(), { role: "user", content: "上一次生成未返回有效文件修改补丁。请针对步骤「" + (next.title || next.id) + "」返回至少一条 patches 操作（create、patch 或 delete）。" }];
+              const retryRaw = await completeWithStepHeartbeat({
+                task, step: next.title || next.id, save: (patch) => save(env, task, "EXECUTING", patch),
+                read: () => readTask(env, task), provider, messages: retryMessages, timeoutMs: 60000,
+              }, { switchProviderOrKey: true });
+              const retryOutput = parseModelJson(retryRaw);
               const retryPatches = validPatches(retryOutput?.patches);
               if (retryPatches.length) { output = retryOutput; patches = retryPatches; }
             } catch {}
@@ -368,6 +389,22 @@ export async function executeCodeTask(env, task, provider) {
       if (task.status === "EXECUTING") await save(env, task, "VERIFYING", { steps: task.steps, ci, ...nextOpPatch(task, "task.verifying") });
     } else {
       const verifyStartIso = new Date().toISOString();
+      if (task.longDoc?.enabled && !task.longDocState?.verificationStartedAt && task.longDocState?.finalWrittenAt) {
+        const measured = measureLongDocWriteToVerify(task.longDocState.finalWrittenAt, verifyStartIso);
+        if (measured) {
+          task.longDocState = { ...task.longDocState, ...measured };
+          await audit(env, task, measured.exceeded ? "longdoc.verification.sla_breached" : "longdoc.verification.started", {
+            path: task.longDocState.path, finalWrittenAt: measured.finalWrittenAt,
+            verificationStartedAt: measured.verificationStartedAt, writeToVerifyMs: measured.writeToVerifyMs,
+            thresholdMs: 30000, exceeded: measured.exceeded,
+          });
+          await save(env, task, "VERIFYING", {
+            longDocState: task.longDocState,
+            timings: { ...(task.timings || {}), longDocToVerifyMs: measured.writeToVerifyMs },
+          });
+          if (measured.exceeded) throw new Error("长文文件落盘后超过 30 秒才进入验证（实际等待 " + measured.writeToVerifyMs + " 毫秒）；任务已记录超时并停止，请检查执行器阻塞。");
+        }
+      }
       if (task.status !== "VERIFYING" || verifyNode?.status !== "in_progress") {
         await audit(env, task, "task.verification.started", { headSha: task.headSha, async: docsOnly });
         task.steps = startStepTiming(task.steps, verifyNode.id);
@@ -378,23 +415,17 @@ export async function executeCodeTask(env, task, provider) {
       const probe = await checkRunsOnce(env, task.repo, task.headSha, { task });
       if (probe.done) {
         if (!probe.ok) throw new Error(probe.error);
-        ci = { runId: probe.runId, runUrl: probe.runUrl, conclusion: "success", status: "completed", artifacts: [] };
+        ci = { runId: probe.runId, runIds: probe.runIds || [probe.runId], checkedRunCount: probe.checkedRunCount || 1, runUrl: probe.runUrl, headSha: task.headSha, conclusion: "success", status: "completed", artifacts: [] };
         task.steps = task.steps.map((s) => (s.id === "server-verification" ? completeStepTiming(s, { evidence: { headSha: task.headSha, runUrl: ci.runUrl, conclusion: "success" } }) : s));
-        await audit(env, task, "task.verification.passed", { headSha: task.headSha, runId: ci.runId, runUrl: ci.runUrl, conclusion: "success" });
+        await audit(env, task, "task.verification.passed", { headSha: task.headSha, runId: ci.runId, runIds: ci.runIds, runUrl: ci.runUrl, conclusion: "success" });
         await save(env, task, "VERIFYING", { steps: task.steps, ci, timings: computeTaskTimings(task), ...nextOpPatch(task, "task.verification.passed") });
-      } else if (docsOnly) {
+      } else {
         asyncCiPending = true;
         ci = {
           status: "pending", conclusion: "pending", async: true, headSha: task.headSha,
-          runId: probe.runId || null, runUrl: probe.runUrl || ("https://github.com/" + task.repo + "/commit/" + task.headSha + "/checks"),
+          runId: probe.runId || null, runIds: probe.runIds || [], checkedRunCount: probe.runIds?.length || 0, runUrl: probe.runUrl || ("https://github.com/" + task.repo + "/commit/" + task.headSha + "/checks"),
           startedAt: verifyStartIso, checkedAt: verifyStartIso, artifacts: [],
         };
-      } else {
-        ci = await waitForChecks(env, task.repo, task.headSha, { task });
-        ci.conclusion = "success";
-        task.steps = task.steps.map((s) => (s.id === "server-verification" ? completeStepTiming(s, { evidence: { headSha: task.headSha, runUrl: ci.runUrl, conclusion: "success" } }) : s));
-        await audit(env, task, "task.verification.passed", { headSha: task.headSha, runId: ci.runId, runUrl: ci.runUrl, conclusion: "success" });
-        await save(env, task, "VERIFYING", { steps: task.steps, ci, timings: computeTaskTimings(task), ...nextOpPatch(task, "task.verification.passed") });
       }
     }
 
@@ -421,26 +452,6 @@ export async function executeCodeTask(env, task, provider) {
       if (pr.reused) await audit(env, task, "git.pr.reused", { prNumber: pr.number, url: pr.html_url, branch, headSha: task.headSha });
     }
     const prStep = completeStepTiming(task.steps.find((s) => s.id === "server-pr"), { evidence: { url: pr.html_url, number: pr.number } });
-    if (task.approvalMode === "auto_merge_docs" && docsOnly && !asyncCiPending && ci?.conclusion === "success") {
-      try {
-        authorizeTask(task, "github:pr:merge");
-        const merged = await mergePullRequest(env, task.repo, pr.number, { sha: task.headSha, mergeMethod: "squash", commitTitle: "[V2 Task] " + String(task.instruction || ("PR #" + pr.number)).slice(0, 72) }, { task });
-        const at = new Date().toISOString();
-        const approvalDone = completeStepTiming(task.steps.find((s) => s.id === "server-approval"), { evidence: { autoMerged: true, mode: "auto_merge_docs", at, prNumber: pr.number, mergeSha: merged.sha } });
-        task.steps = task.steps.map((s) => (s.id === prStep.id ? prStep : s.id === approvalDone.id ? approvalDone : s));
-        const mergePayload = { prNumber: pr.number, url: pr.html_url, branch, headSha: task.headSha, mergeSha: merged.sha, autoMerged: true, needsDeploy: false };
-        authorizeTask(task, "audit:append");
-        authorizeTask(task, "task:advance");
-        await persistTerminalAuditOrPartial({
-          env, task, events: [{ type: "git.pr.merged", payload: mergePayload }],
-          patch: { steps: task.steps, pr: { number: pr.number, url: pr.html_url, merged: true, mergeSha: merged.sha }, ci, timings: computeTaskTimings(task), approvedAt: at, approvedBy: "policy:auto_merge_docs", mergedAt: at, mergeSha: merged.sha, needsDeploy: false, autoMerged: true },
-          sideEffect: "pr_merge", completeOp: "task.delivered", partialOp: "git.pr.merge.audit_partial", partialMessage: "PR 已自动合并但终态审计写入失败。",
-        });
-        return;
-      } catch (mergeErr) {
-        await audit(env, task, "git.pr.auto_merge_failed", { prNumber: pr.number, error: mergeErr instanceof Error ? mergeErr.message : String(mergeErr) });
-      }
-    }
     const approval = { ...task.steps.find((s) => s.id === "server-approval"), status: "in_progress", startedAt: new Date().toISOString() };
     task.steps = task.steps.map((s) => (s.id === prStep.id ? prStep : s.id === approval.id ? approval : s));
     const finalTimings = computeTaskTimings(task, asyncCiPending ? { ciMs: null } : {});
@@ -449,6 +460,15 @@ export async function executeCodeTask(env, task, provider) {
     if (asyncCiPending) await requestCiFollowUpSchedule(env, savedAwaiting || task, 12000);
   } catch (error) {
     const rawMessage = error instanceof Error ? error.message : String(error);
+    if (rawMessage.startsWith("ci_alarm_")) {
+      const latest = await readTask(env, task);
+      if (latest?.status === "AWAITING_APPROVAL" && latest.ci?.status === "pending") {
+        const at = new Date().toISOString(), message = "系统未能安排 CI 自动回查，任务已停止在超时状态；当前 PR 未批准、未合并。请检查任务调度服务后重新发起验证。";
+        await audit(env, latest, "task.verification.schedule_failed", { error: rawMessage, runIds: latest.ci.runIds || [] });
+        await save(env, latest, "TIMED_OUT", { error: message, ci: { ...latest.ci, status: "completed", conclusion: "failure", error: "ci_alarm_schedule_failed", completedAt: at }, messages: [...(latest.messages || []), { role: "assistant", metaType: "async_ci_schedule_failed", content: message, at }] });
+      }
+      return;
+    }
     if (rawMessage === "task_cancelled") return;
     const { machineCode, humanMessage } = humanizeToolError(rawMessage, { repo: task?.repo, branch: task?.branch });
     try {

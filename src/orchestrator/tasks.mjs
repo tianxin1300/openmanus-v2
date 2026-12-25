@@ -70,17 +70,27 @@ function authorize(user, capability, resource) {
   });
 }
 
-async function owned(id, url, env, user, capability, { requireRepositoryAccess = true } = {}) {
+async function owned(id, url, env, user, capability, { requireRepositoryAccess = true, localOnly = false } = {}) {
   const repo = url.searchParams.get("repo") || "";
   if (!repo) return { error: json({ error: "repo_required" }, 400) };
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return { error: json({ error: "invalid_repository" }, 403) };
   const resource = { tenantId: user.userId, projectId: repo, resourceId: id };
   const policy = authorize(user, capability, resource);
   if (!policy.allowed) return { error: json({ error: "policy_denied" }, 403) };
-  const access = requireRepositoryAccess
-    ? await repositoryAccess(env, user, repo)
-    : await threadReadAccess(env, user, repo);
-  if (!access.ok) return { error: json({ error: access.reason }, access.status || 403) };
-  const task = await getTaskRecord(env, user.userId, repo, id);
+  let task = null;
+  if (localOnly || !requireRepositoryAccess) {
+    task = await getTaskRecord(env, user.userId, repo, id);
+    if (!task || task.userId !== user.userId || task.repo !== repo || task.taskId !== id) {
+      return { error: json({ error: "task_not_found" }, 404) };
+    }
+  }
+  const access = localOnly
+    ? { ok: true }
+    : requireRepositoryAccess
+      ? await repositoryAccess(env, user, repo)
+      : await threadReadAccess(env, user, repo);
+  if (!access.ok) return { error: json({ error: access.reason, message: access.message || "GitHub App 仓库授权校验未通过。" }, access.status || 403) };
+  task ||= await getTaskRecord(env, user.userId, repo, id);
   if (!task || task.userId !== user.userId || task.repo !== repo || task.taskId !== id) {
     return { error: json({ error: "task_not_found" }, 404) };
   }
@@ -92,7 +102,7 @@ export async function listTasks(url, env, user) {
   let repos;
   if (singleRepo) {
     const access = await threadListAccess(env, user, singleRepo);
-    if (!access.ok) return json({ error: access.reason }, access.status || 403);
+    if (!access.ok) return json({ error: access.reason, message: access.message || "GitHub App 仓库授权校验未通过。" }, access.status || 403);
     repos = [singleRepo];
   } else {
     const response = await getGitHubAppStatus(env, user);
@@ -104,9 +114,11 @@ export async function listTasks(url, env, user) {
         : [];
   }
   for (const r of repos) {
-    if (!authorize(user, "task:read", { tenantId: user.userId, projectId: r, resourceId: "__index__" }).allowed) return json({ error: "policy_denied" }, 403);
+    if (!authorize(user, "task:read", { tenantId: user.userId, projectId: r, resourceId: "__index__" }).allowed) return json({ error: "policy_denied", message: "当前账号没有查看任务列表的权限。" }, 403);
   }
-  const all = (await Promise.all(repos.map((r) => listTaskRecords(env, user.userId, r)))).flat();
+  let all;
+  try { all = (await Promise.all(repos.map((r) => listTaskRecords(env, user.userId, r)))).flat(); }
+  catch (error) { return json({ error: "task_index_unavailable", message: humanizeToolError(error, { repo: singleRepo || "已选仓库" }).humanMessage }, 503); }
   all.sort((a, b) => {
     const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
     return pinDiff !== 0 ? pinDiff : String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
@@ -118,7 +130,7 @@ export async function listRepoFiles(url, env, user) {
   const repo = url.searchParams.get("repo") || "";
   if (!repo) return json({ error: "repo_required" }, 400);
   const access = await repositoryAccess(env, user, repo);
-  if (!access.ok) return json({ error: access.reason }, access.status || 403);
+  if (!access.ok) return json({ error: access.reason, message: access.message || "GitHub App 仓库授权校验未通过。" }, access.status || 403);
   const resource = { tenantId: user.userId, projectId: repo, resourceId: "tree" };
   if (!authorize(user, "github:read", resource).allowed) return json({ error: "policy_denied" }, 403);
   const main = await getBranch(env, repo, "main", { user });
@@ -136,7 +148,7 @@ export async function readRepoFile(url, env, user) {
   if (!path) return json({ error: "path_required" }, 400);
   if (!rawRef || rawRef.includes("..") || /[\s\\]/.test(rawRef)) return json({ error: "invalid_ref" }, 400);
   const access = await repositoryAccess(env, user, repo);
-  if (!access.ok) return json({ error: access.reason }, access.status || 403);
+  if (!access.ok) return json({ error: access.reason, message: access.message || "GitHub App 仓库授权校验未通过。" }, access.status || 403);
   const resource = { tenantId: user.userId, projectId: repo, resourceId: "file:" + path };
   if (!authorize(user, "github:read", resource).allowed) return json({ error: "policy_denied" }, 403);
   let resolvedSha = rawRef;
@@ -363,6 +375,10 @@ export async function approveTask(id, url, env, user) {
   const r = await owned(id, url, env, user, "task:approve");
   if (r.error) return r.error;
   if (r.task.status !== "AWAITING_APPROVAL") return json({ error: "task_not_awaiting_approval" }, 409);
+  const ci = r.task.ci || {};
+  if (ci.status !== "completed" || ci.conclusion !== "success" || !r.task.headSha || ci.headSha !== r.task.headSha) {
+    return json({ error: "ci_not_green", message: "当前提交的全部必需 CI 检查尚未确认通过，禁止批准合并。", ciStatus: ci.status || "missing", ciConclusion: ci.conclusion || "unknown", expectedHeadSha: r.task.headSha || null, ciHeadSha: ci.headSha || null }, 409);
+  }
   if (r.task.approvedAt || r.task.mergeSha) return json({ error: "approval_already_recorded" }, 409);
   const prNumber = r.task.pr?.number;
   if (!Number.isInteger(prNumber) || prNumber < 1) {
@@ -437,7 +453,7 @@ export async function requestDeploy(id, url, env, user) {
   if (r.task.status !== "DELIVERED" || !r.task.mergeSha) return json({ error: "task_not_merged" }, 409);
   if (!r.task.needsDeploy) return json({ error: "deploy_not_needed_for_docs" }, 409);
   if (!authorize(user, "audit:append", r.resource).allowed || !authorize(user, "task:advance", r.resource).allowed) {
-    return json({ error: "policy_denied" }, 403);
+    return json({ error: "policy_denied", message: "当前账号没有申请这项任务生产部署的权限；任务状态未改变，也没有触发部署。" }, 403);
   }
   if (r.task.deployedVersionId) {
     return json({
@@ -453,7 +469,7 @@ export async function cancelTask(id, url, env, user) {
   const r = await owned(id, url, env, user, "task:cancel");
   if (r.error) return r.error;
   if (["AWAITING_APPROVAL", "DELIVERED", "PARTIALLY_DELIVERED", "BLOCKED", "FAILED", "CANCELLED", "TIMED_OUT"].includes(r.task.status)) {
-    return json({ error: "task_not_cancellable" }, 409);
+    return json({ error: "task_not_cancellable", message: "当前任务状态为「" + r.task.status + "」，已不能取消；已有文件改动仍保留在分支中。" }, 409);
   }
   if (!authorize(user, "audit:append", r.resource).allowed || !authorize(user, "task:advance", r.resource).allowed) {
     return json({ error: "policy_denied" }, 403);
@@ -463,14 +479,14 @@ export async function cancelTask(id, url, env, user) {
   } catch {
     return json({ error: "audit_unavailable", message: "取消前审计写入失败，已停止。" }, 503);
   }
-  const next = await updateTaskRecord(env, r.task, "CANCELLED", { cancelRequestedAt: new Date().toISOString() });
+  const next = await updateTaskRecord(env, r.task, "CANCELLED", { cancelRequestedAt: new Date().toISOString(), pendingAction: null });
   return json({ taskId: id, status: next.status });
 }
 
 const RUNNING_TASK_STATUSES = new Set(["RECEIVED", "CONTEXT_BOUND", "PLANNED", "AUTHORIZED", "ASSIGNED", "EXECUTING", "VERIFYING"]);
 
 export async function deleteTask(id, url, env, user) {
-  const r = await owned(id, url, env, user, "task:delete", { requireRepositoryAccess: false });
+  const r = await owned(id, url, env, user, "task:delete", { localOnly: true });
   if (r.error) return r.error;
   if (RUNNING_TASK_STATUSES.has(r.task.status)) return json({ error: "task_running_not_deletable", message: "运行中的任务禁止删除，请先取消或等待完成。", status: r.task.status }, 409);
   if (!authorize(user, "audit:append", r.resource).allowed) return json({ error: "policy_denied" }, 403);

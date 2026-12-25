@@ -1,8 +1,16 @@
+const MACHINE_CODE_RE = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+){1,}\b/gi;
+const MACHINE_ERROR_SUFFIX_RE = /(?:_error|_failed|_failure|_denied|_timeout|_not_found|_unavailable|_invalid|_mismatch|_required|_empty|_exceeded|_conflict|_not_allowlisted|_blocked|_no_patches_for_step|_http_\d{3})$/i;
+function embeddedMachineCode(message) {
+  return (String(message || "").match(MACHINE_CODE_RE) || []).find((value) => MACHINE_ERROR_SUFFIX_RE.test(value)) || "";
+}
+
 export function extractMachineCode(raw) {
   const msg = String(raw instanceof Error ? raw.message : raw || "").trim();
   if (!msg) return "unknown_error";
+  const embedded = embeddedMachineCode(msg);
+  if (embedded) return embedded;
   const prefix = msg.match(/^([a-z][a-z0-9_]+)(?::|\s|$)/i);
-  return prefix ? prefix[1] : msg.slice(0, 64);
+  return prefix ? prefix[1] : "unknown_error";
 }
 
 export function humanizeToolError(rawError, context = {}) {
@@ -11,9 +19,18 @@ export function humanizeToolError(rawError, context = {}) {
   const pathMatch = msg.match(/:([^:\s]+)$/);
   const pathHint = context.path || (pathMatch ? pathMatch[1] : "");
 
-  if (!msg) return { machineCode: "unknown_error", humanMessage: "操作未能完成，请稍后重试。" };
-  if (/[\u4e00-\u9fa5]/.test(msg) && !/^[a-z][a-z0-9_]+:/i.test(msg)) {
+  if (!msg) return { machineCode, humanMessage: "当前步骤没有返回错误详情，任务尚未交付；请查看任务审计记录和失败步骤后重试。" };
+  if (/[\u4e00-\u9fa5]/.test(msg) && !/^[a-z][a-z0-9_]+:/i.test(msg) && !embeddedMachineCode(msg)) {
     return { machineCode, humanMessage: msg };
+  }
+  if (/model_returned_no_patches_for_step/i.test(msg)) {
+    return { machineCode, humanMessage: "模型没有生成可应用的文件修改，任务尚未交付；没有文件被写入。请检查本步骤要求，补充目标文件和具体修改内容后重试。" };
+  }
+  if (/task_index_http_5\d\d|task_index_response_invalid/i.test(msg)) {
+    return { machineCode, humanMessage: "任务历史索引暂时无法读取，任务记录没有被删除或清空。请稍后刷新；如果持续出现，请检查任务索引存储服务。" };
+  }
+  if (/audit_storage_http_5\d\d/i.test(msg)) {
+    return { machineCode, humanMessage: "审计记录暂时无法写入，安全检查未通过，操作已停止；没有继续执行仓库副作用。请检查审计服务后重试。" };
   }
   if (/file_already_exists|already exists|sha wasn't supplied/i.test(msg)) {
     return { machineCode, humanMessage: pathHint ? `目标文件「${pathHint}」已存在，需要以更新或删除方式处理。` : "目标文件已存在，无法重复创建，请改用更新或删除。" };
@@ -39,7 +56,10 @@ export function humanizeToolError(rawError, context = {}) {
   if (/secret_pattern_detected/i.test(msg)) {
     return { machineCode, humanMessage: "检测到疑似密钥或敏感凭证内容，已拦截写入，请移除后重试。" };
   }
-  if (/provider_all_unavailable|provider_rate_limited|provider_upstream_http_|provider_invalid_/i.test(msg)) {
+  if (/step_timeout/i.test(msg)) {
+    return { machineCode, humanMessage: "当前模型步骤等待超过 60 秒，系统已尝试切换可用模型，但仍未完成；本步骤没有确认成功。请检查模型供应商状态后重试。" };
+  }
+  if (/provider_timeout|provider_all_unavailable|provider_rate_limited|provider_upstream_http_|provider_invalid_/i.test(msg)) {
     return { machineCode, humanMessage: "模型服务暂时不可用或触发限流，请稍后重试或切换模型供应商。" };
   }
   if (/ci_failed:|ci_jobs_not_all_success|ci_run_timeout_or_not_found/i.test(msg)) {
@@ -47,10 +67,13 @@ export function humanizeToolError(rawError, context = {}) {
     const cleanUrl = urlMatch ? urlMatch[0].replace(/:(failure|cancelled|timed_out).*$/, "") : "";
     return { machineCode, humanMessage: cleanUrl ? `自动检查（CI）未通过，请查看详情：${cleanUrl}` : "自动检查（CI）未通过或等待超时，请检查改动内容。" };
   }
+  if (/longdoc_acceptance_failed/i.test(msg)) {
+    return { machineCode, humanMessage: "长文当前章节未通过完整性检查，已保留已写入的章节内容；请调整章节要求后重试。" };
+  }
   if (/task_produced_no_file_changes|model_plan_empty|model_plan_iteration_limit/i.test(msg)) {
     return { machineCode, humanMessage: "未能生成有效的仓库文件改动，请补充更明确的目标文件或改动要求。" };
   }
-  if (/github_installation_access_denied|repository_not_allowlisted|github_app_/i.test(msg)) {
+  if (/github_installation_validation_failed|github_installation_access_denied|repository_not_allowlisted|github_app_/i.test(msg)) {
     return { machineCode, humanMessage: "当前仓库的 GitHub 授权未就绪或不在允许列表，请检查仓库授权设置。" };
   }
   if (/policy_denied|execution_context_required/i.test(msg)) {
@@ -62,16 +85,26 @@ export function humanizeToolError(rawError, context = {}) {
   }
   if (/^github_mcp_(?:tool_failed|tool_error|pull_request_merge_failed):(.+)$/i.test(msg)) {
     const inner = msg.replace(/^github_mcp_[^:]+:/i, "").trim();
-    if (/^[a-z][a-z0-9_.:-]+$/i.test(inner)) {
-      return { machineCode, humanMessage: "调用 GitHub 工具失败，请稍后重试或检查分支与 PR 状态。" };
+    if (/http_403|resource_not_accessible|permission_denied/i.test(inner)) {
+      return { machineCode, humanMessage: "GitHub 拒绝了这次仓库操作，当前步骤没有完成，也没有确认写入成功。请检查 GitHub App 是否获准访问目标仓库，以及当前账号是否具备所需权限，再重试。" };
     }
-    return { machineCode, humanMessage: `操作失败：${inner}` };
+    if (/http_404|not_found|file_not_found/i.test(inner)) {
+      return { machineCode, humanMessage: pathHint ? `GitHub 上找不到「${pathHint}」或关联资源，本次修改没有应用。请确认仓库、分支和文件路径后重试。` : "GitHub 上找不到目标资源，本次操作没有完成。请确认仓库、分支或 PR 编号后重试。" };
+    }
+    if (/http_5\d\d|rate_limit|timeout|temporarily_unavailable/i.test(inner)) {
+      return { machineCode, humanMessage: "GitHub 服务暂时没有完成请求，本次步骤未能确认成功。请查看任务运行记录，等待服务恢复后重试。" };
+    }
+    return { machineCode, humanMessage: "GitHub 仓库操作未能完成，当前步骤没有交付成功。请查看任务详情中的失败步骤和目标仓库/分支，修正权限或目标后重试。" };
   }
   if (/github_mcp_/i.test(msg)) {
-    return { machineCode, humanMessage: "调用 GitHub 工具失败，请稍后重试或检查分支与 PR 状态。" };
+    return { machineCode, humanMessage: "GitHub 工具调用未能完成，当前步骤没有交付成功。请查看任务详情中的失败步骤与审计记录，确认目标仓库、分支和授权范围后重试。" };
   }
   if (/^[a-z][a-z0-9_.:-]+$/i.test(msg)) {
-    return { machineCode, humanMessage: "执行过程中工具返回异常，请稍后重试（详细信息已记录到审计日志）。" };
+    return { machineCode, humanMessage: "当前步骤未能完成，任务尚未交付；系统没有确认本次操作成功。请打开任务详情查看失败步骤和审计记录，修正目标或权限后重试。" };
   }
-  return { machineCode, humanMessage: msg };
+  const detail = /[\u3400-\u9fff]/u.test(msg) ? msg : "系统未能完成当前操作";
+  const guidance = /请|建议|重试|检查|确认|查看/u.test(detail)
+    ? ""
+    : "本次步骤未完成，任务尚未交付；请查看失败步骤和审计记录，确认目标文件、仓库授权及当前分支后重试。";
+  return { machineCode, humanMessage: detail + guidance };
 }

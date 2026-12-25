@@ -117,23 +117,26 @@ async function workflowSource(token, repo, filename) {
 }
 function relaySourceContractValid(source) {
   const checks = [
+    /^name:\s*controlled-workflow-dispatch-relay\s*$/m,
+    /^run-name:.*inputs\.request_id/m,
     /on:\s*\n\s+workflow_dispatch:/,
-    /target_workflow:/, /target_ref:/, /target_inputs:/, /issue_comment:/,
-    /github\.event\.issue\.number\s*==\s*77/,
-    /startsWith\(github\.event\.comment\.body,\s*['"]\/dispatch\s+['"]\)/,
-    /permissions:\s*\n\s+actions:\s*write/,
-    /TRIGGER_ACTOR:\s*\$\{\{\s*github\.actor\s*\}\}/,
-    /if lower == ["']workbench-github-write\.yml["']:\s*if os\.environ\["EVENT_NAME"\] != ["']workflow_dispatch["']/,
-    /os\.environ\.get\(["']TRIGGER_ACTOR["']\) != ["']openmanus-gateway-app\[bot\]["']/,
+    /target_workflow:/, /target_ref:/, /target_inputs:/, /request_id:/,
+    /permissions:\s*\n\s+actions:\s*write\s*\n\s+contents:\s*read/,
+    /github\.actor\s*==\s*['"]openmanus-gateway-app\[bot\]['"]/,
+    /relay_repository_scope_denied/,
+    /relay_actor_not_authorized/,
     /mcp-\[0-9a-f\]\{48\}/,
-    /inputs\.get\(["']operation["']\) not in \{"create_branch",\s*"update_file",\s*"patch_file",\s*"delete_file",\s*"delete_branch",\s*"merge_branch",\s*"rollback"\}/,
-    /if ref == ["']main["']:/,
-    /main L4 dispatch requires the OpenManus GitHub App Installation identity/,
-    /main L4 dispatch requires the signed Gateway-generated MCP request_id/,
-    /main L4 dispatch requires the Gateway-generated task_id/,
-    /SKIP_DUPLICATE_REQUEST_ID/, /RELAY_ACTIONS_TOKEN:/, /expected_branch_sha/, /patch_file/, /diff_paths != \[\(path, path\)\]/
+    /workspace-runner\.yml/, /ci\.yml/,
+    /relay_workspace_runner_input_schema_invalid/,
+    /relay_workspace_branch_scope_denied/,
+    /relay_ci_input_schema_invalid/,
+    /relay_duplicate_request_id/,
+    /actions\/workflows\//,
+    /target_dispatch_accepted=true/
   ];
-  return checks.every(pattern => pattern.test(source)) && !/^\s+contents:\s*write\s*$/m.test(source);
+  return checks.every(pattern => pattern.test(String(source || ""))) &&
+    !/^\s+contents:\s*write\s*$/m.test(String(source || "")) &&
+    !/^\s+issue_comment:/m.test(String(source || ""));
 }
 function workbenchSourceContractValid(source, validator, runnerScript) {
   const workflowChecks = [

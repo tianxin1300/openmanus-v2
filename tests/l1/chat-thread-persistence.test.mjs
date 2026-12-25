@@ -95,9 +95,10 @@ test("chat and clarify threads persist in TaskRecord without branch, PR, taskId,
   const restore = mockFetch(access, (payload) => {
     seenPrompts.push(payload.messages);
     call += 1;
-    if (call === 1) return JSON.stringify({ kind: "chat", reply: "这里解释状态机。" });
-    if (call === 2) return JSON.stringify({ kind: "clarify", question: "要只说明还是改代码？" });
-    if (call === 3) return JSON.stringify({ kind: "work" });
+    if (call === 1) return "这里解释状态机。";
+    if (call === 2) return JSON.stringify({ intent: "clarify_slot", confidence: 0.92, missingSlots: ["intent"] });
+    if (call === 3) return "你希望我继续解释状态机，还是把讨论落实到具体文件？";
+    if (call === 4) return JSON.stringify({ intent: "work", confidence: 0.95, missingSlots: [] });
     return JSON.stringify({ steps: [{ id: "apply-doc", title: "按讨论更新文档" }] });
   });
   try {
@@ -127,7 +128,6 @@ test("chat and clarify threads persist in TaskRecord without branch, PR, taskId,
     assert.equal(d2.kind, "clarify");
     assert.equal(d2.taskId, undefined);
     assert.equal(d2.threadId, d1.threadId);
-    assert.equal(seenPrompts[1].some((m) => m.content.includes("解释一下状态机")), true);
 
     // Reading persisted thread from /api/tasks and /api/tasks/:threadId
     const listRes = await worker.fetch(new Request(`https://v2.example/api/tasks?repo=${encodeURIComponent(repo)}`, {
@@ -143,6 +143,8 @@ test("chat and clarify threads persist in TaskRecord without branch, PR, taskId,
     }), env);
     const threadDoc = await readRes.json();
     assert.equal(threadDoc.messages.length, 4);
+    assert.equal(threadDoc.messages.some((m) => m.role === "user" && m.content.includes("解释一下状态机")), true);
+    assert.equal(threadDoc.messages.some((m) => m.role === "user" && m.content.includes("解释一下状态机")), true);
     assert.equal(threadDoc.branch, null);
     assert.equal(threadDoc.pr, null);
     assert.deepEqual(threadDoc.diff, []);
@@ -158,8 +160,8 @@ test("chat and clarify threads persist in TaskRecord without branch, PR, taskId,
     assert.equal(d3.kind, "work");
     assert.ok(d3.taskId);
     assert.equal(d3.upgradedFromThreadId, d1.threadId);
-    assert.match(seenPrompts[3][1].content, /Prior conversation context:/);
-    assert.match(seenPrompts[3][1].content, /解释一下状态机/);
+    assert.match(seenPrompts[4][1].content, /Prior conversation context:/);
+    assert.match(seenPrompts[4][1].content, /解释一下状态机/);
 
     const workRes = await worker.fetch(new Request(`https://v2.example/api/tasks/${d3.taskId}?repo=${encodeURIComponent(repo)}`, {
       headers: { "Cf-Access-Jwt-Assertion": access.jwt },

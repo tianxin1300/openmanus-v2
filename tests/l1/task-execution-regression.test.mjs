@@ -150,8 +150,6 @@ test("regression: acceptance task with deterministic planner steps runs branch -
       llmCalls += 1;
       let content;
       if (llmCalls === 1) {
-        content = JSON.stringify({ kind: "work" });
-      } else if (llmCalls === 2) {
         content = JSON.stringify({
           steps: [
             { id: "create-branch", title: "创建分支" },
@@ -162,7 +160,7 @@ test("regression: acceptance task with deterministic planner steps runs branch -
             { id: "deploy-worker", title: "部署 Worker" },
           ],
         });
-      } else if (llmCalls === 3) {
+      } else if (llmCalls === 2) {
         content = JSON.stringify({ readPaths: ["README.md"] });
       } else {
         content = JSON.stringify({
@@ -205,7 +203,7 @@ test("regression: acceptance task with deterministic planner steps runs branch -
         approvalMode: "confirm_each",
       }),
     }), env);
-    assert.equal(createRes.status, 202);
+    assert.equal(createRes.status, 202, await createRes.clone().text());
     const created = await createRes.json();
     assert.deepEqual(created.steps.map((s) => s.id), ["server-branch", "add-smoke-note", "server-verification", "server-pr", "server-approval"]);
     assert.equal(created.steps.some((s) => s.id === "create-branch"), false);

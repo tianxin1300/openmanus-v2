@@ -1,0 +1,39 @@
+# Controlled Workflow Dispatch Relay (V2)
+
+## Trigger path
+
+1. The authenticated server-side GitHub MCP adapter receives `dispatch_workflow`.
+2. The adapter verifies the relay workflow and the selected target workflow on `main`, then dispatches only `.github/workflows/controlled-workflow-dispatch-relay.yml` on `main`.
+3. The Relay accepts `workflow_dispatch` only. It rejects issue-comment triggers and rejects callers other than `openmanus-gateway-app[bot]`.
+4. The Relay validates the request and dispatches the selected target workflow on `main`. Workspace commands select the task branch through the validated `branch` input; they do not select the workflow definition ref.
+5. The target workflow run name includes the Gateway-generated `request_id`. The MCP adapter correlates the Relay run and target run with that ID. Both `workspace-runner.yml` and `ci.yml` declare the injected `request_id` input and include it in their run names; the runner also validates its `mcp-` format before executing.
+
+## Target allowlist
+
+- `workspace-runner.yml`: exact input schema; repository must be `tianxin1300/openmanus-v2`; task branch must use `code/`; task ID and tool-call ID are bounded; snapshot SHA must be a full 40-character SHA; command batch is at most 20 structured, prevalidated commands; timeout is 10–300 seconds.
+- `ci.yml`: exact deployment workflow input schema; only `smoke-only`, `deploy-manual`, and `rollback-manual` modes are admitted. Production jobs retain their own production Environment protection and server-side approval checks.
+
+No arbitrary workflow filename, URL, repository, branch ref, or extra target input is accepted.
+
+## Token scope
+
+The Relay job receives the automatically generated, short-lived, repository-scoped `GITHUB_TOKEN` for one step only. Its permissions are:
+
+- `actions: write` — inspect workflow/run metadata and dispatch the allowlisted target workflow.
+- `contents: read` — resolve the fixed `main` ref and verify the target workflow path.
+
+The Relay token has no `contents: write`, no Cloudflare permissions, and is never passed to the target workflow or printed. The Workspace Runner has a separate job token with `contents: write` solely to commit validated changes to the task branch; the command process runs as the unprivileged `nobody` user with GitHub runtime credentials and environment-file channels removed. Its push token is introduced only in the dedicated push step after command execution and commit preparation.
+
+## Abuse and replay controls
+
+- Only the exact GitHub App actor may trigger the Relay.
+- Repository and target workflow are fixed/allowlisted; target workflow ref is fixed to `main`.
+- Relay request IDs must match `mcp-[0-9a-f]{48}` and must match the request ID injected into the target input.
+- The Relay rejects duplicate request IDs already present in target workflow run names.
+- Target workflow must exist and be active; the fixed target ref must resolve.
+- Workspace branch, command shape, binary, argument length, batch size, timeout, task ID, tool-call ID, and snapshot SHA are validated before dispatch.
+- The Relay has no issue-comment entry point and does not permit generic production/release workflow dispatch.
+
+## Read-only execution verification
+
+A safe connectivity probe uses the Workspace Runner with a single `git status` command, a current task-branch snapshot SHA, and the same request-ID correlation path. The probe must return the runner URL/ID, stdout, stderr, exit code, before/after SHA, and changed-path list. A dispatch accepted by the Relay alone is not proof of command completion; the target run must reach a terminal state and its job log must be retrieved.

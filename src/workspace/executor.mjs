@@ -351,28 +351,64 @@ export async function executeWorkspaceTool({
   const timeoutMs = Math.min(300000, Math.max(1000, Number(cleanArgs.timeout_ms) || 120000));
   const timeoutSec = Math.min(300, Math.max(10, Math.ceil(timeoutMs / 1000)));
   const dispatch = runnerDispatch || (async (payload) => {
-    const res = await callGithubMcpTool(env, "dispatch_workflow", {
-      repo: payload.repo,
-      target_workflow: WORKSPACE_RUNNER_WORKFLOW,
-      target_ref: "main",
+    const startedAt = Date.now();
+    const runName = "Workspace Exec " + payload.toolCallId;
+    await callGithubMcpTool(env, "dispatch_workflow", {
+      repo: payload.repo, target_workflow: WORKSPACE_RUNNER_WORKFLOW, target_ref: "main",
       target_inputs: {
-        repo: payload.repo,
-        branch: payload.branch,
-        task_id: payload.taskId,
-        tool_call_id: payload.toolCallId,
-        commands_json: JSON.stringify(payload.commands),
-        timeout_sec: String(payload.timeoutSec),
-        snapshot_sha: payload.snapshotSha,
+        repo: payload.repo, branch: payload.branch, task_id: payload.taskId,
+        tool_call_id: payload.toolCallId, commands_json: JSON.stringify(payload.commands),
+        timeout_sec: String(payload.timeoutSec), snapshot_sha: payload.snapshotSha,
       },
     }, scope);
-    return { status: "dispatched", afterSha: payload.snapshotSha, changedPaths: [], logs: [], raw: res };
+    const parseResult = (result) => {
+      const value = result?.structuredContent || result?.content?.find((item) => item.type === "text")?.text || result;
+      if (typeof value !== "string") return value;
+      try { return JSON.parse(value); } catch { return value; }
+    };
+    const deadline = startedAt + Math.min(payload.timeoutMs + 45000, 330000);
+    let run = null;
+    while (Date.now() < deadline) {
+      const listing = parseResult(await callGithubMcpTool(env, "list_runs", {
+        repo: payload.repo, event: "workflow_dispatch", branch: "main", per_page: 100, page: 1,
+      }, scope));
+      const runs = Array.isArray(listing) ? listing : listing?.workflow_runs || listing?.runs || [];
+      run = runs.find((item) => String(item.display_title || "").includes(runName) && item.path?.includes(WORKSPACE_RUNNER_WORKFLOW));
+      if (run?.status === "completed") break;
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+    if (!run || run.status !== "completed") return { status: "timed_out", afterSha: payload.snapshotSha, changedPaths: [], logs: ["Workspace Runner did not reach a terminal state before timeout."], runId: run?.id || null, runUrl: run?.html_url || null };
+    const jobsResult = parseResult(await callGithubMcpTool(env, "list_run_jobs", {
+      repo: payload.repo, run_id: run.id, filter: "latest", per_page: 100, page: 1,
+    }, scope));
+    const jobs = Array.isArray(jobsResult) ? jobsResult : jobsResult?.jobs || [];
+    const job = jobs.find((item) => item.name === "exec") || jobs[0];
+    const logResult = job ? await callGithubMcpTool(env, "get_job_logs", { repo: payload.repo, job_id: job.id }, scope) : null;
+    const parsedLogs = logResult ? parseResult(logResult) : "";
+    const logText = typeof parsedLogs === "string"
+      ? parsedLogs
+      : typeof parsedLogs?.logs === "string"
+        ? parsedLogs.logs
+        : (logResult?.content || []).map((item) => item.text || "").join("\n");
+    const afterSha = logText.match(/AFTER_SHA=([0-9a-f]{40})/i)?.[1] || payload.snapshotSha;
+    const changedText = logText.match(/CHANGED_PATHS=([^\r\n]+)/)?.[1]?.trim() || "";
+    let changedPaths = [];
+    if (changedText) {
+      try { const parsed = JSON.parse(changedText); changedPaths = Array.isArray(parsed) ? parsed : changedText.split(",").filter(Boolean); }
+      catch { changedPaths = changedText.split(",").filter(Boolean); }
+    }
+    return {
+      status: run.conclusion === "success" && job?.conclusion === "success" ? "completed" : "failed",
+      afterSha, changedPaths, logs: logText ? [logText.slice(-16000)] : [],
+      runId: run.id, runUrl: run.html_url || null,
+    };
   });
   const execResult = await dispatch({
     repo,
     branch,
     taskId: task.taskId,
     toolCallId: callId,
-    commands: cmdCheck.commands.map((c) => c.command),
+    commands: cmdCheck.commands,
     timeoutMs,
     timeoutSec,
     snapshotSha: beforeSha,
@@ -416,6 +452,7 @@ export async function executeWorkspaceTool({
     status: execStatus,
     ...(execResult?.runId ? { run_id: execResult.runId } : {}),
     ...(cancelled ? { cancelled: true } : {}),
+    run_url: execResult?.runUrl || null,
     logs: Array.isArray(execResult?.logs) ? execResult.logs : [],
   };
 }

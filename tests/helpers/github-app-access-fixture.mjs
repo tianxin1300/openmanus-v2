@@ -1,4 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
+import { AuditRecord } from "../../src/audit/audit-record.mjs";
 
 const { privateKey } = generateKeyPairSync("rsa", {
   modulusLength: 2048,
@@ -58,7 +59,27 @@ export function githubAppTestBindings(repositoryNames = DEFAULT_REPOSITORIES) {
       };
     },
   };
+  const auditInstances = new Map();
+  const audit = {
+    idFromName: (name) => name,
+    get: (name) => ({
+      async fetch(input, init = {}) {
+        if (!auditInstances.has(name)) {
+          const values = new Map();
+          const storage = {
+            get: async (key) => values.has(key) ? structuredClone(values.get(key)) : undefined,
+            put: async (key, value) => values.set(key, structuredClone(value)),
+            delete: async (key) => values.delete(key),
+          };
+          auditInstances.set(name, new AuditRecord({ storage }));
+        }
+        const request = input instanceof Request ? input : new Request(input, init);
+        return auditInstances.get(name).fetch(request);
+      },
+    }),
+  };
   return {
+    AUDIT: audit,
     GITHUB_APP_ID: APP_ID,
     GITHUB_APP_CLIENT_ID: "c".repeat(24),
     GITHUB_APP_CLIENT_SECRET: "s".repeat(40),

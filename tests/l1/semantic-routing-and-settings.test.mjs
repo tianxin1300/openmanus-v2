@@ -120,7 +120,13 @@ test("semantic routing: ambiguous request returns clarify question without start
   const access = await makeAccessFixture();
   const mcpCalls = [];
   const env = makeEnv(access, mcpCalls);
-  const restore = mockFetch(access, () => JSON.stringify({ kind: "clarify", question: "你想只做分析说明，还是直接修改具体文件？" }));
+  let modelCalls = 0;
+  const restore = mockFetch(access, () => {
+    modelCalls += 1;
+    return modelCalls === 1
+      ? JSON.stringify({ intent: "clarify_slot", confidence: 0.92, missingSlots: ["intent"] })
+      : "你希望我分析说明哪个具体对象，还是修改某个文件？请提供目标。";
+  });
   try {
     const res = await worker.fetch(new Request("https://v2.example/api/chat", {
       method: "POST",
@@ -131,6 +137,7 @@ test("semantic routing: ambiguous request returns clarify question without start
     const data = await res.json();
     assert.equal(data.kind, "clarify");
     assert.match(data.question, /分析|修改/);
+    assert.equal(modelCalls, 2, "one model call classifies intent and the next generates contextual clarification");
     assert.equal(data.taskId, undefined);
     assert.equal(mcpCalls.length, 0);
   } finally {
@@ -144,7 +151,6 @@ test("semantic routing: explicit change request creates task and starts full dyn
   let callNum = 0;
   const restore = mockFetch(access, () => {
     callNum += 1;
-    if (callNum === 1) return JSON.stringify({ kind: "work" });
     return JSON.stringify({ steps: [{ id: "update-doc", title: "更新说明文档" }] });
   });
   try {
@@ -153,7 +159,7 @@ test("semantic routing: explicit change request creates task and starts full dyn
       headers: { "content-type": "application/json", "Cf-Access-Jwt-Assertion": access.jwt },
       body: JSON.stringify({ message: "在 docs/guide.md 新增一行说明", repo: "tianxin1300/openmanus-v2" }),
     }), env);
-    assert.equal(res.status, 202);
+    assert.equal(res.status, 202, await res.clone().text());
     const data = await res.json();
     assert.equal(data.kind, "work");
     assert.ok(data.taskId);

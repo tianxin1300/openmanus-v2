@@ -40,6 +40,13 @@ export {
   validateProseAcceptance,
 };
 
+export function measureLongDocWriteToVerify(finalWrittenAt, verificationStartedAt) {
+  const writtenMs = Date.parse(finalWrittenAt || ""), startedMs = Date.parse(verificationStartedAt || "");
+  if (!Number.isFinite(writtenMs) || !Number.isFinite(startedMs) || startedMs < writtenMs) return null;
+  const writeToVerifyMs = startedMs - writtenMs;
+  return { finalWrittenAt: new Date(writtenMs).toISOString(), verificationStartedAt: new Date(startedMs).toISOString(), writeToVerifyMs, exceeded: writeToVerifyMs > 30000 };
+}
+
 export function resolveLongDocProvider(env = {}, fallbackProvider = null) {
   const configured = listConfiguredProviders(env, { longDoc: true });
   if (configured.providers.length > 0) {
@@ -93,6 +100,9 @@ export async function generateChapterWithContinuation({
   signal = null,
   onPartial = null,
   onGateRejected = null,
+  onHeartbeat = null,
+  withHeartbeat = null,
+  corrections = "",
 }) {
   const routed = resolveLongDocProvider(env, provider);
   const modelsUsed = [];
@@ -116,6 +126,7 @@ export async function generateChapterWithContinuation({
       role: "user",
       content: [
         `总任务：${instruction}`,
+        corrections ? `用户后续纠偏要求（必须应用于本章）：\n${corrections}` : "",
         `当前章节：第 ${chapterIndex + 1}/${totalChapters} 章「${chapterTitle}」`,
         chapterSummary ? `本节要点：${chapterSummary}` : "",
         priorTail ? `前文结尾（供衔接，勿重复）：\n${priorTail.slice(-1200)}` : "",
@@ -125,16 +136,29 @@ export async function generateChapterWithContinuation({
   ];
 
   const runCall = async (msgs, switchModel = false) => {
-    const res = await invokeDetailed(routed, msgs, {
+    if (typeof onHeartbeat === "function") await onHeartbeat({ phase: "模型请求已发出", provider: routed.provider, switchModel });
+    const invoke = (activeSignal, switchProviderOrKey) => invokeDetailed(routed, msgs, {
       maxTokens: LONGDOC_MAX_TOKENS,
       jsonMode: false,
       temperature: 0.45,
       timeoutMs,
-      signal,
-      switchProviderOrKey: switchModel,
+      signal: activeSignal || signal,
+      switchProviderOrKey,
     });
+    let res;
+    try {
+      res = withHeartbeat
+        ? await withHeartbeat({ step: chapterTitle, timeoutMs, run: (activeSignal) => invoke(activeSignal, switchModel) })
+        : await invoke(signal, switchModel);
+    } catch (error) {
+      if (error?.message === "task_cancelled" || !/timeout|provider_all_unavailable/i.test(String(error?.message || ""))) throw error;
+      res = withHeartbeat
+        ? await withHeartbeat({ step: chapterTitle, timeoutMs, run: (activeSignal) => invoke(activeSignal, true) })
+        : await invoke(signal, true);
+    }
     recordModel(res);
     finishReason = res.finish_reason || "stop";
+    if (typeof onHeartbeat === "function") await onHeartbeat({ phase: "模型响应已返回", provider: res.provider || routed.provider });
     return res;
   };
 
@@ -194,7 +218,7 @@ export async function generateChapterWithContinuation({
         : [
             { role: "system", content: LONGDOC_SYSTEM_RULES },
             { role: "assistant", content: chapterText.slice(-1500) },
-            { role: "user", content: contInstruction },
+            { role: "user", content: (corrections ? `用户后续纠偏要求（必须应用于本章）：\n${corrections}\n\n` : "") + contInstruction },
           ];
 
       const nextRes = await runCall(contMsgs, true);
@@ -232,14 +256,15 @@ export async function persistMarkdownToBranch({ env, task, branch, path, content
       ? { action: "patch", path, search: existing, replace: content }
       : { action: "create", path, content };
   }
-  return patchFiles(env, task.repo, branchSha, branch, [patch], { task });
+  const persisted = await patchFiles(env, task.repo, branchSha, branch, [patch], { task });
+  return { ...persisted, persistedAt: new Date().toISOString() };
 }
 
 export async function preservePartialProseOnJsonError({ env, task, branch, rawText, reason = "json_parse_failed", getBranch, patchFiles, audit, save }) {
   const clean = stripChapterMarker(rawText).text;
   if (!clean || clean.length < 40) return null;
   const spec = task.longDoc || extractLongDocSpec(task.instruction, task.attachments, task.taskId);
-  const path = task.longDocState?.path || spec.targetPath || ("docs/longdoc-" + task.taskId.slice(0, 8) + ".md");
+  const path = task.longDocState?.path || spec.targetPath || "docs/新论文.md";
   const head = await getBranch(env, task.repo, branch, { task });
   const writeRes = await persistMarkdownToBranch({
     env, task, branch, path, content: clean + "\n",
@@ -255,21 +280,41 @@ export async function preservePartialProseOnJsonError({ env, task, branch, rawTe
   return { path, headSha: writeRes.headSha, charsPreserved };
 }
 
+export function getLongDocCorrections(task) {
+  const start = Number.isInteger(task?.turnMessageStartIndex) ? task.turnMessageStartIndex + 1 : 1;
+  return (task?.messages || []).slice(start).filter((message) => message?.role === "user").map((message) => String(message?.content || "").trim()).filter(Boolean).join("\n");
+}
+
 export async function executeLongDocWorkStep({
-  env, task, branch, provider, checkCancel, authorizeTask, assertInstallationAccess, audit, save, nextOpPatch, getBranch, patchFiles,
+  env, task, branch, provider, checkCancel, authorizeTask, assertInstallationAccess, audit, save, nextOpPatch, getBranch, patchFiles, onHeartbeat = null, withHeartbeat = null,
 }) {
   const spec = task.longDoc || extractLongDocSpec(task.instruction, task.attachments, task.taskId);
-  const targetPath = task.longDocState?.path || spec.targetPath || ("docs/longdoc-" + task.taskId.slice(0, 8) + ".md");
+  const targetPath = task.longDocState?.path || spec.targetPath || "docs/新论文.md";
   let chapters = Array.isArray(task.longDocState?.chapters) ? task.longDocState.chapters : null;
 
   if (!chapters || !chapters.length) {
     authorizeTask(task, "provider:invoke");
     let rawPlan = "";
     try {
-      rawPlan = await provider.complete([
-        { role: "system", content: "Return JSON {filename:string,chapters:[{title,summary,targetChars}]}. Split the long document into ordered chapters targeting 2000-3000 chars each. Include any user-requested parts verbatim in chapter titles. Only return valid JSON." },
-        { role: "user", content: task.instruction },
-      ]);
+      await save(env, task, "EXECUTING", {
+        heartbeatAt: new Date().toISOString(), heartbeatStep: "拆分文章章节", heartbeatDetail: "正在确定章节结构",
+      });
+      const correctionText = getLongDocCorrections(task);
+      const planMessages = [
+        { role: "system", content: "Return JSON {chapters:[{title,summary,targetChars}]}. Split the long document into ordered chapters targeting 2000-3000 chars each. Include any user-requested parts verbatim in chapter titles. Chapter titles must be Chinese. Only return valid JSON. Apply every user correction to chapter titles, summaries and order." },
+        { role: "user", content: task.instruction + (correctionText ? "\n\n用户后续纠偏要求（必须应用）：\n" + correctionText : "") },
+      ];
+      const planRun = (switchProviderOrKey) => withHeartbeat
+        ? withHeartbeat({ step: "拆分文章章节", timeoutMs: 60000, run: (signal) => provider.complete(planMessages, { timeoutMs: 60000, signal, switchProviderOrKey }) })
+        : provider.complete(planMessages, { timeoutMs: 60000, switchProviderOrKey });
+      try { rawPlan = await planRun(false); }
+      catch (error) {
+        if (error?.message === "task_cancelled" || !/timeout|provider_all_unavailable/i.test(String(error?.message || ""))) throw error;
+        rawPlan = await planRun(true);
+      }
+      await save(env, task, "EXECUTING", {
+        heartbeatAt: new Date().toISOString(), heartbeatStep: "拆分文章章节", heartbeatDetail: "章节结构已返回",
+      });
       const parsed = parseModelJson(rawPlan);
       const list = Array.isArray(parsed?.chapters) ? parsed.chapters : [];
       chapters = list.slice(0, 12).map((c, idx) => ({
@@ -277,7 +322,10 @@ export async function executeLongDocWorkStep({
         summary: String(c?.summary || "").slice(0, 300),
         targetChars: Math.max(LONGDOC_CHAPTER_MIN_CHARS, Math.min(LONGDOC_CHAPTER_MAX_CHARS, Number(c?.targetChars) || 2500)),
       }));
-    } catch {
+    } catch (error) {
+      if (/provider_all_unavailable|provider_timeout|timeout/i.test(String(error?.message || ""))) {
+        throw new Error("章节规划在等待 60 秒后仍未获得模型响应。系统已尝试切换可用模型，但仍无结果；任务停在章节规划，未开始写入正文。");
+      }
       if (rawPlan && rawPlan.trim().length >= 80 && !rawPlan.trim().startsWith("{")) {
         await preservePartialProseOnJsonError({ env, task, branch, rawText: rawPlan, reason: "planner_json_parse_failed", getBranch, patchFiles, audit, save });
       }
@@ -292,15 +340,17 @@ export async function executeLongDocWorkStep({
       }));
     }
     await save(env, task, "EXECUTING", {
-      longDocState: { ...(task.longDocState || {}), path: targetPath, chapters, completedChapters: task.longDocState?.completedChapters || [], chaptersEvidence: task.longDocEvidence || [] },
+      longDocState: { ...(task.longDocState || {}), path: targetPath, chapters, totalChapters: chapters.length, currentChapterIndex: task.longDocState?.currentChapterIndex || 0, completedChapters: task.longDocState?.completedChapters || [], chaptersEvidence: task.longDocEvidence || [] },
     });
   }
 
   const completed = Array.isArray(task.longDocState?.completedChapters) ? [...task.longDocState.completedChapters] : [];
   const chaptersEvidence = Array.isArray(task.longDocState?.chaptersEvidence) ? [...task.longDocState.chaptersEvidence] : [];
   let writtenToBranch = Boolean(task.longDocState?.writtenToBranch);
+  let finalWrittenAt = task.longDocState?.finalWrittenAt || null;
   let lastBranchSha = task.headSha || (await getBranch(env, task.repo, branch, { task })).commit.sha;
 
+  let chapterChanges = [];
   const composeMarkdown = (extraPartial = "") => {
     const body = [...completed.map((c) => c.text), extraPartial].filter(Boolean).join("\n\n");
     return body.endsWith("\n") ? body : body + "\n";
@@ -309,6 +359,20 @@ export async function executeLongDocWorkStep({
   for (let idx = completed.length; idx < chapters.length; idx++) {
     await checkCancel(env, task);
     const ch = chapters[idx];
+    const chapterName = /[\u3400-\u9fff]/u.test(String(ch.title || "")) ? String(ch.title).trim() : "正文内容";
+    const chapterId = "longdoc-chapter-" + (idx + 1);
+    const chapterStartedAt = new Date().toISOString();
+    const chapterSteps = task.steps.filter((step) => step.source === "longdoc" && step.id !== chapterId);
+    const serverLead = task.steps.filter((step) => step.source === "server" && step.id === "server-branch");
+    const serverTail = task.steps.filter((step) => step.source === "server" && step.id !== "server-branch");
+    task.steps = [...serverLead, ...chapterSteps, {
+      id: chapterId, title: "第 " + (idx + 1) + " 章：" + chapterName,
+      source: "longdoc", status: "in_progress", startedAt: chapterStartedAt,
+    }, ...serverTail];
+    await save(env, task, "EXECUTING", {
+      steps: task.steps, heartbeatAt: chapterStartedAt, heartbeatStep: "第 " + (idx + 1) + " 章：" + chapterName,
+      longDocState: { ...task.longDocState, path: targetPath, totalChapters: chapters.length, currentChapterIndex: idx, completedChapters: completed, chaptersEvidence },
+    });
     const perChapterMin = chapters.length === 1 && spec.minTotalChars > 0
       ? Math.max(spec.minTotalChars, LONGDOC_CHAPTER_MIN_CHARS)
       : Math.min(LONGDOC_CHAPTER_MIN_CHARS, ch.targetChars);
@@ -318,11 +382,20 @@ export async function executeLongDocWorkStep({
     const priorTail = completed.length ? completed[completed.length - 1].text.slice(-1200) : "";
 
     const chResult = await generateChapterWithContinuation({
-      env, provider, instruction: task.instruction, chapterTitle: ch.title, chapterIndex: idx, totalChapters: chapters.length,
+      env, provider, instruction: task.instruction, chapterTitle: chapterName, chapterIndex: idx, totalChapters: chapters.length,
       chapterSummary: ch.summary, priorTail, initialPartial: resumePartial, targetChars: ch.targetChars, minChars: perChapterMin,
       requiredParts: chapters.length === 1 ? spec.requiredParts : [],
+      corrections: getLongDocCorrections(task),
       onGateRejected: async (info) => audit(env, task, "longdoc.gate.rejected", { path: targetPath, ...info }),
+      withHeartbeat,
+      onHeartbeat: async (info) => {
+        const at = new Date().toISOString();
+        await save(env, task, "EXECUTING", { heartbeatAt: at, heartbeatStep: "第 " + (idx + 1) + " 章：" + chapterName, heartbeatDetail: info.phase });
+        await audit(env, task, "task.heartbeat", { stepId: chapterId, phase: info.phase, provider: info.provider || null });
+        if (typeof onHeartbeat === "function") await onHeartbeat({ ...info, stepId: chapterId });
+      },
       onPartial: async (partial) => {
+        await checkCancel(env, task);
         authorizeTask(task, "github:read");
         authorizeTask(task, "github:file:write");
         await assertInstallationAccess(env, task);
@@ -334,22 +407,25 @@ export async function executeLongDocWorkStep({
         writtenToBranch = true;
         lastBranchSha = writeRes.headSha;
         const evItem = {
-          chapterIndex: idx, title: ch.title, targetChars: ch.targetChars,
+          chapterIndex: idx, title: chapterName, targetChars: ch.targetChars,
           actualChars: Array.from(stripCommentsAndWhitespace(partial.partialText)).length,
           continuations: partial.continuations, finishReason: partial.finishReason,
           gatePassed: false, partial: true, modelsUsed: partial.modelsUsed,
         };
-        await audit(env, task, "longdoc.partial.preserved", { path: targetPath, chapterIndex: idx, title: ch.title, charsPreserved: evItem.actualChars, reason: partial.reason });
+        await audit(env, task, "longdoc.partial.preserved", { path: targetPath, chapterIndex: idx, title: chapterName, charsPreserved: evItem.actualChars, reason: partial.reason });
+        chapterChanges = writeRes.changes || chapterChanges;
         await save(env, task, "EXECUTING", {
+          steps: task.steps, heartbeatAt: new Date().toISOString(),
           headSha: lastBranchSha, diff: writeRes.changes, longDocEvidence: [...chaptersEvidence, evItem],
           longDocState: { path: targetPath, writtenToBranch: true, chapters, completedChapters: completed, currentChapterIndex: idx, partialChapterText: partial.partialText, chaptersEvidence: [...chaptersEvidence, evItem] },
         });
       },
     });
 
-    completed.push({ index: idx, title: ch.title, text: chResult.text });
+    await checkCancel(env, task);
+    completed.push({ index: idx, title: chapterName, text: chResult.text });
     const ev = {
-      chapterIndex: idx, title: ch.title, targetChars: chResult.targetChars, actualChars: chResult.actualChars,
+      chapterIndex: idx, title: chapterName, targetChars: chResult.targetChars, actualChars: chResult.actualChars,
       continuations: chResult.continuations, finishReason: chResult.finishReason, gatePassed: true, modelsUsed: chResult.modelsUsed,
     };
     chaptersEvidence.push(ev);
@@ -364,10 +440,22 @@ export async function executeLongDocWorkStep({
     });
     writtenToBranch = true;
     lastBranchSha = writeRes.headSha;
+    chapterChanges = writeRes.changes || chapterChanges;
+    if (idx === chapters.length - 1) {
+      if (!writeRes.persistedAt) throw new Error("longdoc_persisted_at_missing");
+      finalWrittenAt = writeRes.persistedAt;
+    }
+    const chapterStepDone = task.steps.map((step) => step.id === chapterId ? {
+      ...step, status: "completed", endedAt: new Date().toISOString(),
+      durationMs: Math.max(1, Date.now() - Date.parse(step.startedAt || chapterStartedAt)),
+      evidence: { headSha: lastBranchSha, path: targetPath, chars: chResult.actualChars },
+    } : step);
+    task.steps = chapterStepDone;
     await audit(env, task, "longdoc.chapter.completed", { path: targetPath, ...ev });
     await save(env, task, "EXECUTING", {
+      steps: chapterStepDone, heartbeatAt: new Date().toISOString(),
       headSha: lastBranchSha, diff: writeRes.changes, longDocEvidence: chaptersEvidence,
-      longDocState: { path: targetPath, writtenToBranch: true, chapters, completedChapters: completed, currentChapterIndex: idx + 1, partialChapterText: "", chaptersEvidence },
+      longDocState: { path: targetPath, writtenToBranch: true, chapters, totalChapters: chapters.length, completedChapters: completed, currentChapterIndex: idx + 1, partialChapterText: "", chaptersEvidence, ...(finalWrittenAt ? { finalWrittenAt } : {}) },
     });
   }
 
@@ -379,14 +467,16 @@ export async function executeLongDocWorkStep({
   }
 
   const doneSteps = task.steps.map((s) => (
-    s.source === "model" ? { ...s, status: "completed", evidence: { headSha: lastBranchSha, paths: [targetPath], chapters: chaptersEvidence } } : s
+    s.source === "longdoc" ? { ...s, status: "completed", evidence: { headSha: lastBranchSha, paths: [targetPath], chapters: chaptersEvidence } } : s
   ));
   task.steps = doneSteps;
   const totalChars = chaptersEvidence.reduce((sum, c) => sum + (c.actualChars || 0), 0);
   const summary = `已将完整长文写入分支文件 \`${targetPath}\`（共 ${chapters.length} 章，${totalChars} 字），请在预览面板点击文件查看全文。`;
   await audit(env, task, "task.step.completed", { stepId: doneSteps.find((s) => s.source === "model")?.id || "longdoc", headSha: lastBranchSha, paths: [targetPath], chapters: chaptersEvidence });
   await save(env, task, "EXECUTING", {
-    steps: doneSteps, headSha: lastBranchSha, summary, longDocEvidence: chaptersEvidence, ...nextOpPatch(task, "task.step.completed"),
+    steps: doneSteps, headSha: lastBranchSha, summary, longDocEvidence: chaptersEvidence,
+    longDocState: { ...task.longDocState, path: targetPath, totalChapters: chapters.length, completedChapters: completed, currentChapterIndex: chapters.length, chaptersEvidence, ...(finalWrittenAt ? { finalWrittenAt } : {}) },
+    heartbeatAt: new Date().toISOString(), ...nextOpPatch(task, "task.step.completed"),
   });
-  return { headSha: lastBranchSha, paths: [targetPath], chapters: chaptersEvidence };
+  return { headSha: lastBranchSha, paths: [targetPath], chapters: chaptersEvidence, changes: chapterChanges };
 }

@@ -67,6 +67,16 @@
       "baselineSha256": "a570c671e60553339629e57ca392f393dcd0e3f4e9aa04c29af38b91d6f27d4c",
       "reason": "Add compact single-line #thread-binding-bar below chat topbar to display bound branch and PR"
     },
+    "frontend/js/fixture.mjs": {
+      "currentMainSha256": null,
+      "baselineSha256": "4bd4ef8c9c43b996d0fce3f0718fdfebacfc10433c8592e3afcfae393992969f",
+      "reason": "Approved test-only intent-flow fixture for real end-to-end progress, correction, cancellation and long-document screenshots"
+    },
+    "frontend/js/task-actions.mjs": {
+      "currentMainSha256": null,
+      "baselineSha256": "cba9194a3677b16889c02b4a7dc6d9263f562b3f36886cfd6e81e8e729da3305",
+      "reason": "Approved dynamic cancellation and restored-file status copy; derive visible status from actual task progress and branch file state"
+    },
     "frontend/js/progress.mjs": {
       "currentMainSha256": "27b8e8bc70eee0828178957fe7884b7368baeb82",
       "baselineSha256": "85182cab4ff99f5d6f8ea092578ff6f060b461841c3ed1f003ecee8d0993de9a",

@@ -1,0 +1,95 @@
+import { createExecutionEnvelope } from "../contracts/v1/execution-context.mjs";
+import { redactAllSecrets } from "../providers/keys.mjs";
+import { humanizeToolError } from "./humanize-error.mjs";
+import { executeWorkspaceTool } from "../workspace/executor.mjs";
+import { getTaskRecord } from "../workflow/task-store.mjs";
+import { json } from "../shared/http.mjs";
+import { extractRollbackVersionId, isDeploymentCommand } from "./command-confirmation.mjs";
+import { deployRuntimeManual, rollbackRuntimeManual } from "./deploy.mjs";
+
+export async function executeConfirmedCommand({ env, user, repo, task, command, branch, provider, principal }) {
+  if (isDeploymentCommand(command)) {
+    if (/\bwrangler\s+deploy\b/i.test(command)) {
+      const response = await deployRuntimeManual(new Request("https://app.internal/api/runtime/deploy", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo, ...(task?.status === "DELIVERED" && task?.mergeSha ? { taskId: task.taskId } : {}) }),
+      }), env, user);
+      const data = await response.json().catch(() => ({}));
+      const link = data.runUrl ? "\n\n执行记录：" + data.runUrl : "";
+      return { kind: "chat", status: response.status, reply: String(data.message || data.error || "部署请求已交由生产部署通道处理。") + link, data };
+    }
+    const targetVersionId = extractRollbackVersionId(command);
+    if (!targetVersionId) {
+      const reply = String(await provider.complete([
+        { role: "system", content: "用户要求回滚生产 Worker，但命令没有目标 Version ID。只询问目标 Version ID，并说明回滚会走生产部署通道；不要执行回滚。" },
+        { role: "user", content: JSON.stringify({ command, repo }) },
+      ], { timeoutMs: 30000 })).trim();
+      if (!reply) throw new Error("rollback_version_clarification_empty");
+      return { kind: "clarify", status: 200, reply };
+    }
+    const response = await rollbackRuntimeManual(new Request("https://app.internal/api/runtime/rollback", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo, targetVersionId, taskId: task?.taskId || null }),
+    }), env, user);
+    const data = await response.json().catch(() => ({}));
+    const link = data.runUrl ? "\n\nGitHub Actions 运行记录：" + data.runUrl : "";
+    return { kind: "chat", status: response.status, reply: String(data.message || data.error || "回滚请求已交由生产部署通道处理。") + link, data };
+  }
+  if (!branch || branch === "main") {
+    const reply = String(await provider.complete([
+      { role: "system", content: "当前聊天没有绑定可执行的任务分支。请简短询问用户是否先启动一个工作任务以创建临时分支，再运行已确认命令。不要在 main 上执行命令。" },
+      { role: "user", content: JSON.stringify({ command, repo, branch: branch || null }) },
+    ], { timeoutMs: 30000 })).trim();
+    if (!reply) throw new Error("workspace_branch_clarification_empty");
+    return { kind: "clarify", status: 200, reply };
+  }
+  const commandPrincipal = {
+    ...principal,
+    capabilitySet: [...new Set([...(Array.isArray(principal.capabilitySet) ? principal.capabilitySet : []), "workspace:exec"])],
+  };
+  const resourceScope = { tenantId: user.userId, projectId: repo, resourceId: task.taskId, repo, ref: branch, taskId: task.taskId };
+  const executionContext = createExecutionEnvelope({
+    principal: commandPrincipal, repo, ref: branch, taskId: task.taskId, operation: "workspace.exec",
+    authorization: { capabilitySet: commandPrincipal.capabilitySet, resourceScope },
+    control: { deadline: new Date(Date.now() + 300000).toISOString(), budget: {}, idempotencyKey: "cmd-" + crypto.randomUUID() },
+    evidence: { traceId: crypto.randomUUID(), eventId: crypto.randomUUID(), evidenceRefs: [] },
+  });
+  let execution;
+  try {
+    execution = await executeWorkspaceTool({
+      env, principal: commandPrincipal, task: { ...task, repo, branch, ref: branch, executionContext },
+      toolName: "workspace_exec", args: { commands: [command] }, agentProvider: "user",
+      toolCallId: "cmd-" + crypto.randomUUID(),
+    });
+  } catch (error) {
+    const humanized = humanizeToolError(error, { repo });
+    return {
+      kind: "chat", status: /policy_denied|workspace_command_denied|command_not_allowed/i.test(humanized.machineCode) ? 403 : 400,
+      reply: humanized.humanMessage,
+      execution: { ok: false, status: "blocked", error: humanized.machineCode, logs: [], run_id: null, run_url: null, changed_paths: [] },
+    };
+  }
+  const output = (execution.logs || []).map((line) => redactAllSecrets(String(line), env)).join("\n").trim();
+  const link = execution.run_url ? "\n\n执行记录：" + execution.run_url : "";
+  const reply = execution.ok
+    ? "命令已在分支「" + branch + "」执行（" + execution.status + "）。输出：" + (output ? "\n\n" + output : "（Runner 未返回文本输出。）")
+    : "命令未执行成功：" + humanizeToolError(execution.error || execution.status || "unknown_error", { repo }).humanMessage + " 输出：" + (output || "（无输出）");
+  return { kind: "chat", status: execution.ok ? 200 : 502, reply: reply + link, execution };
+}
+
+export async function handleConfirmedChatCommand({
+  env, user, repo, task, conversationThread = task, command, branch, provider, principal, boundPayload, persist,
+}) {
+  const result = await executeConfirmedCommand({ env, user, repo, task, command, branch, provider, principal });
+  const refreshedThread = conversationThread?.taskId
+    ? await getTaskRecord(env, user.userId, repo, conversationThread.taskId).catch(() => conversationThread)
+    : conversationThread;
+  const saved = await persist({ reply: result.reply, kind: result.kind, thread: refreshedThread });
+  return json({
+    kind: result.kind, reply: result.reply, pendingAction: null, pendingActionCleared: true,
+    ...(result.execution ? { commandExecution: {
+      status: result.execution.status, runId: result.execution.run_id,
+      runUrl: result.execution.run_url, changedPaths: result.execution.changed_paths || [],
+    } } : {}),
+    ...boundPayload,
+    ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}),
+  }, result.status || 200);
+}

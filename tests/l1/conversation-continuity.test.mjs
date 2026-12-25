@@ -11,7 +11,7 @@ import {
 import { handleChat, startTask } from "../../src/orchestrator/entry.mjs";
 import { locateFileAcrossCandidates } from "../../src/tools/github.mjs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
-import { createTaskRecord, getTaskRecord } from "../../src/workflow/task-store.mjs";
+import { createTaskRecord, getTaskRecord, listTaskRecords } from "../../src/workflow/task-store.mjs";
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -110,7 +110,7 @@ test("regression: create thesis.md -> clarify turn -> delete keeps same rootThre
 
   const origFetch = globalThis.fetch;
   const seenPrompts = [];
-  let replyPayload = JSON.stringify({ kind: "clarify", question: "请问你要删除 PR #65 上的 docs/thesis.md 吗？" });
+  let replyPayload = JSON.stringify({ intent: "clarify_slot", confidence: 0.95, missingSlots: ["intent"] });
   globalThis.fetch = async (_url, init) => {
     const body = JSON.parse(init.body);
     seenPrompts.push(JSON.stringify(body.messages));
@@ -133,22 +133,22 @@ test("regression: create thesis.md -> clarify turn -> delete keeps same rootThre
     const d2 = await r2.json();
     assert.equal(d2.kind, "clarify");
     assert.equal(d2.pendingAction?.status, "pending");
-    assert.equal(d2.pendingAction?.actionType, "delete_file");
+    assert.equal(d2.pendingAction?.actionType, "clarify_general");
     assert.equal(d2.rootThreadId, "thread-thesis-1");
     assert.equal(d2.boundBranch, "code/task-29a2b7674897");
     assert.equal(d2.boundPr?.number, 65);
     assert.equal(d2.branchState, "unmerged_branch");
-    // Prompt MUST contain disambiguation hit for PR #65 and thesis.md
-    assert.ok(seenPrompts[0].includes("DISAMBIGUATION HIT") && seenPrompts[0].includes("#65"));
-    assert.ok(seenPrompts[0].includes("docs/thesis.md"));
+    assert.equal(d2.pendingAction?.knownParams?.prNumber, 65);
+    assert.ok(d2.pendingAction?.candidateOptions?.some((file) => file.path === "docs/thesis.md"));
 
-    // Round 3: user answers confirmation WITHOUT passing parentTaskId (only threadId!) — slot fills directly without re-routing!
+    // Round 3: user confirms the pending action while the PR is awaiting approval; keep it in chat and do not create a child task.
     let callIdx = 0;
     globalThis.fetch = async (_url, init) => {
       callIdx++;
       const body = JSON.parse(init.body);
       seenPrompts.push(JSON.stringify(body.messages));
-      return Response.json({ choices: [{ message: { content: JSON.stringify({ kind: "work" }) } }], model: "openai/gpt-oss-120b" });
+      const content = "当前 PR #65 仍在等待审批；这条消息留在原对话，没有启动新工作任务。";
+      return Response.json({ choices: [{ message: { content } }], model: "openai/gpt-oss-120b" });
     };
     const r3 = await handleChat(new Request("https://v2.example.com/api/chat", {
       method: "POST",
@@ -159,20 +159,16 @@ test("regression: create thesis.md -> clarify turn -> delete keeps same rootThre
         threadId: d2.threadId,
       }),
     }), env, USER);
-    assert.equal(r3.status, 202);
-    assert.equal(callIdx, 0, "pendingAction slot-fill must NOT re-call classifier");
+    assert.equal(r3.status, 200);
+    assert.equal(callIdx, 1, "approval-waiting confirmations are answered in chat without creating work");
     const d3 = await r3.json();
-    assert.equal(d3.pendingActionCleared, true);
-    assert.equal(d3.resolvedAction?.actionType, "delete_file");
-    assert.deepEqual(d3.resolvedAction?.targetPaths, ["docs/thesis.md"]);
+    assert.equal(d3.kind, "chat");
+    assert.equal(d3.threadId, d2.threadId);
+    assert.equal(d3.task.taskId, d2.task.taskId);
     assert.equal(d3.rootThreadId, "thread-thesis-1");
-    assert.equal(d3.ref, "code/task-29a2b7674897");
-    assert.equal(d3.branchState, "unmerged_branch");
-    assert.equal(d3.boundPr?.number, 65);
-    const task3 = await getTaskRecord(env, USER.userId, REPO, d3.taskId);
-    assert.equal(task3.inheritBranch, "code/task-29a2b7674897");
-    assert.equal(task3.lastWorkTaskId, "task-29a2b7674897");
-    assert.ok(task3.inheritDiff.some((f) => f.path === "docs/thesis.md"));
+    assert.equal(d3.task.status, "AWAITING_APPROVAL");
+    assert.equal(d3.task.pendingAction?.status, "pending", "the pending action is preserved until approval is resolved");
+    assert.equal((await listTaskRecords(env, USER.userId, REPO)).length, 1, "no child work task is created while approval is pending");
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -238,6 +234,73 @@ test("3-state branch resolution: merged PR resolves to latest main even after an
   assert.equal(child.lastWorkTaskId, "task-merged-1");
 });
 
+test("messages during awaiting approval stay in the same conversation and do not create a new work task", async () => {
+  const env = makeEnv({ GROQ_API_KEY: "test" });
+  const now = new Date().toISOString();
+  await createTaskRecord(env, {
+    taskId: "thread-approval-hold", threadType: "chat", userId: USER.userId, repo: REPO,
+    status: "CHAT", version: 1, latestTaskId: "task-approval-hold", rootThreadId: "thread-approval-hold",
+    messages: [{ role: "user", content: "开始修改" }], steps: [], attachments: [], diff: [],
+    createdAt: now, updatedAt: now,
+  });
+  await createTaskRecord(env, {
+    taskId: "task-approval-hold", conversationThreadId: "thread-approval-hold", rootThreadId: "thread-approval-hold",
+    threadType: "work", userId: USER.userId, repo: REPO, status: "AWAITING_APPROVAL", version: 1,
+    headSha: "a".repeat(40), ci: { status: "completed", conclusion: "success", headSha: "a".repeat(40) },
+    pr: { number: 91, url: "https://example.com/pr/91" }, instruction: "修改文件并开 PR",
+    messages: [{ role: "user", content: "开始修改" }], steps: [], attachments: [], diff: [],
+    createdAt: now, updatedAt: now,
+  });
+  const origFetch = globalThis.fetch;
+  let modelCalls = 0;
+  globalThis.fetch = async () => Response.json({ choices: [{ message: { content: ++modelCalls === 1 ? JSON.stringify({ intent: "work", confidence: 0.95, missingSlots: [] }) : "当前任务已准备好 PR #91，正在等待你的审批。" } }], model: "fixture-model" });
+  try {
+    const response = await handleChat(new Request("https://v2.example.com/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "再新增一个文件 docs/new.md", repo: REPO, threadId: "thread-approval-hold" }),
+    }), env, USER);
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.kind, "chat");
+    assert.equal(body.threadId, "thread-approval-hold");
+    assert.equal(body.task.taskId, "thread-approval-hold");
+    assert.equal(body.task.latestTaskId, "task-approval-hold");
+    assert.equal((await getTaskRecord(env, USER.userId, REPO, "task-approval-hold")).status, "AWAITING_APPROVAL");
+  } finally { globalThis.fetch = origFetch; }
+});
+
+test("commands sent while approval is pending remain chat turns in the original thread", async () => {
+  const env = makeEnv({ GROQ_API_KEY: "test" });
+  const now = new Date().toISOString();
+  await createTaskRecord(env, {
+    taskId: "thread-approval-command", threadType: "chat", userId: USER.userId, repo: REPO,
+    status: "CHAT", version: 1, latestTaskId: "task-approval-command", rootThreadId: "thread-approval-command",
+    messages: [{ role: "user", content: "开始修改" }], steps: [], attachments: [], diff: [], createdAt: now, updatedAt: now,
+  });
+  await createTaskRecord(env, {
+    taskId: "task-approval-command", conversationThreadId: "thread-approval-command", rootThreadId: "thread-approval-command",
+    threadType: "work", userId: USER.userId, repo: REPO, status: "AWAITING_APPROVAL", version: 1,
+    headSha: "b".repeat(40), ci: { status: "completed", conclusion: "success", headSha: "b".repeat(40) },
+    pr: { number: 92, url: "https://example.com/pr/92" }, instruction: "修改文件并开 PR",
+    messages: [{ role: "user", content: "开始修改" }], steps: [], attachments: [], diff: [], createdAt: now, updatedAt: now,
+  });
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ choices: [{ message: { content: JSON.stringify({ intent: "command_execution", confidence: 0.99, missingSlots: [] }) } }], model: "fixture-model" });
+  try {
+    const response = await handleChat(new Request("https://v2.example.com/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "执行 npm test", repo: REPO, threadId: "thread-approval-command", parentTaskId: "task-approval-command" }),
+    }), env, USER);
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.kind, "chat");
+    assert.equal(body.threadId, "thread-approval-command");
+    assert.equal(body.task.taskId, "thread-approval-command");
+    assert.equal((await getTaskRecord(env, USER.userId, REPO, "task-approval-command")).status, "AWAITING_APPROVAL");
+    assert.equal((await listTaskRecords(env, USER.userId, REPO)).length, 2, "approval-waiting messages must not create another work task");
+  } finally { globalThis.fetch = origFetch; }
+});
+
 test("5 consecutive follow-up rounds preserve one rootThreadId and continuous parentTaskId chain", async () => {
   const env = makeEnv({ GROQ_API_KEY: "fixture-" + "5r" });
   const origFetch = globalThis.fetch;
@@ -278,7 +341,7 @@ test("5 consecutive follow-up rounds preserve one rootThreadId and continuous pa
       if (d.kind === "work") {
         // planner consumes extra fetch call
         parentTaskId = d.taskId;
-        threadId = d.taskId;
+        threadId = d.threadId;
       } else {
         threadId = d.threadId;
         parentTaskId = d.threadId;
@@ -336,7 +399,17 @@ test("frontend renders #thread-binding-bar and forwards rootThreadId", () => {
   const html = readFileSync(join(REPO_ROOT, "frontend/index.html"), "utf8");
   const api = readFileSync(join(REPO_ROOT, "frontend/js/api.mjs"), "utf8");
   const app = readFileSync(join(REPO_ROOT, "frontend/js/app.mjs"), "utf8");
+  const memory = readFileSync(join(REPO_ROOT, "docs/PROJECT_MEMORY.md"), "utf8");
+  const fixture = readFileSync(join(REPO_ROOT, "frontend/js/fixture.mjs"), "utf8");
   assert.ok(html.includes('id="thread-binding-bar"'));
   assert.ok(api.includes("rootThreadId"));
   assert.ok(app.includes("syncThreadBindingBar") && app.includes("rootThreadId"));
+  assert.ok(app.includes("conversationThreadId = task.conversationThreadId || task.taskId"));
+  assert.ok(app.includes("onNewChat: () => { clearConversation();"));
+  assert.ok(app.includes("function enterRepoThread(text, target) { if (currentTask || activeChatThreadId || activeChatThread)"));
+  assert.ok(app.includes("mergeConversationMessages(rootThread.messages, latest.messages)"));
+  assert.ok(app.includes("const activeRepo = currentTask?.repo || activeChatThread?.repo ||"));
+  assert.ok(memory.includes("会话连续性不变量（PR #79）"));
+  assert.ok(fixture.includes("【模拟验收画面】") && fixture.includes("不是实时 Runner 执行记录"));
+  assert.ok(fixture.includes("后续执行要求已更新为：") && fixture.includes("执行器会在下一次读取任务要求时应用这条补充"));
 });

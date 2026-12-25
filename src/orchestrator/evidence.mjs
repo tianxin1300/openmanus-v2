@@ -15,7 +15,13 @@ async function evidenceReadAccess(env, user, repo) {
   const connection = await response.json();
   if (connection.status === "connected") return githubAppAccess(env, user, repo);
   if (connection.status !== "not_connected" && connection.status !== "needs_setup") {
-    return { ok: false, status: 403, reason: "github_app_access_unavailable" };
+    const unavailableStatus = response.status === 403 ? 403 : 503;
+    return {
+      ok: false, status: unavailableStatus, reason: "github_app_access_unavailable",
+      message: unavailableStatus === 403
+        ? "当前账号没有读取 GitHub App 授权状态的权限，因此未读取仓库证据。请检查账号权限后重试。"
+        : "GitHub App 授权状态暂时无法核验，因此未读取仓库证据，也没有修改仓库。请检查 Installation 与审计服务状态后重试。",
+    };
   }
   const historicalRepos = String(env.AUTH_ALLOWED_REPOS || "").split(",").map((item) => item.trim());
   return historicalRepos.includes(repo)
@@ -110,7 +116,7 @@ export async function readTaskEvidence(id, url, env, user) {
   const repo = url.searchParams.get("repo") || "";
   if (!repo) return json({ error: "repo_required" }, 400);
   const access = await evidenceReadAccess(env, user, repo);
-  if (!access.ok) return json({ error: access.reason }, access.status || 403);
+  if (!access.ok) return json({ error: access.reason, message: access.message || "GitHub App 仓库授权校验未通过。" }, access.status || 403);
   const resource = { tenantId: user.userId, projectId: repo, resourceId: id };
   const policy = authorize(user, "task:read", resource);
   if (!policy.allowed) return json({ error: "policy_denied", reason: policy.reason }, 403);
@@ -146,7 +152,7 @@ export async function queryEvidence(url, env, user) {
   const correlationId = (url.searchParams.get("correlationId") || url.searchParams.get("correlation_id") || "").trim();
   if (!repo) return json({ error: "repo_required" }, 400);
   const access = await evidenceReadAccess(env, user, repo);
-  if (!access.ok) return json({ error: access.reason }, access.status || 403);
+  if (!access.ok) return json({ error: access.reason, message: access.message || "GitHub App 仓库授权校验未通过。" }, access.status || 403);
   if (taskId) return readTaskEvidence(taskId, url, env, user);
   if (!correlationId) return json({ error: "task_id_or_correlation_id_required" }, 400);
 
@@ -192,7 +198,7 @@ export async function recoverAudit(id, url, env, user) {
   if (!repo) return json({ error: "repo_required" }, 400);
   if (!isValidRepo(repo)) return json({ error: "invalid_repository" }, 403);
   const access = await githubAppAccess(env, user, repo);
-  if (!access.ok) return json({ error: access.reason }, access.status || 403);
+  if (!access.ok) return json({ error: access.reason, message: access.message || "GitHub App 仓库授权校验未通过。" }, access.status || 403);
   const resource = { tenantId: user.userId, projectId: repo, resourceId: id };
   const policy = authorize(user, "audit:append", resource);
   const task = await getTaskRecord(env, user.userId, repo, id);

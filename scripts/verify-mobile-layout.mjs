@@ -264,7 +264,7 @@ async function checkChatStates(page) {
 
 const browser = await chromium.launch(process.env.PLAYWRIGHT_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH } : undefined);
 try {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ locale: "zh-CN" });
   await checkHome(page, { width: 390, height: 844 }, "home", "home.png");
   await checkHome(page, { width: 390, height: 844 }, "home-menu", "home-menu.png");
   await checkHome(page, { width: 390, height: 844 }, "home-repo-sheet", "home-repo-sheet.png");

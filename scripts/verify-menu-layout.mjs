@@ -58,7 +58,7 @@ async function checkMenuFixtures428(page) {
     return { labels, rowBorders, dividersInStack, totalDividers, headerHidden, moreBtn };
   });
 
-  assert.deepEqual(menuInspect.labels, ["Rename", "Pin", "Mark Unread", "Archive", "Move to Group", "Copy", "Plugins", "Delete"]);
+  assert.deepEqual(menuInspect.labels, ["重命名", "置顶", "标为未读", "归档", "移动到分组", "复制", "插件", "删除"]);
   assert.equal(menuInspect.dividersInStack, 0, "top 5 menu rows must have zero dividers");
   assert.equal(menuInspect.totalDividers, 3, "Copy, Plugins, and Delete have top hairline dividers");
   assert.equal(menuInspect.headerHidden, true, "main action sheet matches IMG_2796 without subheader clutter");

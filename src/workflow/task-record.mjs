@@ -98,7 +98,7 @@ export class TaskRecord {
       await this.state.storage.setAlarm(Date.now() + 1);
       return Response.json({ scheduled: true }, { status: 202 });
     }
-    if (url.pathname.endsWith("/ci/schedule")) {
+    if (url.pathname.endsWith("/ci/schedule") || url.pathname.endsWith("/deploy/schedule")) {
       const body = await request.json().catch(() => ({}));
       const delayMs = Math.min(60000, Math.max(500, Number(body?.delayMs) || 12000));
       await this.state.storage.setAlarm(Date.now() + delayMs);
@@ -130,6 +130,12 @@ export class TaskRecord {
   async alarm() {
     const task = await this.state.storage.get("task");
     if (!task) return;
+    if (task.deployStatus === "pending") {
+      const { syncPendingDeployment, scheduleDeployFollowUpAlarm } = await import("../orchestrator/deploy.mjs");
+      const updated = await syncPendingDeployment(this.env, task);
+      await scheduleDeployFollowUpAlarm(this.state, updated || task);
+      return;
+    }
     if (task.status === "AWAITING_APPROVAL" && task.ci?.status === "pending") {
       const { syncPendingDocsCi, scheduleCiFollowUpAlarm } = await import("../orchestrator/async-ci.mjs");
       const updated = await syncPendingDocsCi(this.env, task, { task });

@@ -196,9 +196,6 @@ test("/api/chat validates bounded attachments and /api/tasks returns per-user in
         return Response.json({ keys: [{ ...auth.pubJwk, kid: "kid-1", kty: "RSA" }] });
       }
       call += 1;
-      if (call === 1) {
-        return Response.json({ choices: [{ message: { content: JSON.stringify({ kind: "work" }) } }] });
-      }
       return Response.json({
         choices: [{ message: { content: JSON.stringify({ steps: [{ id: "add-doc", title: "新增文档" }] }) } }],
       });
@@ -232,7 +229,7 @@ test("/api/chat validates bounded attachments and /api/tasks returns per-user in
         method: "POST",
         headers: { "cf-access-jwt-assertion": auth.jwt, "content-type": "application/json" },
         body: JSON.stringify({
-          message: "在 docs 新增测试文档",
+          message: "在 docs/attachment-note.md 新增测试文档",
           repo: "tianxin1300/openmanus-v2",
           approvalMode: "direct_approve",
           attachments: [{ kind: "file", name: "note.txt", content: "hello context" }],
@@ -240,7 +237,7 @@ test("/api/chat validates bounded attachments and /api/tasks returns per-user in
       }),
       env
     );
-    assert.equal(created.status, 202);
+    assert.equal(created.status, 202, await created.clone().text());
     const createdBody = await created.json();
 
     const listRes = await worker.fetch(
@@ -297,7 +294,7 @@ test("task meta mutations (rename, pin, unread, archive, plugins), duplicate, an
       }
       call += 1;
       return Response.json({
-        choices: [{ message: { content: JSON.stringify(call === 1 ? { kind: "work" } : { steps: [{ id: "step-1", title: "Step 1" }] }) } }],
+        choices: [{ message: { content: JSON.stringify({ steps: [{ id: "step-1", title: "Step 1" }] }) } }],
       });
     };
     const env = {
@@ -313,7 +310,7 @@ test("task meta mutations (rename, pin, unread, archive, plugins), duplicate, an
     const createdRes = await worker.fetch(new Request("https://app.example/api/chat", {
       method: "POST",
       headers: { "cf-access-jwt-assertion": auth.jwt, "content-type": "application/json" },
-      body: JSON.stringify({ message: "在 docs 新增测试文件", repo: "tianxin1300/openmanus-v2" }),
+      body: JSON.stringify({ message: "在 docs/meta-note.md 新增测试文件", repo: "tianxin1300/openmanus-v2" }),
     }), env);
     assert.equal(createdRes.status, 202);
     const { taskId } = await createdRes.json();
@@ -414,6 +411,7 @@ test("/api/plugins, /api/repo/file, /api/runtime/status, and live /api/tasks/:id
               ],
             });
           }
+          if (name === "dispatch_workflow") return jsonRpc(body.id, { dispatched: true });
           if (name === "get_file") {
             return Response.json({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: "content of " + a.path }] } });
           }
@@ -453,10 +451,13 @@ test("/api/plugins, /api/repo/file, /api/runtime/status, and live /api/tasks/:id
       headers: { "cf-access-jwt-assertion": auth.jwt },
       body: "{}",
     }), env);
-    assert.equal(depRes.status, 200);
+    assert.equal(depRes.status, 202, await depRes.clone().text());
     const depBody = await depRes.json();
-    assert.equal(depBody.deployed, true);
-    assert.equal(depBody.versionId, "ver-uuid-9999");
+    assert.equal(depBody.deployed, false);
+    assert.equal(depBody.deployRequested, true);
+    assert.equal(depBody.status, "pending");
+    assert.equal(depBody.source, "task-deploy");
+    assert.match(depBody.workflowUrl, /actions\/workflows\/ci\.yml/);
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -473,21 +474,22 @@ test("/api/chat falls back to a full chat completion when classifier omits reply
       }
       call += 1;
       return Response.json({
-        choices: [{ message: { content: call === 1 ? JSON.stringify({ kind: "chat" }) : "指数退避说明：\n\n```js\nconst delay = ms * 2 ** n;\n```\n调用 `sleep(delay)`。" } }],
+        choices: [{ message: { content: call === 1 ? JSON.stringify({ intent: "chat", confidence: 0.95, missingSlots: [] }) : "指数退避说明：\n\n```js\nconst delay = ms * 2 ** n;\n```\n调用 `sleep(delay)`。" } }],
       });
     };
     const env = {
       CF_ACCESS_TEAM_DOMAIN: auth.issuer,
       CF_ACCESS_AUD: auth.aud,
       GROQ_KEYS: "k-groq",
+      INTENT_ROUTER_THRESHOLD: "1.01",
       AUDIT: makeMemoryAuditBinding(),
     };
     const res = await worker.fetch(new Request("https://app.example/api/chat", {
       method: "POST",
       headers: { "cf-access-jwt-assertion": auth.jwt, "content-type": "application/json" },
-      body: JSON.stringify({ message: "什么是指数退避", repo: "tianxin1300/openmanus-v2" }),
+      body: JSON.stringify({ message: "请概述指数退避的数学原理", repo: "tianxin1300/openmanus-v2" }),
     }), env);
-    assert.equal(res.status, 200);
+    assert.equal(res.status, 200, await res.clone().text());
     const body = await res.json();
     assert.equal(body.kind, "chat");
     assert.match(body.reply, /const delay = ms/);

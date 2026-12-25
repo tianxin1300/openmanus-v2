@@ -1,10 +1,44 @@
+const ERROR_COPY = {
+  repo_required: "请先选择目标仓库，任务尚未创建。",
+  invalid_repository: "仓库名称格式不正确，请使用 owner/repo 格式后重试。",
+  repository_not_allowlisted: "目标仓库不在当前 GitHub App 授权范围内，未读取或修改仓库。请在 GitHub App 安装设置中加入该仓库后重试。",
+  github_app_access_unavailable: "GitHub App 授权状态暂时无法核验，当前操作已停止，未读取或修改仓库。请检查 Installation 和审计服务后重试。",
+  audit_unavailable: "审计记录无法写入，安全要求未满足，操作已停止；没有继续执行仓库修改。请检查审计服务后重试。",
+  policy_denied: "当前账号没有执行这项操作的权限，操作已在产生副作用前拒绝。请检查账号权限和仓库授权范围后重试。",
+  task_not_found: "找不到这条任务记录，可能已被删除或不属于当前账号；没有对仓库执行操作。请确认任务和仓库后刷新。",
+  thread_not_found: "找不到这条对话，可能已归档或不属于当前账号。请从对话列表重新打开。",
+  task_not_active: "任务当前不在可取消状态，任务状态没有改变。请刷新任务卡查看当前进度。",
+  command_confirmation_required: "执行命令前需要确认操作范围，命令尚未运行。请核对目标仓库、分支和命令影响后再继续。",
+  model_returned_no_patches_for_step: "模型没有生成可应用的文件修改，任务尚未交付；没有文件被写入。请补充目标文件和具体修改要求后重试。",
+  step_timeout: "当前模型步骤等待超过 60 秒，系统已尝试切换可用模型，但仍未完成。请检查模型供应商状态后重试。",
+  audit_storage_http_500: "审计记录暂时无法写入，安全检查未通过，操作已停止；没有继续执行仓库副作用。请检查审计服务后重试。",
+};
+function fallbackErrorMessage(data, status) {
+  const code = String(data?.error || "").trim();
+  const raw = String(data?.message || "").trim();
+  const containsMachineCode = /(?:github_api_http_\d{3}|model_returned_no_patches_for_step|step_timeout|audit_storage_http_\d{3}|unrecognized_tool_failure|unknown_error)/i.test(raw);
+  if (raw && !containsMachineCode) return raw;
+  if (ERROR_COPY[code]) return ERROR_COPY[code];
+  if (status === 403) return "当前账号无权执行这项操作，未进行修改。请检查账号权限和仓库授权范围后重试。";
+  if (status === 404) return "找不到请求的任务、文件或仓库资源；没有确认任何修改成功。请检查仓库、分支和路径后重试。";
+  if (status === 409) return "目标资源状态已经变化，操作没有继续执行。请刷新任务状态并确认目标后重试。";
+  if (status >= 500) return "服务暂时无法完成请求，操作已停止，未确认任何修改成功。请查看任务运行记录和审计状态后重试。";
+  return "请求未能完成，当前操作没有确认成功。请查看任务详情和失败步骤，检查目标仓库及权限后重试。";
+}
+
 async function request(path, options = {}) {
   const response = await fetch(path, {
     ...options,
     headers: { "content-type": "application/json", ...(options.headers || {}) },
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) { const err = new Error(data.message || data.error || "http_" + response.status); err.status = response.status; err.code = data.error || ""; err.data = data; throw err; }
+  if (!response.ok) {
+    const err = new Error(fallbackErrorMessage(data, response.status));
+    err.status = response.status;
+    err.code = data.error || "";
+    err.data = data;
+    throw err;
+  }
   return data;
 }
 

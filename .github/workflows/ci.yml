@@ -1,4 +1,5 @@
 name: CI
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'rollback-manual' && format('生产回滚 {0} · {1}', inputs.target_version_id, inputs.request_id) || github.event_name == 'workflow_dispatch' && inputs.task_id != '' && format('手动部署 {0} · {1}', inputs.task_id, inputs.request_id) || github.event_name == 'workflow_dispatch' && format('应用内手动部署 · {0}', inputs.request_id) || '主线自动部署' }}
 on:
   pull_request:
   push:
@@ -11,11 +12,38 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Run read-only smoke checks against current production
+        description: Choose a read-only smoke check or a production deployment
         required: true
         type: choice
         options:
           - smoke-only
+          - deploy-manual
+          - rollback-manual
+      source:
+        description: Origin of a manual deployment request
+        required: false
+        default: app-manual
+        type: string
+      task_id:
+        description: Optional task identifier for deployment traceability
+        required: false
+        default: ""
+        type: string
+      expected_merge_sha:
+        description: Optional merge SHA that must already be contained in main
+        required: false
+        default: ""
+        type: string
+      target_version_id:
+        description: Existing production Worker Version ID to roll back to
+        required: false
+        default: ""
+        type: string
+      request_id:
+        description: Gateway-generated relay correlation and idempotency key
+        required: false
+        default: ""
+        type: string
 permissions:
   contents: read
   actions: read
@@ -29,6 +57,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Validate GitHub Actions workflow YAML
+        run: |
+          ruby -e 'require "yaml"; ARGV.each { |file| YAML.parse_file(file); puts "#{file} YAML syntax OK" }' .github/workflows/ci.yml .github/workflows/workspace-runner.yml .github/workflows/controlled-workflow-dispatch-relay.yml
       - name: Run CI governance gates
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
@@ -37,7 +68,8 @@ jobs:
         run: node scripts/check-ci-gates.mjs
       - run: npm ci --prefix integrations/my-github-mcp
       - run: npm run measure:bundle --prefix integrations/my-github-mcp
-      - run: npm test
+      - name: Run L1 test suite with failure details
+        run: node --test --test-reporter=spec tests/l1/*.test.mjs
       - run: node --test integrations/my-github-mcp/tests/*.test.mjs
       - run: npm run check:lines
       - run: npm run scan:secrets
@@ -125,12 +157,51 @@ jobs:
             await browser.close();
           }
           NODE
-          /tmp/pw/node_modules/.bin/playwright screenshot --browser chromium --viewport-size "390,844" "http://127.0.0.1:4173/?fixture=awaiting-approval" artifacts/mobile.png
-          /tmp/pw/node_modules/.bin/playwright screenshot --browser chromium --viewport-size "1440,1000" "http://127.0.0.1:4173/?fixture=diff" artifacts/desktop.png
-          for name in changed-card file-diff file-menu settings plain-chat tokens empty-chat plus-sheet tools-sheet preview-files md-preview partial-delivery; do
-            /tmp/pw/node_modules/.bin/playwright screenshot --browser chromium --viewport-size "390,844" "http://127.0.0.1:4173/?fixture=${name}" "artifacts/${name}.png"
-          done
-          /tmp/pw/node_modules/.bin/playwright screenshot --browser chromium --viewport-size "428,926" "http://127.0.0.1:4173/?fixture=tools-sheet" artifacts/tools-sheet-428.png
+          PLAYWRIGHT_MODULE=/tmp/pw/node_modules/playwright node --input-type=module <<'NODE'
+          import { createRequire } from "node:module";
+          const require = createRequire(import.meta.url);
+          const { chromium } = require(process.env.PLAYWRIGHT_MODULE);
+          const browser = await chromium.launch();
+          const shots = [
+            { name: "mobile", fixture: "awaiting-approval", width: 390, height: 844 },
+            { name: "desktop", fixture: "diff", width: 1440, height: 1000 },
+            ...["changed-card", "file-diff", "file-menu", "settings", "plain-chat", "tokens", "empty-chat", "plus-sheet", "tools-sheet", "preview-files", "md-preview", "partial-delivery"].map((fixture) => ({ name: fixture, fixture, width: 390, height: 844 })),
+            { name: "tools-sheet-428", fixture: "tools-sheet", width: 428, height: 926 },
+          ];
+          try {
+            for (const shot of shots) {
+              const page = await browser.newPage({ viewport: { width: shot.width, height: shot.height }, locale: "zh-CN" });
+              await page.goto("http://127.0.0.1:4173/?fixture=" + shot.fixture, { waitUntil: "networkidle" });
+              if (["diff", "file-diff", "file-menu"].includes(shot.fixture)) await page.waitForSelector(".fv-code-wrap");
+              if (shot.fixture === "md-preview") await page.waitForSelector(".fv-md-view h2");
+              if (shot.fixture === "preview-files") await page.waitForSelector(".preview-file-row");
+              if (shot.fixture === "partial-delivery") await page.waitForSelector("#audit-recover-btn");
+              await page.screenshot({ path: "artifacts/" + shot.name + ".png", fullPage: false });
+              await page.close();
+            }
+          } finally { await browser.close(); }
+          NODE
+          PLAYWRIGHT_MODULE=/tmp/pw/node_modules/playwright node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import { createRequire } from "node:module";
+          const require = createRequire(import.meta.url);
+          const { chromium } = require(process.env.PLAYWRIGHT_MODULE);
+          const browser = await chromium.launch();
+          try {
+            const page = await browser.newPage({ viewport: { width: 430, height: 1800 }, locale: "zh-CN" });
+            await page.goto("http://127.0.0.1:4173/?fixture=intent-flow", { waitUntil: "networkidle" });
+            const conversation = (await page.locator("#conversation").innerText()).replace(/\s+/g, " ");
+            for (const phrase of ["你是在问任务为什么还在写作阶段", "这里的“写作阶段”指第 3 章正文尚未完成", "现在做到哪一步了？", "当前正在写第 3 章", "已完成 2/12 章", "前两章共约 5000 字", "补充：下一章加入失败重试测试", "后续执行要求已更新为：「下一章加入失败重试测试，并说明超时后如何切换模型」。当前步骤「第 3 章：失败重试设计」不会被改写；执行器会在下一次读取任务要求时应用这条补充。", "取消", "文件改动保留在分支", "没有自动删除"]) assert.ok(conversation.includes(phrase), "running-message screenshot missing: " + phrase);
+            for (const phrase of ["已将补充纠偏指令加入当前任务", "已发送取消请求", "已恢复任务变更文件", "任务已取消后无下文"]) assert.equal(conversation.includes(phrase), false, "banned copy present: " + phrase);
+            const titles = await page.locator(".step-title").allInnerTexts();
+            assert.ok(titles.length > 0 && titles.every((title) => /[\u3400-\u9fff]/u.test(title)), "all visible progress step titles must be Chinese");
+            assert.doesNotMatch(conversation, /(?:github_api_http_|step_timeout|unrecognized_tool_failure|unknown_error)/i);
+            await page.locator("#conversation").evaluate((el) => { el.style.flex = "none"; el.style.height = el.scrollHeight + "px"; el.style.maxHeight = "none"; el.style.overflow = "visible"; });
+            await page.evaluate(() => { document.body.style.height = "auto"; document.body.style.overflow = "visible"; const view = document.querySelector("#chat-view"); if (view) { view.style.height = "auto"; view.style.minHeight = "100vh"; view.style.overflow = "visible"; } });
+            await page.screenshot({ path: "artifacts/running-message-flow.png", fullPage: true });
+            console.log(JSON.stringify({ check: "running_message_flow_copy_and_progress", status: "PASS", visible_step_titles: titles, conversation_chars: conversation.length }));
+          } finally { await browser.close(); }
+          NODE
           PLAYWRIGHT_MODULE=/tmp/pw/node_modules/playwright node --input-type=module <<'NODE'
           import assert from "node:assert/strict";
           import { createRequire } from "node:module";
@@ -204,7 +275,6 @@ jobs:
             assert.deepEqual(savedSelection, ["193"]);
             assert.ok(taskFetches > 0, "saving repository scope must refresh the home thread index");
             console.log(JSON.stringify({ check: "github_repository_settings_428", status: "PASS", saved_selection: savedSelection, task_refreshes: taskFetches }));
-
             const allPage = await browser.newPage({ viewport: { width: 428, height: 926 }, locale: "zh-CN" });
             await allPage.route("**/js/fixture.mjs", async (route) => { const response = await route.fetch(); const body = (await response.text()).replace(/("tianxin1300\/openmanus-v2",\s*)"[^"]+"/, '$1"tianxin1300/agent-workbench"'); await route.fulfill({ response, body }); });
             await allPage.route("**/api/tasks", async (route) => route.fulfill({ json: { tasks } }));
@@ -266,7 +336,7 @@ jobs:
           if-no-files-found: error
 
   credential-preflight:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.mode == 'deploy-manual' || inputs.mode == 'rollback-manual'))
     runs-on: ubuntu-24.04
     environment: production
     env:
@@ -303,7 +373,7 @@ jobs:
           echo "Credential preflight PASS; Access credentials are present. Service Auth policy is verified by the post-deploy authenticated smoke check."
 
   deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'deploy-manual')
     runs-on: ubuntu-24.04
     needs: [l1-guardrails, ui-screenshots, credential-preflight]
     environment: production
@@ -318,11 +388,28 @@ jobs:
       CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
       CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
       EXPECTED_REPO: "tianxin1300/openmanus-v2"
+      DEPLOY_SOURCE_LABEL: ${{ github.event_name == 'workflow_dispatch' && inputs.source == 'task-deploy' && '任务卡手动部署' || github.event_name == 'workflow_dispatch' && '应用内手动部署' || 'main 自动部署' }}
+      DEPLOY_TASK_ID: ${{ inputs.task_id || '' }}
+      EXPECTED_MERGE_SHA: ${{ inputs.expected_merge_sha || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      - name: Confirm requested merge is already on main
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'deploy-manual' && inputs.expected_merge_sha != ''
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "${EXPECTED_MERGE_SHA}" HEAD || {
+            echo "::error::The requested merge SHA is not contained in current main; refusing deployment."
+            exit 1
+          }
+
+      - name: Record deployment source
+        run: |
+          echo "部署来源：${DEPLOY_SOURCE_LABEL}"
+          if [ -n "${DEPLOY_TASK_ID}" ]; then echo "Task: ${DEPLOY_TASK_ID}"; fi
 
       - name: Capture exact active production version before deployment
         id: previous
@@ -369,6 +456,8 @@ jobs:
             '); then
               echo "candidate_version_id=${candidate_version}"
               echo "candidate_deployment_id=$(printf '%s' "$candidate_response" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).result.deployments[0].id')"
+              candidate_traffic_percent=$(printf '%s' "$candidate_response" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).result.deployments[0].versions[0].percentage')
+              echo "candidate_traffic_percent=${candidate_traffic_percent}"
             else
               echo "::error::Candidate deployment could not be proven active at 100%."
               smoke_failed=true
@@ -407,6 +496,15 @@ jobs:
           fi
           if [ "${smoke_failed}" = "false" ] && [ "${smoke_passed}" = "true" ]; then
             echo "Production smoke PASS; candidate remains active."
+            {
+              echo "## Production deployment"
+              echo "- 部署来源：${DEPLOY_SOURCE_LABEL}"
+              echo "- Task: ${DEPLOY_TASK_ID:-not-applicable}"
+              echo "- Source SHA: ${GITHUB_SHA}"
+              echo "- Worker Version: ${candidate_version}"
+              echo "- Deployment ID: $(printf '%s' "$candidate_response" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).result.deployments[0].id')"
+              echo "- Traffic: ${candidate_traffic_percent}%"
+            } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
@@ -438,6 +536,66 @@ jobs:
           fi
           echo "::error::Candidate release failed. Automatic rollback succeeded; release remains failed and requires investigation."
           exit 1
+
+
+  rollback:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'rollback-manual'
+    needs: [l1-guardrails, credential-preflight]
+    runs-on: ubuntu-24.04
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID || '09ed899db903b3657d82a62425f6afec' }}
+      CF_ACCESS_APP_DOMAIN: "openmanus-v2.tianxinyuan881.workers.dev"
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      EXPECTED_REPO: "tianxin1300/openmanus-v2"
+      TARGET_VERSION_ID: ${{ inputs.target_version_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate rollback target Version exists in production history
+        run: |
+          set -euo pipefail
+          if [[ ! "${TARGET_VERSION_ID}" =~ ^[0-9a-fA-F-]{36}$ ]]; then
+            echo "::error::A valid Cloudflare Worker Version ID is required."
+            exit 1
+          fi
+          response=$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/scripts/openmanus-v2/deployments?per_page=100")
+          printf '%s' "${response}" | TARGET_VERSION_ID="${TARGET_VERSION_ID}" node -e '
+            const d=JSON.parse(require("fs").readFileSync(0,"utf8"));
+            const found=(d.result?.deployments||[]).some(x=>(x.versions||[]).some(v=>v.version_id===process.env.TARGET_VERSION_ID));
+            if(!d.success||!found){
+              console.error("Rollback target Version is absent from the recent production deployment history.");
+              process.exit(1);
+            }
+            console.log("rollback_target_version_id="+process.env.TARGET_VERSION_ID);
+          '
+      - name: Roll back through the serialized production deployment channel
+        run: npx --yes wrangler@4 rollback "${TARGET_VERSION_ID}" --name openmanus-v2 --message "Manual rollback via application deployment channel"
+      - name: Verify the requested production Version is active at 100 percent
+        run: |
+          set -euo pipefail
+          response=$(curl -fsS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/scripts/openmanus-v2/deployments?per_page=1")
+          printf '%s' "${response}" | TARGET_VERSION_ID="${TARGET_VERSION_ID}" node -e '
+            const d=JSON.parse(require("fs").readFileSync(0,"utf8"));
+            const active=d.result?.deployments?.[0];
+            const version=active?.versions?.[0];
+            if(!d.success||version?.version_id!==process.env.TARGET_VERSION_ID||version?.percentage!==100){
+              console.error("Production rollback verification failed; requested Version is not active at 100 percent.");
+              process.exit(1);
+            }
+            console.log("rollback_target_version_id="+process.env.TARGET_VERSION_ID);
+            console.log("rollback_active_deployment_id="+active.id);
+            console.log("rollback_traffic_percent="+version.percentage);
+          '
+      - name: Run authenticated production smoke checks after rollback
+        run: node scripts/cloudflare-postdeploy-smoke.mjs
 
   smoke-only-production:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'smoke-only'

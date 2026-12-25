@@ -1,7 +1,6 @@
 export const ALLOWED_BINARIES = Object.freeze([
   "node",
   "npm",
-  "npx",
   "git",
   "ls",
   "cat",
@@ -44,7 +43,6 @@ const GIT_ALLOWED_SUBCOMMANDS = new Set([
   "rev-parse",
   "ls-files",
   "add",
-  "checkout",
   "branch",
   "grep",
   "stash",
@@ -100,6 +98,9 @@ export function validateWorkspaceCommand(rawCommand) {
     return { ok: false, reason: parsed.reason || "command_parse_failed" };
   }
   const [bin, ...args] = parsed.tokens;
+  const safeWranglerDryRun = (bin === "npx" && args.length === 4 && args[0] === "--yes" && args[1] === "wrangler@4" && args[2] === "deploy" && args[3] === "--dry-run")
+    || (bin === "wrangler" && args.length === 2 && args[0] === "deploy" && args[1] === "--dry-run");
+  if (safeWranglerDryRun) return { ok: true, command: cmd, binary: bin, args, dryRun: true };
   if (!ALLOWED_BINARY_SET.has(bin)) {
     return { ok: false, reason: "binary_not_allowlisted:" + bin };
   }
@@ -114,6 +115,9 @@ export function validateWorkspaceCommand(rawCommand) {
   }
   if (bin === "npm" && args[0] && !["test", "run", "ci", "ls", "audit", "--version"].includes(args[0])) {
     return { ok: false, reason: "npm_subcommand_not_allowlisted:" + args[0] };
+  }
+  if (bin === "npm" && args[0] === "run" && !["test", "build", "lint", "typecheck", "check"].includes(args[1])) {
+    return { ok: false, reason: "npm_script_not_allowlisted:" + (args[1] || "none") };
   }
   return { ok: true, command: cmd, binary: bin, args };
 }
