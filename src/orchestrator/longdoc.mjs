@@ -119,6 +119,7 @@ export async function generateChapterWithContinuation({
       role: "user",
       content: [
         `总任务：${instruction}`,
+        corrections ? `用户后续纠偏要求（必须应用于本章）：\n${corrections}` : "",
         `当前章节：第 ${chapterIndex + 1}/${totalChapters} 章「${chapterTitle}」`,
         chapterSummary ? `本节要点：${chapterSummary}` : "",
         priorTail ? `前文结尾（供衔接，勿重复）：\n${priorTail.slice(-1200)}` : "",
