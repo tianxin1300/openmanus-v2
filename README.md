@@ -2,6 +2,28 @@
 
 ## Rollback Instructions
 
+```bash
+npx wrangler rollback <deployment-id> --name openmanus-v2 --message "Rollback to previous production version"
+```
+
+Replace `<deployment-id>` with the ID of the deployment you wish to revert to. This command will deploy the specified version at 100% traffic and run the production smoke checks defined in the CI workflow. If the rollback fails verification, the job will be marked as failed.
+
+---
+
+## 查看当前分支
+
+项目中提供了 `scripts/show-branch.mjs` 脚本，可快速输出当前 Git 分支名称，方便在 CI/CD 或本地调试时确认工作分支。
+
+```bash
+node scripts/show-branch.mjs
+```
+
+在 GitHub Actions 环境下，脚本会自动读取 `GITHUB_REF` 环境变量；在本地则会调用 `git rev-parse --abbrev-ref HEAD` 获取分支名。
+
+---
+
+
+
 To rollback the production worker to a previous version, use the Cloudflare Wrangler command:
 
 ```bash
