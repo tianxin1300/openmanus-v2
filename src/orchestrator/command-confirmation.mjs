@@ -14,6 +14,14 @@ export function commandNeedsImpactConfirmation(command) {
   return DANGEROUS_RE.test(String(command || ""));
 }
 
+export function isExplicitHighImpactConfirmation(message) {
+  return /^(?:确认影响并执行|我确认影响并执行|二次确认执行)$/u.test(String(message || "").trim());
+}
+
+export function isDeploymentCommand(command) {
+  return /\\bwrangler\\s+(?:deploy|rollback)\\b|\\brollback\\b/i.test(String(command || ""));
+}
+
 export function buildCommandConfirmationQuestion(command, repo, branch) {
   const scope = "目标仓库「" + (repo || "当前仓库未选定") + "」" + (branch ? "、分支「" + branch + "」" : "");
   if (/wrangler\s+deploy/i.test(command)) {
@@ -23,14 +31,4 @@ export function buildCommandConfirmationQuestion(command, repo, branch) {
     return "这条命令可能删除、覆盖或回滚代码与资源，影响范围是" + scope + "；具体对象取决于命令参数。你希望我先解释，还是先核对影响范围？在确认前不会执行。";
   }
   return "你贴的是命令：「" + String(command || "").slice(0, 180) + "」。你希望我先解释它的作用，还是确认后执行？在确认前不会运行，也不会把它改写成脚本文件。";
-}
-
-export function buildCommandExecutionUnavailableReply(command, repo, branch) {
-  if (/wrangler\s+deploy/i.test(command)) {
-    return "我没有直接运行这条 wrangler 命令，也没有触发部署。生产部署请使用应用内手动部署入口；它会进入与 main 自动部署相同的生产队列，并回报生产版本。";
-  }
-  if (commandNeedsImpactConfirmation(command)) {
-    return "我没有执行这条命令。当前应用没有通用终端执行通道；这条命令涉及删除、覆盖或回滚，目标范围是仓库「" + (repo || "未选定") + "」" + (branch ? "的分支「" + branch + "」" : "") + "。如需改动仓库文件，请明确给出文件路径并走任务验证与审批流程。";
-  }
-  return "我没有运行这条命令。当前应用没有通用终端执行通道，因此不会伪称命令已执行；我可以解释命令，或通过现有仓库与 CI 功能完成明确的文件改动和验证。";
 }
