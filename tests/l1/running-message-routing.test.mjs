@@ -137,7 +137,7 @@ test("cancellation reports completed work and preserves already-written files on
   const result = await response.json();
   assert.equal(result.kind, "running_cancelled");
   assert.equal(result.status, "CANCELLED");
-  assert.match(result.reply, /docs\\/kept\\.md/);
+  assert.match(result.reply, /docs\/kept\.md/);
   assert.match(result.reply, /保留/);
   const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
   assert.equal(saved.status, "CANCELLED");
