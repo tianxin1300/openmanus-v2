@@ -76,7 +76,7 @@ export function runTurn(turn, fn) {
   return als.run(turn, fn);
 }
 
-function countedNamespace(turn, ns) {
+function countedNamespace(turn, name, ns) {
   return {
     idFromName: (name) => ns.idFromName(name),
     get: (id) => {
