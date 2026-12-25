@@ -254,7 +254,7 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
   syncThreadUrl(targetRepo, activeChatThreadId || conversationThreadId);
   followTask(task, targetRepo);
 }
-const handleCancel = () => runTaskCancel({ api, task: currentTask, pollController, addMessage, paint });
+const handleCancel = () => runTaskCancel({ api, task: currentTask, addMessage, paint });
 const handleShowDiff = () => runShowDiff({ api, task: currentTask, addMessage, fileViewer });
 const executeApprove = () => runTaskApprove({ api, task: currentTask, approveBtn, approveCancelBtn, resetApproveArm, notifiedStates, addMessage, paint });
 const contextSheet = createContextSheet({
