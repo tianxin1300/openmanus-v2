@@ -140,7 +140,7 @@ test("P0-4, P0-5 & P0-7: isolation, pre-effect audit 503, post-effect partial re
     parentTaskId: null, correlationId: "corr-t-p0-merge", auditState: "complete",
     status: "AWAITING_APPROVAL", version: 1, instruction: "Update docs",
     branch: "code/task-p0merge", headSha: "a".repeat(40),
-    ci: { runId: 101, runUrl: "https://github.com/" + REPO_A + "/actions/runs/101", conclusion: "success" },
+    ci: { runId: 101, runUrl: "https://github.com/" + REPO_A + "/actions/runs/101", headSha: "a".repeat(40), conclusion: "success", status: "completed" },
     pr: { number: 42, url: "https://github.com/" + REPO_A + "/pull/42" },
     diff: [{ path: "docs/p0.md", status: "added" }],
     steps: [{ id: "server-approval", status: "in_progress", source: "server" }],
