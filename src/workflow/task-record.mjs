@@ -1,5 +1,9 @@
 import { assertTransition } from "./state-machine.mjs";
 import { assertImmutableTaskPatch, deriveCorrelationId } from "../contracts/v1/execution-context.mjs";
+import {
+  appendEvents, readEvents, clearEvents, taskChangeEvents, streamFinished, sseFrame,
+  registerClaim, acceptClaim, verifyClaimBatch, closeClaim, RUNNER_EVENT_TYPES,
+} from "./task-events.mjs";
 
 const ALARM_SKIP_STATUSES = new Set([
   "CHAT",
