@@ -331,6 +331,7 @@ const settingsSheet = createSettingsSheet({
   onChangeRepo: (next) => { setRepo(next); renderTopbarRepositories(); },
   onRefreshHome: () => homeView.renderGroups(),
 });
+const taskPanel = createTaskPanel({ api, getRepo: repo, onListChanged: () => homeView.refresh(), onTaskEvent: (taskId, taskRepo) => { if (currentTask?.taskId === taskId) api.task(taskId, taskRepo).then((task) => { if (currentTask?.taskId === taskId) paint(task, { notify: true }); }).catch(() => {}); } });
 $("#chat-more-btn")?.addEventListener("click", () => {
   const thread = getActiveThread();
   if (thread) itemSheet.open(thread);
