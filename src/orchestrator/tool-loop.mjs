@@ -353,6 +353,7 @@ export async function runChatToolLoop({
     reply: finalReply,
     toolsMounted: true,
     toolCount: allTools.length,
+    toolCache,
     toolCalls: executedCalls,
     ...(evidenceMeta?.blocked ? { evidenceBlocked: true, evidenceReason: evidenceMeta.reason } : {}),
     modelUsed,
