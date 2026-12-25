@@ -503,7 +503,7 @@ jobs:
               echo "- Source SHA: ${GITHUB_SHA}"
               echo "- Worker Version: ${candidate_version}"
               echo "- Deployment ID: $(printf '%s' "$candidate_response" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).result.deployments[0].id')"
-              echo "- Traffic: 100%"
+              echo "- Traffic: ${candidate_traffic_percent}%"
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
