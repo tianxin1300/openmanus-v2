@@ -12,6 +12,7 @@ import {
   disconnectGitHubApp,
   githubAppAccess,
   githubAppAccessForTask,
+  clearGithubAppAccessCache,
 } from "../../src/orchestrator/github-app.mjs";
 const user = { userId: "user-1", actorId: "user-1", actorType: "user", authnMethod: "cloudflare-access" };
 const origin = "https://openmanus-v2.tianxinyuan881.workers.dev";
