@@ -211,18 +211,18 @@ async function deployVerify(args, env) {
   const expected = args.expected_merge_sha ? sha(args.expected_merge_sha, "expected_merge_sha") : null;
   let details = {};
   let metadataLookupFailed = false;
-  if (expected) {
-    try {
-      details = await cloudflare(`/workers/scripts/${encodeURIComponent(script)}/versions/${encodeURIComponent(version.version_id)}`, token, account);
-    } catch {
-      metadataLookupFailed = true;
-    }
+  try {
+    details = await cloudflare(`/workers/scripts/${encodeURIComponent(script)}/versions/${encodeURIComponent(version.version_id)}`, token, account);
+  } catch {
+    metadataLookupFailed = true;
   }
-  const metadata = { ...(version.metadata || {}), ...(details?.metadata || {}), ...(details?.annotations || {}) };
-  const candidates = [metadata.git_commit_sha, metadata.commit_sha, metadata.source_sha, metadata.commit_hash, active.source?.sha].filter(Boolean).map(String);
+  const metadata = { ...(version.metadata || {}), ...(active.annotations || {}), ...(details?.metadata || {}), ...(details?.annotations || {}) };
+  const tagSha = typeof metadata["workers/tag"] === "string" ? metadata["workers/tag"].match(/\b([0-9a-f]{40})\b/i)?.[1] : null;
+  const msgSha = typeof metadata["workers/message"] === "string" ? metadata["workers/message"].match(/(?:source_sha|git_commit_sha|commit_sha)\s*[:=]\s*([0-9a-f]{40})\b/i)?.[1] : null;
+  const candidates = [...new Set([metadata.git_commit_sha, metadata.commit_sha, metadata.source_sha, metadata.commit_hash, active.source?.sha, tagSha, msgSha].filter(Boolean).map(String))];
   if (expected && candidates.length === 0) throw new Error(metadataLookupFailed ? "deployment_sha_unverifiable:version_metadata_unavailable" : "deployment_sha_unverifiable:source_sha_missing");
   const matched = expected ? candidates.some((value) => value.toLowerCase() === expected) : null;
-  return { account_id: account, script_name: script, deployment_id: active.id, version_id: version.version_id, traffic_percent: Number(version.percentage), deployed_at: active.created_on || active.modified_on || null, expected_merge_sha: expected, matched, sha_verification: expected ? (matched ? "matched" : "mismatched") : "not_requested", source_sha_candidates: candidates };
+  return { account_id: account, script_name: script, deployment_id: active.id, version_id: version.version_id, traffic_percent: Number(version.percentage), deployed_at: active.created_on || active.modified_on || null, source_sha: candidates[0] || null, expected_merge_sha: expected, matched, sha_verification: expected ? (matched ? "matched" : "mismatched") : "not_requested", source_sha_candidates: candidates };
 }
 
 function redactLogLine(value) {

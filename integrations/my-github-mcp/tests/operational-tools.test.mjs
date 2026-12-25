@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "../worker.js";
@@ -364,4 +365,61 @@ test("deploy_verify reports unverifiable when metadata lookup fails without prio
   };
   const body = await call("deploy_verify", { expected_merge_sha: HEAD });
   assert.match(body.error.message, /deployment_sha_unverifiable:version_metadata_unavailable/);
+});
+
+test("deploy_verify reads source_sha from Cloudflare workers/tag and workers/message annotations even without expected_merge_sha", async () => {
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith("/deployments")) {
+      return githubResponse(url.pathname, {
+        success: true,
+        result: {
+          deployments: [{
+            id: "dep-ann",
+            created_on: "2026-12-25T14:50:00Z",
+            annotations: { "workers/message": `source_sha=${HEAD}` },
+            versions: [{ version_id: "v-ann", percentage: 100 }],
+          }],
+        },
+      });
+    }
+    if (url.pathname.endsWith("/versions/v-ann")) {
+      return githubResponse(url.pathname, {
+        success: true,
+        result: {
+          annotations: { "workers/tag": HEAD, "workers/message": `source_sha=${HEAD}` },
+          metadata: {},
+        },
+      });
+    }
+    throw new Error("unexpected " + url.pathname);
+  };
+  const body = await call("deploy_verify", { script_name: "openmanus-v2" });
+  assert.equal(body.result.source_sha, HEAD);
+  assert.deepEqual(body.result.source_sha_candidates, [HEAD]);
+  assert.equal(body.result.sha_verification, "not_requested");
+});
+
+test("deploy_verify ignores non-SHA workers/message text and deploy workflows tag versions with GITHUB_SHA", async () => {
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    if (url.pathname.endsWith("/deployments")) {
+      return githubResponse(url.pathname, {
+        success: true,
+        result: { deployments: [{ id: "dep-msg", annotations: { "workers/message": "Automatic deployment on upload." }, versions: [{ version_id: "v-msg", percentage: 100 }] }] },
+      });
+    }
+    if (url.pathname.endsWith("/versions/v-msg")) {
+      return githubResponse(url.pathname, { success: true, result: { annotations: { "workers/message": "Automatic deployment on upload." }, metadata: {} } });
+    }
+    throw new Error("unexpected " + url.pathname);
+  };
+  const body = await call("deploy_verify", { expected_merge_sha: HEAD });
+  assert.match(body.error.message, /deployment_sha_unverifiable:source_sha_missing/);
+
+  const ciYml = readFileSync(new URL("../../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const mcpYml = readFileSync(new URL("../../../.github/workflows/deploy-mcp-worker.yml", import.meta.url), "utf8");
+  assert.match(ciYml, /wrangler@4 deploy --name openmanus-v2 --keep-vars --tag "\$\{GITHUB_SHA\}" --message "source_sha=\$\{GITHUB_SHA\}"/);
+  assert.match(mcpYml, /wrangler@4 deploy --config wrangler\.toml --name my-github-mcp --keep-vars --tag "\$\{GITHUB_SHA\}" --message "source_sha=\$\{GITHUB_SHA\}"/);
+  assert.match(mcpYml, /Tag final active MCP Worker version with source SHA/);
 });

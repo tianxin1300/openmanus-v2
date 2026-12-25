@@ -433,7 +433,7 @@ jobs:
           echo "Captured previous production deployment and version."
 
       - name: Deploy candidate to production
-        run: npx --yes wrangler@4 deploy --name openmanus-v2 --keep-vars
+        run: npx --yes wrangler@4 deploy --name openmanus-v2 --keep-vars --tag "${GITHUB_SHA}" --message "source_sha=${GITHUB_SHA}"
 
       - name: Verify candidate and run mandatory production smoke; rollback automatically on any failure
         env:

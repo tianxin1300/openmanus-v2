@@ -99,7 +99,7 @@ jobs:
           echo "version_id=$(node -p 'JSON.parse(require("fs").readFileSync("/tmp/mcp-previous.json","utf8")).version_id')" >> "$GITHUB_OUTPUT"
 
       - name: Deploy the MCP Worker from this repository and directory only
-        run: npx --yes wrangler@4 deploy --config wrangler.toml --name my-github-mcp --keep-vars
+        run: npx --yes wrangler@4 deploy --config wrangler.toml --name my-github-mcp --keep-vars --tag "${GITHUB_SHA}" --message "source_sha=${GITHUB_SHA}"
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID || '09ed899db903b3657d82a62425f6afec' }}
 
@@ -234,3 +234,7 @@ jobs:
       - name: Keep the cleaned candidate active rather than reintroducing a pre-existing token
         if: failure() && steps.cleanup.outcome == 'success' && steps.stale.outputs.present == 'true'
         run: echo "::warning::Rollback intentionally skipped because the previous production version contained the stale verification secret; cleanup is confirmed and rollback would reintroduce it."
+
+      - name: Tag final active MCP Worker version with source SHA
+        if: success()
+        run: npx --yes wrangler@4 deploy --config wrangler.toml --name my-github-mcp --keep-vars --tag "${GITHUB_SHA}" --message "source_sha=${GITHUB_SHA}"
