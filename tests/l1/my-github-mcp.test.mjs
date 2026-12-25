@@ -151,16 +151,16 @@ test("get_file_range reads exact lines, reports middle offsets, enforces caps, a
       end_line: 20,
     });
     assert.equal(first.error, undefined);
-    const firstText = first.result.content[0].text;
-    assert.match(firstText, /^start_line: 1$/m);
-    assert.match(firstText, /^end_line: 20$/m);
-    assert.match(firstText, new RegExp("^total_lines: " + (lines.length - (lines.at(-1) === "" ? 1 : 0)) + "$", "m"));
-    assert.match(firstText, new RegExp("^total_bytes: " + new TextEncoder().encode(source).byteLength + "$", "m"));
-    assert.match(firstText, /^truncated: false$/m);
-    assert.match(firstText, /^next_start_line: none$/m);
-    const firstContent = firstText.split("content:\n")[1];
-    assert.deepEqual(firstContent.split("\n"), lines.slice(0, 20).map((line, index) => (index + 1) + ": " + line));
-    assert.ok(firstContent.trim().length > 0, "range output must contain file lines");
+    const firstData = first.result.structuredContent;
+    assert.equal(firstData.start_line, 1);
+    assert.equal(firstData.end_line, 20);
+    assert.equal(firstData.total_lines, lines.length - (lines.at(-1) === "" ? 1 : 0));
+    assert.equal(firstData.total_bytes, new TextEncoder().encode(source).byteLength);
+    assert.equal(firstData.truncated, false);
+    assert.equal(firstData.next_start_line, null);
+    assert.deepEqual(firstData.content.split("\n"), lines.slice(0, 20));
+    assert.ok(firstData.content.trim().length > 0, "range output must contain file lines");
+    assert.deepEqual(JSON.parse(first.result.content[0].text), firstData);
 
     const middleStart = 410;
     const middle = await call({
