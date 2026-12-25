@@ -45,7 +45,7 @@
 | 遥控入口 | `#home-remote-row` | 打开遥控面板 | `toolsSheet.open("remote")` | 一致 |
 | 项目区仓库标题 | `home.mjs` 动态生成 | 展开/收起项目区 | 切换 `projectsExpanded` 并重绘 | 一致 |
 | 项目区仓库项 | `home.mjs` 动态生成 | 进入仓库工作区 | `enterRepoWorkspace()`，更新仓库并刷新首页 | 一致 |
-| 项目区新建对话 | 动态生成 | 新建对话 | 调用 `onNewChat()` 聚焦输入框 | 一致 |
+| 项目区新建对话 | 动态生成 | 新建对话 | 显式调用 `onNewChat()`，清空当前会话、进入聊天区并聚焦输入框 | 一致 |
 | 对话列表主区域 | 动态生成 | 打开对话 | 调用 `onOpenTask()` | 一致 |
 | 对话长按 | 动态生成 | 打开操作菜单 | `pointerdown` 定时后调用 `onOpenItemMenu()` | 一致 |
 | 对话更多按钮 | 动态生成 | 打开操作菜单 | 调用 `onOpenItemMenu()` | 一致 |
