@@ -21,6 +21,13 @@ test("unknown and GitHub errors explain impact and recovery without showing mach
   assert.match(github.humanMessage, /没有确认写入成功/);
   assert.match(github.humanMessage, /检查 GitHub App/);
   assert.doesNotMatch(github.humanMessage, /github_mcp|http_403|错误代码/);
+  const mixed = humanizeToolError("步骤「创建分支」失败：model_returned_no_patches_for_step:create-branch");
+  assert.equal(mixed.machineCode, "model_returned_no_patches_for_step");
+  assert.match(mixed.humanMessage, /模型没有生成可应用的文件修改/);
+  assert.doesNotMatch(mixed.humanMessage, /model_returned_no_patches_for_step|create-branch/);
+  const auditFailure = humanizeToolError("审计写入失败：audit_storage_http_500");
+  assert.match(auditFailure.humanMessage, /审计记录暂时无法写入/);
+  assert.doesNotMatch(auditFailure.humanMessage, /audit_storage_http_500/);
   const timeout = humanizeToolError("step_timeout");
   assert.match(timeout.humanMessage, /超过 60 秒/);
   assert.match(timeout.humanMessage, /切换可用模型/);
