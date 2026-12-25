@@ -27,9 +27,9 @@ test("MCP relay source validation matches V2 contract and rejects the frozen com
   assert.ok(start >= 0 && end > start);
   const contract = worker.slice(start, end);
   assert.match(contract, /openmanus-gateway-app/);
-  assert.match(contract, /workspace-runner\.yml/);
-  assert.match(contract, /ci\.yml/);
-  assert.match(contract, /contents:\\s\*read/);
+  assert.ok(contract.includes(String.raw`workspace-runner\.yml`));
+  assert.ok(contract.includes(String.raw`ci\.yml`));
+  assert.ok(contract.includes(String.raw`contents:\s*read`));
   assert.doesNotMatch(contract, /issue_comment/);
 });
 
