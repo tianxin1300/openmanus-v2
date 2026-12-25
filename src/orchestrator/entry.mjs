@@ -80,7 +80,7 @@ export async function handleChat(request, env, user) {
   }
   if (!canonicalThread && explicitParentTask) { const id = explicitParentTask.conversationThreadId || explicitParentTask.taskId, scope = { tenantId: user.userId, projectId: repo, resourceId: id }; if (!authorize(user, "chat:send", scope).allowed || !authorize(user, "task:read", scope).allowed) return json({ error: "policy_denied" }, 403); const root = id === explicitParentTask.taskId ? explicitParentTask : await getTaskRecord(env, user.userId, repo, id); if (!root || root.userId !== user.userId || root.repo !== repo) return json({ error: "thread_not_found" }, 404); canonicalThread = root; }
   const continuitySeed = explicitParentTask || existingThread || requestedWorkTask || null; const continuity = continuitySeed ? await resolveAncestorContext(env, user.userId, repo, continuitySeed) : null;
-  const rootThreadId = bodyRootThreadId || continuity?.rootThreadId || canonicalThread?.rootThreadId || canonicalThread?.taskId || null; const chatId = canonicalThread?.correlationId || continuity?.correlationId || crypto.randomUUID();
+  const rootThreadId = continuity?.rootThreadId || canonicalThread?.rootThreadId || canonicalThread?.taskId || null; const chatId = canonicalThread?.correlationId || continuity?.correlationId || crypto.randomUUID();
   const chatTask = { taskId: canonicalThread?.taskId || ("chat-" + crypto.randomUUID()), userId: user.userId, repo: repo || "chat", correlationId: chatId }; const resource = { tenantId: user.userId, projectId: repo || "chat", resourceId: chatTask.taskId };
   const decision = authorize(user, "chat:send", resource);
   if (!decision.allowed) return json({ error: "policy_denied", message: "当前账号没有创建或推进这项任务的权限。" }, 403);
