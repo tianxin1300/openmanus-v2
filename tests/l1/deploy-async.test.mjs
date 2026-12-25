@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { createTaskRecord, getTaskRecord } from "../../src/workflow/task-store.mjs";
-import { syncPendingDeployment, scheduleDeployFollowUpAlarm } from "../../src/orchestrator/deploy.mjs";
+import { syncPendingDeployment, scheduleDeployFollowUpAlarm, deployRuntimeManual } from "../../src/orchestrator/deploy.mjs";
+import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 
 function makeEnv(taskId, jobLogs = null) {
   const envRef = { env: null };
