@@ -54,6 +54,7 @@ permissions:
 
 jobs:
   git-ops:
+    if: github.event_name == 'workflow_dispatch' && github.actor == 'openmanus-gateway-app[bot]'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
