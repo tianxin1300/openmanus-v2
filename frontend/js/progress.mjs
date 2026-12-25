@@ -222,7 +222,7 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
     const tm = task.timings;
     if (tm?.fastLane) parts.push("快车道");
     const segs = [["分支", tm?.branchMs], ["执行", tm?.executeMs], ["PR", tm?.prMs], ["CI", tm?.ciMs]]
-      .filter(([, v]) => Number.isFinite(v))
+      .filter(([, v]) => Number.isFinite(v) && v > 0)
       .map(([k, v]) => k + " " + formatStepDuration(v));
     if (segs.length) parts.push(segs.join(" · "));
     if (parts.length) {
