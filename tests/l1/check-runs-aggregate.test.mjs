@@ -17,9 +17,9 @@ function makeEnv(runs, jobsByRun) {
           const { name, arguments: args } = rpc.params;
           calls.push({ name, args });
           const value = name === "list_runs"
-            ? { workflow_runs: runs, total_count: runs.length }
+            ? (Array.isArray(runs) ? { workflow_runs: runs, total_count: runs.length } : runs)
             : name === "list_run_jobs"
-              ? { jobs: jobsByRun[args.run_id] || [] }
+              ? (Array.isArray(jobsByRun[args.run_id]) ? { jobs: jobsByRun[args.run_id] } : jobsByRun[args.run_id] || { jobs: [] })
               : null;
           return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: JSON.stringify(value) }] } });
         },
