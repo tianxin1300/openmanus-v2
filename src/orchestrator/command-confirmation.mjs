@@ -19,7 +19,7 @@ export function isExplicitHighImpactConfirmation(message) {
 }
 
 export function isDeploymentCommand(command) {
-  return /\\bwrangler\\s+(?:deploy|rollback)\\b|\\brollback\\b/i.test(String(command || ""));
+  return /\bwrangler\s+(?:deploy|rollback)\b|\brollback\b/i.test(String(command || ""));
 }
 
 export function buildCommandConfirmationQuestion(command, repo, branch) {
