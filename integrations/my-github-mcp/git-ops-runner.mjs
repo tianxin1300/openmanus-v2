@@ -118,9 +118,9 @@ export async function executeGitOps({ input: rawInput, cwd = process.cwd(), toke
     }
     operationResult = "merged";
   } else {
-    const result = git(cwd, ["rebase", targetRef]);
+    let rebase = git(cwd, ["rebase", targetRef]);
     let iterations = 0;
-    while (result.code !== 0 || git(cwd, ["rev-parse", "--verify", "REBASE_HEAD"]).code === 0) {
+    while (rebase.code !== 0) {
       const files = conflicts(cwd);
       if (!files.length) {
         abortOperation(cwd, "rebase");
@@ -130,13 +130,12 @@ export async function executeGitOps({ input: rawInput, cwd = process.cwd(), toke
         abortOperation(cwd, "rebase");
         return { status: "conflict_aborted", repository: input.repo, operation: input.operation, source_branch: input.source_branch, target_branch: input.target_branch, old_head: currentHead, target_head: targetSha, new_head: currentHead, conflict_files: files, run_id: runId, push_result: "not_attempted" };
       }
-      const continued = git(cwd, ["-c", "core.editor=true", "rebase", "--continue"]);
+      rebase = git(cwd, ["-c", "core.editor=true", "rebase", "--continue"]);
       iterations += 1;
-      if (continued.code !== 0 && !conflicts(cwd).length) {
+      if (rebase.code !== 0 && !conflicts(cwd).length) {
         abortOperation(cwd, "rebase");
-        throw new Error("git_rebase_continue_failed:" + continued.stderr.slice(0, 240));
+        throw new Error("git_rebase_continue_failed:" + rebase.stderr.slice(0, 240));
       }
-      if (continued.code === 0 && git(cwd, ["rev-parse", "--verify", "REBASE_HEAD"]).code !== 0) break;
     }
     operationResult = input.operation === "continue" ? "rebased_with_explicit_resolutions" : "rebased";
   }
