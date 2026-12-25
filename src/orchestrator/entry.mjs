@@ -141,8 +141,7 @@ export async function handleChat(request, env, user) {
     if (detTurn.decision === "cancel") {
       let reply = detTurn.reply;
       if (activePendingAction?.actionType === "command_confirmation" && continuity?.ancestorTaskId && new Set(["RECEIVED", "CONTEXT_BOUND", "PLANNED", "AUTHORIZED", "ASSIGNED", "EXECUTING", "VERIFYING"]).has(continuity.ancestorStatus)) {
-        const cancelled = await cancelTask(continuity.ancestorTaskId, new URL("https://task.internal/api/tasks/" + encodeURIComponent(continuity.ancestorTaskId) + "?repo=" + encodeURIComponent(repo)), env, user);
-        if (!cancelled.ok) return cancelled;
+        const cancelled = await cancelTask(continuity.ancestorTaskId, new URL("https://task.internal/api/tasks/" + encodeURIComponent(continuity.ancestorTaskId) + "?repo=" + encodeURIComponent(repo)), env, user); if (!cancelled.ok) return cancelled;
         reply = "已取消当前运行任务并撤销待确认命令。任务状态为“已取消”；已写入分支的文件改动仍保留，没有自动删除。";
       }
       const saved = await persistChatTurn({ env, user, repo, chatTask, existingThread: canonicalThread, instruction: message, userPrompt, reply, kind: "chat", attachments: parsedAtt.items, modelUsed: null, canPersistChat, turnMeta: { ...turnMeta, pendingAction: null } });
