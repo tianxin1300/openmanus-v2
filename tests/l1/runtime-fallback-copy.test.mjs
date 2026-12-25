@@ -39,6 +39,25 @@ test("unknown and GitHub errors explain impact and recovery without showing mach
   assert.doesNotMatch(unknown.humanMessage, /workspace_runner_internal_failure/);
 });
 
+test("browser API converts machine-only and mixed backend errors into Chinese guidance", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: "unrecognized_tool_failure" }), { status: 500, headers: { "content-type": "application/json" } });
+    await assert.rejects(api.session(), (error) => {
+      assert.match(error.message, /服务暂时无法完成请求/);
+      assert.doesNotMatch(error.message, /unrecognized_tool_failure|http_500/);
+      assert.equal(error.code, "unrecognized_tool_failure");
+      return true;
+    });
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: "model_returned_no_patches_for_step", message: "步骤失败：model_returned_no_patches_for_step" }), { status: 500, headers: { "content-type": "application/json" } });
+    await assert.rejects(api.session(), (error) => {
+      assert.match(error.message, /模型没有生成可应用的文件修改/);
+      assert.doesNotMatch(error.message, /model_returned_no_patches_for_step/);
+      return true;
+    });
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("task cancellation receipt remains derived from the actual task state and changed paths", () => {
   const receipt = buildStatusSummaryText({
     status: "CANCELLED",
