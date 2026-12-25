@@ -326,6 +326,39 @@ test("2. pasted rollback command, explanation, multi-file selection and deletion
   }
 });
 
+test("cancelling a pending command from the chat thread cancels its active work task too", async () => {
+  const env = makeEnv({ GROQ_API_KEY: "fixture-command-cancel", MCP_DISPATCH_TOKEN: "test-token" });
+  const now = new Date().toISOString();
+  const threadId = "thread-active-command-cancel";
+  const taskId = "task-active-command-cancel";
+  await createTaskRecord(env, {
+    taskId: threadId, threadType: "chat", userId: USER.userId, repo: REPO, status: "CHAT", version: 1,
+    correlationId: "corr-active-command-cancel", latestTaskId: taskId, messages: [{ role: "user", content: "开始任务", at: now }],
+    createdAt: now, updatedAt: now,
+  });
+  await createTaskRecord(env, {
+    taskId, conversationThreadId: threadId, rootThreadId: threadId, parentTaskId: threadId,
+    threadType: "work", userId: USER.userId, repo: REPO, ref: "main", branch: "code/active-command-cancel",
+    status: "EXECUTING", version: 1, correlationId: "corr-active-command-cancel",
+    instruction: "正在修改仓库文件", messages: [{ role: "user", content: "开始任务", at: now }],
+    pendingAction: buildPendingAction({ actionType: "command_confirmation", knownParams: { repo: REPO, branch: "code/active-command-cancel", command: "git status" }, missingSlots: ["action"], question: "解释或执行？" }),
+    steps: [{ id: "edit", title: "修改文件", status: "in_progress" }], attachments: [], createdAt: now, updatedAt: now,
+  });
+  const response = await handleChat(new Request("https://v2.example.com/api/chat", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ message: "取消", repo: REPO, threadId }),
+  }), env, USER);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.pendingActionCleared, true);
+  assert.match(body.reply, /已取消当前运行任务/);
+  const savedTask = await getTaskRecord(env, USER.userId, REPO, taskId);
+  assert.equal(savedTask.status, "CANCELLED");
+  assert.equal(savedTask.pendingAction, null);
+  const savedThread = await getTaskRecord(env, USER.userId, REPO, threadId);
+  assert.equal(savedThread.pendingAction, null);
+});
+
 test("3. pasting GitHub PR URL during clarify resolves PR changed files on server (1 file auto-executes, >1 lists options)", async () => {
   const mcp = createFakeRepoMcp({ files: { "thesis.md": "# Paper" }, prFiles: { 65: ["thesis.md"], 66: ["a.md", "b.md"] } });
   const env = makeEnv({ GROQ_API_KEY: "fixture-" + "prurl", MCP_DISPATCH_TOKEN: "test-token", MY_GITHUB_MCP: mcp.binding });
