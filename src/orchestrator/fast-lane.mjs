@@ -43,8 +43,12 @@ export function computeTaskTimings(task, extra = {}, nowMs = Date.now()) {
   const modelMs = modelSteps.reduce((sum, step) => sum + step.durationMs, 0);
   const createdMs = Date.parse(task?.createdAt || "");
   const prev = task?.timings && typeof task.timings === "object" ? task.timings : {};
+  const terminal = ["AWAITING_APPROVAL", "DELIVERED", "FAILED", "BLOCKED", "CANCELLED", "TIMED_OUT", "PARTIALLY_DELIVERED"].includes(task?.status);
+  const updatedMs = Date.parse(task?.updatedAt || "");
+  const endMs = terminal && Number.isFinite(updatedMs) ? updatedMs : nowMs;
   const cleanPrev = Object.fromEntries(Object.entries(prev).filter(([key, value]) => !/Ms$/.test(key) || (Number.isFinite(value) && value > 0)));
-  const totalMs = Number.isFinite(createdMs) ? Math.max(1, nowMs - createdMs) : (Number.isFinite(prev.totalMs) && prev.totalMs > 0 ? prev.totalMs : null);
+  const cleanExtra = Object.fromEntries(Object.entries(extra).filter(([key, value]) => !/Ms$/.test(key) || (Number.isFinite(value) && value > 0)));
+  const totalMs = Number.isFinite(createdMs) ? Math.max(1, endMs - createdMs) : (Number.isFinite(prev.totalMs) && prev.totalMs > 0 ? prev.totalMs : null);
   return {
     ...cleanPrev,
     ...(findDur("server-branch") !== null ? { branchMs: findDur("server-branch") } : {}),
@@ -52,7 +56,7 @@ export function computeTaskTimings(task, extra = {}, nowMs = Date.now()) {
     ...(findDur("server-verification") !== null ? { ciMs: findDur("server-verification") } : {}),
     ...(findDur("server-pr") !== null ? { prMs: findDur("server-pr") } : {}),
     ...(totalMs !== null ? { totalMs } : {}),
-    ...extra,
+    ...cleanExtra,
   };
 }
 
