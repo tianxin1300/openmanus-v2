@@ -117,7 +117,7 @@ function cachedMcp(turn, binding) {
 
 export function instrumentEnv(turn, env) {
   const out = { ...env, GITHUB_APP_FETCH: countedGithubFetch(env.GITHUB_APP_FETCH, turn) };
-  for (const name of ["TASKS", "CONNECTIONS", "AUDIT"]) if (env[name]) out[name] = countedNamespace(turn, env[name]);
+  for (const name of ["TASKS", "CONNECTIONS", "AUDIT"]) if (env[name]) out[name] = countedNamespace(turn, name, env[name]);
   if (env.MY_GITHUB_MCP) out.MY_GITHUB_MCP = cachedMcp(turn, env.MY_GITHUB_MCP);
   return out;
 }
