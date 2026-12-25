@@ -234,7 +234,8 @@ test("1. full repro E2E: delete from a merged PR requires explicit confirmation 
 });
 
 test("2. clarify persists pendingAction, slot-fill skips classifier & clears pendingAction without replaying round 1, cancel clears pendingAction", async () => {
-  const env = makeEnv({ GROQ_API_KEY: "fixture-" + "clarify" });
+  const mcp = createFakeRepoMcp({ files: { "notes.md": "# Notes\n", "thesis.md": "# Thesis\n" } });
+  const env = makeEnv({ GROQ_API_KEY: "fixture-" + "clarify", MCP_DISPATCH_TOKEN: "test-token", MY_GITHUB_MCP: mcp.binding });
   const now = new Date().toISOString();
   await createTaskRecord(env, {
     taskId: "task-multi-1", rootThreadId: "thread-multi-1", threadType: "work", userId: USER.userId, repo: REPO, ref: "main",
