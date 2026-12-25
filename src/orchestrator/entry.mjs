@@ -128,7 +128,7 @@ export async function handleChat(request, env, user) {
 
   const contextMs = Date.now() - routeStartMs;
   const activePendingAction = continuity?.pendingAction || canonicalThread?.pendingAction || null, awaitingApprovalHold = continuity?.ancestorStatus === "AWAITING_APPROVAL";
-  const detTurn = evaluateDeterministicTurn({
+  const detTurn = awaitingApprovalHold ? null : evaluateDeterministicTurn({
     activePendingAction,
     message,
     repo,
