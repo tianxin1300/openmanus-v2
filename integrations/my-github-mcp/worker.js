@@ -620,7 +620,7 @@ async function dispatchThroughRelay(context, targetWorkflow, targetRef, targetIn
   const evidenceValid = targetWorkflow === "workbench-github-write.yml"
     ? (!(targetRun && targetRun.status === "completed" && targetRun.conclusion === "success") || (artifactValid && targetJobsValid))
     : targetWorkflow === "git-ops-runner.yml"
-      ? (!!targetRun && targetRun.status === "completed" && targetRun.conclusion === "success" && gitOpsArtifactValid && targetJobsValid)
+      ? (!!targetRun && targetRun.status === "completed" && targetRun.conclusion === "success" && gitOpsArtifactValid && gitOpsRemoteStateValid && targetJobsValid)
       : !!targetRun;
   const evidenceError = evidenceValid ? "" : targetWorkflow === "workbench-github-write.yml"
     ? [
