@@ -42,7 +42,7 @@ test("awaiting approval copy reflects pending, failed and exact-head successful 
   assert.match(buildStatusSummaryText({ ...base, ci: { status: "completed", conclusion: "success", headSha: base.headSha } }), /CI 已通过当前提交的全部必需检查/);
 });
 
-test("task card keeps polling during awaiting-approval CI pending and paints terminal CI state", async () => {
+test("task card stream stays open during awaiting-approval CI pending and repaints on stream events", async () => {
   const source = await readFile(new URL("../../frontend/js/app.mjs", import.meta.url), "utf8");
   const progress = await readFile(new URL("../../frontend/js/progress.mjs", import.meta.url), "utf8");
   const paintIndex = source.indexOf("paint(task, { notify: true })");
