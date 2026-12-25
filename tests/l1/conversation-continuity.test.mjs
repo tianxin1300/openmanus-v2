@@ -396,6 +396,7 @@ test("frontend renders #thread-binding-bar and forwards rootThreadId", () => {
   const html = readFileSync(join(REPO_ROOT, "frontend/index.html"), "utf8");
   const api = readFileSync(join(REPO_ROOT, "frontend/js/api.mjs"), "utf8");
   const app = readFileSync(join(REPO_ROOT, "frontend/js/app.mjs"), "utf8");
+  const entry = readFileSync(join(REPO_ROOT, "src/orchestrator/entry.mjs"), "utf8");
   const progress = readFileSync(join(REPO_ROOT, "frontend/js/progress.mjs"), "utf8");
   const memory = readFileSync(join(REPO_ROOT, "docs/PROJECT_MEMORY.md"), "utf8");
   const fixture = readFileSync(join(REPO_ROOT, "frontend/js/fixture.mjs"), "utf8");
@@ -412,7 +413,7 @@ test("frontend renders #thread-binding-bar and forwards rootThreadId", () => {
   assert.ok(app.includes("result.toolCache?.status === \"hit\""));
   assert.ok(progress.includes("\"CHAT\""));
   assert.ok(app.includes("toolCache"));
-  assert.ok(app.includes("instruction: userPrompt.slice(0, 140)"));
+  assert.ok(entry.includes("instruction: userPrompt.slice(0, 140)"));
   assert.ok(app.includes("const activeRepo = currentTask?.repo || activeChatThread?.repo ||"));
   assert.ok(memory.includes("会话连续性不变量（PR #79）"));
   assert.ok(fixture.includes("【模拟验收画面】") && fixture.includes("不是实时 Runner 执行记录"));
