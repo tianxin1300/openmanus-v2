@@ -15,7 +15,13 @@ async function evidenceReadAccess(env, user, repo) {
   const connection = await response.json();
   if (connection.status === "connected") return githubAppAccess(env, user, repo);
   if (connection.status !== "not_connected" && connection.status !== "needs_setup") {
-    return { ok: false, status: 403, reason: "github_app_access_unavailable" };
+    const unavailableStatus = response.status === 403 ? 403 : 503;
+    return {
+      ok: false, status: unavailableStatus, reason: "github_app_access_unavailable",
+      message: unavailableStatus === 403
+        ? "当前账号没有读取 GitHub App 授权状态的权限，因此未读取仓库证据。请检查账号权限后重试。"
+        : "GitHub App 授权状态暂时无法核验，因此未读取仓库证据，也没有修改仓库。请检查 Installation 与审计服务状态后重试。",
+    };
   }
   const historicalRepos = String(env.AUTH_ALLOWED_REPOS || "").split(",").map((item) => item.trim());
   return historicalRepos.includes(repo)
