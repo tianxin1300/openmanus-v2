@@ -251,7 +251,7 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
     renderIdleProgress(panel); syncComposerMode(); syncTopbar(); syncThreadBindingBar();
     if (!selectedModel.provider && task.modelUsed?.model) menus.renderModelLabel(task.modelUsed);
     restoreTaskThread({ task, notifiedStates, addMessage, api });
-    syncThreadUrl(targetRepo, task.taskId);
+    syncThreadUrl(targetRepo, conversationThreadId);
     return;
   }
   activeChatThreadId = conversationThreadId;
