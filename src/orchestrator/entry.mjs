@@ -111,7 +111,7 @@ export async function handleChat(request, env, user) {
   });
   const longDocIntent = !looksLikeDeleteIntent(message) && isLongDocRequest(message);
   const userPrompt = message + formatAttachmentSummary(parsedAtt.items);
-  const historyMsgs = continuity?.historyMessages?.length ? continuity.historyMessages : formatHistoryMessages(existingThread?.messages);
+  const historyMsgs = continuity?.historyMessages?.length ? continuity.historyMessages : formatHistoryMessages(canonicalThread?.messages);
   const continuityBlock = buildContinuityPromptBlock(continuity, message, resolvedPrCtx);
   const effectivePr = resolvedPrCtx?.pr || continuity?.boundPr || null;
   const effectivePrNums = [...new Set([...(continuity?.associatedPrNumbers || []), ...(resolvedPrCtx?.resolvedPrs || []).map((p) => p.number)])];
