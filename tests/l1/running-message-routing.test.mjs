@@ -160,6 +160,22 @@ test("cancellation reports completed work and preserves already-written files on
   assert.equal(saved.status, "CANCELLED");
 });
 
+test("cancelling while a command is awaiting confirmation cancels the entire running task", async () => {
+  const env = makeEnv();
+  const task = makeTask("running-command-cancel-0001");
+  await createTaskRecord(env, task);
+  await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "git status" }, env, user);
+  const before = await getTaskRecord(env, user.userId, task.repo, task.taskId);
+  assert.equal(before.pendingAction?.actionType, "command_confirmation");
+  const response = await handleRunningTaskMessage({ taskId: task.taskId, repo: task.repo, message: "取消" }, env, user);
+  const result = await response.json();
+  assert.equal(result.kind, "running_cancelled");
+  assert.equal(result.status, "CANCELLED");
+  const after = await getTaskRecord(env, user.userId, task.repo, task.taskId);
+  assert.equal(after.status, "CANCELLED");
+  assert.equal(after.pendingAction, null);
+});
+
 test("dangerous workspace commands require an explicit second confirmation", async () => {
   const env = makeEnv();
   const task = makeTask("running-command-confirm-0001");
