@@ -253,8 +253,8 @@ jobs:
             const resultPath = join(process.env.RUNNER_TEMP || ".", "workspace-exec-result.json");
             writeFileSync(resultPath, JSON.stringify({ taskId: process.env.TASK_ID, toolCallId: process.env.TOOL_CALL_ID, beforeSha, afterSha: beforeSha, changedPaths: [], ok: !failed, results }, null, 2));
             if (failed) process.exit(1);
-          '
-          EXEC_STATUS=$?
+          ' | STREAM_DIR="$STREAM_DIR" node "$STREAM_DIR/streamer.mjs"
+          EXEC_STATUS=${PIPESTATUS[0]}
           set -e
           sudo chown -R -h "$RUNNER_USER:$RUNNER_GROUP" "$GITHUB_WORKSPACE"
           sudo chmod -R u+rwX "$GITHUB_WORKSPACE"
