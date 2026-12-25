@@ -20,6 +20,16 @@ node scripts/show-branch.mjs
 
 在 GitHub Actions 环境下，脚本会自动读取 `GITHUB_REF` 环境变量；在本地则会调用 `git rev-parse --abbrev-ref HEAD` 获取分支名。
 
+**使用示例**：在任何需要确认当前分支的地方（如 CI 步骤、调试脚本），直接运行上述命令即可得到类似 `Current branch: main` 的输出。
+
+项目中提供了 `scripts/show-branch.mjs` 脚本，可快速输出当前 Git 分支名称，方便在 CI/CD 或本地调试时确认工作分支。
+
+```bash
+node scripts/show-branch.mjs
+```
+
+在 GitHub Actions 环境下，脚本会自动读取 `GITHUB_REF` 环境变量；在本地则会调用 `git rev-parse --abbrev-ref HEAD` 获取分支名。
+
 ---
 
 
