@@ -12,7 +12,7 @@ export function clearTurnCaches() { toolsCache = new WeakMap(); }
 export function createTurn(env = {}) {
   const external = Number(env.SUBREQUEST_LIMIT_EXTERNAL) || 50;
   const internal = Number(env.SUBREQUEST_LIMIT_INTERNAL) || 1000;
-  return { limits: { external, internal }, external: 0, internal: 0, attempts: [], stopped: false };
+  return { limits: { external, internal }, external: 0, internal: 0, externalByKind: {}, internalByKind: {}, attempts: [], stopped: false };
 }
 
 export function nearLimit(turn) {
