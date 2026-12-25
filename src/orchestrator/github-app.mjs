@@ -437,7 +437,7 @@ export async function disconnectGitHubApp(env, user) {
       installationId: record.installationId, accountLogin: record.accountLogin,
     });
     await deleteConnection(env, user.userId);
-    tokenCache.delete(appConfig(env).appId + ":" + record.installationId);
+    invalidateInstallationToken(appConfig(env).appId, record.installationId);
     return json({ disconnected: true, scope: "local_v2_binding_only", githubInstallationUninstalled: false });
   } catch (error) {
     return json({ error: "github_app_disconnect_failed", message: safeError(error, env) }, 503);
