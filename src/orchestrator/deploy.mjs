@@ -247,7 +247,7 @@ export async function executeTaskDeploy(task, resource, env, user) {
       taskId: task.taskId, deployed: false, deployRequested: true, status: "pending",
       source: dispatched.source, workflowUrl: dispatched.workflowUrl,
       mergeSha: task.mergeSha || null,
-      message: "已把这项任务的部署请求交给生产流水线。流水线会按同一部署队列执行并核验生产版本；查看：[部署流水线](" + dispatched.workflowUrl + ")。",
+      message: "已把这项任务的部署请求交给生产流水线。流水线会按同一部署队列执行并核验本次 Version 和实际流量；" + (trackingWarning ? trackingWarning + " " : "") + "查看：[部署流水线](" + dispatched.workflowUrl + ")。",
       taskVersion: updated.version,
     }, 202);
   } catch (error) {
