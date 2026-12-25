@@ -207,7 +207,8 @@ test("explaining a pasted command answers in chat without changing the running t
     const saved = await getTaskRecord(env, user.userId, task.repo, task.taskId);
     assert.equal(saved.status, "EXECUTING");
     assert.equal(saved.messages.length, 1);
-    assert.equal(saved.pendingAction, null);
+    assert.equal(saved.pendingAction?.actionType, "command_confirmation");
+    assert.equal(result.pendingAction?.actionType, "command_confirmation");
   } finally {
     globalThis.fetch = originalFetch;
   }
