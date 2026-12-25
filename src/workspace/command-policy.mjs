@@ -1,7 +1,6 @@
 export const ALLOWED_BINARIES = Object.freeze([
   "node",
   "npm",
-  "npx",
   "git",
   "ls",
   "cat",
@@ -114,6 +113,9 @@ export function validateWorkspaceCommand(rawCommand) {
   }
   if (bin === "npm" && args[0] && !["test", "run", "ci", "ls", "audit", "--version"].includes(args[0])) {
     return { ok: false, reason: "npm_subcommand_not_allowlisted:" + args[0] };
+  }
+  if (bin === "npm" && args[0] === "run" && !["test", "build", "lint", "typecheck", "check"].includes(args[1])) {
+    return { ok: false, reason: "npm_script_not_allowlisted:" + (args[1] || "none") };
   }
   return { ok: true, command: cmd, binary: bin, args };
 }
