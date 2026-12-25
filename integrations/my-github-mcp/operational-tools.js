@@ -203,6 +203,16 @@ async function deployVerify(args, env) {
   return { account_id: account, script_name: script, deployment_id: active.id, version_id: version.version_id, traffic_percent: Number(version.percentage), deployed_at: active.created_on || active.modified_on || null, expected_merge_sha: expected, matched, sha_verification: expected ? (matched ? "matched" : "mismatched") : "not_requested", source_sha_candidates: candidates };
 }
 
+function redactLogLine(value) {
+  return String(value)
+    .replace(/(\\bBearer\\s+)[A-Za-z0-9._~+\\/-]+=*/gi, "$1[REDACTED]")
+    .replace(/\\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\\b/g, "[REDACTED_GITHUB_TOKEN]")
+    .replace(/\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b/g, "[REDACTED_JWT]")
+    .replace(/(\\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret|authorization)\\b\\s*[:=]\\s*)["']?[^\\s,"'}]+/gi, "$1[REDACTED]")
+    .replace(/<\\/?(script|iframe|object|embed)(?:\\s[^>]*)?>/gi, "[$1_TAG_REDACTED]")
+    .replace(/[`]/g, "\\\\`");
+}
+
 async function logSearch(args, env) {
   const { token, account } = cloudflareConfig(env);
   const keyword = String(args.keyword || "").trim();
