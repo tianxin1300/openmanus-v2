@@ -112,6 +112,7 @@ export default {
         if (request.method === "DELETE" && !action) return await deleteTask(id, url, env, principal);
         if (request.method === "GET" && action === "diff") return await readDiff(id, url, env, principal);
         if (request.method === "GET" && action === "logs") return await readTaskLogs(id, url, env, principal);
+        if (request.method === "GET" && action === "events") return await streamTaskEvents(id, request, url, env, principal);
         if (request.method === "GET" && action === "plugins") return await readTaskPlugins(id, url, env, principal);
         if (request.method === "GET" && action === "evidence") return await readTaskEvidence(id, url, env, principal);
         if (request.method === "POST" && action === "approve") return await approveTask(id, url, env, principal);
