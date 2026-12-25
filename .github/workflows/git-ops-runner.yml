@@ -110,6 +110,9 @@ jobs:
           GIT_OPS_RESULT_PATH: ${{ runner.temp }}/git-ops-result.json
         run: |
           set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/main"
+          git fetch --no-tags origin "$SOURCE_BRANCH"
+          git worktree add -b "$SOURCE_BRANCH" "$RUNNER_TEMP/git-ops-worktree" FETCH_HEAD
           export GIT_OPS_INPUT="$(node --input-type=module -e '
             const p = process.env;
             const resolutions = JSON.parse(p.RESOLUTIONS_JSON || "[]");
@@ -119,7 +122,8 @@ jobs:
               expected_head_sha: p.EXPECTED_HEAD_SHA, resolutions, request_id: p.REQUEST_ID
             }));
           ')"
-          node integrations/my-github-mcp/git-ops-runner.mjs
+          cd "$RUNNER_TEMP/git-ops-worktree"
+          node "$GITHUB_WORKSPACE/integrations/my-github-mcp/git-ops-runner.mjs"
 
       - name: Upload immutable Git operation result
         if: always()
