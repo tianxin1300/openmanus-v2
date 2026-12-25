@@ -298,7 +298,7 @@ test("2. clarify persists pendingAction, slot-fill skips classifier & clears pen
     assert.equal(llmCalls, 0);
     const d3 = await r3b.json();
     assert.equal(d3.threadId, d2.threadId);
-    assert.equal(d3.rootThreadId, d2.threadId);
+    assert.equal(d3.rootThreadId, "thread-multi-1");
     assert.equal(d3.pendingActionCleared, true);
     assert.deepEqual(d3.resolvedAction?.targetPaths, ["notes.md", "thesis.md"]);
     const task3 = await getTaskRecord(env, USER.userId, REPO, d3.taskId);
