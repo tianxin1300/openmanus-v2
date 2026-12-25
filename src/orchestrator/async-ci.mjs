@@ -41,7 +41,7 @@ export async function requestCiFollowUpSchedule(env, task, delayMs = 12000) {
   if (!env?.TASKS || !task?.userId || !task?.repo || !task?.taskId) throw new Error("ci_alarm_task_binding_unavailable");
   try {
     const id = env.TASKS.idFromName(`${task.userId}\u0000${task.repo}\u0000${task.taskId}`);
-    await env.TASKS.get(id).fetch("https://task.internal/ci/schedule", {
+    const response = await env.TASKS.get(id).fetch("https://task.internal/ci/schedule", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ delayMs }),
