@@ -150,11 +150,14 @@ test("chat command confirmations resolve to workspace_exec and require a second 
 });
 
 test("chat deployment confirmations resolve to the deployment channel, not workspace_exec", () => {
-  const pending = buildPendingAction({
-    actionType: "command_confirmation",
-    knownParams: { repo: REPO, branch: "code/task-1", command: "wrangler rollback 31a54608-aad7-4c62-b391-6bd5a1f5c63e" },
-    missingSlots: ["action"], question: "确认回滚吗？", impactConfirmed: true,
-  });
+  const pending = {
+    ...buildPendingAction({
+      actionType: "command_confirmation",
+      knownParams: { repo: REPO, branch: "code/task-1", command: "wrangler rollback 31a54608-aad7-4c62-b391-6bd5a1f5c63e" },
+      missingSlots: ["action"], question: "确认回滚吗？",
+    }),
+    impactConfirmed: true,
+  };
   const result = evaluateDeterministicTurn({ activePendingAction: pending, message: "确认影响并执行", repo: REPO });
   assert.equal(result.decision, "execute");
   assert.equal(result.resolvedAction.actionType, "deployment_command");
