@@ -6,7 +6,9 @@ import { evaluatePolicy } from "../policy/index.mjs";
 import { getProvider } from "../providers/index.mjs";
 import { routeIntent } from "./intent-router.mjs";
 import { buildPendingAction, looksLikeCancelIntent } from "./pending-action.mjs";
-import { buildCommandConfirmationQuestion, buildCommandExecutionUnavailableReply, isCommandExplainIntent, isCommandExecuteIntent } from "./command-confirmation.mjs";
+import { buildCommandConfirmationQuestion, commandNeedsImpactConfirmation, isCommandExplainIntent, isCommandExecuteIntent, isDeploymentCommand, isExplicitHighImpactConfirmation } from "./command-confirmation.mjs";
+import { executeWorkspaceTool } from "../workspace/executor.mjs";
+import { deployRuntimeManual } from "./deploy.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
 import { json } from "../shared/http.mjs";
 
@@ -125,11 +127,38 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
       const next = await updateTaskRecord(env, task, null, { pendingAction: null });
       return json({ kind: "running_chat", taskId, status: next.status, task: next, progress, reply: String(explanation || "").trim() + "\n\n" + formatProgress(progress) });
     }
-    const next = await updateTaskRecord(env, task, null, { pendingAction: null });
-    return json({
-      kind: "running_clarify", taskId, status: next.status, task: next, progress,
-      reply: buildCommandExecutionUnavailableReply(command, repo, task.branch) + "\n\n" + formatProgress(progress),
+    if (commandNeedsImpactConfirmation(command) && !task.pendingAction.impactConfirmed) {
+      const pendingAction = { ...task.pendingAction, impactConfirmed: true };
+      const next = await updateTaskRecord(env, task, null, { pendingAction });
+      return json({
+        kind: "running_clarify", taskId, status: next.status, task: next, progress, pendingAction,
+        reply: "该命令涉及删除、覆盖、权限变更或生产影响。目标仓库「" + repo + "」、分支「" + (task.branch || "未创建") + "」。请再次明确回复「确认影响并执行」；未收到二次确认前不会执行。" + "\\n\\n" + formatProgress(progress),
+      });
+    }
+    if (isDeploymentCommand(command)) {
+      if (/\\bwrangler\\s+deploy\\b/i.test(command)) {
+        const deployResponse = await deployRuntimeManual(new Request("https://app.internal/api/runtime/deploy", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo }),
+        }), env, user);
+        const deployResult = await deployResponse.json().catch(() => ({}));
+        const next = await updateTaskRecord(env, task, null, { pendingAction: null });
+        return json({ kind: "running_chat", taskId, status: next.status, task: next, progress, reply: String(deployResult.message || deployResult.error || "部署请求已交由生产部署通道处理。") + "\\n\\n" + formatProgress(progress) });
+      }
+      const pendingAction = { ...task.pendingAction, actionType: "runtime_rollback_confirmation", knownParams: { ...task.pendingAction.knownParams, repo, command, branch: task.branch } };
+      const next = await updateTaskRecord(env, task, null, { pendingAction });
+      return json({ kind: "running_clarify", taskId, status: next.status, task: next, pendingAction, progress, reply: "回滚命令已从工作区执行路径隔离，必须通过运行时部署通道选择目标生产 Version 并单独确认；当前没有执行 shell 回滚。" + "\\n\\n" + formatProgress(progress) });
+    }
+    if (!allowed(user, "workspace:exec", resource)) return json({ error: "policy_denied", message: "当前账号没有工作区命令执行权限；命令未运行。" }, 403);
+    const execution = await executeWorkspaceTool({
+      env, principal: user, task, toolName: "workspace_exec",
+      args: { commands: [command] }, agentProvider: "user", toolCallId: "cmd-" + crypto.randomUUID(),
     });
+    const next = await updateTaskRecord(env, task, null, { pendingAction: null, workspaceSnapshots: task.workspaceSnapshots || [] });
+    const commandOutput = (execution.logs || []).join("\\n").trim();
+    const reply = execution.ok
+      ? "命令已在任务分支工作区执行（" + execution.status + "）。退出日志如下：" + (commandOutput ? "\\n\\n" + commandOutput : "（Runner 未返回文本输出。）")
+      : "命令未执行成功，工作区策略或 Runner 返回：" + String(execution.error || execution.status || "unknown") + (commandOutput ? "\\n\\n" + commandOutput : "");
+    return json({ kind: "running_chat", taskId, status: next.status, task: next, progress, reply: reply + "\\n\\n" + formatProgress(progress) });
   }
 
   let routed;
