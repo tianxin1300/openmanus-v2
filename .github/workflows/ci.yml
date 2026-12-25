@@ -170,6 +170,25 @@ jobs:
           const { chromium } = require(process.env.PLAYWRIGHT_MODULE);
           const browser = await chromium.launch();
           try {
+            const page = await browser.newPage({ viewport: { width: 430, height: 1800 }, locale: "zh-CN" });
+            await page.goto("http://127.0.0.1:4173/?fixture=intent-flow", { waitUntil: "networkidle" });
+            const conversation = (await page.locator("#conversation").innerText()).replace(/\\s+/g, " ");
+            for (const phrase of ["当前正在写第 3 章", "前两章共约 5000 字", "下一章加入失败重试测试", "已完成 2 章", "没有自动删除"]) assert.ok(conversation.includes(phrase), "running-message screenshot missing: " + phrase);
+            for (const phrase of ["已将补充纠偏指令加入当前任务", "已发送取消请求", "已恢复任务变更文件", "任务已取消后无下文"]) assert.equal(conversation.includes(phrase), false, "banned copy present: " + phrase);
+            const titles = await page.locator(".step-title").allInnerTexts();
+            assert.ok(titles.length > 0 && titles.every((title) => /[\\u3400-\\u9fff]/u.test(title)), "all visible progress step titles must be Chinese");
+            assert.doesNotMatch(conversation, /(?:github_api_http_|step_timeout|unrecognized_tool_failure|unknown_error)/i);
+            await page.screenshot({ path: "artifacts/running-message-flow.png", fullPage: true });
+            console.log(JSON.stringify({ check: "running_message_flow_copy_and_progress", status: "PASS", visible_step_titles: titles, conversation_chars: conversation.length }));
+          } finally { await browser.close(); }
+          NODE
+          PLAYWRIGHT_MODULE=/tmp/pw/node_modules/playwright node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import { createRequire } from "node:module";
+          const require = createRequire(import.meta.url);
+          const { chromium } = require(process.env.PLAYWRIGHT_MODULE);
+          const browser = await chromium.launch();
+          try {
             const page = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "zh-CN" });
             await page.goto("http://127.0.0.1:4173/?fixture=home-item-menu", { waitUntil: "networkidle" });
             await page.waitForSelector("#item-sheet:not([hidden])");
