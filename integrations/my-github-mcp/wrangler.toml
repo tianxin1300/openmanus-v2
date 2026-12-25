@@ -15,6 +15,11 @@ keep_vars = true
 # binding for Gateway-originated signed HMAC calls and the external MCP bridge.
 # Never copy secret values into [vars], source files, or logs.
 
+# Direct external MCP_DISPATCH_TOKEN calls use this explicit repository scope.
+# V2 server calls additionally enforce the requesting user's GitHub App scope.
+[vars]
+MCP_ALLOWED_REPOSITORIES = '["tianxin1300/openmanus-v2"]'
+
 [[services]]
 binding = "GATEWAY"
 service = "openmanus-gateway"
