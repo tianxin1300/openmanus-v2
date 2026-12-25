@@ -151,16 +151,16 @@ test("get_file_range reads exact lines, reports middle offsets, enforces caps, a
       end_line: 20,
     });
     assert.equal(first.error, undefined);
-    const firstText = first.result.content[0].text;
-    assert.match(firstText, /^start_line: 1$/m);
-    assert.match(firstText, /^end_line: 20$/m);
-    assert.match(firstText, new RegExp("^total_lines: " + (lines.length - (lines.at(-1) === "" ? 1 : 0)) + "$", "m"));
-    assert.match(firstText, new RegExp("^total_bytes: " + new TextEncoder().encode(source).byteLength + "$", "m"));
-    assert.match(firstText, /^truncated: false$/m);
-    assert.match(firstText, /^next_start_line: none$/m);
-    const firstContent = firstText.split("content:\n")[1];
-    assert.deepEqual(firstContent.split("\n"), lines.slice(0, 20).map((line, index) => (index + 1) + ": " + line));
-    assert.ok(firstContent.trim().length > 0, "range output must contain file lines");
+    const firstData = first.result.structuredContent;
+    assert.equal(firstData.start_line, 1);
+    assert.equal(firstData.end_line, 20);
+    assert.equal(firstData.total_lines, lines.length - (lines.at(-1) === "" ? 1 : 0));
+    assert.equal(firstData.total_bytes, new TextEncoder().encode(source).byteLength);
+    assert.equal(firstData.truncated, false);
+    assert.equal(firstData.next_start_line, null);
+    assert.deepEqual(firstData.content.split("\n"), lines.slice(0, 20));
+    assert.ok(firstData.content.trim().length > 0, "range output must contain file lines");
+    assert.deepEqual(JSON.parse(first.result.content[0].text), firstData);
 
     const middleStart = 410;
     const middle = await call({
@@ -171,10 +171,11 @@ test("get_file_range reads exact lines, reports middle offsets, enforces caps, a
       end_line: middleStart + 4,
     });
     assert.equal(middle.error, undefined);
-    const middleText = middle.result.content[0].text;
-    assert.match(middleText, new RegExp("^start_line: " + middleStart + "$", "m"));
-    assert.match(middleText, new RegExp("^end_line: " + (middleStart + 4) + "$", "m"));
-    assert.deepEqual(middleText.split("content:\n")[1].split("\n"), lines.slice(middleStart - 1, middleStart + 4).map((line, index) => (middleStart + index) + ": " + line));
+    const middleData = middle.result.structuredContent;
+    assert.equal(middleData.start_line, middleStart);
+    assert.equal(middleData.end_line, middleStart + 4);
+    assert.deepEqual(middleData.content.split("\n"), lines.slice(middleStart - 1, middleStart + 4));
+    assert.deepEqual(JSON.parse(middle.result.content[0].text), middleData);
 
     const cappedEnv = { ...env, MCP_FILE_RANGE_MAX_LINES: "3" };
     const cappedRes = await mcpWorker.fetch(rpc("tools/call", {
@@ -187,12 +188,13 @@ test("get_file_range reads exact lines, reports middle offsets, enforces caps, a
       },
     }), cappedEnv);
     const cappedBody = await cappedRes.json();
-    const cappedText = cappedBody.result.content[0].text;
-    assert.match(cappedText, /^end_line: 3$/m);
-    assert.match(cappedText, new RegExp("^total_lines: " + (lines.length - (lines.at(-1) === "" ? 1 : 0)) + "$", "m"));
-    assert.match(cappedText, /^truncated: true$/m);
-    assert.match(cappedText, /^next_start_line: 4$/m);
-    assert.equal(cappedText.split("content:\n")[1].split("\n").length, 3);
+    const cappedData = cappedBody.result.structuredContent;
+    assert.equal(cappedData.end_line, 3);
+    assert.equal(cappedData.total_lines, lines.length - (lines.at(-1) === "" ? 1 : 0));
+    assert.equal(cappedData.truncated, true);
+    assert.equal(cappedData.next_start_line, 4);
+    assert.equal(cappedData.content.split("\n").length, 3);
+    assert.deepEqual(JSON.parse(cappedBody.result.content[0].text), cappedData);
 
     const outOfRange = await call({
       repo: "tianxin1300/openmanus-v2",
@@ -209,14 +211,15 @@ test("get_file_range reads exact lines, reports middle offsets, enforces caps, a
       end_line: lines.length + 5,
     });
     assert.equal(endBeyondEof.error, undefined);
-    const endBeyondEofText = endBeyondEof.result.content[0].text;
+    const endBeyondEofData = endBeyondEof.result.structuredContent;
     const totalLines = lines.length - (lines.at(-1) === "" ? 1 : 0);
-    assert.match(endBeyondEofText, /^start_line: 1$/m);
-    assert.match(endBeyondEofText, new RegExp("^end_line: " + totalLines + "$", "m"));
-    assert.match(endBeyondEofText, new RegExp("^total_lines: " + totalLines + "$", "m"));
-    assert.match(endBeyondEofText, /^truncated: false$/m);
-    assert.match(endBeyondEofText, /^next_start_line: none$/m);
-    assert.equal(endBeyondEofText.split("content:\n")[1].split("\n").length, totalLines);
+    assert.equal(endBeyondEofData.start_line, 1);
+    assert.equal(endBeyondEofData.end_line, totalLines);
+    assert.equal(endBeyondEofData.total_lines, totalLines);
+    assert.equal(endBeyondEofData.truncated, false);
+    assert.equal(endBeyondEofData.next_start_line, null);
+    assert.equal(endBeyondEofData.content.split("\n").length, totalLines);
+    assert.deepEqual(JSON.parse(endBeyondEof.result.content[0].text), endBeyondEofData);
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -251,11 +254,17 @@ test("external calling direct bearer permits allowed repos and denies non-allowl
     }), env);
     const rangeBody = await rangeRes.json();
     assert.equal(rangeBody.error, undefined);
-    const rangeText = rangeBody.result.content[0].text;
-    assert.match(rangeText, /^start_line: 1$/m);
-    assert.match(rangeText, /^end_line: 1$/m);
-    assert.match(rangeText, /^1: # OpenManus V2$/m);
-    assert.ok(rangeText.includes("# OpenManus V2"), "external range result must include non-empty line content");
+    assert.equal(rangeBody.result.structuredContent.start_line, 1);
+    assert.equal(rangeBody.result.structuredContent.end_line, 1);
+    assert.equal(rangeBody.result.structuredContent.content, "# OpenManus V2");
+    assert.ok(rangeBody.result.content[0].text.includes('"start_line":1'));
+    assert.ok(rangeBody.result.content[0].text.includes('"content":"# OpenManus V2"'));
+    const rangeData = rangeBody.result.structuredContent;
+    assert.equal(rangeData.start_line, 1);
+    assert.equal(rangeData.end_line, 1);
+    assert.equal(rangeData.content, "# OpenManus V2");
+    assert.deepEqual(JSON.parse(rangeBody.result.content[0].text), rangeData);
+    assert.ok(rangeData.content.trim().length > 0, "external range result must include non-empty line content");
 
     // Direct main write rejected
     const mainWrite = await mcpWorker.fetch(rpc("tools/call", {
