@@ -212,8 +212,53 @@ jobs:
             console.log("Task stream batches sent: " + seq + (failures ? " (delivery degraded)" : ""));
           });
           STREAMER
+          # SANDBOX_ENV_BUILDER_START
+          # Build a unique-key environment array for the unprivileged nobody command.
+          # Policy:
+          #   - Duplicate keys: last write wins (bash associative array assignment).
+          #   - Empty values: omitted (keys with empty values are NOT passed).
+          #   - Credentials & secrets: explicitly excluded by name and pattern.
+          build_sandbox_env() {
+            declare -A _env_map=()
+            local _pair _k _v _ku
+            for _pair in "$@"; do
+              [[ "$_pair" == *=* ]] || continue
+              _k="${_pair%%=*}"
+              _v="${_pair#*=}"
+              [[ "$_k" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+              _ku="${_k^^}"
+              case "$_ku" in
+                RUNNER_ACCESS_CLIENT_ID|RUNNER_ACCESS_CLIENT_SECRET|CF_ACCESS_CLIENT_ID|CF_ACCESS_CLIENT_SECRET|GITHUB_TOKEN|ACTIONS_RUNTIME_TOKEN|ACTIONS_RESULTS_URL|ACTIONS_CACHE_URL|GATEWAY_GITHUB_TOKEN|CLOUDFLARE_API_TOKEN|*SECRET*|*TOKEN*|*PASSWORD*|*API_KEY*|*PRIVATE_KEY*|*CLIENT_ID*|*ACCESS_KEY*|*CREDENTIAL*)
+                  unset "_env_map[$_k]"
+                  continue
+                  ;;
+              esac
+              if [ -z "$_v" ]; then
+                unset "_env_map[$_k]"
+                continue
+              fi
+              _env_map["$_k"]="$_v"
+            done
+            SANDBOX_ENV_ARGS=()
+            if [ "${#_env_map[@]}" -gt 0 ]; then
+              for _k in "${!_env_map[@]}"; do
+                SANDBOX_ENV_ARGS+=("${_k}=${_env_map[$_k]}")
+              done
+            fi
+          }
+          # SANDBOX_ENV_BUILDER_END
+          build_sandbox_env \
+            "HOME=$SANDBOX_HOME" \
+            "PATH=$SAFE_PATH" \
+            "CI=true" \
+            "NODE_ENV=test" \
+            "TIMEOUT_SEC=$TIMEOUT_SEC" \
+            "COMMANDS_JSON=$COMMANDS_JSON" \
+            "TASK_ID=$TASK_ID" \
+            "TOOL_CALL_ID=$TOOL_CALL_ID" \
+            "RUNNER_TEMP=$RESULT_DIR"
           set +e
-          sudo -u nobody -- /usr/bin/env -i HOME="$SANDBOX_HOME" PATH="$SAFE_PATH" CI=true NODE_ENV=test TIMEOUT_SEC="$TIMEOUT_SEC" COMMANDS_JSON="$COMMANDS_JSON" TASK_ID="$TASK_ID" TOOL_CALL_ID="$TOOL_CALL_ID" RUNNER_TEMP="$RESULT_DIR" node --input-type=module -e '
+          sudo -u nobody -- /usr/bin/env -i "${SANDBOX_ENV_ARGS[@]}" node --input-type=module -e '
             import { spawn, spawnSync } from "node:child_process";
             import { writeFileSync } from "node:fs";
             import { join } from "node:path";

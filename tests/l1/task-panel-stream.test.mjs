@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -178,4 +178,108 @@ test("runTaskApprove refreshes terminal state and runTaskDeploy triggers SSE res
 test("workspace-runner workflow preserves traversal regex fix", () => {
   const yml = readFileSync(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
   assert.ok(yml.includes(String.raw`\.\.(?:\/|$)`));
+});
+
+test("workspace-runner build_sandbox_env deduplicates keys (last wins), omits empty values, blocks inherited env and excludes secrets", () => {
+  const yml = readFileSync(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
+  const start = yml.indexOf("# SANDBOX_ENV_BUILDER_START");
+  const end = yml.indexOf("# SANDBOX_ENV_BUILDER_END");
+  assert.ok(start !== -1 && end > start, "builder markers must exist");
+  const builderFn = yml.slice(start, end).split("\n").map((line) => line.replace(/^ {10}/, "")).join("\n");
+  const script = [
+    "set -euo pipefail",
+    builderFn,
+    "build_sandbox_env \"$@\"",
+    "exec /usr/bin/env -i \"${SANDBOX_ENV_ARGS[@]}\" /usr/bin/env -0",
+  ].join("\n");
+  const args = [
+    "FOO=first",
+    "FOO=second",
+    "PATH=/old/bin",
+    "PATH=/new/bin",
+    "EMPTY=",
+    "LAST_EMPTY=present",
+    "LAST_EMPTY=",
+    'COMMANDS_JSON=[{"command":"echo a=b"}]',
+    "HOME=/tmp/sbx",
+    "CI=true",
+    "NODE_ENV=test",
+    "TIMEOUT_SEC=60",
+    "TASK_ID=task-1",
+    "TOOL_CALL_ID=tc-1",
+    "RUNNER_TEMP=/tmp/res",
+    "RUNNER_ACCESS_CLIENT_ID=leak-id",
+    "RUNNER_ACCESS_CLIENT_SECRET=leak-secret",
+    "CF_ACCESS_CLIENT_ID=leak-cf-id",
+    "CF_ACCESS_CLIENT_SECRET=leak-cf-secret",
+    "GITHUB_TOKEN=leak-gh",
+    "CUSTOM_SECRET=leak-custom",
+    "MY_API_KEY=leak-api",
+    "lowercase_secret=leak-lower",
+    "OTHER_ACCESS_KEY=leak-ak",
+    "MY_CREDENTIAL=leak-cred",
+    "NOT_A_PAIR",
+    "BAD-KEY=nope",
+  ];
+  const proc = spawnSync("bash", ["-c", script, "test", ...args], {
+    encoding: "utf8",
+    env: {
+      PATH: process.env.PATH,
+      INHERITED_LEAK: "must-not-appear",
+      RUNNER_ACCESS_CLIENT_ID: "env-leak-id",
+      RUNNER_ACCESS_CLIENT_SECRET: "env-leak-secret",
+      CF_ACCESS_CLIENT_ID: "env-leak-cf-id",
+      CF_ACCESS_CLIENT_SECRET: "env-leak-cf-secret",
+    },
+  });
+  assert.equal(proc.status, 0, proc.stderr);
+  const rawEntries = proc.stdout.split("\0").filter(Boolean);
+  const counts = new Map();
+  const map = new Map();
+  for (const entry of rawEntries) {
+    const eq = entry.indexOf("=");
+    assert.ok(eq > 0, "entry must contain key=value: " + entry);
+    const k = entry.slice(0, eq), v = entry.slice(eq + 1);
+    counts.set(k, (counts.get(k) || 0) + 1);
+    map.set(k, v);
+  }
+  // Duplicate keys appear once and retain last value
+  assert.equal(counts.get("FOO"), 1);
+  assert.equal(map.get("FOO"), "second");
+  assert.equal(counts.get("PATH"), 1);
+  assert.equal(map.get("PATH"), "/new/bin");
+  // Empty values policy: omitted from final env (including last-write empty overwrite)
+  assert.equal(map.has("EMPTY"), false);
+  assert.equal(map.has("LAST_EMPTY"), false);
+  // Inherited env does not leak
+  assert.equal(map.has("INHERITED_LEAK"), false);
+  // Access credentials and any secret keys are excluded
+  for (const forbidden of [
+    "RUNNER_ACCESS_CLIENT_ID", "RUNNER_ACCESS_CLIENT_SECRET",
+    "CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET",
+    "GITHUB_TOKEN", "CUSTOM_SECRET", "MY_API_KEY",
+    "lowercase_secret", "OTHER_ACCESS_KEY", "MY_CREDENTIAL",
+  ]) {
+    assert.equal(map.has(forbidden), false, "forbidden key leaked: " + forbidden);
+  }
+  // Valid sandbox keys including '=' inside values survive intact
+  assert.equal(map.get("COMMANDS_JSON"), '[{"command":"echo a=b"}]');
+  assert.equal(map.get("HOME"), "/tmp/sbx");
+  assert.equal(map.get("CI"), "true");
+  assert.equal(map.get("NODE_ENV"), "test");
+  assert.equal(map.get("TIMEOUT_SEC"), "60");
+  assert.equal(map.get("TASK_ID"), "task-1");
+  assert.equal(map.get("TOOL_CALL_ID"), "tc-1");
+  assert.equal(map.get("RUNNER_TEMP"), "/tmp/res");
+  assert.equal(rawEntries.length, map.size);
+  // Edge case: only empty/excluded inputs yield empty environment without bash error
+  const emptyScript = [
+    "set -euo pipefail",
+    builderFn,
+    "build_sandbox_env \"EMPTY=\" \"RUNNER_ACCESS_CLIENT_SECRET=x\"",
+    "exec /usr/bin/env -i \"${SANDBOX_ENV_ARGS[@]}\" /usr/bin/env -0",
+  ].join("\n");
+  const emptyProc = spawnSync("bash", ["-c", emptyScript], { encoding: "utf8" });
+  assert.equal(emptyProc.status, 0, emptyProc.stderr);
+  assert.equal(emptyProc.stdout, "");
 });
