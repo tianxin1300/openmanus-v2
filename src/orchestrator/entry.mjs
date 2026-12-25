@@ -381,7 +381,7 @@ export async function startTask(instruction, repo, env, user, provider, options 
     providerOrder: Array.isArray(options.providerOrder) ? options.providerOrder : null,
     rotateKeysOn429: typeof options.rotateKeysOn429 === "boolean" ? options.rotateKeysOn429 : true,
     ...(longDocSpec.enabled ? { longDoc: longDocSpec } : {}),
-    rootThreadId, branchState,
+    rootThreadId, conversationThreadId: options.conversationThread?.taskId || priorThread?.taskId || parentTask?.conversationThreadId || parentTask?.taskId || id, branchState,
     ...(continuity?.ancestorTaskId ? { lastWorkTaskId: continuity.ancestorTaskId } : {}),
     ...(continuity?.boundBranch || resolvedPrCtx?.branch ? { boundBranch: continuity?.boundBranch || resolvedPrCtx?.branch } : {}),
     ...(effectivePr ? { boundPr: effectivePr } : {}),
