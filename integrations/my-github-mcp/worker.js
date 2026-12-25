@@ -383,7 +383,7 @@ async function downloadGitOpsArtifact(token, repo, runId, requestId) {
   });
   if (response.status >= 300 && response.status < 400) {
     const location = response.headers.get("location");
-    if (!location || !/^https:\\/\\//.test(location)) return null;
+    if (!location || !location.startsWith("https://")) return null;
     const archive = await fetch(location, { redirect: "error" });
     if (!archive.ok) return null;
     const files = await unzipTextEntries(await archive.arrayBuffer());
