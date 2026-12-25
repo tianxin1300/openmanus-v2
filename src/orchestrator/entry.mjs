@@ -62,7 +62,7 @@ export async function handleChat(request, env, user) {
   const providerOrder = Array.isArray(userSettings.providerOrder) ? userSettings.providerOrder : undefined;
   const rotateKeysOn429 = typeof userSettings.rotateKeysOn429 === "boolean" ? userSettings.rotateKeysOn429 : true;
   const canPersistChat = Boolean(env?.TASKS && repo);
-  let existingThread = null, requestedWorkTask = null;
+  let existingThread = null, requestedWorkTask = null, canonicalThread = null;
   if (requestedThreadId) {
     if (!canPersistChat) return json({ error: "repository_not_allowlisted" }, 403);
     const tRes = { tenantId: user.userId, projectId: repo, resourceId: requestedThreadId };
@@ -72,19 +72,20 @@ export async function handleChat(request, env, user) {
     if (isChatOrClarify(loaded)) existingThread = loaded;
     else requestedWorkTask = loaded;
   }
+  canonicalThread = existingThread || requestedWorkTask;
   let explicitParentTask = null;
-  const resolvedParentHintId = bodyParentId || requestedWorkTask?.taskId || "";
+  const resolvedParentHintId = bodyParentId || canonicalThread?.latestTaskId || requestedWorkTask?.taskId || "";
   if (resolvedParentHintId && env?.TASKS && repo && canPersistChat) {
     const pLoaded = requestedWorkTask && requestedWorkTask.taskId === resolvedParentHintId
       ? requestedWorkTask
       : await getTaskRecord(env, user.userId, repo, resolvedParentHintId).catch(() => null);
     if (pLoaded && pLoaded.userId === user.userId && pLoaded.repo === repo) explicitParentTask = pLoaded;
   }
-  const continuitySeed = existingThread || explicitParentTask || requestedWorkTask || null;
+  const continuitySeed = explicitParentTask || existingThread || requestedWorkTask || null;
   const continuity = continuitySeed ? await resolveAncestorContext(env, user.userId, repo, continuitySeed) : null;
-  const rootThreadId = bodyRootThreadId || continuity?.rootThreadId || existingThread?.taskId || requestedWorkTask?.taskId || null;
-  const chatId = existingThread?.correlationId || continuity?.correlationId || crypto.randomUUID();
-  const chatTask = { taskId: existingThread?.taskId || ("chat-" + crypto.randomUUID()), userId: user.userId, repo: repo || "chat", correlationId: chatId };
+  const rootThreadId = bodyRootThreadId || canonicalThread?.taskId || continuity?.rootThreadId || null;
+  const chatId = canonicalThread?.correlationId || continuity?.correlationId || crypto.randomUUID();
+  const chatTask = { taskId: canonicalThread?.taskId || ("chat-" + crypto.randomUUID()), userId: user.userId, repo: repo || "chat", correlationId: chatId };
   const resource = { tenantId: user.userId, projectId: repo || "chat", resourceId: chatTask.taskId };
   const decision = authorize(user, "chat:send", resource);
   if (!decision.allowed) return json({ error: "policy_denied", message: "当前账号没有创建或推进这项任务的权限。" }, 403);
