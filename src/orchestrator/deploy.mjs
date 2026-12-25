@@ -303,14 +303,21 @@ export async function deployRuntimeManual(request, env, user) {
   if (!access.ok) return json({ message: access.message || "GitHub App 仓库授权校验未通过；底层原因已记录在审计中。" }, access.status || 403);
   const resource = { tenantId: user.userId, projectId: repo, resourceId: "runtime:deploy" };
   if (!authorize(user, "task:approve", resource).allowed) return json({ error: "policy_denied", message: "当前账号没有触发生产部署的权限；本次没有触发部署。" }, 403);
-  const auditTask = { userId: user.userId, repo, taskId: "manual-deploy-" + crypto.randomUUID() };
+  const linkedTask = taskId ? await getTaskRecord(env, user.userId, repo, taskId) : null;
+  if (taskId && (!linkedTask || linkedTask.userId !== user.userId || linkedTask.repo !== repo || linkedTask.status !== "DELIVERED" || !linkedTask.mergeSha)) return json({ error: "deploy_task_not_ready", message: "只能将手动部署关联到当前账号下已合并交付的任务；未触发部署。" }, 409);
+  const auditTask = linkedTask || { userId: user.userId, repo, taskId: "manual-deploy-" + crypto.randomUUID() };
   try {
-    await auditFor(env, auditTask).write(buildEventEnvelope(auditTask, "runtime.deploy.requested", { source: "app-manual" }));
-    const dispatched = await dispatchProductionWorkflow(env, repo, { source: "app-manual" });
+    await auditFor(env, auditTask).write(buildEventEnvelope(auditTask, "runtime.deploy.requested", { source: "app-manual", taskId: linkedTask?.taskId || null, mergeSha: linkedTask?.mergeSha || null }));
+    const requestedAt = new Date().toISOString();
+    const dispatched = await dispatchProductionWorkflow(env, repo, { source: "app-manual", taskId: linkedTask?.taskId || "", expectedMergeSha: linkedTask?.mergeSha || "" });
+    if (linkedTask) {
+      const pending = await updateTaskRecord(env, linkedTask, null, { deployStatus: "pending", deploySource: "app-manual", deployRequestedAt: requestedAt, deployExpectedMergeSha: linkedTask.mergeSha, deployRunUrl: dispatched.workflowUrl, deployError: null });
+      await scheduleDeployFollowUp(env, pending);
+    }
     return json({
-      deployed: false, deployRequested: true, status: "pending",
+      deployed: false, deployRequested: true, status: "pending", taskId: linkedTask?.taskId || null,
       source: dispatched.source, workflowUrl: dispatched.workflowUrl,
-      message: "已提交应用内手动部署请求。它与 main 自动部署共用同一生产队列，不会并发覆盖；完成后流水线会报告生产 Version。查看：[部署流水线](" + dispatched.workflowUrl + ")。",
+      message: "已提交应用内手动部署请求。它与 main 自动部署共用同一生产队列，不会并发覆盖；任务卡已记录部署来源与等待状态，完成后会核验本次运行的 Version 和流量。查看：[部署流水线](" + dispatched.workflowUrl + ")。",
     }, 202);
   } catch (error) {
     const detail = redactAllSecrets(error instanceof Error ? error.message : String(error), env);
