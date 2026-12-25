@@ -259,11 +259,12 @@ test("external calling direct bearer permits allowed repos and denies non-allowl
     assert.equal(rangeBody.result.structuredContent.content, "# OpenManus V2");
     assert.ok(rangeBody.result.content[0].text.includes('"start_line":1'));
     assert.ok(rangeBody.result.content[0].text.includes('"content":"# OpenManus V2"'));
-    const rangeText = rangeBody.result.content[0].text;
-    assert.match(rangeText, /^start_line: 1$/m);
-    assert.match(rangeText, /^end_line: 1$/m);
-    assert.match(rangeText, /^1: # OpenManus V2$/m);
-    assert.ok(rangeText.includes("# OpenManus V2"), "external range result must include non-empty line content");
+    const rangeData = rangeBody.result.structuredContent;
+    assert.equal(rangeData.start_line, 1);
+    assert.equal(rangeData.end_line, 1);
+    assert.equal(rangeData.content, "# OpenManus V2");
+    assert.deepEqual(JSON.parse(rangeBody.result.content[0].text), rangeData);
+    assert.ok(rangeData.content.trim().length > 0, "external range result must include non-empty line content");
 
     // Direct main write rejected
     const mainWrite = await mcpWorker.fetch(rpc("tools/call", {
