@@ -379,6 +379,31 @@ async function downloadWorkbenchArtifact(token, repo, runId, requestId) {
   try { result = JSON.parse(files["workbench-result.json"] || "null"); } catch {}
   return { result, log: String(files["workbench-run.log"] || "").slice(-12000) };
 }
+async function downloadGitOpsArtifact(token, repo, runId, requestId) {
+  const listing = await gh("/repos/" + repo + "/actions/runs/" + encodeURIComponent(runId) + "/artifacts?per_page=100", token);
+  if (!listing.response.ok) return null;
+  const artifact = (listing.data?.artifacts || []).find(item => item.name === "git-ops-result-" + requestId && !item.expired);
+  if (!artifact) return null;
+  const response = await fetch(API + "/repos/" + repo + "/actions/artifacts/" + encodeURIComponent(artifact.id) + "/zip", {
+    headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "my-github-mcp" },
+    redirect: "manual"
+  });
+  if (response.status >= 300 && response.status < 400) {
+    const location = response.headers.get("location");
+    if (!location || !/^https:\\/\\//.test(location)) return null;
+    const archive = await fetch(location, { redirect: "error" });
+    if (!archive.ok) return null;
+    const files = await unzipTextEntries(await archive.arrayBuffer());
+    let result = null;
+    try { result = JSON.parse(files["git-ops-result.json"] || "null"); } catch {}
+    return { result, log: String(files["git-ops-result.json"] || "").slice(-12000) };
+  }
+  if (!response.ok) return null;
+  const files = await unzipTextEntries(await response.arrayBuffer());
+  let result = null;
+  try { result = JSON.parse(files["git-ops-result.json"] || "null"); } catch {}
+  return { result, log: String(files["git-ops-result.json"] || "").slice(-12000) };
+}
 async function fetchRunJobs(token, repo, runId) {
   if (!runId) return { available: false, jobs: [], error: "run_id_missing" };
   try {
