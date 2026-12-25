@@ -49,6 +49,8 @@ export default {
     try {
       const principal = await authenticate(request, env);
       if (!principal) return json({ error: "unauthorized" }, 401);
+      if (request.method === "POST" && url.pathname === "/api/runner/claim") return await handleRunnerClaim(request, env, principal);
+      if (request.method === "POST" && url.pathname === "/api/runner/events") return await handleRunnerEvents(request, env, principal);
       if (principal.actorType === "service") {
         const sessionHealth = request.method === "GET" && url.pathname === "/api/session";
         const threadIndexRead = request.method === "GET" && url.pathname === "/api/tasks" && url.searchParams.has("repo");
