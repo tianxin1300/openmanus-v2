@@ -628,7 +628,7 @@ async function dispatchThroughRelay(context, targetWorkflow, targetRef, targetIn
         !targetJobsValid ? (targetJobs.error || "target_jobs_missing_or_not_successful") : ""
       ].filter(Boolean).join(";")
     : targetWorkflow === "git-ops-runner.yml"
-      ? [!gitOpsArtifactValid ? "git_ops_result_artifact_invalid_or_missing" : "", !targetJobsValid ? (targetJobs.error || "target_jobs_missing_or_not_successful") : ""].filter(Boolean).join(";")
+      ? [!gitOpsArtifactValid ? "git_ops_result_artifact_invalid_or_missing" : "", gitOpsArtifactValid && !gitOpsRemoteStateValid ? "git_ops_remote_head_or_pr_mismatch" : "", !targetJobsValid ? (targetJobs.error || "target_jobs_missing_or_not_successful") : ""].filter(Boolean).join(";")
       : "target_run_not_correlated";
   let status = targetRun?.status || "running";
   let conclusion = targetRun?.conclusion || null;
