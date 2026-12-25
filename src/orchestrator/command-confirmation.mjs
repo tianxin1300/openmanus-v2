@@ -39,7 +39,7 @@ export function isDeploymentCommand(command) {
 
 export function buildCommandConfirmationQuestion(command, repo, branch) {
   const scope = "目标仓库「" + (repo || "当前仓库未选定") + "」" + (branch ? "、分支「" + branch + "」" : "");
-  if (isDryRunCommand(command)) return "这条命令包含 --dry-run，是部署预演，不会发布 Worker 或改变生产流量。确认后只会在任务工作区终端运行预演，不会进入生产部署队列；也可以先让我解释。";
+  if (isDryRunCommand(command)) return "这条命令包含 --dry-run，是部署预演，不会触发实际部署或改变线上流量。确认后只会在任务工作区终端运行预演；也可以先让我解释。";
   if (/wrangler\s+deploy/i.test(command)) {
     return "这条命令会把 Worker 部署到生产环境，影响范围是" + scope + "。你可以先让我解释，或回复「执行」进入二次确认；确认后才会交给应用内生产部署队列。";
   }
