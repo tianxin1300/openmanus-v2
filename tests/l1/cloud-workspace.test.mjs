@@ -196,6 +196,7 @@ test("command policy blocks dangerous commands and shell injection while permitt
 
 test("Workspace Runner consumes structured argv and isolates write credentials from commands", async () => {
   const workflow = await readFile(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
+  const ciWorkflow = await readFile(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
   const commandStart = workflow.indexOf("Execute allowlisted commands");
   const commitStart = workflow.indexOf("Commit task branch updates without credentials");
   const commandStep = workflow.slice(commandStart, commitStart);
@@ -208,7 +209,7 @@ test("Workspace Runner consumes structured argv and isolates write credentials f
   assert.doesNotMatch(commandStep, /split\(\/\\s\+\//);
   assert.match(workflow, /persist-credentials: false/);
   assert.match(workflow, /runner_repository_input_mismatch/);
-  assert.match(workflow, /Validate GitHub Actions workflow YAML/);
+  assert.match(ciWorkflow, /Validate GitHub Actions workflow YAML/);
   assert.match(workflow, /Push task branch updates with scoped token/);
   assert.match(workflow, /core\.hooksPath=\/dev\/null/);
 });
