@@ -18,7 +18,10 @@ export function buildStatusSummaryText(task) {
     return ciText + (pr ? "\nPR 待审批：" + pr : "");
   }
   if (task.status === "DELIVERED" && task.mergeSha) {
-    return prNum + " 已合并（`" + task.mergeSha.slice(0, 8) + "`）。" + (pr ? "\n" + pr : "");
+    const deployNotice = task.deployStatus === "unconfirmed"
+      ? "\n部署结果未确认：" + (task.deployError || "未能从本次部署运行记录确认生产 Version 和流量。")
+      : "";
+    return prNum + " 已合并（`" + task.mergeSha.slice(0, 8) + "`）。" + deployNotice + (pr ? "\n" + pr : "");
   }
   if (task.status === "DELIVERED") {
     return pr ? "任务已完成，关联 " + prNum + "：\n" + pr : (task.summary || "任务已完成。");

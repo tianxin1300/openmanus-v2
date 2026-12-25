@@ -137,12 +137,12 @@ export async function syncPendingDeployment(env, task) {
       && (!Number.isFinite(requestedMs) || Date.parse(item.created_at || "") >= requestedMs - 60000));
     if (!run) {
       if (Number.isFinite(requestedMs) && Date.now() - requestedMs > 15 * 60 * 1000) {
-        const failed = await updateTaskRecord(env, task, null, {
-          deployStatus: "failed", deployError: "超过 15 分钟仍未找到对应的生产部署运行记录；生产版本未得到确认，请检查部署流水线。",
-          deployCheckedAt: new Date().toISOString(),
+        const unconfirmed = await updateTaskRecord(env, task, null, {
+          deployStatus: "unconfirmed", deployError: "超过 15 分钟仍未找到与本次请求对应的生产部署运行记录；部署结果未确认，未使用当前生产 Version 代替。请检查本次部署流水线。",
+          deployUnconfirmedAt: new Date().toISOString(), deployCheckedAt: new Date().toISOString(),
         });
-        await auditFor(env, failed).write(buildEventEnvelope(failed, "task.deploy.tracking_failed", { reason: "workflow_run_not_found" }));
-        return failed;
+        await auditFor(env, unconfirmed).write(buildEventEnvelope(unconfirmed, "task.deploy.unconfirmed", { reason: "workflow_run_not_found" }));
+        return unconfirmed;
       }
       return task;
     }
@@ -179,13 +179,15 @@ export async function syncPendingDeployment(env, task) {
       }
     } catch {}
     if (!versionId || !deploymentId || !Number.isFinite(trafficPercent) || trafficPercent < 0 || trafficPercent > 100) {
-      if (Number.isFinite(requestedMs) && Date.now() - requestedMs > 15 * 60 * 1000) {
-        return await updateTaskRecord(env, task, null, {
-          ...runPatch, deployStatus: "failed",
-          deployError: "部署流水线已成功结束，但无法从本次运行记录确认 Version、Deployment ID 和实际流量；不能据此报告部署完成。",
-        });
-      }
-      return await updateTaskRecord(env, task, null, runPatch);
+      const unconfirmed = await updateTaskRecord(env, task, null, {
+        ...runPatch, deployStatus: "unconfirmed", deployUnconfirmedAt: new Date().toISOString(),
+        deployError: "本次部署流水线已结束，但无法从本次运行日志解析出 Version、Deployment ID 和实际流量；部署结果未确认，未使用当前生产 Version 或默认流量代替。",
+      });
+      await auditFor(env, unconfirmed).write(buildEventEnvelope(unconfirmed, "task.deploy.unconfirmed", {
+        runId: run.id, runUrl: run.html_url || null, hasVersionId: Boolean(versionId),
+        hasDeploymentId: Boolean(deploymentId), trafficPercent,
+      }));
+      return unconfirmed;
     }
 
     const completed = await updateTaskRecord(env, task, null, {
@@ -203,7 +205,8 @@ export async function syncPendingDeployment(env, task) {
     const updated = await updateTaskRecord(env, task, null, { deployLastError: detail, deployLastCheckedAt: new Date().toISOString() }).catch(() => task);
     if (Number.isFinite(requestedMs) && Date.now() - requestedMs > 15 * 60 * 1000) {
       return updateTaskRecord(env, updated, null, {
-        deployStatus: "failed", deployError: "无法读取部署运行状态，超过等待期限仍未确认生产版本。请查看部署流水线运行记录。",
+        deployStatus: "unconfirmed", deployUnconfirmedAt: new Date().toISOString(),
+        deployError: "超过等待期限仍无法读取与本次请求对应的部署运行记录；部署结果未确认，未使用当前生产 Version 代替。请检查部署流水线。",
       });
     }
     return updated;

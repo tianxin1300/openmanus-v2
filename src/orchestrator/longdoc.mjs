@@ -256,7 +256,8 @@ export async function persistMarkdownToBranch({ env, task, branch, path, content
       ? { action: "patch", path, search: existing, replace: content }
       : { action: "create", path, content };
   }
-  return patchFiles(env, task.repo, branchSha, branch, [patch], { task });
+  const persisted = await patchFiles(env, task.repo, branchSha, branch, [patch], { task });
+  return { ...persisted, persistedAt: new Date().toISOString() };
 }
 
 export async function preservePartialProseOnJsonError({ env, task, branch, rawText, reason = "json_parse_failed", getBranch, patchFiles, audit, save }) {
@@ -346,6 +347,7 @@ export async function executeLongDocWorkStep({
   const completed = Array.isArray(task.longDocState?.completedChapters) ? [...task.longDocState.completedChapters] : [];
   const chaptersEvidence = Array.isArray(task.longDocState?.chaptersEvidence) ? [...task.longDocState.chaptersEvidence] : [];
   let writtenToBranch = Boolean(task.longDocState?.writtenToBranch);
+  let finalWrittenAt = task.longDocState?.finalWrittenAt || null;
   let lastBranchSha = task.headSha || (await getBranch(env, task.repo, branch, { task })).commit.sha;
 
   let chapterChanges = [];
@@ -439,6 +441,10 @@ export async function executeLongDocWorkStep({
     writtenToBranch = true;
     lastBranchSha = writeRes.headSha;
     chapterChanges = writeRes.changes || chapterChanges;
+    if (idx === chapters.length - 1) {
+      if (!writeRes.persistedAt) throw new Error("longdoc_persisted_at_missing");
+      finalWrittenAt = writeRes.persistedAt;
+    }
     const chapterStepDone = task.steps.map((step) => step.id === chapterId ? {
       ...step, status: "completed", endedAt: new Date().toISOString(),
       durationMs: Math.max(1, Date.now() - Date.parse(step.startedAt || chapterStartedAt)),
@@ -449,7 +455,7 @@ export async function executeLongDocWorkStep({
     await save(env, task, "EXECUTING", {
       steps: chapterStepDone, heartbeatAt: new Date().toISOString(),
       headSha: lastBranchSha, diff: writeRes.changes, longDocEvidence: chaptersEvidence,
-      longDocState: { path: targetPath, writtenToBranch: true, chapters, totalChapters: chapters.length, completedChapters: completed, currentChapterIndex: idx + 1, partialChapterText: "", chaptersEvidence },
+      longDocState: { path: targetPath, writtenToBranch: true, chapters, totalChapters: chapters.length, completedChapters: completed, currentChapterIndex: idx + 1, partialChapterText: "", chaptersEvidence, ...(finalWrittenAt ? { finalWrittenAt } : {}) },
     });
   }
 
@@ -469,7 +475,7 @@ export async function executeLongDocWorkStep({
   await audit(env, task, "task.step.completed", { stepId: doneSteps.find((s) => s.source === "model")?.id || "longdoc", headSha: lastBranchSha, paths: [targetPath], chapters: chaptersEvidence });
   await save(env, task, "EXECUTING", {
     steps: doneSteps, headSha: lastBranchSha, summary, longDocEvidence: chaptersEvidence,
-    longDocState: { ...task.longDocState, path: targetPath, totalChapters: chapters.length, completedChapters: completed, currentChapterIndex: chapters.length, chaptersEvidence, finalWrittenAt: new Date().toISOString() },
+    longDocState: { ...task.longDocState, path: targetPath, totalChapters: chapters.length, completedChapters: completed, currentChapterIndex: chapters.length, chaptersEvidence, ...(finalWrittenAt ? { finalWrittenAt } : {}) },
     heartbeatAt: new Date().toISOString(), ...nextOpPatch(task, "task.step.completed"),
   });
   return { headSha: lastBranchSha, paths: [targetPath], chapters: chaptersEvidence, changes: chapterChanges };

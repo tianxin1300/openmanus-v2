@@ -112,9 +112,11 @@ test("deployment polling never substitutes the currently active runtime version 
   await createTaskRecord(env, task);
   const saved = await getTaskRecord(env, task.userId, task.repo, task.taskId);
   const updated = await syncPendingDeployment(env, saved);
-  assert.equal(updated.deployStatus, "failed");
+  assert.equal(updated.deployStatus, "unconfirmed");
   assert.equal(updated.deployedVersionId, undefined);
-  assert.match(updated.deployError, /不能据此报告部署完成/);
+  assert.equal(updated.deploySource, "task-deploy");
+  assert.match(updated.deployError, /部署结果未确认/);
+  assert.match(updated.deployError, /未使用当前生产 Version/);
 });
 
 test("deployment alarm only schedules while a task is awaiting production reconciliation", async () => {

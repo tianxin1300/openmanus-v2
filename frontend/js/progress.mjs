@@ -128,12 +128,13 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
   const merged = status === "DELIVERED" && !partial && Boolean(task.mergeSha || task.pr?.merged);
   const deployPending = task.deployStatus === "pending";
   const deployFailed = task.deployStatus === "failed";
+  const deployUnconfirmed = task.deployStatus === "unconfirmed";
   const deployComplete = task.deployStatus === "completed" || Boolean(task.deployedVersionId);
   const deploySourceLabel = task.deploySource === "task-deploy" ? "任务卡手动部署" : task.deploySource === "app-manual" ? "应用内手动部署" : "主线自动部署";
   const approved = Boolean(task.approvedAt) && !merged && !partial;
   const terminal = isTerminalStatus(status);
 
-  const stateName = deployFailed ? "warning" : deployPending ? "active" : partial ? "warning"
+  const stateName = deployFailed || deployUnconfirmed ? "warning" : deployPending ? "active" : partial ? "warning"
     : merged ? "done" : approved ? "approved" : awaiting ? "awaiting" : failed ? "failed" : cancelled ? "cancelled" : terminal ? "done" : "active";
 
   panel.hidden = false;
@@ -146,6 +147,7 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
   const stepEl = panel.querySelector("#progress-step");
   if (stepEl) {
     stepEl.textContent = deployPending ? "生产部署正在排队" : deployFailed ? "生产部署失败：" + (task.deployError || "请查看部署运行记录")
+      : deployUnconfirmed ? "部署结果未确认：" + (task.deployError || "未能核验本次生产部署") + "（" + deploySourceLabel + "）"
       : deployComplete ? "部署流水线已完成" + (task.deployedVersionId ? "，生产版本 " + task.deployedVersionId : "，但未返回本次部署 Version ID") + "（" + deploySourceLabel + "）"
       : partial ? t("partialDelivered") : awaiting ? awaitingLabel : merged ? "已合并"
         : totalChapters > 0 && current?.source === "longdoc" ? current.title + "（" + (completedChapters + 1) + "/" + totalChapters + "章）"
@@ -155,13 +157,13 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
   const badgeEl = panel.querySelector("#progress-badge");
   if (badgeEl) {
     badgeEl.hidden = false;
-    badgeEl.textContent = deployPending ? "部署排队中" : deployFailed ? "部署失败" : deployComplete ? (task.deployedVersionId ? "生产已部署" : "部署结果未核验")
+    badgeEl.textContent = deployPending ? "部署排队中" : deployFailed ? "部署失败" : deployUnconfirmed ? "部署结果未确认" : deployComplete ? (task.deployedVersionId ? "生产已部署" : "部署结果未核验")
       : partial ? t("partialDelivered") : merged ? "已合并" : approved ? "已批准" : awaiting ? awaitingLabel : STATUS_LABELS[status] || "处理中";
   }
 
   const countEl = panel.querySelector("#progress-count");
   if (countEl) {
-    countEl.textContent = deployPending ? "等待生产流水线" : deployFailed ? "部署未完成" : deployComplete
+    countEl.textContent = deployPending ? "等待生产流水线" : deployFailed ? "部署未完成" : deployUnconfirmed ? "本次 Version 未确认" : deployComplete
       ? (task.deployedVersionId ? "生产版本 " + task.deployedVersionId : "版本编号未确认") : totalChapters > 0 ? completedChapters + "/" + totalChapters + "章完成" : done + "/" + steps.length;
   }
 
