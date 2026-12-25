@@ -10,6 +10,7 @@ import { buildCommandConfirmationQuestion, commandNeedsImpactConfirmation, isCom
 import { executeWorkspaceTool } from "../workspace/executor.mjs";
 import { deployRuntimeManual } from "./deploy.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
+import { humanizeToolError } from "./humanize-error.mjs";
 import { json } from "../shared/http.mjs";
 
 const STOP_STATES = new Set(["AWAITING_APPROVAL", "DELIVERED", "FAILED", "CANCELLED", "TIMED_OUT", "PARTIALLY_DELIVERED", "BLOCKED"]);
@@ -121,8 +122,8 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
           { role: "system", content: "Explain the command's purpose, important arguments, likely effects and risks. Do not execute it or suggest saving it as a script. Answer in Chinese and distinguish verified behavior from assumptions.\nCommand: " + command },
           { role: "user", content: "请解释这条命令。" },
         ], { timeoutMs: 30000 });
-      } catch {
-        explanation = "暂时无法解释这条命令；当前任务仍在继续，命令没有执行。";
+      } catch (error) {
+        explanation = humanizeToolError(error, { repo }).humanMessage;
       }
       const next = await updateTaskRecord(env, task, null, { pendingAction: null });
       return json({ kind: "running_chat", taskId, status: next.status, task: next, progress, reply: String(explanation || "").trim() + "\n\n" + formatProgress(progress) });
@@ -162,15 +163,10 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     return json({ kind: "running_chat", taskId, status: next.status, task: next, progress, reply: reply + runLink + "\\n\\n" + formatProgress(progress) });
   }
 
-  let routed;
-  try {
-    routed = await routeIntent({
-      message, provider, running: true,
-      context: "任务：" + task.instruction + "\n状态：" + task.status + "\n进度：" + formatProgress(progress), env,
-    });
-  } catch {
-    routed = { intent: "clarify_slot", layer: 3, confidence: 0, missingSlots: ["intent"], latencyMs: null };
-  }
+  const routed = await routeIntent({
+    message, provider, running: true,
+    context: "任务：" + task.instruction + "\n状态：" + task.status + "\n进度：" + formatProgress(progress), env,
+  });
   await auditFor(env, task).write(buildEventEnvelope(task, "intent.routed", {
     layer: routed.layer, intent: routed.intent, confidence: routed.confidence,
     latencyMs: routed.latencyMs, running: true,
@@ -211,15 +207,13 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     await auditFor(env, next).write(buildEventEnvelope(next, "task.command.confirmation_requested", { commandLength: command.length, intent: "command_execution" }));
     return json({ kind: "running_clarify", taskId, status: next.status, task: next, pendingAction, reply: question + "\n\n" + formatProgress(progress), progress });
   }
-  if (routed.intent === "clarify_slot" || routed.needsClarification || routed.intent === "work") {
-    const reply = /^(?:删掉|删除|移除)[。！!？?]*$/u.test(message.trim())
-      ? "你要删除哪个文件？请给出仓库内相对路径；在目标明确前不会删除任何文件。\n\n" + formatProgress(progress)
-      : "我还不能确定你的意思。请选择：1）询问当前进度；2）把明确要求补充到当前任务；3）提出一项新任务。当前任务不会因此改变。\n\n" + formatProgress(progress);
-    return json({ kind: "running_clarify", taskId, status: task.status, reply, progress, missingSlots: routed.missingSlots || [] });
-  }
-
-  if (routed.intent !== "correction") {
-    return json({ kind: "running_clarify", taskId, status: task.status, reply: "我没有把这条消息加入任务，因为意图还不够明确。请把要调整的内容说具体。\n\n" + formatProgress(progress), progress });
+  if (routed.intent === "clarify_slot" || routed.needsClarification || routed.intent === "work" || routed.intent !== "correction") {
+    const clarification = String(await provider.complete([
+      { role: "system", content: "你正在一个运行中的任务里处理用户的新消息。结合原任务、当前进度和缺失槽位，判断用户最可能的意思，只问一个最关键的澄清问题。不要执行任务，不要把消息写入纠偏记录，不要给固定选项菜单；用自然中文简短回答。" },
+      { role: "user", content: JSON.stringify({ message, task: task.instruction, currentStep: progress.currentStep, waitingFor: progress.waitingFor, missingSlots: routed.missingSlots || [], routedIntent: routed.intent }) },
+    ], { timeoutMs: 30000 })).trim();
+    if (!clarification) throw new Error("running_message_clarification_empty");
+    return json({ kind: "running_clarify", taskId, status: task.status, reply: clarification + "\n\n" + formatProgress(progress), progress, missingSlots: routed.missingSlots || [] });
   }
   if (!allowed(user, "task:advance", resource)) return json({ error: "policy_denied" }, 403);
   await auditFor(env, task).write(buildEventEnvelope(task, "task.message.received", {
