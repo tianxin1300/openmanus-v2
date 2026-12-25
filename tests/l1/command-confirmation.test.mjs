@@ -34,6 +34,8 @@ test("pasted dangerous commands retain a scoped pending confirmation", () => {
 test("Wrangler deploy dry-run is not a production deployment and can only run as the exact terminal preview", () => {
   const command = "npx --yes wrangler@4 deploy --dry-run";
   assert.equal(isDryRunCommand(command), true);
+  assert.equal(isDryRunCommand("wrangler deploy --dry-run"), true);
+  assert.equal(isDeploymentCommand("wrangler deploy --dry-run"), false);
   assert.equal(isDeploymentCommand(command), false);
   assert.equal(commandNeedsImpactConfirmation(command), false);
   assert.doesNotMatch(buildCommandConfirmationQuestion(command, "tianxin1300/openmanus-v2", "code/test"), /生产环境|生产部署队列/);
