@@ -86,6 +86,8 @@ test("Git Ops Runner executes trusted main code in an isolated PR worktree", asy
   assert.ok(runnerScript.includes("--force-with-lease=refs/heads/"));
   assert.ok(worker.includes("function gitOpsRunnerContractValid"));
   assert.ok(worker.includes("downloadGitOpsArtifact"));
+  assert.ok(worker.includes("validateGitOpsArtifact"));
+  assert.ok(worker.includes("gitOpsRemoteStateValid"));
 });
 
 test("Workspace Runner writes stdout, stderr, and execution evidence outside the checkout", async () => {
