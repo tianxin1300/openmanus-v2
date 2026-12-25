@@ -11,6 +11,7 @@ import { assertPolicyBinding } from "../../src/policy/index.mjs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { createTaskRecord, getTaskRecord } from "../../src/workflow/task-store.mjs";
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
+import { getGitHubAppStatus, githubAppAccess } from "../../src/orchestrator/github-app.mjs";
 
 const REPO_A = "tianxin1300/openmanus-v2";
 const REPO_B = "tianxin1300/other-repo";
