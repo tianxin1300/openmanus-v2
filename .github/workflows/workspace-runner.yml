@@ -1,5 +1,5 @@
 name: Workspace Runner
-run-name: Workspace Exec ${{ inputs.tool_call_id }}
+run-name: Workspace Exec ${{ inputs.tool_call_id }} · ${{ inputs.request_id }}
 
 on:
   workflow_dispatch:
@@ -33,6 +33,10 @@ on:
         description: Expected pre-execution branch commit SHA
         required: false
         default: ""
+        type: string
+      request_id:
+        description: Gateway-generated relay correlation and idempotency key
+        required: true
         type: string
 
 permissions:
