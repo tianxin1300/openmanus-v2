@@ -228,7 +228,7 @@ export async function handleChat(request, env, user) {
     });
   }
 
-  const routed = longDocIntent ? { intent: "work", layer: 1, confidence: 1, latencyMs: Date.now() - routeStartMs } : explainPendingCommand ? { intent: "chat", layer: 1, confidence: 1, latencyMs: 0 } : await routeIntent({ message, provider, running: false, context: continuityBlock || "", env });
+  const routed = awaitingApprovalHold ? { intent: "chat", layer: 1, confidence: 1, latencyMs: Date.now() - routeStartMs } : longDocIntent ? { intent: "work", layer: 1, confidence: 1, latencyMs: Date.now() - routeStartMs } : explainPendingCommand ? { intent: "chat", layer: 1, confidence: 1, latencyMs: 0 } : await routeIntent({ message, provider, running: false, context: continuityBlock || "", env });
   await audit(env, chatTask, "intent.routed", { layer: routed.layer, intent: routed.intent, confidence: routed.confidence, latencyMs: routed.latencyMs, running: false });
   let modelUsed = provider.lastUsed || { provider: provider.provider, model: provider.model };
   if (routed.intent === "clarify_slot" || routed.intent === "command_execution") {
