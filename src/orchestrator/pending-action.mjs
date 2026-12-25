@@ -309,7 +309,7 @@ export function resolvePendingActionTurn({ pendingAction, message, repo, continu
     return {
       matched: true, decision: "execute", clearPendingAction: true, skipReplayHistory: true,
       instruction: "在任务工作区执行已确认命令：" + command,
-      resolvedAction: { actionType: isDeploymentCommand(command) ? "deployment_command" : "workspace_exec", command, impactConfirmed: true },
+      resolvedAction: { actionType: isDeploymentCommand(command) ? "deployment_command" : "workspace_exec", command, branch: pendingAction.knownParams?.branch || continuity?.boundBranch || resolvedPrCtx?.branch || null, impactConfirmed: true },
       auditType: "task.command.confirmed",
     };
   }
