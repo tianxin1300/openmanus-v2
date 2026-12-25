@@ -235,7 +235,7 @@ export async function waitForChecks(env, repo, sha, scope) {
     const probe = await checkRunsOnce(env, repo, sha, scope);
     if (probe.done) {
       if (!probe.ok) fail(probe.error);
-      return { runId: probe.runId, runUrl: probe.runUrl, artifacts: [] };
+      return { runId: probe.runId, runIds: probe.runIds || [probe.runId], runUrl: probe.runUrl, artifacts: [] };
     }
     await new Promise((resolve) => setTimeout(resolve, 3000));
   }
