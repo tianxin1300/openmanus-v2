@@ -96,6 +96,15 @@ jobs:
           TIMEOUT_SEC: ${{ inputs.timeout_sec }}
           TASK_ID: ${{ inputs.task_id }}
           TOOL_CALL_ID: ${{ inputs.tool_call_id }}
+          GITHUB_ENV: /dev/null
+          GITHUB_PATH: /dev/null
+          GITHUB_OUTPUT: /dev/null
+          GITHUB_STEP_SUMMARY: /dev/null
+          GITHUB_EVENT_PATH: /dev/null
+          GITHUB_TOKEN: ""
+          ACTIONS_RUNTIME_TOKEN: ""
+          ACTIONS_RESULTS_URL: ""
+          ACTIONS_CACHE_URL: ""
         run: |
           node --input-type=module -e '
             import { spawnSync } from "node:child_process";
@@ -164,6 +173,15 @@ jobs:
           TOOL_CALL_ID: ${{ inputs.tool_call_id }}
           GIT_CONFIG_GLOBAL: /dev/null
           GIT_CONFIG_NOSYSTEM: "1"
+          PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          BASH_ENV: /dev/null
+          ENV: /dev/null
+          LD_PRELOAD: ""
+          GIT_CONFIG_COUNT: "0"
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_TRACE: "0"
+          GIT_TRACE_CURL: "0"
+          GIT_CURL_VERBOSE: "0"
         run: |
           set -euo pipefail
           if [ -L .git ] || [ ! -d .git ]; then echo "::error::Workspace Git metadata is not a real repository directory."; exit 1; fi
@@ -199,6 +217,23 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GIT_CONFIG_GLOBAL: /dev/null
           GIT_CONFIG_NOSYSTEM: "1"
+          PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          HOME: /home/runner
+          BASH_ENV: /dev/null
+          ENV: /dev/null
+          LD_PRELOAD: ""
+          NODE_OPTIONS: ""
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_SYSTEM: /dev/null
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_CONFIG_COUNT: "0"
+          GIT_CONFIG_PARAMETERS: ""
+          GIT_TRACE: "0"
+          GIT_TRACE_CURL: "0"
+          GIT_CURL_VERBOSE: "0"
+          GIT_ASKPASS: /bin/false
+          SSH_ASKPASS: /bin/false
+          GIT_TERMINAL_PROMPT: "0"
         run: |
           set -euo pipefail
           AUTH_HEADER="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
