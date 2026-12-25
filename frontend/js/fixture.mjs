@@ -288,6 +288,7 @@ export function renderFixtureView({
         { id: "server-approval", title: "等待用户审批", status: "pending", source: "server" },
       ],
     };
+    addMessage("assistant", "【模拟验收画面】以下对话、任务进度和文件状态均为固定测试数据，用于检查界面文案；不是实时 Runner 执行记录。");
     addMessage("user", "撰写聚合体 V2 任务调度架构论文");
     addMessage("assistant", "论文已按章节写入分支文件。现在开始逐章验证，完成一章才计入进度。");
     addMessage("user", "？");
