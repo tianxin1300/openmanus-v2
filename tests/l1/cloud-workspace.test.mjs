@@ -1,4 +1,5 @@
 import test from "node:test";
+import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { AuditRecord } from "../../src/audit/audit-record.mjs";
 import { auditFor } from "../../src/audit/index.mjs";
@@ -190,6 +191,20 @@ test("command policy blocks dangerous commands and shell injection while permitt
   ]) {
     assert.equal(validateWorkspaceCommand(bad).ok, false, "must block: " + bad);
   }
+});
+
+test("Workspace Runner consumes structured argv and isolates write credentials from commands", async () => {
+  const workflow = await readFile(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
+  const commandStart = workflow.indexOf("Execute allowlisted commands");
+  const commitStart = workflow.indexOf("Commit task branch updates without credentials");
+  const commandStep = workflow.slice(commandStart, commitStart);
+  assert.ok(commandStart >= 0 && commitStart > commandStart);
+  assert.match(commandStep, /spawnSync\(binary, args/);
+  assert.doesNotMatch(commandStep, /GITHUB_TOKEN/);
+  assert.doesNotMatch(commandStep, /split\(\/\\s\+\//);
+  assert.match(workflow, /persist-credentials: false/);
+  assert.match(workflow, /Push task branch updates with scoped token/);
+  assert.match(workflow, /core\.hooksPath=\/dev\/null/);
 });
 
 test("default Workspace Runner dispatch waits for completion and returns stdout and run identity", async () => {
