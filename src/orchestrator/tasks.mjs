@@ -373,6 +373,10 @@ export async function approveTask(id, url, env, user) {
   const r = await owned(id, url, env, user, "task:approve");
   if (r.error) return r.error;
   if (r.task.status !== "AWAITING_APPROVAL") return json({ error: "task_not_awaiting_approval" }, 409);
+  const ci = r.task.ci || {};
+  if (ci.status !== "completed" || ci.conclusion !== "success" || !r.task.headSha || ci.headSha !== r.task.headSha) {
+    return json({ error: "ci_not_green", message: "当前提交的全部必需 CI 检查尚未确认通过，禁止批准合并。", ciStatus: ci.status || "missing", ciConclusion: ci.conclusion || "unknown", expectedHeadSha: r.task.headSha || null, ciHeadSha: ci.headSha || null }, 409);
+  }
   if (r.task.approvedAt || r.task.mergeSha) return json({ error: "approval_already_recorded" }, 409);
   const prNumber = r.task.pr?.number;
   if (!Number.isInteger(prNumber) || prNumber < 1) {
