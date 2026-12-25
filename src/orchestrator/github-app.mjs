@@ -454,10 +454,8 @@ export async function githubAppAccess(env, user, repositoryFullName) {
   const config = appConfig(env);
   const repoKey = String(repositoryFullName || "").toLowerCase();
   const cacheKey = config.appId + ":" + String(user?.userId || "") + ":" + repoKey;
-  const cache = installationCache(env);
-  const cached = cache?.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now() && cached.tokenExpiresAt > Date.now() + TOKEN_MARGIN_MS) return cached.value;
-  if (cached) cache.delete(cacheKey);
+  const cached = getCachedGithubAppAccess(env, cacheKey, TOKEN_MARGIN_MS);
+  if (cached) return cached;
   let record = null, stage = "connection_lookup";
   try {
     record = await readConnection(env, user.userId);
