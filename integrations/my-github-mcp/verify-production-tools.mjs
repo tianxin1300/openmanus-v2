@@ -84,7 +84,7 @@ export async function verifyProductionTools({
 
 async function main() {
   const directory = dirname(fileURLToPath(import.meta.url));
-  const source = await readFile(join(directory, "worker.js"), "utf8");
+  const source = (await readFile(join(directory, "worker.js"), "utf8")) + "\n" + (await readFile(join(directory, "operational-tools.js"), "utf8"));
   const report = await verifyProductionTools({
     source,
     endpoint: process.env.MCP_WORKER_URL,
