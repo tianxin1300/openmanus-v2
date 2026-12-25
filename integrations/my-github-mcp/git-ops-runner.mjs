@@ -14,9 +14,13 @@ function branch(value, field) {
 }
 
 function git(cwd, args, extraEnv = {}) {
+  const safeEnv = { ...process.env };
+  for (const key of Object.keys(safeEnv)) {
+    if (/(?:TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|CREDENTIAL)/i.test(key)) delete safeEnv[key];
+  }
   const result = spawnSync("git", args, {
     cwd, encoding: "utf8", maxBuffer: 2 * 1024 * 1024,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", ...extraEnv }
+    env: { ...safeEnv, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", ...extraEnv }
   });
   return { code: result.status ?? 1, stdout: String(result.stdout || "").trim(), stderr: String(result.stderr || "").trim() };
 }
