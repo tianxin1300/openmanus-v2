@@ -255,7 +255,7 @@ export async function handleChat(request, env, user) {
   }
   if (!repo) return json({ kind: "clarify", reply: "请先选择要操作的目标仓库，再继续执行这项改动。", question: "请先选择要操作的目标仓库，再继续执行这项改动。", modelUsed });
   if (canonicalThread?.pendingAction) {
-    await updateTaskRecord(env, existingThread, null, { pendingAction: null }).catch(() => {});
+    await updateTaskRecord(env, canonicalThread, null, { pendingAction: null });
   }
   return startTask(message, repo, env, user, provider, {
     preferredProvider, preferredModel, providerOrder, rotateKeysOn429, approvalMode,
