@@ -132,7 +132,9 @@ test("semantic threshold is inclusive at the boundary and local routing stays be
     message: "边界样例", provider, examples, threshold: 1.01,
     modelThreshold: 0.65,
   }).catch((error) => ({ error: error.message }));
-  assert.equal(belowBoundary.error, "model_fallback_not_expected");
+  assert.equal(belowBoundary.intent, "clarify_slot");
+  assert.equal(belowBoundary.layer, 3);
+  assert.equal(belowBoundary.needsClarification, true);
 });
 
 test("Worker environment can add and remove per-intent semantic examples and tune thresholds", async () => {
