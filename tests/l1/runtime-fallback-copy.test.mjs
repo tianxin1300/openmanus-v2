@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { buildStatusSummaryText } from "../../frontend/js/task-actions.mjs";
+import { humanizeToolError } from "../../src/orchestrator/humanize-error.mjs";
 
 test("chat UI does not synthesize generic task acknowledgement receipts", async () => {
   const app = await readFile(new URL("../../frontend/js/app.mjs", import.meta.url), "utf8");
