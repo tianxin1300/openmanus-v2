@@ -114,6 +114,27 @@ test("git_ops merges the target into the PR head and pushes with the old-head le
   command(f.root, ["--git-dir=" + f.remote, "merge-base", "--is-ancestor", f.sourceHead, remoteHead]);
 });
 
+test("git_ops merge refuses to overwrite a concurrent source update with a stale lease", async (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  let calls = 0;
+  const racingFetch = async (...args) => {
+    const response = await f.fetchImpl(...args);
+    calls += 1;
+    if (calls === 2) {
+      command(f.seed, ["checkout", SOURCE]);
+      writeFileSync(join(f.seed, "concurrent.txt"), "concurrent source update\\n");
+      command(f.seed, ["add", "."]);
+      command(f.seed, ["commit", "-m", "concurrent source update"]);
+      command(f.seed, ["push", "origin", SOURCE]);
+    }
+    return response;
+  };
+  await assert.rejects(() => executeGitOps({ input: input(f.sourceHead, "merge"), cwd: f.runner, token: "test-token", runId: "906", fetchImpl: racingFetch }), /source_branch_push_failed/);
+  const remoteHead = command(f.root, ["--git-dir=" + f.remote, "rev-parse", "refs/heads/" + SOURCE]);
+  assert.notEqual(remoteHead, f.sourceHead);
+  assert.equal(command(f.root, ["--git-dir=" + f.remote, "show", "refs/heads/" + SOURCE + ":concurrent.txt"]), "concurrent source update");
+});
 test("git_ops aborts a conflicted rebase, reports exact paths, and does not push", async (t) => {
   const f = fixture({ conflict: true });
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
