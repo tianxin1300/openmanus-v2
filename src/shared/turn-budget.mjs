@@ -81,7 +81,7 @@ function countedNamespace(turn, name, ns) {
     idFromName: (name) => ns.idFromName(name),
     get: (id) => {
       const stub = ns.get(id);
-      return { fetch: (...args) => { turn.internal += 1; return stub.fetch(...args); } };
+      return { fetch: (...args) => { turn.internal += 1; turn.internalByKind[name] = (turn.internalByKind[name] || 0) + 1; return stub.fetch(...args); } };
     },
   };
 }
