@@ -1,5 +1,6 @@
 import { createExecutionEnvelope } from "../contracts/v1/execution-context.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
+import { humanizeToolError } from "./humanize-error.mjs";
 import { executeWorkspaceTool } from "../workspace/executor.mjs";
 import { getTaskRecord } from "../workflow/task-store.mjs";
 import { json } from "../shared/http.mjs";
@@ -51,11 +52,21 @@ export async function executeConfirmedCommand({ env, user, repo, task, command, 
     control: { deadline: new Date(Date.now() + 300000).toISOString(), budget: {}, idempotencyKey: "cmd-" + crypto.randomUUID() },
     evidence: { traceId: crypto.randomUUID(), eventId: crypto.randomUUID(), evidenceRefs: [] },
   });
-  const execution = await executeWorkspaceTool({
-    env, principal: commandPrincipal, task: { ...task, repo, branch, ref: branch, executionContext },
-    toolName: "workspace_exec", args: { commands: [command] }, agentProvider: "user",
-    toolCallId: "cmd-" + crypto.randomUUID(),
-  });
+  let execution;
+  try {
+    execution = await executeWorkspaceTool({
+      env, principal: commandPrincipal, task: { ...task, repo, branch, ref: branch, executionContext },
+      toolName: "workspace_exec", args: { commands: [command] }, agentProvider: "user",
+      toolCallId: "cmd-" + crypto.randomUUID(),
+    });
+  } catch (error) {
+    const humanized = humanizeToolError(error, { repo });
+    return {
+      kind: "chat", status: /policy_denied|workspace_command_denied|command_not_allowed/i.test(humanized.machineCode) ? 403 : 400,
+      reply: humanized.humanMessage,
+      execution: { ok: false, status: "blocked", error: humanized.machineCode, logs: [], run_id: null, run_url: null, changed_paths: [] },
+    };
+  }
   const output = (execution.logs || []).map((line) => redactAllSecrets(String(line), env)).join("\n").trim();
   const link = execution.run_url ? "\n\nActions Run: " + execution.run_url : "";
   const reply = execution.ok
