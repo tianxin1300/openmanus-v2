@@ -15,6 +15,7 @@ test("task corrections are read and injected into the next chapter model input",
     turnMessageStartIndex: 0,
     messages: [
       { role: "user", content: "写一篇长文" },
+      { role: "assistant", content: "这是一条助手回复，不能混入用户纠偏。" },
       { role: "user", content: correction, metaType: "task_correction" },
     ],
   };
