@@ -508,10 +508,8 @@ jobs:
           BEFORE_SHA="$(git rev-parse HEAD)"
           CHANGED_PATHS=""
           git reset --mixed HEAD
-           rm -rf .runner-input
           if [ -n "$(git status --porcelain)" ]; then
-            git add -A
-             if git diff --cached --name-only | grep -Eq '^\.runner-input(/|$)'; then echo "::error::runner_input_must_not_be_committed"; exit 1; fi
+             bash scripts/runner-stage-workspace.sh
             git reset -- .env .env.* .git-credentials .npmrc .ssh .aws id_rsa id_ed25519 secrets.json '*.pem' '*.key' '*.p12' '*.pfx' 2>/dev/null || true
             if [ -n "$(git diff --cached --name-only)" ]; then
               CHANGED_PATHS="$(git diff --cached --name-only | paste -sd, -)"
