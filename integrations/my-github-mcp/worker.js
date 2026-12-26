@@ -1414,8 +1414,9 @@ async function callTool(name, args, context, env) {
     }
     const prepared = await blobUploadSessionCall(env, uploadId, { action: "prepare_finalize", owner });
     if (prepared.idempotent) return { content: [{ type: "text", text: JSON.stringify({ upload_id: uploadId, sha: prepared.finalized_sha, size_bytes: prepared.size, idempotent: true }) }] };
-    const blob = await api("POST", "/repos/" + repo + "/git/blobs", { content: prepared.content_b64, encoding: "base64" });
-    const sha = gitSha(blob.sha, "created_blob_sha");
+    const blobResponse = await gh("/repos/" + repo + "/git/blobs", token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: prepared.content_b64, encoding: "base64" }) });
+    if (!blobResponse.response.ok || !/^[0-9a-f]{40}$/.test(String(blobResponse.data?.sha || ""))) throw new Error("github_blob_create_failed_http_" + blobResponse.response.status);
+    const sha = String(blobResponse.data.sha);
     const finalized = await blobUploadSessionCall(env, uploadId, { action: "finalize", owner, sha });
     return { content: [{ type: "text", text: JSON.stringify({ upload_id: uploadId, sha, size_bytes: finalized.size, idempotent: finalized.idempotent === true }) }] };
   }
