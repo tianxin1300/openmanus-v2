@@ -60,6 +60,18 @@ test("trusted workflow blob anchor rejects executable tampering that preserves m
   }, async () => {
     await assert.rejects(repositoryFileSource(GH_TOKEN, REPO, path), /trusted_workflow_anchor_mismatch/);
   });
+  const tamperedSha = gitBlobSha(tampered);
+  await withFetch(async (url) => {
+    const value = String(url);
+    if (value.includes("/contents/.github/workflows/workspace-runner.yml?ref=main")) return json({ message: "contents endpoint unavailable" }, 503);
+    if (value.endsWith("/git/ref/heads/main")) return json({ object: { sha: "d".repeat(40) } });
+    if (value.endsWith("/git/commits/" + "d".repeat(40))) return json({ tree: { sha: "e".repeat(40) } });
+    if (value.endsWith("/git/trees/" + "e".repeat(40) + "?recursive=1")) return json({ tree: [{ path, type: "blob", sha: tamperedSha }] });
+    if (value.endsWith("/git/blobs/" + tamperedSha)) return json({ encoding: "base64", content: Buffer.from(tampered).toString("base64") });
+    throw new Error("unexpected Git blob fallback URL " + value);
+  }, async () => {
+    await assert.rejects(repositoryFileSource(GH_TOKEN, REPO, path), /trusted_workflow_anchor_mismatch/);
+  });
 });
 
 function storedZipEntries(entries) {
