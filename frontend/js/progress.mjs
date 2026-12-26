@@ -8,7 +8,6 @@ const TERMINAL_STATUSES = [
   "TIMED_OUT",
   "PARTIALLY_DELIVERED",
   "EXPIRED",
-  "CHAT",
 ];
 
 export const STATUS_LABELS = {
