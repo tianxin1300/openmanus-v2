@@ -129,17 +129,39 @@ function makeRepoHarness({ repo, branch, initialSha, initialFiles = {} }) {
 async function makeWorkspaceEnv({ userId = "u-ws-1", repo = "acme-org/ws-repo", branch = "code/task-ws-1", initialFiles = {} } = {}) {
   const initialSha = "1111111111111111111111111111111111111111";
   const harness = makeRepoHarness({ repo, branch, initialSha, initialFiles });
+  let envRef = null;
+  const taskInstances = new Map();
+  const TASKS = {
+    idFromName(name) { return String(name); },
+    get(id) {
+      if (!taskInstances.has(id)) taskInstances.set(id, new TaskRecord({ storage: makeMemoryStorage() }, envRef));
+      const record = taskInstances.get(id);
+      record.env = envRef;
+      return {
+        fetch: async (input, init) => {
+          const request = input instanceof Request ? input : new Request(input, init);
+          const url = new URL(request.url);
+          if (request.method === "GET" && url.pathname.endsWith("/workspace-exec/read")) {
+            if ((await record.state.storage.get("workspaceExec"))?.status === "pending") await record.alarm();
+          }
+          return record.fetch(request);
+        },
+      };
+    },
+  };
   const env = {
     AUTH_ALLOWED_REPOS: repo,
     MCP_DISPATCH_TOKEN: "tok-" + "mcp-fixture",
     MY_GITHUB_MCP: harness.mcp,
     AUDIT: makeDoNamespace(AuditRecord),
+    TASKS,
     ...githubAppTestBindings([repo]),
     CLOUDFLARE_API_TOKEN: "cf-" + "fixture-val",
     CF_ACCOUNT_ID: "acct-demo",
     CF_WORKER_NAME: "worker-demo",
     GATEWAY_GITHUB_TOKEN: "gh-" + "fixture-val",
   };
+  envRef = env;
   const principal = {
     userId,
     actorId: "actor-server-" + userId,
