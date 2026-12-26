@@ -244,7 +244,7 @@ export async function checkTaskRestore(page) {
   };
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.addInitScript(() => localStorage.removeItem("v2_conversations"));
+  await page.addInitScript(() => { if (sessionStorage.getItem("v2_restore_cleaned") !== "1") { localStorage.removeItem("v2_conversations"); sessionStorage.setItem("v2_restore_cleaned", "1"); } });
   await page.route("**/api/**", routeApi);
   await page.goto(`${BASE_URL}/`, { waitUntil: "networkidle" });
 
