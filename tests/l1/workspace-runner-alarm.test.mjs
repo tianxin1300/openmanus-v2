@@ -151,13 +151,9 @@ test("TaskRecord DO alarm advances workspace without overwriting deploy CI or ap
   const now = Date.now();
   const storage = makeStorage({
     task: { taskId: "task-multilane", userId: "user-1", repo: "acme/repo", status: "AWAITING_APPROVAL", version: 1, deployStatus: "pending", ci: { status: "pending" }, approvalExpiresAt: new Date(now + 60000).toISOString() },
-    workspaceExec: pendingState(),
+    workspaceExec: pendingState({ phase: "wait_claim", runId: null }),
   });
-  const env = { MCP_DISPATCH_TOKEN: "test-token", MY_GITHUB_MCP: { async fetch(request) {
-    const rpc = await request.json();
-    return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: JSON.stringify({ id: 7001, status: "completed", conclusion: "success", html_url: "https://github.com/acme/repo/actions/runs/7001" }) }] } });
-  } } };
-  const record = new TaskRecord({ storage }, env);
+  const record = new TaskRecord({ storage }, {});
   await scheduleTaskAlarm(storage, "workspace", now + 1000);
   await scheduleTaskAlarm(storage, "deploy", now + 10000);
   await scheduleTaskAlarm(storage, "ci", now + 20000);
