@@ -262,7 +262,11 @@ export class TaskRecord {
         next.approvalExpiresAt = computeApprovalExpiresAt(Date.parse(nowIso));
       }
       await this.state.storage.put("task", next);
-      if (next.status === "AWAITING_APPROVAL" && next.ci?.status !== "pending" && next.deployStatus !== "pending") {
+      if (next.status === "CANCELLED") {
+        const activeExec = await this.state.storage.get("workspaceExec");
+        if (activeExec?.status === "pending") await this.state.storage.put("workspaceExec", { ...activeExec, status: "cancelled", phase: "cancelled", error: "task_cancelled", completedAt: Date.now() });
+        await clearAllTaskAlarms(this.state.storage);
+      } else if (next.status === "AWAITING_APPROVAL") {
         const { scheduleApprovalExpiryAlarm } = await import("../orchestrator/approval-expiry.mjs");
         await scheduleApprovalExpiryAlarm(this.state, next, Date.parse(nowIso));
       }
