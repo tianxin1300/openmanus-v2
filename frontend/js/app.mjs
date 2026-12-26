@@ -1,4 +1,4 @@
-import { api, startNewConversation, storedConversationId } from "./api.mjs";
+import { api, clearStoredConversationId, startNewConversation, storedConversationId } from "./api.mjs";
 import { t } from "./i18n.mjs";
 import { showDiff } from "./diff.mjs";
 import { isTerminalStatus, renderIdleProgress, renderProgress } from "./progress.mjs";
@@ -231,8 +231,21 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
     }
   } catch (error) {
     if (seq !== loadSeq) return;
+    if (error?.status === 404) {
+      clearStoredConversationId(targetRepo);
+      currentTask = null; activeChatThread = null; activeChatThreadId = null;
+      syncThreadUrl(targetRepo, "");
+      showHomeView();
+      homeView.refresh();
+      showToast("这条对话已不存在，已返回对话列表。");
+      return;
+    }
     $("#conversation").replaceChildren();
-    addMessage("assistant", "读取任务失败：" + (error?.message || "未知错误"));
+    addMessage("assistant", "暂时无法读取这条对话，已保留对话 ID。服务恢复后可重试。");
+    const retry = document.createElement("button");
+    retry.type = "button"; retry.className = "secondary-btn"; retry.textContent = "重试读取";
+    retry.addEventListener("click", () => loadTaskById(id, targetRepo, { markRead }));
+    $("#conversation").append(retry);
     return;
   }
   if (seq !== loadSeq) return;
