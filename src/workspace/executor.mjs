@@ -348,8 +348,7 @@ export async function executeWorkspaceTool({
   const timeoutSec = Math.min(300, Math.max(10, Math.ceil(timeoutMs / 1000)));
   const dispatch = runnerDispatch || (async (payload) => {
     const startedAt = Date.now();
-    const reqId = payload.requestId || ("mcp-" + [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join(""));
-    const runName = "Workspace Exec " + payload.toolCallId;
+    const reqId = payload.requestId;
     await callGithubMcpTool(env, "dispatch_workflow", {
       repo: payload.repo, target_workflow: WORKSPACE_RUNNER_WORKFLOW, target_ref: "main",
       target_inputs: {
@@ -360,52 +359,33 @@ export async function executeWorkspaceTool({
         ...(payload.claimId && payload.tenantKey ? { claim_id: payload.claimId, tenant_key: payload.tenantKey } : {}),
       },
     }, scope);
-    const parseResult = (result) => {
-      const value = result?.structuredContent || result?.content?.find((item) => item.type === "text")?.text || result;
-      if (typeof value !== "string") return value;
-      try { return JSON.parse(value); } catch { return value; }
-    };
+    const stub = taskRecordStub(env, task.userId, payload.repo, payload.taskId);
     const deadline = startedAt + Math.min(payload.timeoutMs + 45000, 330000);
-    let run = null;
-    const cancelInFlight = async () => { if (!run?.id) return false; try { await callGithubMcpTool(env, "cancel_run", { repo: payload.repo, run_id: Number(run.id) }, scope); return true; } catch { return false; } };
-    if (payload.signal) payload.signal.addEventListener("abort", () => { void cancelInFlight(); }, { once: true });
+    let state = null, delayMs = 500;
     while (Date.now() < deadline) {
-      if (payload.signal?.aborted) { const runnerCancelled = await cancelInFlight(); return { status: "cancelled", afterSha: payload.snapshotSha, changedPaths: [], logs: ["Workspace Runner cancelled after task stop."], runId: run?.id || null, runUrl: run?.html_url || null, runnerCancelled }; }
-      const listing = parseResult(await callGithubMcpTool(env, "list_runs", {
-        repo: payload.repo, event: "workflow_dispatch", branch: "main", per_page: 100, page: 1,
-      }, scope));
-      const runs = Array.isArray(listing) ? listing : listing?.workflow_runs || listing?.runs || [];
-      run = runs.find((item) => String(item.display_title || "").includes(runName) && (!String(item.display_title || "").includes(" · ") || String(item.display_title || "").includes(reqId)) && item.path?.includes(WORKSPACE_RUNNER_WORKFLOW));
-      if (run?.status === "completed") break;
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      if (payload.signal?.aborted) {
+        const runId = Number(state?.runId || 0);
+        let runnerCancelled = false;
+        if (runId > 0) { try { await callGithubMcpTool(env, "cancel_run", { repo: payload.repo, run_id: runId }, scope); runnerCancelled = true; } catch {} }
+        return { status: "cancelled", afterSha: payload.snapshotSha, changedPaths: [], logs: ["Workspace Runner cancelled after task stop."], runId: runId || null, runUrl: state?.runUrl || null, runnerCancelled };
+      }
+      const response = await stub.fetch("https://task.internal/workspace-exec/read?tool_call_id=" + encodeURIComponent(payload.toolCallId));
+      if (response.ok) state = await response.json();
+      if (state && ["completed", "failed", "timed_out"].includes(state.status)) {
+        return {
+          status: state.status, afterSha: state.afterSha || payload.snapshotSha,
+          changedPaths: Array.isArray(state.changedPaths) ? state.changedPaths : [],
+          logs: Array.isArray(state.logs) ? state.logs : [],
+          runId: state.runId || null, runUrl: state.runUrl || null,
+          claimReason: state.claimReason || null, streamWarning: state.streamWarning || null,
+          error: state.error || null,
+        };
+      }
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      delayMs = Math.min(10000, delayMs * 2);
     }
-    if (!run || run.status !== "completed") return { status: "timed_out", afterSha: payload.snapshotSha, changedPaths: [], logs: ["Workspace Runner did not reach a terminal state before timeout."], runId: run?.id || null, runUrl: run?.html_url || null };
-    const jobsResult = parseResult(await callGithubMcpTool(env, "list_run_jobs", {
-      repo: payload.repo, run_id: run.id, filter: "latest", per_page: 100, page: 1,
-    }, scope));
-    const jobs = Array.isArray(jobsResult) ? jobsResult : jobsResult?.jobs || [];
-    const job = jobs.find((item) => item.name === "exec") || jobs[0];
-    const logResult = job ? await callGithubMcpTool(env, "get_job_logs", { repo: payload.repo, job_id: job.id }, scope) : null;
-    const parsedLogs = logResult ? parseResult(logResult) : "";
-    const logText = typeof parsedLogs === "string"
-      ? parsedLogs
-      : typeof parsedLogs?.logs === "string"
-        ? parsedLogs.logs
-        : (logResult?.content || []).map((item) => item.text || "").join("\n");
-    const afterSha = logText.match(/AFTER_SHA=([0-9a-f]{40})/i)?.[1] || payload.snapshotSha;
-    const changedText = logText.match(/CHANGED_PATHS=([^\r\n]+)/)?.[1]?.trim() || "";
-    let changedPaths = [];
-    if (changedText) {
-      try { const parsed = JSON.parse(changedText); changedPaths = Array.isArray(parsed) ? parsed : changedText.split(",").filter(Boolean); }
-      catch { changedPaths = changedText.split(",").filter(Boolean); }
-    }
-    const claimReason = logText.match(/STREAM_CLAIM_REASON=([^\r\n]+)/)?.[1]?.trim() || null;
-    const streamWarn = logText.match(/STREAM_WARNING=([^\r\n]+)/)?.[1]?.trim() || null;
-    return {
-      status: run.conclusion === "success" && job?.conclusion === "success" ? "completed" : "failed",
-      afterSha, changedPaths, logs: logText ? [logText.slice(-16000)] : [],
-      runId: run.id, runUrl: run.html_url || null, claimReason, streamWarning: streamWarn,
-    };
+    const runId = Number(state?.runId || 0);
+    return { status: "timed_out", afterSha: payload.snapshotSha, changedPaths: [], logs: ["Workspace Runner DO alarm did not reach a terminal state before timeout."], runId: runId || null, runUrl: state?.runUrl || null };
   });
   const execStartedMs = Date.now();
   const warnings = [];
