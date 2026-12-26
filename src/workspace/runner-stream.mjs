@@ -27,7 +27,7 @@ function pointerStub(env, tenantKey, claimId) {
 }
 
 function branchOwnerStub(env, repo, branch) {
-  return env.TASKS.get(env.TASKS.idFromName("__runner_branch_owner__\\u0000" + String(repo).toLowerCase() + "\\u0000" + branch));
+  return env.TASKS.get(env.TASKS.idFromName("__runner_branch_owner__\u0000" + String(repo).toLowerCase() + "\u0000" + branch));
 }
 
 function post(stub, path, body) {
