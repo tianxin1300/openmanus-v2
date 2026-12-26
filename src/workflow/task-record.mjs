@@ -74,7 +74,8 @@ export class TaskRecord {
       const current = await this.state.storage.get("workspaceExec");
       if (!current || current.toolCallId !== toolCallId) return Response.json({ error: "workspace_exec_not_found" }, { status: 404 });
       return Response.json(current);
-    }\n    if (request.method === "GET" && url.pathname.endsWith("/events")) {
+    }
+    if (request.method === "GET" && url.pathname.endsWith("/events")) {
       const after = Math.max(0, Number(url.searchParams.get("after")) || 0);
       if (url.searchParams.get("stream") === "1") return this.openStream(after);
       return Response.json(await readEvents(this.state.storage, after));
