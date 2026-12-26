@@ -137,6 +137,7 @@ export async function handleRunnerClaim(request, env, principal) {
   const prior = await (await resolved.stub.fetch(TASK_URL + "/claim/read?tool_call_id=" + encodeURIComponent(resolved.toolCallId))).json().catch(() => null);
   if (prior?.claimed) {
     if (Number(prior.runId) !== runId) return json({ error: "claim_already_used" }, 409);
+    if (Date.now() > Number(prior.tokenExpiresAt || 0)) return json({ error: "stream_token_expired" }, 410);
     const token = await deriveClaimToken(env, { toolCallId: resolved.toolCallId, claimId: resolved.claimId, runId, userId: resolved.pointer.userId });
     if (await sha256Hex(token) !== prior.tokenHash) return json({ error: "claim_replay_verification_failed" }, 409);
     return json({ token, expiresAt: new Date(prior.tokenExpiresAt).toISOString(), runId, runUrl: prior.runUrl || null, idempotent: true });
