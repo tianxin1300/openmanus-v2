@@ -244,7 +244,7 @@ test("workspace_exec runs batched commands via runner, blocks injection, and rec
   let dispatched = null;
   const okRes = await executeWorkspaceTool({
     env, principal, task, toolName: "workspace_exec",
-    args: { commands: ["npm test", "git status"], timeout_ms: 45000, actor_id: "spoofed-model-actor" },
+    args: { commands: ["npm test", "git status"], timeout_ms: 45000, patch_blob_sha: "c".repeat(40), actor_id: "spoofed-model-actor" },
     agentProvider: "gpt", toolCallId: "tc-exec-1",
     runnerDispatch: async (payload) => {
       dispatched = payload;
@@ -264,6 +264,7 @@ test("workspace_exec runs batched commands via runner, blocks injection, and rec
   assert.match(dispatched.requestId, /^mcp-[0-9a-f]{48}$/);
   assert.equal(okRes.request_id, dispatched.requestId);
   assert.equal(dispatched.timeoutSec, 45);
+  assert.equal(dispatched.patchBlobSha, "c".repeat(40));
   assert.deepEqual(dispatched.commands.map((item) => item.command), ["npm test", "git status"]);
   assert.deepEqual(dispatched.commands[0].args, ["test"]);
   assert.ok(okRes.snapshot_id.startsWith("snap-"));
