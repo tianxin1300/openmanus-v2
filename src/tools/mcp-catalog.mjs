@@ -137,7 +137,9 @@ export async function mountMcpTools(env, { listSpecs = listMcpToolSpecs } = {}) 
         message: "GitHub MCP 未返回任何允许挂载到对话工作间的工具，当前工具未挂载。",
       };
     }
-    return { ok: true, mounted: true, tools, toolMap, error: null, message: "" };
+    diagnostics.mountedCount = tools.length;
+    diagnostics.availableRequired = REQUIRED_WORKSPACE_MCP_TOOLS.filter((name) => toolMap.has(name));
+    return { ok: true, mounted: true, tools, toolMap, diagnostics, error: null, message: "" };
   } catch (err) {
     const safeError = redactAllSecrets(err instanceof Error ? err.message : String(err), env).slice(0, 200);
     return {
