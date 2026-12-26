@@ -2,13 +2,15 @@ import { sealSecret } from "./sealed-box.js";
 import { validateGitOpsArtifact } from "./git-ops-evidence.mjs";
 import { verifyGitOpsArtifactWithRetry } from "./git-ops-worker-evidence.mjs";
 import { OPERATIONAL_TOOL_NAMES, OPERATIONAL_TOOLS, handleOperationalTool } from "./operational-tools.js";
-import { BlobUploadSession, MAX_BLOB_BYTES, MAX_CHUNK_BYTES } from "./blob-upload-session.mjs";
+import { BlobUploadSession, MAX_BLOB_BYTES } from "./blob-upload-session.mjs";
 
 const BLOB_UPLOAD_TOOL_NAMES = new Set(["blob_upload_start", "blob_upload_append", "blob_upload_finalize"]);
 function blobUploadOwner(context, repo) {
-  if (!context || context.direct_bearer === true || typeof context.user !== "string" || !context.user || typeof context.installation_id !== "string" || !context.installation_id) throw new Error("signed_upload_context_required");
+  if (!context || context.direct_bearer === true || typeof context.user !== "string" || !context.user || typeof context.installation_id !== "string" || !context.installation_id || typeof context.task_id !== "string" || !context.task_id) throw new Error("signed_upload_context_required");
   if (context.repo !== repo) throw new Error("upload_repository_context_mismatch");
-  return context.user + ":" + context.installation_id + ":" + repo;
+  // Bind the session to the signed user + installation + task + repository;
+  // JSON encoding keeps the fields unambiguous even if a value contains ":".
+  return JSON.stringify([context.user, context.installation_id, context.task_id, repo]);
 }
 function blobUploadNamespace(env) {
   if (!env?.BLOB_UPLOADS || typeof env.BLOB_UPLOADS.idFromName !== "function" || typeof env.BLOB_UPLOADS.get !== "function") throw new Error("blob_upload_namespace_unavailable");
@@ -970,7 +972,7 @@ async function fetchBranchProtection(token, repo, branch) {
 }
 
 
-const GENERIC_TOOL_NAMES=new Set("get_repo list_repos search_code search_code_context search_repos list_branches get_branch get_branch_protection create_branch delete_branch list_commits list_file_commits get_commit get_ref get_tree create_blob blob_upload_start blob_upload_append blob_upload_finalize create_tree create_commit update_ref update_file compare_commits get_pr_diff get_check_status batch_patch move_file patch_file create_file delete_file list_directory list_prs get_pr create_pr update_pr close_pr merge_pr list_pr_files list_pr_reviews create_pr_review add_pr_comment list_issues get_issue create_issue update_issue close_issue add_issue_comment list_workflows list_runs get_run list_run_jobs get_job_logs cancel_run rerun_run rerun_failed_jobs list_releases get_release create_release list_tags create_tag list_secret_names set_secret list_variable_names set_variable download_artifact get_rate_limit get_token_permissions codespaces_list get_file_range merge_guard ci_watch deploy_verify log_search git_ops".split(" "));
+const GENERIC_TOOL_NAMES=new Set("get_repo list_repos search_code search_code_context search_repos list_branches get_branch get_branch_protection create_branch delete_branch list_commits list_file_commits get_commit get_ref get_tree create_blob create_tree create_commit update_ref update_file compare_commits get_pr_diff get_check_status batch_patch move_file patch_file create_file delete_file list_directory list_prs get_pr create_pr update_pr close_pr merge_pr list_pr_files list_pr_reviews create_pr_review add_pr_comment list_issues get_issue create_issue update_issue close_issue add_issue_comment list_workflows list_runs get_run list_run_jobs get_job_logs cancel_run rerun_run rerun_failed_jobs list_releases get_release create_release list_tags create_tag list_secret_names set_secret list_variable_names set_variable download_artifact get_rate_limit get_token_permissions codespaces_list get_file_range merge_guard ci_watch deploy_verify log_search git_ops".split(" "));
 const validOwnedRepo=v=>typeof v==="string"&&REPO_FULL_NAME_RE.test(v),ep=v=>encodeURIComponent(String(v));
 const qp=(path,values)=>{const q=new URLSearchParams();for(const[k,v]of Object.entries(values||{}))if(v!==undefined&&v!==null&&v!=="")q.set(k,String(v));return q.size?path+"?"+q.toString():path;};
 const positiveId=(v,k)=>{const n=Number(v);if(!Number.isSafeInteger(n)||n<1)throw new Error("invalid_"+k);return n;};
@@ -1219,34 +1221,6 @@ const page=Math.min(100,Math.max(1,Number(args.per_page||30))),p=Math.max(1,Numb
  const gitBranch=value=>{let ref=String(value||"").trim();if(ref.startsWith("refs/heads/"))ref=ref.slice("refs/heads/".length);else if(ref.startsWith("heads/"))ref=ref.slice("heads/".length);else if(ref.startsWith("refs/")||ref.startsWith("tags/"))throw new Error("branch_ref_required");if(!validRef(ref)||ref.split("/").some(part=>!part||part==="."||part===".."))throw new Error("invalid_branch");if(["main","master"].includes(ref.toLowerCase()))throw new Error("protected_default_branch_update_forbidden");return ref;};
  if(name==="get_ref"){const ref=gitRef(args.ref);return await api("GET",rp+"/git/ref/"+ref.split("/").map(ep).join("/"));}
  if(name==="get_tree"){const sha=gitSha(args.tree_sha,"tree_sha");return await api("GET",rp+"/git/trees/"+sha+(args.recursive===true?"?recursive=1":""));}
- if(BLOB_UPLOAD_TOOL_NAMES.has(name)){
-  if(args.repo!==repo||repo!==context.repo)throw new Error("upload_repository_context_mismatch");
-  const owner=blobUploadOwner(context,repo);
-  if(name==="blob_upload_start"){
-   const totalSize=Number(args.total_size);
-   if(!Number.isSafeInteger(totalSize)||totalSize<1||totalSize>MAX_BLOB_BYTES)throw new Error(totalSize>MAX_BLOB_BYTES?"upload_total_size_exceeded":"upload_total_size_invalid");
-   const encoding=String(args.encoding||"");
-   if(!["utf-8","base64"].includes(encoding))throw new Error("upload_encoding_invalid");
-   const purpose=String(args.purpose||"").trim();
-   if(!purpose||purpose.length>160)throw new Error("upload_purpose_invalid");
-   const uploadId="blob-upload-"+crypto.randomUUID();
-   const started=await blobUploadSessionCall(env,uploadId,{action:"start",owner,repo,total_size:totalSize,encoding,purpose});
-   return{upload_id:uploadId,repository:repo,purpose,total_size:started.total_size,encoding,max_chunk_size:started.max_chunk_size,expires_at:started.expires_at};
-  }
-  const uploadId=String(args.upload_id||"");
-  if(!/^blob-upload-[0-9a-f-]{36}$/.test(uploadId))throw new Error("upload_id_invalid");
-  if(name==="blob_upload_append"){
-   const result=await blobUploadSessionCall(env,uploadId,{action:"append",owner,sequence:args.sequence,chunk:args.chunk});
-   return{upload_id:uploadId,sequence:result.sequence,received_size:result.received_size,total_size:result.total_size};
-  }
-  const prepared=await blobUploadSessionCall(env,uploadId,{action:"prepare_finalize",owner});
-  if(prepared.idempotent)return{upload_id:uploadId,sha:prepared.finalized_sha,size_bytes:prepared.size,idempotent:true};
-  if(typeof prepared.content_b64!=="string"||prepared.size<1||prepared.size>MAX_BLOB_BYTES)throw new Error("upload_finalize_payload_invalid");
-  const blob=await api("POST",rp+"/git/blobs",{content:prepared.content_b64,encoding:"base64"});
-  const sha=gitSha(blob.sha,"created_blob_sha");
-  const finalized=await blobUploadSessionCall(env,uploadId,{action:"finalize",owner,sha});
-  return{upload_id:uploadId,sha:finalized.finalized_sha,size_bytes:finalized.size,idempotent:finalized.idempotent===true};
- }
  if(name==="create_blob"){
   const encoding=args.encoding||"utf-8";if(!["utf-8","base64"].includes(encoding))throw new Error("invalid_blob_encoding");
   const hasContent=typeof args.content==="string",hasChunks=Array.isArray(args.chunks);if(hasContent===hasChunks)throw new Error("blob_content_or_chunks_required");
@@ -1399,6 +1373,7 @@ async function callTool(name, args, context, env) {
     const blobResponse = await gh("/repos/" + repo + "/git/blobs", token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: prepared.content_b64, encoding: "base64" }) });
     if (!blobResponse.response.ok || !/^[0-9a-f]{40}$/.test(String(blobResponse.data?.sha || ""))) throw new Error("github_blob_create_failed_http_" + blobResponse.response.status);
     const sha = String(blobResponse.data.sha);
+    if (prepared.expected_sha && sha !== prepared.expected_sha) throw new Error("upload_blob_sha_mismatch");
     const finalized = await blobUploadSessionCall(env, uploadId, { action: "finalize", owner, sha });
     return { content: [{ type: "text", text: JSON.stringify({ upload_id: uploadId, sha, size_bytes: finalized.size, idempotent: finalized.idempotent === true }) }] };
   }
@@ -1517,7 +1492,7 @@ async function callTool(name, args, context, env) {
     return { content: [{ type: "text", text: "Update pending: " + result.request_id + (result.evidence_error ? " (evidence incomplete: " + result.evidence_error + ")" : "") + " (Relay Run " + String(result.run_id || "pending") + "; target Run " + String(result.target_run_id || "pending") + ")" }, { type: "text", text: "Run evidence: " + JSON.stringify({ relay_run_id: result.relay_run_id, target_run_id: result.target_run_id, head_sha: result.head_sha, commit_sha: result.commit_sha, jobs_available: result.jobs_available, jobs: result.jobs || [], jobs_error: result.jobs_error || "", evidence_error: result.evidence_error || "" }) }, ...(result.artifact_log ? [{ type: "text", text: "Run logs (tail):\\n" + result.artifact_log }] : [])] };
   }
   if(OPERATIONAL_TOOL_NAMES.has(name)){const dispatch=(workflow,ref,inputs)=>dispatchThroughRelay(context,workflow,ref,inputs);return { content: [{ type: "text", text: JSON.stringify(await handleOperationalTool(name,args,context,env,dispatch)) }] };}
-  if(GENERIC_TOOL_NAMES.has(name)){if(context?.direct_bearer!==true&&!BLOB_UPLOAD_TOOL_NAMES.has(name))throw new Error("direct_gateway_github_token_context_required");if(name==="get_file_range"){const data=await genericGitHubTool(name,args,context,env);return{content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data};}return{content:[{type:"text",text:JSON.stringify(await genericGitHubTool(name,args,context,env))}]};}
+  if(GENERIC_TOOL_NAMES.has(name)){if(context?.direct_bearer!==true)throw new Error("direct_gateway_github_token_context_required");if(name==="get_file_range"){const data=await genericGitHubTool(name,args,context,env);return{content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data};}return{content:[{type:"text",text:JSON.stringify(await genericGitHubTool(name,args,context,env))}]};}
   throw new Error("tool_not_allowlisted");
 }
 const TOOLS = [...OPERATIONAL_TOOLS,

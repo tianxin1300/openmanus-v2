@@ -1,6 +1,9 @@
 export const MAX_BLOB_BYTES = 20 * 1024 * 1024;
 export const MAX_CHUNK_BYTES = 32 * 1024;
 export const UPLOAD_TTL_MS = 15 * 60 * 1000;
+// Chunks may be smaller than MAX_CHUNK_BYTES (e.g. UTF-8 boundary splits), so the
+// sequence count is bounded separately instead of by ceil(total_size / MAX_CHUNK_BYTES).
+export const MAX_CHUNKS = 8192;
 
 const enc = new TextEncoder();
 
@@ -32,10 +35,21 @@ async function readBytes(storage, meta) {
   const bytes = new Uint8Array(meta.received_size);
   let offset = 0;
   for (const part of parts) {
+    if (offset + part.byteLength > bytes.byteLength) throw new Error("upload_size_mismatch");
     bytes.set(part, offset);
     offset += part.byteLength;
   }
+  if (offset !== meta.received_size) throw new Error("upload_size_mismatch");
   return bytes;
+}
+
+async function gitBlobSha(bytes) {
+  const header = enc.encode("blob " + bytes.byteLength + "\0");
+  const framed = new Uint8Array(header.byteLength + bytes.byteLength);
+  framed.set(header, 0);
+  framed.set(bytes, header.byteLength);
+  const digest = await crypto.subtle.digest("SHA-1", framed);
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
 export class BlobUploadSession {
@@ -53,6 +67,17 @@ export class BlobUploadSession {
     }
     if (meta.owner !== owner) throw new Error("upload_owner_mismatch");
     return meta;
+  }
+
+  // Owner mismatch is a normal rejection result; expiry/not-found stay thrown so
+  // callers cannot confuse a dead session with a merely unauthorized one.
+  async loadForOwner(owner) {
+    try {
+      return { meta: await this.load(owner) };
+    } catch (error) {
+      if (error?.message === "upload_owner_mismatch") return { error: fail("upload_owner_mismatch") };
+      throw error;
+    }
   }
 
   async start(input) {
@@ -81,10 +106,12 @@ export class BlobUploadSession {
   }
 
   async append(input) {
-    const meta = await this.load(input.owner);
+    const loaded = await this.loadForOwner(input.owner);
+    if (loaded.error) return loaded.error;
+    const meta = loaded.meta;
     if (meta.finalized_sha) return fail("upload_already_finalized");
     const sequence = Number(input.sequence);
-    if (!Number.isSafeInteger(sequence) || sequence < 0 || sequence >= Math.ceil(meta.total_size / MAX_CHUNK_BYTES)) return fail("upload_sequence_invalid");
+    if (!Number.isSafeInteger(sequence) || sequence < 0 || sequence >= Math.min(meta.total_size, MAX_CHUNKS)) return fail("upload_sequence_invalid");
     if (sequence !== meta.next_sequence) return fail(sequence < meta.next_sequence ? "upload_duplicate_sequence" : "upload_sequence_out_of_order");
     let bytes;
     try { bytes = decodeChunk(input.chunk, meta.encoding); } catch (error) { return fail(error.message); }
@@ -98,25 +125,28 @@ export class BlobUploadSession {
   }
 
   async prepareFinalize(input) {
-    const meta = await this.load(input.owner);
+    const loaded = await this.loadForOwner(input.owner);
+    if (loaded.error) return loaded.error;
+    const meta = loaded.meta;
     if (meta.finalized_sha) return { ok: true, finalized_sha: meta.finalized_sha, size: meta.total_size, idempotent: true };
-    if (meta.received_size !== meta.total_size) return fail("upload_missing_chunks");
-    const expected = Math.ceil(meta.total_size / MAX_CHUNK_BYTES);
-    if (meta.next_sequence !== expected) return fail("upload_missing_chunks");
-    const bytes = await readBytes(this.storage, meta);
+    if (meta.received_size !== meta.total_size || meta.next_sequence < 1) return fail("upload_missing_chunks");
+    let bytes;
+    try { bytes = await readBytes(this.storage, meta); } catch (error) { return fail(error.message); }
     if (bytes.byteLength !== meta.total_size) return fail("upload_size_mismatch");
     let binary = "";
     for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-    return { ok: true, content_b64: btoa(binary), size: bytes.byteLength, repo: meta.repo, purpose: meta.purpose };
+    return { ok: true, content_b64: btoa(binary), size: bytes.byteLength, repo: meta.repo, purpose: meta.purpose, expected_sha: await gitBlobSha(bytes) };
   }
 
   async finalize(input) {
-    const meta = await this.load(input.owner);
+    const loaded = await this.loadForOwner(input.owner);
+    if (loaded.error) return loaded.error;
+    const meta = loaded.meta;
     if (!isSha(input.sha)) return fail("upload_sha_invalid");
     if (meta.finalized_sha) return meta.finalized_sha === input.sha
       ? { ok: true, finalized_sha: meta.finalized_sha, size: meta.total_size, idempotent: true }
       : fail("upload_finalize_sha_conflict");
-    if (meta.received_size !== meta.total_size || meta.next_sequence !== Math.ceil(meta.total_size / MAX_CHUNK_BYTES)) return fail("upload_missing_chunks");
+    if (meta.received_size !== meta.total_size || meta.next_sequence < 1) return fail("upload_missing_chunks");
     meta.finalized_sha = input.sha;
     await this.storage.put("meta", meta);
     for (let sequence = 0; sequence < meta.next_sequence; sequence++) await this.storage.delete("chunk:" + sequence);
