@@ -270,6 +270,24 @@ test("Git Ops Runner executes trusted main code in an isolated PR worktree", asy
   assert.ok(worker.includes("gitOpsRunnerBotContractReserved(source)"));
 });
 
+test("Workspace Runner accepts bounded Git blob patches and retains complete command logs", async () => {
+  const [runner, relay, worker] = await Promise.all([
+    read("../../.github/workflows/workspace-runner.yml"),
+    read("../../.github/workflows/controlled-workflow-dispatch-relay.yml"),
+    read("../../integrations/my-github-mcp/worker.js")
+  ]);
+  assert.match(runner, /patch_blob_sha:/);
+  assert.match(runner, /patch_blob_download_failed_http_/);
+  assert.match(runner, /patch_blob_size_out_of_range/);
+  assert.match(runner, /git apply --check \.runner-input\/patch\.diff/);
+  assert.match(runner, /git apply \.runner-input\/patch\.diff/);
+  assert.match(runner, /appendFileSync\(logPath, text/);
+  assert.match(runner, /Upload complete execution log artifact/);
+  assert.match(relay, /relay_workspace_patch_blob_sha_invalid/);
+  assert.match(worker, /repository_tree_read_failed/);
+  assert.match(worker, /repository_blob_read_failed/);
+});
+
 test("Workspace Runner writes stdout, stderr, and execution evidence outside the checkout", async () => {
   const runner = await read("../../.github/workflows/workspace-runner.yml");
   assert.match(runner, /RUNNER_TEMP\/workspace-exec-result/);
