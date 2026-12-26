@@ -1615,6 +1615,7 @@ const TOOLS = [...OPERATIONAL_TOOLS,
 {name:"get_token_permissions",description:"Probe token identity, rate limits and repository permissions without disclosing the token.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"}},required:[],additionalProperties:false}},
 {name:"codespaces_list",description:"Read the authenticated user Codespaces using the fixed GET /user/codespaces endpoint; returns only status, count, name, state and repository.",inputSchema:{type:"object",properties:{},required:[],additionalProperties:false}}
 ];;
+export { BlobUploadSession };
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
