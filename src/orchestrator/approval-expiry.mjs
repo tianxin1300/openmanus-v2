@@ -55,7 +55,7 @@ export function buildApprovalExpiredPatch(task, nowMs = Date.now(), { manual = f
 }
 
 export async function scheduleApprovalExpiryAlarm(state, task, nowMs = Date.now()) {
-  if (!task || task.status !== "AWAITING_APPROVAL" || task.ci?.status === "pending" || task.deployStatus === "pending") return false;
+  if (!task || task.status !== "AWAITING_APPROVAL") return false;
   if (!state?.storage?.setAlarm) return false;
   const expiresMs = getApprovalExpiresAtMs(task);
   const targetMs = Number.isFinite(expiresMs) ? Math.max(nowMs + 500, expiresMs) : nowMs + APPROVAL_TTL_MS;
