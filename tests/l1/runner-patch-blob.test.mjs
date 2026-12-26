@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -20,6 +20,37 @@ test("Runner patch verifier accepts the matching Git blob SHA and makes input re
       env: { ...process.env, PATCH_FILE: file, PATCH_BLOB_SHA: sha, PATCH_EXPECTED_SIZE: String(Buffer.byteLength(content)) },
     });
     assert.equal(statSync(file).mode & 0o222, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("git apply --check rejects a patch that escapes the checkout", () => {
+  const root = mkdtempSync(join(tmpdir(), "runner-patch-path-"));
+  const repo = join(root, "repo");
+  try {
+    mkdirSync(repo, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    execFileSync("git", ["config", "user.name", "Runner fixture"], { cwd: repo });
+    execFileSync("git", ["config", "user.email", "runner-fixture@example.invalid"], { cwd: repo });
+    writeFileSync(join(repo, "tracked.txt"), "base\n");
+    execFileSync("git", ["add", "tracked.txt"], { cwd: repo });
+    execFileSync("git", ["commit", "-qm", "base"], { cwd: repo });
+    const malicious = [
+      "diff --git a/../outside.txt b/../outside.txt",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/../outside.txt",
+      "@@ -0,0 +1 @@",
+      "+escaped",
+      "",
+    ].join("\n");
+    const patch = join(root, "malicious.diff");
+    writeFileSync(patch, malicious);
+    const result = spawnSync("git", ["apply", "--check", patch], { cwd: repo, encoding: "utf8" });
+    assert.notEqual(result.status, 0);
+    assert.doesNotMatch(result.stdout + result.stderr, /applied successfully/);
+    assert.equal(existsSync(join(root, "outside.txt")), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
