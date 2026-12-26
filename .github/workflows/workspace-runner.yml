@@ -363,13 +363,32 @@ jobs:
             const deniedRe = /(?:\b(?:curl|wget|fetch|nc|ncat|netcat|telnet|ssh|scp|sftp|rsync|sudo|su|doas|chmod|chown|chgrp|mount|umount|chroot|mkfs|fdisk|dd|shutdown|reboot|halt|poweroff|killall|pkill|eval|exec|source|printenv|env|export|set)\b|\brm\b|\bgit\s+push\b|\bgit\s+reset\s+--hard\b|\bterraform\s+destroy\b|\bkubectl\s+delete\b|(?:^|[\s/])(?:\.env|\.ssh|\.aws|\.npmrc|\.git-credentials|id_rsa|id_ed25519|secrets?\.json)(?:$|[\s/])|\.\.(?:\/|$)|[;&|\x60<>]|\$\(|\$\{)/i;
             const timeoutMs = Number(process.env.TIMEOUT_SEC || "120") * 1000;
             const results = [];
+            const MAX_LOG_FILE_BYTES = 5 * 1024 * 1024;
+            const MAX_TOTAL_LOG_BYTES = 20 * 1024 * 1024;
+            let totalLogBytes = 0;
+            const redactLogText = (value) => String(value)
+              .replace(/(authorization\\s*:\\s*bearer\\s+)[^\\s"\\x27]+/gi, "$1[REDACTED]")
+              .replace(/\\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\\b/g, "[REDACTED]")
+              .replace(/\\bAKIA[0-9A-Z]{16}\\b/g, "[REDACTED]")
+              .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\\s\\S]*?-----END [^-]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]")
+              .replace(/((?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret)\\s*[:=]\\s*)["\\x27]?[^,\\s"\\x27]+/gi, "$1[REDACTED]");
             const emit = (type, data) => process.stdout.write(JSON.stringify({ type, data }) + "\n");
             const runCommand = (binary, args, index) => new Promise((resolve) => {
               const startedAt = Date.now();
               const child = spawn(binary, args, { timeout: timeoutMs, stdio: ["ignore", "pipe", "pipe"] });
               const pending = { stdout: "", stderr: "" }, tail = { stdout: "", stderr: "" };
+              const fileBytes = { stdout: 0, stderr: 0 };
+              let logLimitExceeded = false;
               const onData = (stream, limit) => (chunk) => {
-                const text = String(chunk);
+                 const text = redactLogText(chunk);
+                 const byteLength = new TextEncoder().encode(text).byteLength;
+                 if (fileBytes[stream] + byteLength > MAX_LOG_FILE_BYTES || totalLogBytes + byteLength > MAX_TOTAL_LOG_BYTES) {
+                   logLimitExceeded = true;
+                   child.kill("SIGTERM");
+                   return;
+                 }
+                 fileBytes[stream] += byteLength;
+                 totalLogBytes += byteLength;
                 const logPath = join(process.env.RUNNER_TEMP || ".", "command-" + index + "-" + stream + ".log");
                 appendFileSync(logPath, text, { encoding: "utf8" });
                 tail[stream] = (tail[stream] + text).slice(-limit);
@@ -384,7 +403,7 @@ jobs:
               child.on("close", (code, signal) => {
                 for (const stream of ["stdout", "stderr"]) if (pending[stream]) emit("output", { index, stream, lines: [pending[stream]] });
                 const durationMs = Date.now() - startedAt;
-                resolve({ exitCode: code ?? 1, timedOut: Boolean(signal) && durationMs >= timeoutMs - 100, error: spawnError, durationMs, stdout: tail.stdout, stderr: tail.stderr });
+error: logLimitExceeded ? { message: "runner_log_size_limit_exceeded" } : spawnError, durationMs, stdout: tail.stdout
               });
             });
             const readOnlyMode = process.env.READ_ONLY === "true";
