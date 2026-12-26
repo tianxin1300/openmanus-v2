@@ -1,5 +1,6 @@
 import { t } from "./i18n.mjs";
 const TERMINAL_STATUSES = [
+  "CHAT",
   "AWAITING_APPROVAL",
   "DELIVERED",
   "FAILED",
@@ -26,6 +27,7 @@ export const STATUS_LABELS = {
   TIMED_OUT: "已超时",
   PARTIALLY_DELIVERED: "部分交付",
   EXPIRED: "已过期",
+  CHAT: "对话已完成",
 };
 
 export function localizeStatusLabel(status) {

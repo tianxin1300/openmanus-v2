@@ -1,4 +1,4 @@
-import { api, startNewConversation } from "./api.mjs";
+import { api, clearStoredConversationId, startNewConversation, storedConversationId } from "./api.mjs";
 import { t } from "./i18n.mjs";
 import { showDiff } from "./diff.mjs";
 import { isTerminalStatus, renderIdleProgress, renderProgress } from "./progress.mjs";
@@ -16,7 +16,7 @@ import { createTaskPanel } from "./task-panel.mjs";
 import { createApprovalCardElement, resolveApprovalCardElement } from "./approval-card.mjs";
 function renderApprovalCard(card, targetRepo, taskId) { const conv = $("#conversation"); if (!conv || !card) return; const el = createApprovalCardElement({ card, onDecision: async ({ approvalCard, decision, cardEl, badgeEl, actionsEl }) => { const res = await api.approvalDecision(taskId, targetRepo, { actionId: approvalCard.actionId, decision }); resolveApprovalCardElement(cardEl, badgeEl, actionsEl, res.decision === "approve" ? "approved" : "rejected"); if (res.boundPrCleared || res.boundPr?.state === "closed") { boundPr = null; if (currentTask?.pr) currentTask.pr = null; } else if (res.boundPr) boundPr = res.boundPr; if (res.task) { activeChatThread = res.task; if (res.hasEvents || res.commandExecution) taskPanel.track(res.task, { focus: true, resubscribe: true }); } syncThreadBindingBar(); if (res.reply) addMessage("assistant", res.reply, { modelUsed: res.modelUsed }); } }); conv.append(el); conv.scrollTop = conv.scrollHeight; }
 function mergeConversationMessages(rootMessages, taskMessages) { const merged = new Map(); for (const message of [...(Array.isArray(rootMessages) ? rootMessages : []), ...(Array.isArray(taskMessages) ? taskMessages : [])]) if (message && typeof message.content === "string") merged.set([message.role, message.content, message.at || ""].join("\\u0000"), message); return [...merged.values()].sort((a, b) => (Date.parse(a.at || "") || 0) - (Date.parse(b.at || "") || 0)); }
-import { isChatThread, syncThreadUrl, restoreTaskThread, notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove, runTaskDeploy, runAuditRecover, showToast } from "./task-actions.mjs";
+import { isChatThread, syncThreadUrl, restoreTaskThread, notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove, runTaskDeploy, runAuditRecover, renderConversationLoadError, showToast } from "./task-actions.mjs";
 const $ = (s) => document.querySelector(s);
 const homeViewEl = $("#home-view");
 const chatViewEl = $("#chat-view");
@@ -231,8 +231,7 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
     }
   } catch (error) {
     if (seq !== loadSeq) return;
-    $("#conversation").replaceChildren();
-    addMessage("assistant", "读取任务失败：" + (error?.message || "未知错误"));
+    renderConversationLoadError(error, { targetRepo, clearStoredConversationId, reset: () => { currentTask = null; activeChatThread = null; activeChatThreadId = null; syncThreadUrl(targetRepo, ""); }, showHomeView, refreshHome: () => homeView.refresh(), showToast, addMessage, conversation: $("#conversation"), retry: () => loadTaskById(id, targetRepo, { markRead }) });
     return;
   }
   if (seq !== loadSeq) return;
@@ -378,6 +377,8 @@ async function submitPrompt(text, explicitRepo) {
         try { paint(await api.task(currentTask.taskId, currentTask.repo)); } catch {}
       }
     } else if (result.kind === "chat" || result.kind === "clarify") {
+      if (result.toolCache?.status === "hit") showToast("GitHub 工具清单：缓存命中（10 分钟内未重新拉取）");
+      else if (result.toolCache?.status === "miss") showToast("GitHub 工具清单：已刷新并挂载 " + (result.toolCount || 0) + " 项");
       if (result.rootThreadId) rootThreadId = result.rootThreadId;
       if (result.lastWorkTaskId) lastWorkTaskId = result.lastWorkTaskId;
       if (result.boundBranch) boundBranch = result.boundBranch;
@@ -483,13 +484,14 @@ if (fixture) {
       try { await refreshGitHubApp(); } catch { ghNotice = { notice: t("githubStatusRefreshFailed"), noticeTone: "error" }; }
       try { sessionStorage.removeItem("v2_github_return"); } catch {} history.replaceState({}, "", location.pathname);
     }
-    const id = params.get("taskId"), repository = params.get("repo"), viewParam = params.get("view");
+    const id = params.get("taskId") || params.get("thread") || "", repository = params.get("repo"), viewParam = params.get("view");
     if (repository) setRepo(repository);
     else if (userSettings.activeRepo && allowedRepos.includes(userSettings.activeRepo)) setRepo(userSettings.activeRepo);
     else if (!repo() && allowedRepos.length) setRepo(allowedRepos[0]);
     renderTopbarRepositories(); taskPanel.discover();
+    const restoreId = id || storedConversationId(repo());
     if (ghNotice) { showHomeView(); toolsSheet.openRepositorySettings(ghNotice); }
-    else if (id && repo()) await loadTaskById(id, repo());
+    else if (restoreId && repo()) await loadTaskById(restoreId, repo());
     else if (viewParam === "chat") showChatView();
     else showHomeView();
   } catch { $("#session-state").textContent = "登录"; $("#home-avatar").textContent = "登录"; }
