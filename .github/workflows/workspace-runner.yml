@@ -438,7 +438,7 @@ jobs:
           COMMAND_COUNT="$(printf '%s' "$COMMANDS_JSON" | jq -r 'if type == "array" then length else 1 end')"
           if [ -f "$PATCH_FILE" ]; then COMMAND_COUNT=$((COMMAND_COUNT + 2)); fi
           COLLECT_STATUS=0
-          sudo env RUNNER_UID="$(id -u)" RUNNER_GID="$(id -g)" node scripts/runner-collect-results.mjs "$SANDBOX_RESULT_DIR" "$RESULT_DIR" "$COMMAND_COUNT" || COLLECT_STATUS=$?
+          sudo env RUNNER_UID="$(id -u)" RUNNER_GID="$(id -g)" "$(command -v node)" scripts/runner-collect-results.mjs "$SANDBOX_RESULT_DIR" "$RESULT_DIR" "$COMMAND_COUNT" || COLLECT_STATUS=$?
           sudo rm -rf "$SANDBOX_HOME" "$SANDBOX_RESULT_DIR"
           if [ "$COLLECT_STATUS" -ne 0 ]; then exit "$COLLECT_STATUS"; fi
           touch "$RUNNER_TEMP/workspace-exec-result-collected"
