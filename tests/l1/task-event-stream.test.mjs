@@ -249,9 +249,9 @@ test("executor backfills final log tail when token expired or stream degraded ev
     runnerDispatch: async (payload) => {
       assert.match(payload.claimId, /^[A-Za-z0-9_-]{32,128}$/);
       assert.match(payload.tenantKey, /^[0-9a-f]{64}$/);
-      const claimed = await handleRunnerClaim(claimRequest({ repo: REPO, task_id: task.taskId, tool_call_id: "tc-tail", claim_id: payload.claimId, tenant_key: payload.tenantKey, run_id: 8080, run_attempt: 1 }), env, RUNNER);
+      const claimed = await handleRunnerClaim(claimRequest({ repo: REPO, task_id: task.taskId, branch: task.branch, tool_call_id: "tc-tail", claim_id: payload.claimId, tenant_key: payload.tenantKey, run_id: 8080, run_attempt: 1 }), env, RUNNER);
       const { token } = await claimed.json();
-      await handleRunnerEvents(claimRequest({ repo: REPO, task_id: task.taskId, tool_call_id: "tc-tail", claim_id: payload.claimId, tenant_key: payload.tenantKey, seq: 1, events: [{ type: "output", data: { index: 0, lines: ["partial line 1"] } }] }, token), env, RUNNER);
+      await handleRunnerEvents(claimRequest({ repo: REPO, task_id: task.taskId, branch: task.branch, tool_call_id: "tc-tail", claim_id: payload.claimId, tenant_key: payload.tenantKey, seq: 1, events: [{ type: "output", data: { index: 0, lines: ["partial line 1"] } }] }, token), env, RUNNER);
       // Simulate interrupted push: no final:true batch arrives
       return { status: "completed", afterSha: "a".repeat(40), changedPaths: [], logs: ["partial line 1\nfinal tail line 2"], runId: 8080 };
     },
