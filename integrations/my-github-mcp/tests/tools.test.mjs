@@ -174,7 +174,7 @@ test("MCP_VERIFY_TOKEN authenticates tools/list only, without enabling tool call
   });
   const listResponse = await mcpWorker.fetch(listRequest, verificationEnv);
   assert.equal(listResponse.status, 200);
-  assert.equal((await listResponse.json()).result.tools.length, 75);
+  assert.equal((await listResponse.json()).result.tools.length, 78);
 
   const callRequest = new Request("https://mcp.internal/mcp", {
     method: "POST",
