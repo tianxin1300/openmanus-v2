@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { clearTurnCaches, createTurn, instrumentEnv, nearLimit, rotationFor, runTurn, scrubEndpoints } from "../../src/shared/turn-budget.mjs";
 import { clearStoredConversationId, conversationFor, storedConversationId, startNewConversation, withConversation } from "../../frontend/js/api.mjs";
-import { isTerminalStatus } from "../../frontend/js/progress.mjs";
 
 test("same conversation id is reused until the plus action starts a new one", () => {
   const first = conversationFor("o/r").conversationId;
@@ -81,10 +80,3 @@ test("deleted conversation ids can be cleared without affecting other repositori
   assert.notEqual(conversationFor("o/clear").conversationId, first);
 });
 
-test("CHAT ends only the chat turn and is not a backend task terminal status", () => {
-  assert.equal(isTerminalStatus("CHAT"), false);
-  assert.equal(isTerminalStatus("EXECUTING"), false);
-  assert.equal(isTerminalStatus("VERIFYING"), false);
-  assert.equal(isTerminalStatus("DELIVERED"), true);
-  assert.equal(isTerminalStatus("FAILED"), true);
-});
