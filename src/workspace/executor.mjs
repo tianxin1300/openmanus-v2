@@ -13,7 +13,7 @@ import { isReadOnlyCommandBatch, validateCommandBatch } from "./command-policy.m
 import { applyWorkspaceChanges, sliceFileLineRange } from "./file-ops.mjs";
 import { normalizeProviderName, WORKSPACE_TOOL_NAMES } from "./tools.mjs";
 import { registerRunnerClaim, closeRunnerClaim } from "./runner-stream.mjs";
-import { appendTaskEvents, updateTaskRecord } from "../workflow/task-store.mjs";
+import { appendTaskEvents, updateTaskRecord, taskRecordStub } from "../workflow/task-store.mjs";
 import { isBranchNotFoundError, buildBranchFallbackNotice } from "../orchestrator/branch-fallback.mjs";
 
 const ALLOWED_TOOL_SET = new Set(WORKSPACE_TOOL_NAMES);
