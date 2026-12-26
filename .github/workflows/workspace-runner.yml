@@ -423,6 +423,9 @@ jobs:
             rm -f "$RESULT_DIR/workspace-exec-result.json"
             sudo install -o "$RUNNER_USER" -g "$RUNNER_GROUP" -m 600 "$SANDBOX_RESULT_DIR/workspace-exec-result.json" "$RESULT_DIR/workspace-exec-result.json"
           fi
+          if compgen -G "$SANDBOX_RESULT_DIR/command-*.log" > /dev/null; then
+            sudo cp "$SANDBOX_RESULT_DIR"/command-*.log "$RESULT_DIR/"
+          fi
           sudo rm -rf "$SANDBOX_HOME" "$SANDBOX_RESULT_DIR"
           sudo chown -R "$RUNNER_USER:$RUNNER_GROUP" "$RESULT_DIR"
           sudo chmod -R u+rwX "$RESULT_DIR"
