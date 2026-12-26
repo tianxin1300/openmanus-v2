@@ -150,6 +150,8 @@ function relaySourceContractValid(source) {
     /relay_git_ops_input_schema_invalid/, /relay_git_ops_source_branch_denied/, /relay_git_ops_resolution_invalid/,
     /GIT_OPS_RELAY_HMAC_SECRET/, /hmac\.new\(/, /expires_at/, /signature/,
     /relay_workspace_runner_input_schema_invalid/,
+    /patch_blob_sha/,
+    /relay_workspace_patch_blob_sha_invalid/,
     /relay_workspace_branch_scope_denied/,
     /relay_ci_input_schema_invalid/,
     /relay_duplicate_request_id/,
