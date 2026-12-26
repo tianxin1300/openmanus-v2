@@ -373,7 +373,37 @@ async function verifyContext(request, env) {
     throw new Error("signed_gateway_context_invalid");
   }
 }
+const MAX_ARTIFACT_ARCHIVE_BYTES = 30 * 1024 * 1024;
+const MAX_ARTIFACT_ENTRY_BYTES = 6 * 1024 * 1024;
+const MAX_ARTIFACT_TOTAL_BYTES = 24 * 1024 * 1024;
+const MAX_ARTIFACT_ENTRIES = 64;
+async function readZipEntryLimited(stream, maxBytes) {
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new Error("artifact_zip_entry_too_large");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return bytes;
+}
 async function unzipTextEntries(arrayBuffer) {
+  if (!(arrayBuffer instanceof ArrayBuffer) || arrayBuffer.byteLength < 22 || arrayBuffer.byteLength > MAX_ARTIFACT_ARCHIVE_BYTES) {
+    throw new Error("artifact_zip_archive_size_invalid");
+  }
   const bytes = new Uint8Array(arrayBuffer);
   const view = new DataView(arrayBuffer);
   let eocd = -1;
@@ -382,28 +412,44 @@ async function unzipTextEntries(arrayBuffer) {
   }
   if (eocd < 0) throw new Error("artifact_zip_directory_missing");
   const count = view.getUint16(eocd + 10, true);
+  if (count > MAX_ARTIFACT_ENTRIES) throw new Error("artifact_zip_entry_count_exceeded");
   let cursor = view.getUint32(eocd + 16, true);
   const files = Object.create(null);
+  let totalUncompressedBytes = 0;
   for (let i = 0; i < count; i++) {
-    if (view.getUint32(cursor, true) !== 0x02014b50) throw new Error("artifact_zip_entry_invalid");
+    if (cursor + 46 > bytes.length || view.getUint32(cursor, true) !== 0x02014b50) throw new Error("artifact_zip_entry_invalid");
     const method = view.getUint16(cursor + 10, true);
     const compressedSize = view.getUint32(cursor + 20, true);
     const nameLength = view.getUint16(cursor + 28, true);
     const extraLength = view.getUint16(cursor + 30, true);
     const commentLength = view.getUint16(cursor + 32, true);
     const localOffset = view.getUint32(cursor + 42, true);
-    const name = new TextDecoder().decode(bytes.subarray(cursor + 46, cursor + 46 + nameLength));
+    const nameStart = cursor + 46;
+    const nameEnd = nameStart + nameLength;
+    if (nameEnd + extraLength + commentLength > bytes.length || localOffset + 30 > bytes.length) throw new Error("artifact_zip_entry_bounds_invalid");
+    const name = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(nameStart, nameEnd));
+    if (!name || name.startsWith("/") || name.includes("\\") || name.split("/").some(part => part === ".." || part === "." || part === "")) {
+      throw new Error("artifact_zip_entry_name_invalid");
+    }
+    if (!/^(?:workspace-exec-result\\.json|workspace-exec-manifest\\.json|command-\\d+-(?:stdout|stderr)\\.log)$/.test(name) || Object.hasOwn(files, name)) {
+      throw new Error("artifact_zip_entry_unexpected_or_duplicate");
+    }
+    if (compressedSize > MAX_ARTIFACT_ENTRY_BYTES) throw new Error("artifact_zip_compressed_entry_too_large");
     const localNameLength = view.getUint16(localOffset + 26, true);
     const localExtraLength = view.getUint16(localOffset + 28, true);
     const dataStart = localOffset + 30 + localNameLength + localExtraLength;
+    if (dataStart + compressedSize > bytes.length) throw new Error("artifact_zip_data_bounds_invalid");
     const compressed = bytes.subarray(dataStart, dataStart + compressedSize);
     let raw;
     if (method === 0) raw = compressed;
     else if (method === 8) {
       const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-      raw = new Uint8Array(await new Response(stream).arrayBuffer());
+      raw = await readZipEntryLimited(stream, MAX_ARTIFACT_ENTRY_BYTES);
     } else throw new Error("artifact_zip_compression_unsupported");
-    files[name] = new TextDecoder().decode(raw);
+    if (raw.byteLength > MAX_ARTIFACT_ENTRY_BYTES) throw new Error("artifact_zip_entry_too_large");
+    totalUncompressedBytes += raw.byteLength;
+    if (totalUncompressedBytes > MAX_ARTIFACT_TOTAL_BYTES) throw new Error("artifact_zip_total_uncompressed_too_large");
+    files[name] = new TextDecoder("utf-8", { fatal: true }).decode(raw);
     cursor += 46 + nameLength + extraLength + commentLength;
   }
   return files;
