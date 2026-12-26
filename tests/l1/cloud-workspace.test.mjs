@@ -11,6 +11,7 @@ import { validateWorkspaceCommand, validateCommandBatch } from "../../src/worksp
 import { WORKSPACE_TOOL_NAMES, toOpenAITools, toGeminiFunctionDeclarations, getWorkspaceToolsForProvider } from "../../src/workspace/tools.mjs";
 import { sliceFileLineRange } from "../../src/workspace/file-ops.mjs";
 import { executeWorkspaceTool } from "../../src/workspace/executor.mjs";
+import { taskRecordStub } from "../../src/workflow/task-store.mjs";
 import { writeSecretBinding, listSecretBindingsMetadata } from "../../src/orchestrator/secret-bindings.mjs";
 
 function makeMemoryStorage() {
