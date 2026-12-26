@@ -42,7 +42,7 @@ async function save(storage, state) {
   await storage.put("workspaceExec", state);
 }
 
-export async function advanceWorkspaceExecAlarm({ env, task, storage, setAlarm }) {
+export async function advanceWorkspaceExecAlarm({ env, task, storage, setAlarm, callTool = callGithubMcpTool }) {
   let state = await storage.get("workspaceExec");
   if (!state || state.status !== "pending") return false;
   const now = Date.now();
