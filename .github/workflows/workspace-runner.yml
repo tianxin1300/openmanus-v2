@@ -329,12 +329,19 @@ jobs:
           set +e
           sudo -u nobody -- /usr/bin/env -i "${SANDBOX_ENV_ARGS[@]}" node --input-type=module -e '
             import { spawn, spawnSync } from "node:child_process";
-            import { mkdirSync, writeFileSync } from "node:fs";
+            import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
             import { join } from "node:path";
             const commands = JSON.parse(process.env.COMMANDS_JSON || "[]");
             const beforeSha = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
             if (!Array.isArray(commands) || commands.length < 1 || commands.length > 20) {
               throw new Error("commands_count_out_of_range");
+            }
+            if (existsSync(".runner-input/patch.diff")) {
+              if (commands.length > 18) throw new Error("patch_command_budget_exceeded");
+              commands.unshift(
+                { ok: true, command: "git apply --check .runner-input/patch.diff", binary: "git", args: ["apply", "--check", ".runner-input/patch.diff"] },
+                { ok: true, command: "git apply .runner-input/patch.diff", binary: "git", args: ["apply", ".runner-input/patch.diff"] }
+              );
             }
             const allowedBins = new Set(["node", "npm", "git", "ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "echo", "pwd", "test", "mkdir", "cp", "mv"]);
             const allowedGit = new Set(["status", "diff", "log", "show", "rev-parse", "ls-files", "add", "branch", "grep", "stash", "apply"]);
@@ -351,6 +358,8 @@ jobs:
               const pending = { stdout: "", stderr: "" }, tail = { stdout: "", stderr: "" };
               const onData = (stream, limit) => (chunk) => {
                 const text = String(chunk);
+                const logPath = join(process.env.RUNNER_TEMP || ".", "command-" + index + "-" + stream + ".log");
+                appendFileSync(logPath, text, { encoding: "utf8" });
                 tail[stream] = (tail[stream] + text).slice(-limit);
                 const parts = (pending[stream] + text).split("\n");
                 pending[stream] = parts.pop();
@@ -537,13 +546,14 @@ jobs:
             '
           fi
 
-      - name: Upload execution log summary
+      - name: Upload complete execution log artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: workspace-exec-${{ inputs.tool_call_id }}
-          path: ${{ runner.temp }}/workspace-exec-result/workspace-exec-result.json
+          path: ${{ runner.temp }}/workspace-exec-result/
           if-no-files-found: ignore
+          retention-days: 14
 
       - name: Cleanup execution result
         if: always()
