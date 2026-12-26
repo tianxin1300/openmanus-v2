@@ -429,28 +429,29 @@ test("blob upload tools require signed user/task/repo context and finalize idemp
   };
   const env = makeEnv({ BLOB_UPLOADS: namespace });
   const repo = "tianxin1300/openmanus-v2";
-  const signedRpc = (name, args, taskId) => {
+  const signedRpc = async (name, args, taskId) => {
     const now = Math.floor(Date.now() / 1000);
+    const body = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } };
+    const normalize = value => Array.isArray(value) ? value.map(normalize) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map(k => [k, normalize(value[k])])) : value;
+    const bodyHash = createHash("sha256").update(JSON.stringify(normalize({ name, arguments: args }))).digest("hex");
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const material = await crypto.subtle.importKey("raw", Buffer.from(TEST_SECRET), "HKDF", false, ["deriveKey"]);
+    const aesKey = await crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: Buffer.from("openmanus-blob-installation-token-v1"), info: Buffer.from("my-github-mcp-context-token") }, material, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
+    const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, aesKey, Buffer.from("installation-token-fixture"));
     const context = {
-      aud: "my-github-mcp", iat: now, exp: now + 60, repo,
-      user: "user-1", installation_id: "42", installation_token: "installation-token-fixture",
-      task_id: taskId, request_id: "request-12345678", allowed_paths: [],
+      aud: "my-github-mcp", iat: now, exp: now + 60, repo, user: "user-1", installation_id: "42",
+      installation_token_ciphertext: Buffer.from(cipher).toString("base64url"), installation_token_iv: Buffer.from(iv).toString("base64url"),
+      task_id: taskId, request_id: "request-12345678", nonce: crypto.randomUUID(), body_sha256: bodyHash, allowed_paths: [],
     };
     const payload = Buffer.from(JSON.stringify(context)).toString("base64url");
     const signature = createHmac("sha256", TEST_SECRET).update(payload).digest("base64url");
     return new Request("https://mcp.internal/mcp", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: "Bearer " + TEST_SECRET,
-        "X-Openmanus-Context": payload,
-        "X-Openmanus-Signature": signature,
-      },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + TEST_SECRET, "X-Openmanus-Context": payload, "X-Openmanus-Signature": signature },
+      body: JSON.stringify(body),
     });
   };
   const call = async (name, args, taskId = "task-blob-1") => {
-    const res = await mcpWorker.fetch(signedRpc(name, args, taskId), env);
+    const res = await mcpWorker.fetch(await signedRpc(name, args, taskId), env);
     const data = await res.json();
     if (data.error) return { error: data.error.message };
     return JSON.parse(data.result.content[0].text);

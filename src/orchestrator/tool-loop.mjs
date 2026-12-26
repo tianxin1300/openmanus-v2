@@ -278,7 +278,7 @@ export async function runChatToolLoop({
         const cap = requiredCapabilityForTool(toolName);
         const resScope = { tenantId: user.userId, projectId: normalizedArgs.repo || repo, resourceId: targetTask.taskId };
         if (!authorize(user, cap, resScope).allowed) throw new Error("policy_denied:" + cap);
-        const raw = await raceCancel(callTool(env, toolName, normalizedArgs, { user }));
+        const raw = await raceCancel(callTool(env, toolName, normalizedArgs, { user, task: targetTask, repo: normalizedArgs.repo || repo, requestId: callId }));
         const parsed = parseMcpToolObject(raw);
         if (raw?.isError || (parsed && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.error === "string" && parsed.error)) {
           throw new Error(typeof parsed?.error === "string" && parsed.error ? parsed.error : summarizeToolPayload(parsed, 200) || "mcp_tool_error");

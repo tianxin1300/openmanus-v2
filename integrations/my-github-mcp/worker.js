@@ -369,37 +369,63 @@ async function prepareDirectBearerContext(env, name, args) {
   } else { throw new Error("direct_bearer_tool_not_supported"); }
   return context;
 }
-async function verifyContext(request, env) {
+async function canonicalBodyDigest(toolName, args) {
+  const normalize = value => Array.isArray(value) ? value.map(normalize) : value && typeof value === "object"
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, normalize(value[key])])) : value;
+  const bytes = enc.encode(JSON.stringify(normalize({ name: toolName, arguments: args || {} })));
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(digest, value => value.toString(16).padStart(2, "0")).join("");
+}
+async function deriveContextAesKey(secret, usage) {
+  const material = await crypto.subtle.importKey("raw", enc.encode(secret), "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: enc.encode("openmanus-blob-installation-token-v1"), info: enc.encode("my-github-mcp-context-token") }, material, { name: "AES-GCM", length: 256 }, false, [usage]);
+}
+async function consumeSignedNonce(env, nonce, exp) {
+  const namespace = blobUploadNamespace(env);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(nonce)));
+  const id = Array.from(digest, value => value.toString(16).padStart(2, "0")).join("");
+  const response = await namespace.get(namespace.idFromName("nonce:" + id)).fetch("https://blob-upload.internal/", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "consume_nonce", expires_at: exp * 1000 }),
+  });
+  const result = await response.json();
+  if (!result?.ok) throw new Error("signed_nonce_replayed");
+}
+async function verifyContext(request, env, toolName, args) {
   const payload = request.headers.get("X-Openmanus-Context") || "";
   const signature = request.headers.get("X-Openmanus-Signature") || "";
-  if (!payload || !signature || !env.MCP_DISPATCH_TOKEN) throw new Error("signed_gateway_context_required");
-  let key;
+  const verificationKeys = [env?.MCP_DISPATCH_TOKEN, env?.MCP_DISPATCH_TOKEN_SECONDARY].filter(value => typeof value === "string" && value.length > 0);
+  if (!payload || !signature || verificationKeys.length === 0) throw new Error("signed_gateway_context_required");
   try {
-    key = await crypto.subtle.importKey("raw", enc.encode(env.MCP_DISPATCH_TOKEN), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
-    const valid = await crypto.subtle.verify("HMAC", key, decode64url(signature), enc.encode(payload));
-    if (!valid) throw new Error("signature_invalid");
+    const signatureBytes = decode64url(signature), matches = [];
+    for (const secret of verificationKeys) {
+      const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+      if (await crypto.subtle.verify("HMAC", key, signatureBytes, enc.encode(payload))) matches.push(secret);
+    }
+    if (!matches.length) throw new Error("signature_invalid");
     const context = JSON.parse(new TextDecoder().decode(decode64url(payload)));
     const now = Math.floor(Date.now() / 1000);
-    if (context.aud !== "my-github-mcp" || !Number.isInteger(context.exp) || context.exp < now || context.exp > now + 120 ||
-        !Number.isInteger(context.iat) || context.iat > now + 10 || now - context.iat > 120 ||
-        !/^[-A-Za-z0-9_.]+\/[-A-Za-z0-9_.]+$/.test(String(context.repo || "")) || !repoAllowed(env, context.repo, context) || typeof context.user !== "string" || !context.user ||
-        typeof context.installation_id !== "string" || !context.installation_id ||
-        typeof context.installation_token !== "string" || !context.installation_token ||
-        typeof context.task_id !== "string" || !context.task_id ||
-        typeof context.request_id !== "string" || !/^[A-Za-z0-9._:-]{8,160}$/.test(context.request_id) ||
-        !Array.isArray(context.allowed_paths) || context.allowed_paths.length > 500 ||
-        context.allowed_paths.some(path => !validPath(path)) ||
+    if (context.aud !== "my-github-mcp" || !Number.isInteger(context.exp) || context.exp < now - 2 || context.exp > now + 62 ||
+        !Number.isInteger(context.iat) || context.iat > now + 2 || context.iat < now - 62 || context.exp <= context.iat || context.exp - context.iat > 60 ||
+        !/^[-A-Za-z0-9_.]+\/[-A-Za-z0-9_.]+$/.test(String(context.repo || "")) || !repoAllowed(env, context.repo, context) ||
+        typeof context.user !== "string" || !context.user || typeof context.installation_id !== "string" || !context.installation_id ||
+        typeof context.installation_token_ciphertext !== "string" || !context.installation_token_ciphertext ||
+        typeof context.installation_token_iv !== "string" || !context.installation_token_iv ||
+        typeof context.task_id !== "string" || !context.task_id || typeof context.request_id !== "string" ||
+        !/^[A-Za-z0-9._:-]{8,160}$/.test(context.request_id) || typeof context.nonce !== "string" || !/^[0-9a-f-]{36}$/i.test(context.nonce) ||
+        context.body_sha256 !== await canonicalBodyDigest(toolName, args) ||
+        !Array.isArray(context.allowed_paths) || context.allowed_paths.length > 500 || context.allowed_paths.some(path => !validPath(path)) ||
         (context.expected_branch_sha !== undefined && !/^[0-9a-f]{40}$/.test(String(context.expected_branch_sha))) ||
         (context.internal_workbench === true && context.repo !== configuredDefaultRepo(env)) ||
         (context.reconcile_only !== undefined && typeof context.reconcile_only !== "boolean") ||
         (context.dispatch_scope !== undefined && context.dispatch_scope !== "l4_main_only") ||
-        (context.dispatch_scope === "l4_main_only" && (context.operation !== "dispatch_workflow" || context.repo !== configuredDefaultRepo(env)))) {
-      throw new Error("gateway_context_invalid");
-    }
+        (context.dispatch_scope === "l4_main_only" && (context.operation !== "dispatch_workflow" || context.repo !== configuredDefaultRepo(env)))) throw new Error("gateway_context_invalid");
+    const aesKey = await deriveContextAesKey(matches[0], "decrypt");
+    context.installation_token = new TextDecoder().decode(await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: decode64url(context.installation_token_iv) }, aesKey, decode64url(context.installation_token_ciphertext)));
+    await consumeSignedNonce(env, context.nonce, context.exp);
     return context;
-  } catch {
-    throw new Error("signed_gateway_context_invalid");
-  }
+  } catch { throw new Error("signed_gateway_context_invalid"); }
 }
 const MAX_ARTIFACT_ARCHIVE_BYTES = 30 * 1024 * 1024;
 const MAX_ARTIFACT_ENTRY_BYTES = 6 * 1024 * 1024;
@@ -1539,9 +1565,9 @@ const TOOLS = [...OPERATIONAL_TOOLS,
 {name:"get_ref",description:"Read a Git reference in an authorized repository.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},ref:{type:"string"}},required:["repo","ref"],additionalProperties:false}},
 {name:"get_tree",description:"Read a Git tree by SHA; recursive=true includes nested entries.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},tree_sha:{type:"string",pattern:"^[0-9a-fA-F]{40}$"},recursive:{type:"boolean"}},required:["repo","tree_sha"],additionalProperties:false}},
 {name:"create_blob",description:"Create a Git blob from complete UTF-8/base64 content or ordered string chunks (up to 20 MiB total).",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$"},content:{type:"string"},chunks:{type:"array",items:{type:"string"},minItems:1,maxItems:256},encoding:{type:"string",enum:["utf-8","base64"]}},required:["repo"],anyOf:[{required:["content"]},{required:["chunks"]}],additionalProperties:false}},
-{name:"blob_upload_start",description:"Start a Durable Object backed Git Blob upload session; signed Gateway context required.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$"},total_size:{type:"integer",minimum:1,maximum:20971520},purpose:{type:"string",minLength:1,maxLength:160},encoding:{type:"string",enum:["utf-8","base64"]}},required:["repo","total_size","purpose"],additionalProperties:false}},
-{name:"blob_upload_append",description:"Append the next ordered chunk to a Git Blob upload session; chunks are bounded at 32 KiB.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$"},upload_id:{type:"string",pattern:"^blob-upload-[0-9a-f-]{36}$"},sequence:{type:"integer",minimum:0},chunk:{type:"string",minLength:1}},required:["repo","upload_id","sequence","chunk"],additionalProperties:false}},
-{name:"blob_upload_finalize",description:"Finalize a complete Git Blob upload session and return its Git Blob SHA.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$"},upload_id:{type:"string",pattern:"^blob-upload-[0-9a-f-]{36}$"}},required:["repo","upload_id"],additionalProperties:false}},
+{name:"blob_upload_start",description:"Start a signed, task-scoped Durable Object Git Blob upload. Append ordered chunks of at most 32 KiB each; total content is limited to 20 MiB, then finalize to create the Git Blob.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$"},total_size:{type:"integer",minimum:1,maximum:20971520},purpose:{type:"string",minLength:1,maxLength:160},encoding:{type:"string",enum:["utf-8","base64"]}},required:["repo","total_size","purpose"],additionalProperties:false}},
+{name:"blob_upload_append",description:"Append the next ordered chunk (maximum 32 KiB per chunk) to a signed, task-scoped Git Blob upload session; the complete upload is limited to 20 MiB.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$"},upload_id:{type:"string",pattern:"^blob-upload-[0-9a-f-]{36}$"},sequence:{type:"integer",minimum:0},chunk:{type:"string",minLength:1}},required:["repo","upload_id","sequence","chunk"],additionalProperties:false}},
+{name:"blob_upload_finalize",description:"Finalize a complete signed, task-scoped Git Blob upload (maximum 20 MiB total; 32 KiB maximum per appended chunk) and return its Git Blob SHA.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$"},upload_id:{type:"string",pattern:"^blob-upload-[0-9a-f-]{36}$"}},required:["repo","upload_id"],additionalProperties:false}},
 {name:"create_tree",description:"Create a Git tree from validated blob/tree/commit entries in an authorized repository.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},base_tree:{type:"string",pattern:"^[0-9a-fA-F]{40}$"},tree:{type:"array",minItems:1,maxItems:1000,items:{type:"object",properties:{path:{type:"string"},mode:{type:"string",enum:["100644","100755","040000","160000","120000"]},type:{type:"string",enum:["blob","tree","commit"]},sha:{type:"string",pattern:"^[0-9a-fA-F]{40}$"}},required:["path","mode","type","sha"],additionalProperties:false}}},required:["repo","tree"],additionalProperties:false}},
 {name:"create_commit",description:"Create a Git commit with a tree and one or more parent commits.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},message:{type:"string",minLength:1,maxLength:5000},tree_sha:{type:"string",pattern:"^[0-9a-fA-F]{40}$"},parents:{type:"array",items:{type:"string",pattern:"^[0-9a-fA-F]{40}$"},minItems:1,maxItems:20}},required:["repo","message","tree_sha","parents"],additionalProperties:false}},
 {name:"update_ref",description:"Update an existing non-default branch ref; main, master, protected and default branches are rejected. Optional expected_sha checks the current head before updating.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},ref:{type:"string"},sha:{type:"string",pattern:"^[0-9a-fA-F]{40}$"},force:{type:"boolean"},expected_sha:{type:"string",pattern:"^[0-9a-fA-F]{40}$"}},required:["repo","ref","sha"],additionalProperties:false}},
@@ -1626,7 +1652,7 @@ export default {
     if (name === "get_task_status" || l4ValidationRequest) {
       context = {};
     } else if (request.headers.get("X-Openmanus-Context") || request.headers.get("X-Openmanus-Signature")) {
-      try { context = await verifyContext(request, env); }
+      try { context = await verifyContext(request, env, name, args); }
       catch (error) { return err(id, -32001, "Gateway authorization context required"); }
     } else {
       try { context = await prepareDirectBearerContext(env, name, args); }
