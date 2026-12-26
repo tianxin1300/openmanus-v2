@@ -288,58 +288,82 @@ export class TaskRecord {
   }
 
   async alarm() {
-    const task = await this.state.storage.get("task");
+    let task = await this.state.storage.get("task");
     if (!task) return;
-    const workspaceExec = await this.state.storage.get("workspaceExec");
-    if (workspaceExec?.status === "pending") {
-      const { advanceWorkspaceExecAlarm } = await import("../workspace/runner-alarm.mjs");
-      await advanceWorkspaceExecAlarm({ env: this.env, task, storage: this.state.storage, setAlarm: (when) => this.state.storage.setAlarm(when) });
-      if ((await this.state.storage.get("workspaceExec"))?.status === "pending") return;
-    }
-    if (task.deployStatus === "pending") {
-      const { syncPendingDeployment, scheduleDeployFollowUpAlarm } = await import("../orchestrator/deploy.mjs");
-      const updated = await syncPendingDeployment(this.env, task);
-      await scheduleDeployFollowUpAlarm(this.state, updated || task);
+    if (task.status === "CANCELLED") {
+      const exec = await this.state.storage.get("workspaceExec");
+      if (exec?.status === "pending") await this.state.storage.put("workspaceExec", { ...exec, status: "cancelled", phase: "cancelled", error: "task_cancelled", completedAt: Date.now() });
+      await clearAllTaskAlarms(this.state.storage);
       return;
     }
-    if (task.status === "AWAITING_APPROVAL" && task.ci?.status === "pending") {
-      const { syncPendingDocsCi, scheduleCiFollowUpAlarm } = await import("../orchestrator/async-ci.mjs");
-      const updated = await syncPendingDocsCi(this.env, task, { task });
-      const active = updated || task;
-      if (active.status === "AWAITING_APPROVAL" && active.ci?.status === "pending") {
-        await scheduleCiFollowUpAlarm(this.state, active);
-      } else if (active.status === "AWAITING_APPROVAL") {
-        const { scheduleApprovalExpiryAlarm } = await import("../orchestrator/approval-expiry.mjs");
-        await scheduleApprovalExpiryAlarm(this.state, active);
-      }
+    let due = await takeDueTaskAlarm(this.state.storage);
+    if (!due) {
+      const now = Date.now(), exec = await this.state.storage.get("workspaceExec");
+      if (exec?.status === "pending") await scheduleTaskAlarm(this.state.storage, "workspace", now + 1);
+      if (task.deployStatus === "pending") await scheduleTaskAlarm(this.state.storage, "deploy", now + 1);
+      if (task.status === "AWAITING_APPROVAL" && task.ci?.status === "pending") await scheduleTaskAlarm(this.state.storage, "ci", now + 1);
+      if (task.status === "AWAITING_APPROVAL") await scheduleTaskAlarm(this.state.storage, "approval-expiry", Math.max(now + 1, Date.parse(task.approvalExpiresAt || "") || now + 1));
+      due = await takeDueTaskAlarm(this.state.storage, now + 2);
+    }
+    if (!due) return;
+    if (due.lane === "workspace") {
+      const exec = await this.state.storage.get("workspaceExec");
+      if (exec?.status === "pending") {
+        const { advanceWorkspaceExecAlarm } = await import("../workspace/runner-alarm.mjs");
+        await advanceWorkspaceExecAlarm({ env: this.env, task, storage: this.state.storage, setAlarm: (when) => scheduleTaskAlarm(this.state.storage, "workspace", when) });
+      } else await clearTaskAlarm(this.state.storage, "workspace");
       return;
     }
-    if (task.status === "AWAITING_APPROVAL") {
-      const { expireTaskIfNeeded, scheduleApprovalExpiryAlarm } = await import("../orchestrator/approval-expiry.mjs");
-      const result = await expireTaskIfNeeded(this.env, task, {
-        persistDirect: async (status, patch) => {
-          const nowIso = new Date().toISOString();
-          const next = { ...task, ...patch, status, statusChangedAt: nowIso, version: (task.version || 0) + 1, updatedAt: nowIso };
-          await this.state.storage.put("task", next);
-          await this.publish(taskChangeEvents(task, next));
-          return next;
-        },
-      });
-      if (!result.expired) await scheduleApprovalExpiryAlarm(this.state, result.task || task);
+    if (due.lane === "deploy") {
+      task = await this.state.storage.get("task") || task;
+      if (task.deployStatus === "pending") {
+        const { syncPendingDeployment, scheduleDeployFollowUpAlarm } = await import("../orchestrator/deploy.mjs");
+        const updated = await syncPendingDeployment(this.env, task);
+        await scheduleDeployFollowUpAlarm(this.state, updated || task);
+      } else await clearTaskAlarm(this.state.storage, "deploy");
       return;
     }
-    if (ALARM_SKIP_STATUSES.has(task.status)) return;
-    const { executeCodeTask } = await import("../orchestrator/runner.mjs");
-    const { getProvider } = await import("../providers/index.mjs");
-    await executeCodeTask(
-      this.env,
-      task,
-      getProvider(this.env, {
+    if (due.lane === "ci") {
+      task = await this.state.storage.get("task") || task;
+      if (task.status === "AWAITING_APPROVAL" && task.ci?.status === "pending") {
+        const { syncPendingDocsCi, scheduleCiFollowUpAlarm } = await import("../orchestrator/async-ci.mjs");
+        const updated = await syncPendingDocsCi(this.env, task, { task });
+        const active = updated || task;
+        if (active.status === "AWAITING_APPROVAL" && active.ci?.status === "pending") await scheduleCiFollowUpAlarm(this.state, active);
+        else if (active.status === "AWAITING_APPROVAL") {
+          const { scheduleApprovalExpiryAlarm } = await import("../orchestrator/approval-expiry.mjs");
+          await scheduleApprovalExpiryAlarm(this.state, active);
+        }
+      } else await clearTaskAlarm(this.state.storage, "ci");
+      return;
+    }
+    if (due.lane === "approval-expiry") {
+      task = await this.state.storage.get("task") || task;
+      if (task.status === "AWAITING_APPROVAL") {
+        const { expireTaskIfNeeded, scheduleApprovalExpiryAlarm } = await import("../orchestrator/approval-expiry.mjs");
+        const result = await expireTaskIfNeeded(this.env, task, {
+          persistDirect: async (status, patch) => {
+            const nowIso = new Date().toISOString();
+            const current = await this.state.storage.get("task") || task;
+            const updated = { ...current, ...patch, status, statusChangedAt: nowIso, version: (current.version || 0) + 1, updatedAt: nowIso };
+            await this.state.storage.put("task", updated);
+            await this.publish(taskChangeEvents(current, updated));
+            return updated;
+          },
+        });
+        if (!result.expired) await scheduleApprovalExpiryAlarm(this.state, result.task || task);
+      } else await clearTaskAlarm(this.state.storage, "approval-expiry");
+      return;
+    }
+    if (due.lane === "task-start" && !ALARM_SKIP_STATUSES.has(task.status)) {
+      const { executeCodeTask } = await import("../orchestrator/runner.mjs");
+      const { getProvider } = await import("../providers/index.mjs");
+      await executeCodeTask(this.env, task, getProvider(this.env, {
         preferredProvider: task.preferredProvider || undefined,
         preferredModel: task.preferredModel || undefined,
         providerOrder: Array.isArray(task.providerOrder) ? task.providerOrder : undefined,
         rotateKeysOn429: typeof task.rotateKeysOn429 === "boolean" ? task.rotateKeysOn429 : true,
-      })
-    );
+      }));
+    }
   }
 }
