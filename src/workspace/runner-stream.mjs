@@ -156,7 +156,7 @@ export async function handleRunnerClaim(request, env, principal) {
   });
   const accepted = await response.json().catch(() => ({}));
   if (!response.ok) return json({ error: accepted.error || "claim_rejected" }, response.status);
-  return json({ token, expiresAt: accepted.expiresAt, runId: accepted.runId || runId, runUrl: run.html_url || null });
+  return json({ token, expiresAt: accepted.expiresAt, runId: accepted.runId || runId, runUrl: run.html_url || null, idempotent: Boolean(accepted.alreadyClaimed) });
 }
 
 export async function handleRunnerEvents(request, env, principal) {
