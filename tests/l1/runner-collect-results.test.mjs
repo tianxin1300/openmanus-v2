@@ -82,6 +82,25 @@ test("Runner result collection rejects symlinks, directories, and unexpected fil
   }
 });
 
+test("Runner result collection refuses to overwrite a pre-populated RESULT_DIR", () => {
+  const root = mkdtempSync(join(tmpdir(), "runner-result-destination-"));
+  const sandbox = join(root, "sandbox");
+  const result = join(root, "result");
+  try {
+    mkdirSync(sandbox);
+    mkdirSync(result);
+    writeFileSync(join(sandbox, "command-0-stdout.log"), "log");
+    writeFileSync(join(result, "unexpected.txt"), "preserve");
+    const attempt = spawnSync(process.execPath, [collector.pathname, sandbox, result, "1"], { encoding: "utf8" });
+    assert.notEqual(attempt.status, 0);
+    assert.match(attempt.stderr, /runner_result_destination_not_empty/);
+    assert.deepEqual(readdirSync(result), ["unexpected.txt"]);
+    assert.equal(readFileSync(join(result, "unexpected.txt"), "utf8"), "preserve");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("Runner result collection fails closed when commands ran but sandbox produced no logs", () => {
   const root = mkdtempSync(join(tmpdir(), "runner-result-empty-"));
   const sandbox = join(root, "sandbox");
