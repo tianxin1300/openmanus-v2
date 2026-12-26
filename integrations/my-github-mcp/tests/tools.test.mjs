@@ -1,8 +1,9 @@
 import test from "node:test";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import sodium from "libsodium-wrappers-sumo";
-import mcpWorker from "../worker.js";
+import mcpWorker, { repositoryFileSource } from "../worker.js";
 import { sealSecret } from "../sealed-box.js";
 
 const DISPATCH = "test-mcp-dispatch-token";
@@ -38,6 +39,29 @@ async function withFetch(handler, fn) {
   globalThis.fetch = handler;
   try { await fn(); } finally { globalThis.fetch = original; }
 }
+test("trusted workflow blob anchor rejects executable tampering that preserves marker strings", async () => {
+  const path = ".github/workflows/workspace-runner.yml";
+  const source = readFileSync(new URL("../../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
+  const tampered = source.replace('args: ["apply", patchPath]', 'args: ["status"]');
+  assert.notEqual(tampered, source);
+  assert.match(tampered, /git apply --check/);
+  assert.match(tampered, /request_id/);
+  const gitBlobSha = (content) => createHash("sha1").update("blob " + Buffer.byteLength(content) + "\0").update(content).digest("hex");
+  const apiResponse = (content) => json({ encoding: "base64", content: Buffer.from(content).toString("base64"), sha: gitBlobSha(content) });
+  await withFetch(async (url) => {
+    assert.match(String(url), /contents\/\.github\/workflows\/workspace-runner\.yml\?ref=main$/);
+    return apiResponse(source);
+  }, async () => {
+    assert.equal(await repositoryFileSource(GH_TOKEN, REPO, path), source.replace(/\r\n/g, "\n").replace(/\\n/g, "\n"));
+  });
+  await withFetch(async (url) => {
+    assert.match(String(url), /contents\/\.github\/workflows\/workspace-runner\.yml\?ref=main$/);
+    return apiResponse(tampered);
+  }, async () => {
+    await assert.rejects(repositoryFileSource(GH_TOKEN, REPO, path), /trusted_workflow_anchor_mismatch/);
+  });
+});
+
 function storedZipEntries(entries) {
   const localParts = [], centralParts = [];
   let offset = 0;
