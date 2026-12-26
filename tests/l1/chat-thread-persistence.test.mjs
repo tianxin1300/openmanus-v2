@@ -323,7 +323,7 @@ test("provider HTTP failure returns status/body and retains the prewritten user 
     }), env);
     const responseBody = await response.text();
     assert.equal(response.status, 500, responseBody);
-    assert.ok(responseBody.includes("provider_http_401"), responseBody);
+    assert.ok(responseBody.includes("provider_all_unavailable") && responseBody.includes("groq=401"), responseBody);
     assert.equal(userWasPersistedBeforeProviderCall, true);
     const record = tasks.objects.get(objectKey)?.storage.map.get("task");
     assert.equal(record.messages.filter((item) => item.turnId === turnId && item.role === "user").length, 1);
