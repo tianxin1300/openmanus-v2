@@ -27,6 +27,11 @@ export const WORKSPACE_TOOL_SPECS = Object.freeze([
           maximum: 300000,
           description: "Batch timeout in milliseconds.",
         },
+        patch_blob_sha: {
+          type: "string",
+          pattern: "^[0-9a-f]{40}$",
+          description: "Optional Git blob SHA-1 for a verified patch stored in the repository object database.",
+        },
       },
       required: ["commands"],
       additionalProperties: false,
