@@ -52,7 +52,7 @@ export async function advanceWorkspaceExecAlarm({ env, task, storage, setAlarm, 
   }
   if (state.phase === "wait_claim") {
     const claim = await storage.get("claim:" + state.toolCallId);
-    if (!claim?.claimed || !Number.isSafeInteger(Number(claim.runId))) {
+    if (!claim?.claimed || !Number.isSafeInteger(Number(claim.runId)) || Number(claim.runId) < 1) {
       if (state.readOnly) {
         let listing;
         try { listing = parseResult(await callTool(env, "list_runs", { repo: state.repo, event: "workflow_dispatch", branch: "main", per_page: 100, page: 1 }, { task })); }
