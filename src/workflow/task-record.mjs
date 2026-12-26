@@ -138,6 +138,7 @@ export class TaskRecord {
       const body = await request.json().catch(() => ({}));
       const current = await this.state.storage.get("workspaceExec");
       if (!current || current.toolCallId !== body.toolCallId) return Response.json({ error: "workspace_exec_not_found" }, { status: 404 });
+      if (current.status === "cancelled") return Response.json(current);
       const next = { ...current, status: body.status === "completed" ? "completed" : "failed", phase: "finished", error: body.error || null, completedAt: Date.now() };
       await this.state.storage.put("workspaceExec", next);
       return Response.json(next);
