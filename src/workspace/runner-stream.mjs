@@ -134,6 +134,14 @@ export async function handleRunnerClaim(request, env, principal) {
   if (!Number.isSafeInteger(runId) || runId < 1 || Number(body.run_attempt) !== 1) return json({ error: "invalid_run_identity" }, 400);
   const task = await (await resolved.stub.fetch(TASK_URL + "/read")).json().catch(() => null);
   if (!task || task.taskId !== resolved.pointer.taskId || task.userId !== resolved.pointer.userId) return json({ error: "task_not_found" }, 404);
+  const prior = await (await resolved.stub.fetch(TASK_URL + "/claim/read?tool_call_id=" + encodeURIComponent(resolved.toolCallId))).json().catch(() => null);
+  if (prior?.claimed) {
+    if (Number(prior.runId) !== runId) return json({ error: "claim_already_used" }, 409);
+    const token = await deriveClaimToken(env, { toolCallId: resolved.toolCallId, claimId: resolved.claimId, runId, userId: resolved.pointer.userId });
+    if (await sha256Hex(token) !== prior.tokenHash) return json({ error: "claim_replay_verification_failed" }, 409);
+    return json({ token, expiresAt: new Date(prior.tokenExpiresAt).toISOString(), runId, runUrl: prior.runUrl || null, idempotent: true });
+  }
+  if (Date.now() > resolved.pointer.claimDeadline) return json({ error: "claim_window_expired" }, 410);
   let run;
   try {
     run = runObject(await callGithubMcpTool(env, "get_run", { repo: resolved.pointer.repo, run_id: runId }, { task }));
