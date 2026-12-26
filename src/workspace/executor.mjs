@@ -201,11 +201,8 @@ export async function executeWorkspaceTool({
   if (!bindCheck.ok) {
     return { ok: false, error: "policy_binding_denied:" + bindCheck.reason, status: 403 };
   }
-
-  const patchBlobSha = cleanArgs.patch_blob_sha === undefined ? "" : String(cleanArgs.patch_blob_sha || "").trim();
-  if (patchBlobSha && !/^[0-9a-f]{40}$/.test(patchBlobSha)) return { ok: false, error: "invalid_patch_blob_sha", status: 400 };
-  const isReadOnlyExec = toolName === "workspace_exec" && !patchBlobSha && isReadOnlyCommandBatch(cleanArgs.commands);
-  let execBranch = branch || execCtx.ref || "main"; let branchFallback = null;
+  const patchBlobSha = String(cleanArgs.patch_blob_sha || "").trim(); if (patchBlobSha && !/^[0-9a-f]{40}$/.test(patchBlobSha)) return { ok: false, error: "invalid_patch_blob_sha", status: 400 };
+  const isReadOnlyExec = toolName === "workspace_exec" && !patchBlobSha && isReadOnlyCommandBatch(cleanArgs.commands); let execBranch = branch || execCtx.ref || "main"; let branchFallback = null;
   if (execBranch && execBranch !== "main" && execBranch !== "master") { try { const live = await getBranch(env, repo, execBranch, { task }); if (!live?.commit?.sha) throw new Error("branch_not_found:" + execBranch); } catch (err) { if (isBranchNotFoundError(err)) { branchFallback = { from: execBranch, to: "main", reason: "branch_not_found", notice: buildBranchFallbackNotice({ branch: execBranch, reason: "branch_not_found" }) }; execBranch = "main"; } } }
   if (toolName !== "workspace_read_range" && !isReadOnlyExec && isProtectedBranch(branch)) {
     await auditFor(env, task).writeBound("workspace.exec.blocked", {
