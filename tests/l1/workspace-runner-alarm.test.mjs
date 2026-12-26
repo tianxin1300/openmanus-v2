@@ -1,0 +1,94 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { advanceWorkspaceExecAlarm } from "../../src/workspace/runner-alarm.mjs";
+import { TaskRecord } from "../../src/workflow/task-record.mjs";
+
+function makeStorage(seed = {}) {
+  const values = new Map(Object.entries(seed));
+  let alarm = null;
+  return {
+    async get(key) { return values.has(key) ? structuredClone(values.get(key)) : undefined; },
+    async put(key, value) { values.set(key, structuredClone(value)); },
+    async delete(key) { values.delete(key); },
+    async setAlarm(when) { alarm = when; },
+    getAlarm() { return alarm; },
+    values,
+  };
+}
+
+const pendingState = (patch = {}) => ({
+  status: "pending", phase: "get_run", repo: "acme/repo", taskId: "task-runner-1",
+  toolCallId: "tc-runner-1", requestId: "mcp-" + "a".repeat(48),
+  snapshotSha: "1".repeat(40), deadlineAt: Date.now() + 300000, runId: 7001,
+  attempts: 0, ...patch,
+});
+
+test("workspace runner advances one GitHub API stage per DO alarm", async () => {
+  const storage = makeStorage({ workspaceExec: pendingState() });
+  const calls = [];
+  let scheduled = 0;
+  const callTool = async (_env, name, args) => {
+    calls.push({ name, args });
+    if (name === "get_run") return { structuredContent: { id: 7001, status: "completed", conclusion: "success", html_url: "https://github.com/acme/repo/actions/runs/7001" } };
+    if (name === "list_run_jobs") return { structuredContent: { jobs: [{ id: 7002, name: "exec", conclusion: "success" }] } };
+    if (name === "get_job_logs") return { content: [{ type: "text", text: "AFTER_SHA=" + "2".repeat(40) + "\nCHANGED_PATHS=[\\"src/a.mjs\\"]\nPASS" }] };
+    throw new Error("unexpected_tool:" + name);
+  };
+  await advanceWorkspaceExecAlarm({ env: {}, task: {}, storage, callTool, setAlarm: async (when) => { scheduled = when; } });
+  assert.deepEqual(calls.map((item) => item.name), ["get_run"]);
+  assert.equal((await storage.get("workspaceExec")).phase, "get_jobs");
+  assert.ok(scheduled > Date.now());
+
+  await advanceWorkspaceExecAlarm({ env: {}, task: {}, storage, callTool, setAlarm: async (when) => { scheduled = when; } });
+  assert.deepEqual(calls.map((item) => item.name), ["get_run", "list_run_jobs"]);
+  assert.equal((await storage.get("workspaceExec")).phase, "get_logs");
+
+  await advanceWorkspaceExecAlarm({ env: {}, task: {}, storage, callTool, setAlarm: async (when) => { scheduled = when; } });
+  const result = await storage.get("workspaceExec");
+  assert.equal(result.status, "completed");
+  assert.equal(result.runId, 7001);
+  assert.equal(result.afterSha, "2".repeat(40));
+  assert.deepEqual(result.changedPaths, ["src/a.mjs"]);
+  assert.deepEqual(calls.map((item) => item.name), ["get_run", "list_run_jobs", "get_job_logs"]);
+});
+
+test("worker subrequest exhaustion is classified and exponentially rescheduled, never as HTTP 413", async () => {
+  const storage = makeStorage({ workspaceExec: pendingState() });
+  const before = Date.now();
+  let scheduled = 0;
+  const callTool = async () => { const error = new Error("worker_subrequest_limit_exceeded"); error.code = "worker_subrequest_limit_exceeded"; throw error; };
+  await advanceWorkspaceExecAlarm({ env: {}, task: {}, storage, callTool, setAlarm: async (when) => { scheduled = when; } });
+  const result = await storage.get("workspaceExec");
+  assert.equal(result.status, "pending");
+  assert.equal(result.lastErrorCode, "worker_subrequest_limit_exceeded");
+  assert.ok(scheduled - before >= 1500);
+  assert.equal(result.error, undefined);
+});
+
+test("TaskRecord persists the claimed run_id and arms the first DO segment", async () => {
+  const storage = makeStorage();
+  const record = new TaskRecord({ storage }, {});
+  const post = (path, body) => record.fetch(new Request("https://task.internal" + path, { method: "POST", body: JSON.stringify(body) }));
+  const created = await post("/create", { taskId: "task-runner-1", userId: "user-1", repo: "acme/repo", status: "CHAT", version: 1 });
+  assert.equal(created.status, 201);
+  const started = await post("/workspace-exec/start", {
+    taskId: "task-runner-1", repo: "acme/repo", toolCallId: "tc-runner-1",
+    requestId: "mcp-" + "a".repeat(48), branch: "code/task-runner-1",
+    snapshotSha: "1".repeat(40), timeoutMs: 120000, readOnly: false,
+  });
+  assert.equal(started.status, 202);
+  await post("/claim/register", { toolCallId: "tc-runner-1", claimId: "claim-123", userId: "user-1" });
+  const accepted = await post("/claim/accept", {
+    toolCallId: "tc-runner-1", claimId: "claim-123", userId: "user-1",
+    runId: 7001, runCreatedAt: new Date().toISOString(), runUrl: "https://github.com/acme/repo/actions/runs/7001", tokenHash: "a".repeat(64),
+  });
+  assert.equal(accepted.status, 200);
+  assert.equal((await accepted.json()).runId, 7001);
+  const state = await storage.get("workspaceExec");
+  assert.equal(state.runId, 7001);
+  assert.equal(state.phase, "get_run");
+  assert.equal(state.runUrl, "https://github.com/acme/repo/actions/runs/7001");
+  assert.ok(storage.getAlarm() > Date.now());
+  const read = await record.fetch(new Request("https://task.internal/workspace-exec/read?tool_call_id=tc-runner-1"));
+  assert.equal((await read.json()).runId, 7001);
+});
