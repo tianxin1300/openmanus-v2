@@ -203,7 +203,7 @@ test("claim verification rejects runs that do not match the dispatch", async () 
 test("claim pointers are isolated by tenant dimension and opaque random claim ID", async () => {
   const { env } = makeEnv();
   const taskA = baseTask("task-tenant-iso");
-  const taskB = { ...baseTask("task-tenant-iso"), userId: "user-2", actorId: "user-2" };
+  const taskB = { ...baseTask("task-tenant-iso"), userId: "user-2", actorId: "user-2", branch: "code/demo-user-2" };
   await createTaskRecord(env, taskA);
   await createTaskRecord(env, taskB);
   const regA = await registerRunnerClaim(env, taskA, "tc-same");
