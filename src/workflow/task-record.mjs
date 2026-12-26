@@ -145,6 +145,7 @@ export class TaskRecord {
       if (current.status === "cancelled") return Response.json(current);
       const next = { ...current, status: body.status === "completed" ? "completed" : "failed", phase: "finished", error: body.error || null, completedAt: Date.now() };
       await this.state.storage.put("workspaceExec", next);
+      if (next.status !== "pending") await clearTaskAlarm(this.state.storage, "workspace");
       return Response.json(next);
     }
     if (url.pathname.endsWith("/claim/accept")) {
