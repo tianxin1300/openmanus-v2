@@ -295,3 +295,38 @@ test("summarizeTask and restoreTaskThread keep chat threads clean with zero diff
   assert.equal(added.length, 2);
   assert.equal(added[1].meta.modelUsed.model, "m1");
 });
+
+test("provider HTTP failure returns status/body and retains the prewritten user turn plus failed state", async () => {
+  const access = await makeAccessFixture();
+  const { env, tasks } = makeEnv(access);
+  const repo = "tianxin1300/openmanus-v2";
+  const conversationId = "chat-12345678-1234-4123-8123-123456789abc";
+  const turnId = "12345678-1234-4123-8123-123456789abc";
+  const originalFetch = globalThis.fetch;
+  let userWasPersistedBeforeProviderCall = false;
+  globalThis.fetch = async (input) => {
+    const url = typeof input === "string" ? input : input.url;
+    if (url.startsWith(access.issuer + "/cdn-cgi/access/certs")) return Response.json(access.jwks);
+    if (url.startsWith("https://api.groq.com/")) {
+      const record = tasks.objects.get(`user-1\\u0000${repo}\\u0000${conversationId}`)?.storage.map.get("task");
+      userWasPersistedBeforeProviderCall = Boolean(record?.messages?.some((item) => item.role === "user" && item.turnId === turnId));
+      return new Response("provider denied", { status: 401 });
+    }
+    throw new Error("unexpected_fetch:" + url);
+  };
+  try {
+    const response = await worker.fetch(new Request("https://v2.example/api/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json", "Cf-Access-Jwt-Assertion": access.jwt },
+      body: JSON.stringify({ message: "只回复诊断文本", repo, conversationId, threadId: conversationId, turnId }),
+    }), env);
+    const responseBody = await response.text();
+    assert.equal(response.status, 500, responseBody);
+    assert.ok(responseBody.includes("provider_http_401"), responseBody);
+    assert.equal(userWasPersistedBeforeProviderCall, true);
+    const record = tasks.objects.get(`user-1\\u0000${repo}\\u0000${conversationId}`)?.storage.map.get("task");
+    assert.equal(record.messages.filter((item) => item.turnId === turnId && item.role === "user").length, 1);
+    assert.equal(record.messages.find((item) => item.turnId === turnId && item.role === "assistant")?.deliveryState, "failed");
+    assert.equal(record.lastTurnStatus, "failed");
+  } finally { globalThis.fetch = originalFetch; }
+});
