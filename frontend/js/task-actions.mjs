@@ -333,3 +333,12 @@ export async function runAuditRecover({ api, task, addMessage, paint, btn }) {
     if (btn) { btn.disabled = false; btn.textContent = t("auditRecoverBtn"); }
   }
 }
+
+export function renderConversationLoadError(error, { targetRepo, clearStoredConversationId, reset, showHomeView, refreshHome, showToast, addMessage, conversation, retry }) {
+  if (error?.status === 404) { clearStoredConversationId(targetRepo); reset(); showHomeView(); refreshHome(); showToast("这条对话已不存在，已返回对话列表。"); return; }
+  conversation.replaceChildren();
+  addMessage("assistant", "暂时无法读取这条对话，已保留对话 ID。服务恢复后可重试。");
+  const button = document.createElement("button");
+  button.type = "button"; button.className = "secondary-btn"; button.textContent = "重试读取";
+  button.addEventListener("click", retry); conversation.append(button);
+}
