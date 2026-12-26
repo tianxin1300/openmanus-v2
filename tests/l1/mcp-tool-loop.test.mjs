@@ -383,6 +383,14 @@ test("workspace-runner.yml writes result JSON into a writable sandbox temp dir a
   assert.match(yml, /sudo chown nobody:nogroup "\$SANDBOX_RESULT_DIR"/);
   assert.match(yml, /"RUNNER_TEMP=\$SANDBOX_RESULT_DIR"/);
   assert.match(yml, /mkdirSync\(resultDir, \{ recursive: true \}\)/);
-  assert.match(yml, /sudo install -o "\$RUNNER_USER" -g "\$RUNNER_GROUP" -m 600 "\$SANDBOX_RESULT_DIR\/workspace-exec-result\.json" "\$RESULT_DIR\/workspace-exec-result\.json"/);
+  assert.match(yml, /sudo env RUNNER_UID="\$\(id -u\)" RUNNER_GID="\$\(id -g\)" node scripts\/runner-collect-results\.mjs "\$SANDBOX_RESULT_DIR" "\$RESULT_DIR" "\$COMMAND_COUNT"/);
+  assert.doesNotMatch(yml, /compgen -G "\$SANDBOX_RESULT_DIR\/command-\*\.log"/);
+  assert.doesNotMatch(yml, /sudo cp "\$SANDBOX_RESULT_DIR"\/command-\*\.log/);
+  assert.match(yml, /workspace-exec-result-collected/);
+  assert.match(yml, /files\.length === 0/);
+  const collector = readFileSync(new URL("../../scripts/runner-collect-results.mjs", import.meta.url), "utf8");
+  assert.match(collector, /constants\.O_NOFOLLOW/);
+  assert.match(collector, /runner_result_filename_invalid/);
+  assert.match(collector, /runner_result_command_logs_missing/);
   assert.match(yml, /sudo rm -rf "\$SANDBOX_HOME" "\$SANDBOX_RESULT_DIR"/);
 });
