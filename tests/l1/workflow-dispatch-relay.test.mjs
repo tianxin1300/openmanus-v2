@@ -324,6 +324,8 @@ test("Workspace Runner accepts bounded Git blob patches and retains complete com
   assert.match(logPolicy, /redactLogText/);
   assert.match(logPolicy, /appendBoundedLog\(budget, filePath, chunk\)/);
   assert.match(runner, /Final sanitize and validate execution artifacts/);
+  assert.ok(runner.indexOf("Final sanitize and validate execution artifacts") < runner.indexOf("Build and verify execution log manifest"));
+  assert.match(runner, /steps\.sanitize_artifacts\.outcome == 'success'/);
   assert.match(runner, /Build and verify execution log manifest/);
   assert.match(runner, /Upload complete execution log artifact/);
   assert.match(relay, /relay_workspace_patch_blob_sha_invalid/);
