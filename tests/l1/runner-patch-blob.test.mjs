@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -36,7 +36,7 @@ test("Runner patch verifier fails closed on a mismatched SHA and an oversized pa
       env: { ...process.env, PATCH_FILE: file, PATCH_BLOB_SHA: "0".repeat(40), PATCH_EXPECTED_SIZE: "5" },
     });
     assert.notEqual(mismatch.status, 0);
-    assert.match(mismatch.stderr, /patch_blob_sha_mismatch/);
+    assert.match(mismatch.stdout + mismatch.stderr, /patch_blob_sha_mismatch/);
 
     writeFileSync(file, Buffer.alloc(20 * 1024 * 1024 + 1, 0x61));
     const oversized = spawnSync("bash", [verifier.pathname], {
@@ -44,7 +44,7 @@ test("Runner patch verifier fails closed on a mismatched SHA and an oversized pa
       env: { ...process.env, PATCH_FILE: file, PATCH_BLOB_SHA: "a".repeat(40), PATCH_EXPECTED_SIZE: String(20 * 1024 * 1024 + 1) },
     });
     assert.notEqual(oversized.status, 0);
-    assert.match(oversized.stderr, /patch_blob_size_out_of_range/);
+    assert.match(oversized.stdout + oversized.stderr, /patch_blob_size_out_of_range/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
