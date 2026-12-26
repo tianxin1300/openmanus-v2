@@ -7,12 +7,12 @@ async function readSchedule(storage) {
 }
 
 async function writeSchedule(storage, schedule) {
-  if (typeof storage?.put === "function") await storage.put(SCHEDULE_KEY, schedule);
+  if (typeof storage?.get === "function" && typeof storage?.put === "function") await storage.put(SCHEDULE_KEY, schedule);
   else memorySchedules.set(storage, schedule);
 }
 
 async function deleteSchedule(storage) {
-  if (typeof storage?.delete === "function") await storage.delete(SCHEDULE_KEY);
+  if (typeof storage?.get === "function" && typeof storage?.delete === "function") await storage.delete(SCHEDULE_KEY);
   else await writeSchedule(storage, {});
 }
 
