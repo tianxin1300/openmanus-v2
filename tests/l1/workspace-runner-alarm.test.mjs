@@ -120,4 +120,43 @@ test("TaskRecord persists the claimed run_id and arms the first DO segment", asy
   assert.ok(storage.getAlarm() > Date.now());
   const read = await record.fetch(new Request("https://task.internal/workspace-exec/read?tool_call_id=tc-runner-1"));
   assert.equal((await read.json()).runId, 7001);
+  const repeated = await post("/claim/accept", {
+    toolCallId: "tc-runner-1", claimId: "claim-123", userId: "user-1",
+    runId: 7001, runCreatedAt: new Date().toISOString(), runUrl: "https://github.com/acme/repo/actions/runs/7001", tokenHash: "a".repeat(64),
+  });
+  assert.equal(repeated.status, 200);
+  assert.equal((await repeated.json()).alreadyClaimed, true);
+});
+
+test("task alarm lanes persist independently and advance the earliest due lane", async () => {
+  const storage = makeStorage();
+  const now = Date.now();
+  await scheduleTaskAlarm(storage, "ci", now + 30000);
+  await scheduleTaskAlarm(storage, "deploy", now + 20000);
+  await scheduleTaskAlarm(storage, "approval-expiry", now + 60000);
+  await scheduleTaskAlarm(storage, "workspace", now + 10000);
+  const schedule = await storage.get("alarmSchedule");
+  assert.deepEqual(Object.keys(schedule).sort(), ["approval-expiry", "ci", "deploy", "workspace"]);
+  assert.equal(storage.getAlarm(), Math.min(...Object.values(schedule)));
+  const first = await takeDueTaskAlarm(storage, now + 11000);
+  assert.equal(first.lane, "workspace");
+  assert.equal(storage.getAlarm(), schedule.deploy);
+  const second = await takeDueTaskAlarm(storage, now + 21000);
+  assert.equal(second.lane, "deploy");
+  assert.equal((await storage.get("alarmSchedule")).ci, schedule.ci);
+});
+
+test("TaskRecord cancellation persists workspace cancelled and clears all alarm lanes", async () => {
+  const storage = makeStorage({ task: { taskId: "task-cancel", userId: "user-1", repo: "acme/repo", status: "EXECUTING", version: 1 } });
+  const record = new TaskRecord({ storage }, {});
+  await storage.put("workspaceExec", pendingState());
+  await scheduleTaskAlarm(storage, "workspace", Date.now() + 1000);
+  await scheduleTaskAlarm(storage, "deploy", Date.now() + 2000);
+  const response = await record.fetch(new Request("https://task.internal/update", { method: "POST", body: JSON.stringify({ taskId: "task-cancel", expectedVersion: 1, status: "CANCELLED", patch: { cancelRequestedAt: new Date().toISOString() } }) }));
+  assert.equal(response.status, 200);
+  assert.equal((await storage.get("workspaceExec")).status, "cancelled");
+  assert.equal(await storage.get("alarmSchedule"), undefined);
+  assert.equal(storage.getAlarm(), null);
+  await record.alarm();
+  assert.equal((await storage.get("workspaceExec")).status, "cancelled");
 });
