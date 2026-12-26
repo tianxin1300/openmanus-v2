@@ -16,10 +16,13 @@ import { writeSecretBinding, listSecretBindingsMetadata } from "../../src/orches
 
 function makeMemoryStorage() {
   const map = new Map();
+  let alarm = null;
   return {
     async get(k) { return map.has(k) ? structuredClone(map.get(k)) : undefined; },
     async put(k, v) { map.set(k, structuredClone(v)); },
     async delete(k) { map.delete(k); },
+    async setAlarm(when) { alarm = when; },
+    getAlarm() { return alarm; },
   };
 }
 
