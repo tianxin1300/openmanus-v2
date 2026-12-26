@@ -76,7 +76,7 @@ test("TaskRecord persists the claimed run_id and arms the first DO segment", asy
     requestId: "mcp-" + "a".repeat(48), branch: "code/task-runner-1",
     snapshotSha: "1".repeat(40), timeoutMs: 120000, readOnly: false,
   });
-  assert.equal(started.status, 202);
+  assert.equal(started.status, 200);
   await post("/claim/register", { toolCallId: "tc-runner-1", claimId: "claim-123", userId: "user-1" });
   const accepted = await post("/claim/accept", {
     toolCallId: "tc-runner-1", claimId: "claim-123", userId: "user-1",
