@@ -50,6 +50,8 @@ test("git apply --check rejects a patch that escapes the checkout", () => {
     const result = spawnSync("git", ["apply", "--check", patch], { cwd: repo, encoding: "utf8" });
     assert.notEqual(result.status, 0);
     assert.doesNotMatch(result.stdout + result.stderr, /applied successfully/);
+    const apply = spawnSync("git", ["apply", patch], { cwd: repo, encoding: "utf8" });
+    assert.notEqual(apply.status, 0);
     assert.equal(existsSync(join(root, "outside.txt")), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
