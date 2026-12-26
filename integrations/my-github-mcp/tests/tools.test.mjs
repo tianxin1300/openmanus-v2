@@ -1,4 +1,5 @@
 import test from "node:test";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import sodium from "libsodium-wrappers-sumo";
 import mcpWorker from "../worker.js";
@@ -37,6 +38,26 @@ async function withFetch(handler, fn) {
   globalThis.fetch = handler;
   try { await fn(); } finally { globalThis.fetch = original; }
 }
+function storedZipEntries(entries) {
+  const localParts = [], centralParts = [];
+  let offset = 0;
+  for (const [name, content] of entries) {
+    const filename = Buffer.from(name), data = Buffer.from(content), local = Buffer.alloc(30), central = Buffer.alloc(46);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0, 6); local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(filename.length, 26);
+    central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6); central.writeUInt16LE(0, 8); central.writeUInt16LE(0, 10);
+    central.writeUInt32LE(data.length, 20); central.writeUInt32LE(data.length, 24); central.writeUInt16LE(filename.length, 28); central.writeUInt32LE(offset, 42);
+    localParts.push(local, filename, data);
+    centralParts.push(central, filename);
+    offset += local.length + filename.length + data.length;
+  }
+  const centralSize = centralParts.reduce((sum, part) => sum + part.length, 0);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(centralSize, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...localParts, ...centralParts, end]);
+}
+
 function storedZipEntry(name, content) {
   const filename = Buffer.from(name), data = Buffer.from(content), local = Buffer.alloc(30), central = Buffer.alloc(46), end = Buffer.alloc(22);
   local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0, 6); local.writeUInt16LE(0, 8);
@@ -314,8 +335,10 @@ test("set_variable creates or updates without echoing the variable value", async
   });
 });
 
-test("download_artifact returns metadata and reads complete Runner logs by page", async () => {
-  const zip = storedZipEntry("command-0-stdout.log", "alpha\nbeta\ngamma");
+test("download_artifact validates the Runner manifest and reads complete logs by page", async () => {
+  const log = "alpha\nbeta\ngamma";
+  const manifest = JSON.stringify({ version: 1, files: [{ name: "command-0-stdout.log", size_bytes: Buffer.byteLength(log), total_lines: 3, sha256: createHash("sha256").update(log).digest("hex") }] });
+  const zip = storedZipEntries([["command-0-stdout.log", log], ["workspace-exec-manifest.json", manifest]]);
   await withFetch(async (input, init = {}) => {
     const url = new URL(typeof input === "string" ? input : input.url);
     if (url.pathname === "/repos/" + REPO + "/actions/artifacts/99") {
@@ -336,6 +359,9 @@ test("download_artifact returns metadata and reads complete Runner logs by page"
     assert.equal(first.total_lines, 3);
     assert.equal(first.total_pages, 2);
     assert.equal(first.has_next, true);
+    assert.equal(first.total_bytes, Buffer.byteLength(log));
+    assert.equal(first.manifest_total_bytes, Buffer.byteLength(log));
+    assert.equal(first.file_manifest[0].name, "command-0-stdout.log");
     const second = JSON.parse((await call("download_artifact", { artifact_id: 99, page: 2, page_size: 2 })).result.content[0].text);
     assert.equal(second.content, "gamma");
     assert.equal(second.has_next, false);
