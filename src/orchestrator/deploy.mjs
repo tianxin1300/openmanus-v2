@@ -118,7 +118,7 @@ function toolPayload(result) {
 
 export async function scheduleDeployFollowUpAlarm(state, task) {
   if (task?.deployStatus !== "pending") return;
-  await state.storage.setAlarm(Date.now() + 15000);
+  await scheduleTaskAlarm(state.storage, "deploy", Date.now() + 15000);
 }
 
 export async function syncPendingDeployment(env, task) {
