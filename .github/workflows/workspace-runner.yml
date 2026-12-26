@@ -403,7 +403,7 @@ jobs:
               child.on("close", (code, signal) => {
                 for (const stream of ["stdout", "stderr"]) if (pending[stream]) emit("output", { index, stream, lines: [pending[stream]] });
                 const durationMs = Date.now() - startedAt;
-error: logLimitExceeded ? { message: "runner_log_size_limit_exceeded" } : spawnError, durationMs, stdout: tail.stdout
+                resolve({ exitCode: code ?? 1, timedOut: Boolean(signal) && durationMs >= timeoutMs - 100, error: logLimitExceeded ? { message: "runner_log_size_limit_exceeded" } : spawnError, durationMs, stdout: tail.stdout, stderr: tail.stderr });
               });
             });
             const readOnlyMode = process.env.READ_ONLY === "true";
