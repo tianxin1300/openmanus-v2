@@ -977,6 +977,7 @@ const positiveId=(v,k)=>{const n=Number(v);if(!Number.isSafeInteger(n)||n<1)thro
 const BLOB_UPLOAD_TOOL_NAMES = new Set(["blob_upload_start", "blob_upload_append", "blob_upload_finalize"]);
 function blobUploadOwner(context, repo) {
   if (!context || context.direct_bearer === true || typeof context.user !== "string" || !context.user || typeof context.installation_id !== "string" || !context.installation_id) throw new Error("signed_upload_context_required");
+  if (context.repo !== repo) throw new Error("upload_repository_context_mismatch");
   return context.user + "|" + context.installation_id + "|" + repo;
 }
 function blobUploadNamespace(env) {
