@@ -53,8 +53,23 @@ export async function advanceWorkspaceExecAlarm({ env, task, storage, setAlarm }
   if (state.phase === "wait_claim") {
     const claim = await storage.get("claim:" + state.toolCallId);
     if (!claim?.claimed || !Number.isSafeInteger(Number(claim.runId))) {
-      await setAlarm(now + nextDelay(state.attempts || 0));
-      await save(storage, { ...state, attempts: (state.attempts || 0) + 1, lastCheckedAt: now });
+      if (state.readOnly) {
+        const listing = parseResult(await callGithubMcpTool(env, "list_runs", { repo: state.repo, event: "workflow_dispatch", branch: "main", per_page: 100, page: 1 }, { task }));
+        const runs = Array.isArray(listing) ? listing : listing?.workflow_runs || listing?.runs || [];
+        const found = runs.find((run) => run?.path?.includes(".github/workflows/workspace-runner.yml")
+          && run.event === "workflow_dispatch" && run.head_branch === "main"
+          && String(run.display_title || "").startsWith("Workspace Exec " + state.toolCallId + " · ")
+          && String(run.display_title || "").includes(state.requestId));
+        if (found?.id) {
+          state = { ...state, phase: "get_run", runId: Number(found.id), runUrl: found.html_url || null, attempts: 0 };
+          await save(storage, state);
+          await setAlarm(now + 1000);
+          return true;
+        }
+      }
+      const attempts = (state.attempts || 0) + 1;
+      await setAlarm(now + nextDelay(attempts));
+      await save(storage, { ...state, attempts, lastCheckedAt: now });
       return true;
     }
     state = { ...state, phase: "get_run", runId: Number(claim.runId), runUrl: claim.runUrl || null, attempts: 0 };
