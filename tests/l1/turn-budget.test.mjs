@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { clearTurnCaches, createTurn, instrumentEnv, nearLimit, rotationFor, runTurn, scrubEndpoints } from "../../src/shared/turn-budget.mjs";
-import { conversationFor, storedConversationId, startNewConversation, withConversation } from "../../frontend/js/api.mjs";
+import { clearStoredConversationId, conversationFor, storedConversationId, startNewConversation, withConversation } from "../../frontend/js/api.mjs";
+import { isTerminalStatus } from "../../frontend/js/progress.mjs";
 
 test("same conversation id is reused until the plus action starts a new one", () => {
   const first = conversationFor("o/r").conversationId;
@@ -69,4 +70,21 @@ test("three consecutive sends remain in one conversation", async () => {
   await withConversation("o/three", null, {}, send);
   await withConversation("o/three", null, {}, send);
   assert.equal(new Set(sent).size, 1);
+});
+
+test("deleted conversation ids can be cleared without affecting other repositories", () => {
+  const first = conversationFor("o/clear").conversationId;
+  const other = conversationFor("o/keep").conversationId;
+  clearStoredConversationId("o/clear");
+  assert.equal(storedConversationId("o/clear"), null);
+  assert.equal(storedConversationId("o/keep"), other);
+  assert.notEqual(conversationFor("o/clear").conversationId, first);
+});
+
+test("CHAT ends only the chat turn and is not a backend task terminal status", () => {
+  assert.equal(isTerminalStatus("CHAT"), false);
+  assert.equal(isTerminalStatus("EXECUTING"), false);
+  assert.equal(isTerminalStatus("VERIFYING"), false);
+  assert.equal(isTerminalStatus("DELIVERED"), true);
+  assert.equal(isTerminalStatus("FAILED"), true);
 });
