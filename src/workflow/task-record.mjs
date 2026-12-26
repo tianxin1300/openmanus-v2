@@ -150,7 +150,7 @@ export class TaskRecord {
     if (url.pathname.endsWith("/claim/accept")) {
       const body = await request.json();
       const result = await acceptClaim(this.state.storage, body);
-      if (result.status === 200) {
+      if (result.status === 200 && !result.alreadyClaimed) {
         const current = await this.state.storage.get("workspaceExec");
         if (current?.status === "pending" && current.toolCallId === body.toolCallId) {
           await this.state.storage.put("workspaceExec", { ...current, phase: "get_run", runId: Number(result.runId), runUrl: body.runUrl || null, attempts: 0 });
