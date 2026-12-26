@@ -546,29 +546,36 @@ test("download_artifact rejects ZIPs with more than 64 entries", async () => {
   });
 });
 
-test("download_artifact independently rejects manifest file-list, size_bytes, and total_lines tampering", async () => {
+async function assertWorkspaceManifestRejected(id, manifestFiles, expectedError) {
   const name = "command-0-stdout.log";
   const content = "one\ntwo";
   const digest = createHash("sha256").update(content).digest("hex");
-  const validEntry = { name, size_bytes: Buffer.byteLength(content), total_lines: 2, sha256: digest };
-  const cases = [
-    { id: 108, mutate: (entry) => ({ ...entry, name: "command-9-stdout.log" }), error: /workspace_log_manifest_file_set_mismatch/ },
-    { id: 109, mutate: (entry) => ({ ...entry, size_bytes: entry.size_bytes + 1 }), error: /workspace_log_manifest_integrity_mismatch/ },
-    { id: 110, mutate: (entry) => ({ ...entry, total_lines: entry.total_lines + 1 }), error: /workspace_log_manifest_integrity_mismatch/ },
-    { id: 111, mutate: () => null, error: /workspace_log_manifest_invalid/ },
-  ];
-  for (const item of cases) {
-    const manifest = JSON.stringify({ version: 1, files: item.id === 111 ? [] : [item.mutate(validEntry)] });
-    const zip = storedZipEntries([[name, content], ["workspace-exec-manifest.json", manifest]]);
-    await withFetch(async (url) => {
-      if (String(url).endsWith("/actions/artifacts/" + item.id)) return json({ id: item.id, name: "workspace-exec-manifest-tamper", size_in_bytes: zip.length, expired: false });
-      if (String(url).endsWith("/actions/artifacts/" + item.id + "/zip")) return new Response(zip);
-      throw new Error("unexpected manifest tamper artifact URL " + url);
-    }, async () => {
-      const response = await call("download_artifact", { artifact_id: item.id, page: 1 });
-      assert.match(JSON.stringify(response), item.error);
-    });
-  }
+  const manifest = JSON.stringify({ version: 1, files: manifestFiles({ name, size_bytes: Buffer.byteLength(content), total_lines: 2, sha256: digest }) });
+  const zip = storedZipEntries([[name, content], ["workspace-exec-manifest.json", manifest]]);
+  await withFetch(async (url) => {
+    if (String(url).endsWith("/actions/artifacts/" + id)) return json({ id, name: "workspace-exec-manifest-tamper", size_in_bytes: zip.length, expired: false });
+    if (String(url).endsWith("/actions/artifacts/" + id + "/zip")) return new Response(zip);
+    throw new Error("unexpected manifest tamper artifact URL " + url);
+  }, async () => {
+    const response = await call("download_artifact", { artifact_id: id, page: 1 });
+    assert.match(JSON.stringify(response), expectedError);
+  });
+}
+
+test("download_artifact rejects a tampered manifest file list", async () => {
+  await assertWorkspaceManifestRejected(108, (entry) => [{ ...entry, name: "command-9-stdout.log" }], /workspace_log_manifest_file_set_mismatch/);
+});
+
+test("download_artifact rejects tampered manifest size_bytes", async () => {
+  await assertWorkspaceManifestRejected(109, (entry) => [{ ...entry, size_bytes: entry.size_bytes + 1 }], /workspace_log_manifest_integrity_mismatch/);
+});
+
+test("download_artifact rejects tampered manifest total_lines", async () => {
+  await assertWorkspaceManifestRejected(110, (entry) => [{ ...entry, total_lines: entry.total_lines + 1 }], /workspace_log_manifest_integrity_mismatch/);
+});
+
+test("download_artifact rejects an empty manifest file list", async () => {
+  await assertWorkspaceManifestRejected(111, () => [], /workspace_log_manifest_invalid/);
 });
 
 test("rerun_failed_jobs invokes the failed-jobs-only endpoint", async () => {
