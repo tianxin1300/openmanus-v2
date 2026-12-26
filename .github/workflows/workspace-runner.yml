@@ -138,6 +138,7 @@ jobs:
           RESPONSE="$(curl -sS -m 20 -X POST "$WORKER_URL/api/runner/claim" -H "content-type: application/json" -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" --data "$BODY" || true)"
           TOKEN="$(printf '%s' "$RESPONSE" | jq -r '.token // empty' 2>/dev/null || true)"
           if [ -z "$TOKEN" ]; then
+            if [ "$READ_ONLY" != "true" ]; then echo "::error::runner_task_branch_claim_failed"; exit 1; fi
             CLAIM_ERR="$(printf '%s' "$RESPONSE" | jq -r '.error // "no_response"' 2>/dev/null | head -c 80 || echo "no_response")"
             echo "STREAM_CLAIM_REASON=claim_rejected:${CLAIM_ERR}"
             echo "stream_claim_status=failed" >> "$GITHUB_OUTPUT"
