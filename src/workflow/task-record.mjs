@@ -120,8 +120,35 @@ export class TaskRecord {
     }
     if (url.pathname.endsWith("/claim/register")) return Response.json(await registerClaim(this.state.storage, await request.json()));
     if (url.pathname.endsWith("/claim/close")) return Response.json(await closeClaim(this.state.storage, (await request.json())?.toolCallId));
+    if (url.pathname.endsWith("/workspace-exec/start")) {
+      const body = await request.json().catch(() => ({}));
+      const task = await this.state.storage.get("task");
+      if (!task || task.taskId !== body.taskId || task.repo !== body.repo || !body.toolCallId || !body.requestId || !body.branch || !/^[0-9a-f]{40}$/.test(String(body.snapshotSha || ""))) return Response.json({ error: "workspace_exec_identity_invalid" }, { status: 400 });
+      const current = await this.state.storage.get("workspaceExec");
+      if (current?.status === "pending") return Response.json({ error: "workspace_exec_already_pending" }, { status: 409 });
+      const state = { status: "pending", phase: "wait_claim", repo: task.repo, taskId: task.taskId, toolCallId: body.toolCallId, requestId: body.requestId, branch: body.branch, snapshotSha: body.snapshotSha, startedAt: Date.now(), deadlineAt: Date.now() + Math.min(330000, Math.max(30000, Number(body.timeoutMs) + 45000)), attempts: 0, runId: null, runUrl: null };
+      await this.state.storage.put("workspaceExec", state);
+      await this.state.storage.setAlarm(Date.now() + 1000);
+      return Response.json({ ok: true, status: state.status });
+    }
+    if (url.pathname.endsWith("/workspace-exec/finish")) {
+      const body = await request.json().catch(() => ({}));
+      const current = await this.state.storage.get("workspaceExec");
+      if (!current || current.toolCallId !== body.toolCallId) return Response.json({ error: "workspace_exec_not_found" }, { status: 404 });
+      const next = { ...current, status: body.status === "completed" ? "completed" : "failed", phase: "finished", error: body.error || null, completedAt: Date.now() };
+      await this.state.storage.put("workspaceExec", next);
+      return Response.json(next);
+    }
     if (url.pathname.endsWith("/claim/accept")) {
-      const result = await acceptClaim(this.state.storage, await request.json());
+      const body = await request.json();
+      const result = await acceptClaim(this.state.storage, body);
+      if (result.status === 200) {
+        const current = await this.state.storage.get("workspaceExec");
+        if (current?.status === "pending" && current.toolCallId === body.toolCallId) {
+          await this.state.storage.put("workspaceExec", { ...current, phase: "get_run", runId: Number(result.runId), runUrl: body.runUrl || null, attempts: 0 });
+          await this.state.storage.setAlarm(Date.now() + 1000);
+        }
+      }
       return Response.json(result, { status: result.status });
     }
     if (url.pathname.endsWith("/claim/ingest")) {
