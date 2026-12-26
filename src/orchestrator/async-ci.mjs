@@ -34,7 +34,7 @@ export function buildPendingCiTimeoutUpdate(task, nowMs = Date.now()) {
 export async function scheduleCiFollowUpAlarm(state, task, delayMs = 12000) {
   if (!task || task.status !== "AWAITING_APPROVAL" || task.ci?.status !== "pending") return;
   if (!state?.storage?.setAlarm) throw new Error("ci_alarm_storage_unavailable");
-  await state.storage.setAlarm(Date.now() + (isPendingCiExpired(task) ? 500 : Math.max(500, delayMs)));
+  await scheduleTaskAlarm(state.storage, "ci", Date.now() + (isPendingCiExpired(task) ? 500 : Math.max(500, delayMs)));
 }
 
 export async function requestCiFollowUpSchedule(env, task, delayMs = 12000) {
