@@ -45,6 +45,7 @@ function makeRepoHarness({ repo, branch, initialSha, initialFiles = {} }) {
   const commits = new Map([[initialSha, new Map(files)]]);
   const mcpCalls = [];
   let dispatchedToolCallId = "";
+  let onDispatch = null;
   const nextSha = () => {
     seq += 1;
     const s = ("0000000000000000000000000000000000000000" + seq.toString(16)).slice(-40);
