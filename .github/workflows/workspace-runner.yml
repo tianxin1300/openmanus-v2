@@ -581,7 +581,7 @@ error: logLimitExceeded ? { message: "runner_log_size_limit_exceeded" } : spawnE
             });
             const entries = files.map((name) => {
               const bytes = readFileSync(join(dir, name));
-              return { name, size_bytes: bytes.length, total_lines: bytes.toString("utf8").split("\\n").length, sha256: createHash("sha256").update(bytes).digest("hex") };
+              return { name, size_bytes: bytes.length, total_lines: bytes.toString("utf8").split("\n").length, sha256: createHash("sha256").update(bytes).digest("hex") };
             });
             writeFileSync(join(dir, "workspace-exec-manifest.json"), JSON.stringify({ version: 1, files: entries }, null, 2));
           '
