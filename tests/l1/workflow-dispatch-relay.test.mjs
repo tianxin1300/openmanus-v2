@@ -286,6 +286,9 @@ test("Workspace Runner accepts bounded Git blob patches and retains complete com
   assert.match(relay, /relay_workspace_patch_blob_sha_invalid/);
   assert.match(worker, /repository_tree_read_failed/);
   assert.match(worker, /repository_blob_read_failed/);
+  assert.match(worker, /artifact_archive_download_failed_http_/);
+  assert.match(worker, /total_pages:totalPages/);
+  assert.match(worker, /page_size:pageSize/);
 });
 
 test("Workspace Runner writes stdout, stderr, and execution evidence outside the checkout", async () => {
