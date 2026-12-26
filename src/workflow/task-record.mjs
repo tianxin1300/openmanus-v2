@@ -150,7 +150,7 @@ export class TaskRecord {
         const current = await this.state.storage.get("workspaceExec");
         if (current?.status === "pending" && current.toolCallId === body.toolCallId) {
           await this.state.storage.put("workspaceExec", { ...current, phase: "get_run", runId: Number(result.runId), runUrl: body.runUrl || null, attempts: 0 });
-          await this.state.storage.setAlarm(Date.now() + 1000);
+          await scheduleTaskAlarm(this.state.storage, "workspace", Date.now() + 1000);
         }
       }
       return Response.json(result, { status: result.status });
