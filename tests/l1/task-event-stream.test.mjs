@@ -171,7 +171,10 @@ test("runner claims a one-time token after run verification and streams deduplic
   assert.equal((await handleRunnerClaim(claimRequest({ ...identity, branch: "code/another-task", run_id: 4242, run_attempt: 1 }), env, RUNNER)).status, 404);
   const claimed = await handleRunnerClaim(claimRequest({ ...identity, run_id: 4242, run_attempt: 1 }), env, RUNNER);
   assert.equal(claimed.status, 200);
-  const { token } = await claimed.json();
+  const claimPayload = await claimed.json();
+  const { token } = claimPayload;
+  assert.equal(claimPayload.runId, 4242);
+  assert.equal(claimPayload.runUrl, "https://github.com/acme-org/test-repo/actions/runs/4242");
   assert.match(token, /^[A-Za-z0-9_-]{43}$/);
   assert.ok(calls.some((c) => c.name === "get_run" && c.arguments.run_id === 4242));
   assert.equal((await handleRunnerClaim(claimRequest({ ...identity, run_id: 4242, run_attempt: 1 }), env, RUNNER)).status, 409);
