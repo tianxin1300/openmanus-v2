@@ -37,12 +37,12 @@ async function ensureConversation(env, user, repo, id, message) {
   return true;
 }
 
-async function keepFailedTurn(env, user, repo, id, message, reply) {
+async function keepFailedTurn(env, user, repo, id, message, reply, modelUsed = null) {
   const record = await getTaskRecord(env, user.userId, repo, id);
   if (!record || record.userId !== user.userId || record.repo !== repo) return null;
   const at = new Date().toISOString();
-  const turns = [{ role: "user", content: message, at }, { role: "assistant", content: reply, kind: "chat", at }];
-  return updateTaskRecord(env, record, null, { messages: [...(record.messages || []), ...turns], updatedAt: at });
+  const turns = [{ role: "user", content: message, at }, { role: "assistant", content: reply, kind: "chat", ...(modelUsed ? { modelUsed } : {}), at }];
+  return updateTaskRecord(env, record, null, { messages: [...(record.messages || []), ...turns], ...(modelUsed ? { modelUsed } : {}), updatedAt: at });
 }
 
 function guardProvider(provider, turn, preferredModel) {
@@ -121,9 +121,10 @@ async function runChat(request, env, user, turn) {
     return response;
   } catch (error) {
     const reply = turn.stopped ? budgetMessage(turn) : "请求失败：服务处理本轮时出错，消息已保留在本对话中。";
-    const saved = threadId && repo ? await keepFailedTurn(env, user, repo, threadId, message, reply).catch(() => null) : null;
+    const lastSuccessfulModel = turn.lastSuccessfulModel && options.provider?.lastUsed ? options.provider.lastUsed : null;
+    const saved = threadId && repo ? await keepFailedTurn(env, user, repo, threadId, message, reply, lastSuccessfulModel).catch(() => null) : null;
     if (!turn.stopped) throw error;
-    return json({ kind: "chat", error: "subrequest_budget_near_limit", reply, ...(saved ? { threadId: saved.taskId, task: saved } : {}) });
+    return json({ kind: "chat", error: "subrequest_budget_near_limit", reply, ...(lastSuccessfulModel ? { modelUsed: lastSuccessfulModel } : {}), ...(saved ? { threadId: saved.taskId, task: saved } : {}) });
   }
 }
 
