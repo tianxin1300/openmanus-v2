@@ -24,6 +24,11 @@ on:
         description: JSON array of validated workspace commands
         required: true
         type: string
+      patch_blob_sha:
+        description: Optional Git blob SHA for a binary-safe patch payload (maximum 20 MiB)
+        required: false
+        default: ""
+        type: string
       timeout_sec:
         description: Command batch timeout in seconds (10-300)
         required: false
@@ -146,6 +151,28 @@ jobs:
           ref: ${{ inputs.branch }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Download and validate patch blob
+        if: inputs.patch_blob_sha != ''
+        env:
+          PATCH_BLOB_SHA: ${{ inputs.patch_blob_sha }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$PATCH_BLOB_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::invalid_patch_blob_sha"; exit 1; fi
+          RESPONSE="$(mktemp)"
+          trap 'rm -f "$RESPONSE"' EXIT
+          STATUS="$(curl -sS -o "$RESPONSE" -w '%{http_code}' -H "Authorization: Bearer $GITHUB_TOKEN" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' "https://api.github.com/repos/$GITHUB_REPOSITORY/git/blobs/$PATCH_BLOB_SHA")"
+          if [ "$STATUS" != "200" ]; then echo "::error::patch_blob_download_failed_http_$STATUS"; exit 1; fi
+          SIZE="$(jq -r '.size // 0' "$RESPONSE")"
+          if ! [[ "$SIZE" =~ ^[0-9]+$ ]] || [ "$SIZE" -lt 1 ] || [ "$SIZE" -gt 20971520 ]; then echo "::error::patch_blob_size_out_of_range"; exit 1; fi
+          if [ "$(jq -r '.encoding // ""' "$RESPONSE")" != "base64" ]; then echo "::error::patch_blob_encoding_invalid"; exit 1; fi
+          mkdir -p .runner-input
+          jq -r '.content' "$RESPONSE" | tr -d '\n' | base64 -d > .runner-input/patch.diff
+          ACTUAL_SIZE="$(wc -c < .runner-input/patch.diff | tr -d ' ')"
+          if [ "$ACTUAL_SIZE" != "$SIZE" ]; then echo "::error::patch_blob_size_mismatch"; exit 1; fi
+          sha256sum .runner-input/patch.diff
+          chmod 0444 .runner-input/patch.diff
 
       - name: Verify snapshot SHA
         if: inputs.snapshot_sha != ''
@@ -310,7 +337,7 @@ jobs:
               throw new Error("commands_count_out_of_range");
             }
             const allowedBins = new Set(["node", "npm", "git", "ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "echo", "pwd", "test", "mkdir", "cp", "mv"]);
-            const allowedGit = new Set(["status", "diff", "log", "show", "rev-parse", "ls-files", "add", "branch", "grep", "stash"]);
+            const allowedGit = new Set(["status", "diff", "log", "show", "rev-parse", "ls-files", "add", "branch", "grep", "stash", "apply"]);
             const allowedNpm = new Set(["test", "run", "ci", "ls", "audit", "--version"]);
             const allowedNpmScripts = new Set(["test", "build", "lint", "typecheck", "check"]);
             const nodeDeniedFlags = new Set(["-e", "--eval", "-p", "--print"]);
