@@ -149,7 +149,7 @@ export async function handleRunnerClaim(request, env, principal) {
     return json({ error: "run_verification_unavailable" }, 502);
   }
   if (!runMatchesClaim(run, { runId, repo: resolved.pointer.repo, toolCallId: resolved.toolCallId })) return json({ error: "run_not_verified" }, 403);
-  const token = base64url(crypto.getRandomValues(new Uint8Array(32)));
+  const token = await deriveClaimToken(env, { toolCallId: resolved.toolCallId, claimId: resolved.claimId, runId, userId: resolved.pointer.userId });
   const response = await post(resolved.stub, "/claim/accept", {
     toolCallId: resolved.toolCallId, claimId: resolved.claimId, userId: resolved.pointer.userId,
     runId, runCreatedAt: run.created_at, runUrl: run.html_url || null, tokenHash: await sha256Hex(token),
