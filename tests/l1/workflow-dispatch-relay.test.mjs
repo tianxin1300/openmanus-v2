@@ -290,6 +290,9 @@ test("Workspace Runner accepts bounded Git blob patches and retains complete com
   assert.match(worker, /artifact_archive_download_failed_http_/);
   assert.match(worker, /total_pages:totalPages/);
   assert.match(worker, /page_size:pageSize/);
+  const integrationTests = await read("../../integrations/my-github-mcp/tests/tools.test.mjs");
+  assert.match(integrationTests, /reads complete Runner logs by page/);
+  assert.match(integrationTests, /total_pages, 2/);
 });
 
 test("Workspace Runner writes stdout, stderr, and execution evidence outside the checkout", async () => {
