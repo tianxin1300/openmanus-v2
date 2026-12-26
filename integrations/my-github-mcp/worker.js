@@ -97,7 +97,7 @@ async function gh(path, token, options = {}) {
 
 const TRUSTED_WORKFLOW_BLOB_SHA = Object.freeze({
   ".github/workflows/controlled-workflow-dispatch-relay.yml": "e9114bbecb3aa2f2fec26494eb9c814a1551320b",
-  ".github/workflows/workspace-runner.yml": "454bd6b790c27dd993ade50e11d6b4146933cb16",
+  ".github/workflows/workspace-runner.yml": "0d61d8321f0d75f9977338f44e34022f6efbba42",
 });
 function decodeWorkflowContent(encoded) {
   const binary = atob(String(encoded || "").replace(/\s/g, ""));
