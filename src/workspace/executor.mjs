@@ -409,6 +409,12 @@ export async function executeWorkspaceTool({
     return { ok: false, status: "failed", error: "invalid_request_id", request_id: boundRequestId, branch: execBranch, run_url: null, logs: ["invalid_request_id"], ...(warnings.length ? { warnings } : {}) };
   }
   const requestId = boundRequestId || ("mcp-" + [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join(""));
+  if (!runnerDispatch) {
+    const startResponse = await taskRecordStub(env, task.userId, repo, task.taskId).fetch("https://task.internal/workspace-exec/start", {
+      method: "POST", body: JSON.stringify({ taskId: task.taskId, repo, toolCallId: callId, requestId, branch: execBranch, snapshotSha: beforeSha, timeoutMs, readOnly: isReadOnlyExec }),
+    });
+    if (!startResponse.ok) return { ok: false, status: "failed", error: "workspace_exec_schedule_failed_http_" + startResponse.status, branch: execBranch, request_id: requestId, logs: ["workspace_exec_schedule_failed"] };
+  }
   let execResult;
   try {
     execResult = await dispatch({
