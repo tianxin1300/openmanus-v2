@@ -383,7 +383,7 @@ test("workspace-runner.yml securely collects sandbox results into the single RES
   assert.match(yml, /sudo chown nobody:nogroup "\$SANDBOX_RESULT_DIR"/);
   assert.match(yml, /"RUNNER_TEMP=\$SANDBOX_RESULT_DIR"/);
   assert.match(yml, /mkdirSync\(resultDir, \{ recursive: true \}\)/);
-  assert.match(yml, /sudo env RUNNER_UID="\$\(id -u\)" RUNNER_GID="\$\(id -g\)" node scripts\/runner-collect-results\.mjs "\$SANDBOX_RESULT_DIR" "\$RESULT_DIR" "\$COMMAND_COUNT"/);
+  assert.match(yml, /sudo env RUNNER_UID="\$\(id -u\)" RUNNER_GID="\$\(id -g\)" "\$\(command -v node\)" scripts\/runner-collect-results\.mjs "\$SANDBOX_RESULT_DIR" "\$RESULT_DIR" "\$COMMAND_COUNT"/);
   assert.doesNotMatch(yml, /compgen -G "\$SANDBOX_RESULT_DIR\/command-\*\.log"/);
   assert.doesNotMatch(yml, /sudo cp "\$SANDBOX_RESULT_DIR"\/command-\*\.log/);
   assert.match(yml, /workspace-exec-result-collected/);
