@@ -99,7 +99,6 @@ export async function runChatToolLoop({
     { type: "tool.mounted", data: { count: allTools.length, tools: allTools.slice(0, 40).map((t) => t.name), advertisedCount: mountDiagnostics.advertisedCount, mountedCount: mountDiagnostics.mountedCount, duplicateTools: mountDiagnostics.duplicateTools, filteredTools: mountDiagnostics.filteredTools, missingRequired: mountDiagnostics.missingRequired } },
   ]);
   await safeAudit(env, targetTask, "mcp.tools.mounted", { count: allTools.length, diagnostics: mountDiagnostics });
-
   const sysPrompt = [
     "你是 OpenManus 工程助手，从第一轮起已挂载全部 my-github-mcp 工具与 workspace_exec 终端工具。",
     "当前仓库：" + (repo || "未选择") + (boundBranch ? "；当前绑定分支：" + boundBranch : "；默认分支：main") + "。",
