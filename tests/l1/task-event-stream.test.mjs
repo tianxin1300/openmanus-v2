@@ -185,6 +185,7 @@ test("runner claims a one-time token after run verification and streams deduplic
   const retriedPayload = await retriedClaim.json();
   assert.equal(retriedPayload.idempotent, true);
   assert.equal(retriedPayload.token, token);
+  assert.equal(retriedPayload.runUrl, "https://github.com/acme-org/test-repo/actions/runs/4242");
   assert.equal(calls.filter((call) => call.name === "get_run").length, 1);
 
   const batch = { ...identity, seq: 1, events: [{ type: "command.started", data: { index: 0, command: "npm test" } }, { type: "output", data: { index: 0, stream: "stdout", lines: ["ok 1"] } }, { type: "status", data: { to: "DELIVERED" } }] };
