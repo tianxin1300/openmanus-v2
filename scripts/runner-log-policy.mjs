@@ -49,10 +49,14 @@ export function sanitizeRunnerArtifacts(resultDir) {
   }
   const resultPath = join(resultDir, "workspace-exec-result.json");
   if (names.includes("workspace-exec-result.json")) {
-    const original = readFileSync(resultPath, "utf8");
-    const safe = redactLogText(original);
-    JSON.parse(safe);
-    writeFileSync(resultPath, safe, "utf8");
+    const original = JSON.parse(readFileSync(resultPath, "utf8"));
+    const sanitize = value => {
+      if (typeof value === "string") return redactLogText(value);
+      if (Array.isArray(value)) return value.map(sanitize);
+      if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, sanitize(item)]));
+      return value;
+    };
+    writeFileSync(resultPath, JSON.stringify(sanitize(original)), "utf8");
   }
   return { files: logs.length, total_bytes: totalBytes };
 }
