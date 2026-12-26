@@ -171,12 +171,13 @@ jobs:
           SIZE="$(jq -r '.size // 0' "$RESPONSE")"
           if ! [[ "$SIZE" =~ ^[0-9]+$ ]] || [ "$SIZE" -lt 1 ] || [ "$SIZE" -gt 20971520 ]; then echo "::error::patch_blob_size_out_of_range"; exit 1; fi
           if [ "$(jq -r '.encoding // ""' "$RESPONSE")" != "base64" ]; then echo "::error::patch_blob_encoding_invalid"; exit 1; fi
-          mkdir -p .runner-input
-          jq -r '.content' "$RESPONSE" | tr -d '\n' | base64 -d > .runner-input/patch.diff
-          ACTUAL_SIZE="$(wc -c < .runner-input/patch.diff | tr -d ' ')"
+          PATCH_FILE="$RUNNER_TEMP/patch.diff"
+          jq -r '.content' "$RESPONSE" | tr -d '\n' | base64 -d > "$PATCH_FILE"
+          ACTUAL_SIZE="$(wc -c < "$PATCH_FILE" | tr -d ' ')"
           if [ "$ACTUAL_SIZE" != "$SIZE" ]; then echo "::error::patch_blob_size_mismatch"; exit 1; fi
-          sha256sum .runner-input/patch.diff
-          chmod 0444 .runner-input/patch.diff
+          ACTUAL_BLOB_SHA="$(git hash-object "$PATCH_FILE")"
+          if [ "$ACTUAL_BLOB_SHA" != "$PATCH_BLOB_SHA" ]; then echo "::error::patch_blob_sha_mismatch"; exit 1; fi
+          chmod 0444 "$PATCH_FILE"
 
       - name: Verify snapshot SHA
         if: inputs.snapshot_sha != ''
@@ -204,6 +205,8 @@ jobs:
           CLAIM_ID: ${{ inputs.claim_id }}
           TENANT_KEY: ${{ inputs.tenant_key }}
           READ_ONLY: ${{ inputs.read_only }}
+          TARGET_BRANCH: ${{ inputs.branch }}
+          PATCH_FILE: ${{ runner.temp }}/patch.diff
           INPUT_REPO: ${{ inputs.repo }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.RUNNER_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.RUNNER_ACCESS_CLIENT_SECRET }}
@@ -328,7 +331,9 @@ jobs:
             "COMMANDS_JSON=$COMMANDS_JSON" \
             "TASK_ID=$TASK_ID" \
             "TOOL_CALL_ID=$TOOL_CALL_ID" \
-            "READ_ONLY=$READ_ONLY" \
+             "READ_ONLY=$READ_ONLY" \
+             "TARGET_BRANCH=$TARGET_BRANCH" \
+             "PATCH_FILE=$PATCH_FILE" \
             "RUNNER_TEMP=$SANDBOX_RESULT_DIR"
           set +e
           sudo -u nobody -- /usr/bin/env -i "${SANDBOX_ENV_ARGS[@]}" node --input-type=module -e '
@@ -336,15 +341,18 @@ jobs:
             import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
             import { join } from "node:path";
             const commands = JSON.parse(process.env.COMMANDS_JSON || "[]");
-            const beforeSha = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+             const beforeSha = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+             const expectedBranch = process.env.TARGET_BRANCH;
+             if (spawnSync("git", ["branch", "--show-current"], { encoding: "utf8" }).stdout.trim() !== expectedBranch) throw new Error("runner_task_branch_mismatch");
             if (!Array.isArray(commands) || commands.length < 1 || commands.length > 20) {
               throw new Error("commands_count_out_of_range");
             }
-            if (existsSync(".runner-input/patch.diff")) {
+             const patchPath = process.env.PATCH_FILE || "";
+             if (patchPath && existsSync(patchPath)) {
               if (commands.length > 18) throw new Error("patch_command_budget_exceeded");
               commands.unshift(
-                { ok: true, command: "git apply --check .runner-input/patch.diff", binary: "git", args: ["apply", "--check", ".runner-input/patch.diff"] },
-                { ok: true, command: "git apply .runner-input/patch.diff", binary: "git", args: ["apply", ".runner-input/patch.diff"] }
+               { ok: true, command: "git apply --check [verified patch blob]", binary: "git", args: ["apply", "--check", patchPath] },
+               { ok: true, command: "git apply [verified patch blob]", binary: "git", args: ["apply", patchPath] }
               );
             }
             const allowedBins = new Set(["node", "npm", "git", "ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "echo", "pwd", "test", "mkdir", "cp", "mv"]);
@@ -435,6 +443,10 @@ jobs:
           sudo chmod -R u+rwX "$RESULT_DIR"
           exit "$EXEC_STATUS"
 
+      - name: Remove patch input before staging task changes
+        if: always()
+        run: rm -f "$RUNNER_TEMP/patch.diff"
+
       - name: Commit task branch updates without credentials
         id: commit_task_branch
         if: inputs.read_only != 'true'
@@ -476,8 +488,10 @@ jobs:
           BEFORE_SHA="$(git rev-parse HEAD)"
           CHANGED_PATHS=""
           git reset --mixed HEAD
+           rm -rf .runner-input
           if [ -n "$(git status --porcelain)" ]; then
             git add -A
+             if git diff --cached --name-only | grep -Eq '^\.runner-input(/|$)'; then echo "::error::runner_input_must_not_be_committed"; exit 1; fi
             git reset -- .env .env.* .git-credentials .npmrc .ssh .aws id_rsa id_ed25519 secrets.json '*.pem' '*.key' '*.p12' '*.pfx' 2>/dev/null || true
             if [ -n "$(git diff --cached --name-only)" ]; then
               CHANGED_PATHS="$(git diff --cached --name-only | paste -sd, -)"
