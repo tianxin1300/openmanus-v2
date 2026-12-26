@@ -158,6 +158,9 @@ test("runner claims a one-time token after run verification and streams deduplic
   await createTaskRecord(env, task);
   const registered = await registerRunnerClaim(env, task, "tc-live");
   assert.equal(registered?.ok, true);
+  const otherOwner = await registerRunnerClaim(env, { ...task, userId: "user-2", taskId: "task-stream-other" }, "tc-other-user");
+  assert.equal(otherOwner.ok, false);
+  assert.equal(otherOwner.reason, "runner_branch_owned_by_another_task");
   assert.match(registered.claimId, /^[A-Za-z0-9_-]{32,128}$/);
   assert.match(registered.tenantKey, /^[0-9a-f]{64}$/);
   const identity = { repo: REPO, task_id: task.taskId, tool_call_id: "tc-live", claim_id: registered.claimId, tenant_key: registered.tenantKey };
