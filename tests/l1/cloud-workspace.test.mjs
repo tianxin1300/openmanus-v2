@@ -265,7 +265,6 @@ test("workspace_exec runs batched commands via runner, blocks injection, and rec
   assert.equal(okRes.request_id, dispatched.requestId);
   assert.equal(dispatched.timeoutSec, 45); assert.equal(dispatched.patchBlobSha, "c".repeat(40)); assert.equal(dispatched.readOnly, false);
 
-
   assert.deepEqual(dispatched.commands.map((item) => item.command), ["npm test", "git status"]);
   assert.deepEqual(dispatched.commands[0].args, ["test"]);
   assert.ok(okRes.snapshot_id.startsWith("snap-"));
@@ -279,7 +278,6 @@ test("workspace_exec runs batched commands via runner, blocks injection, and rec
   const blockEv = events.find((e) => e.payload.tool_call_id === "tc-block-1" && e.type === "workspace.exec.blocked");
   assert.ok(blockEv);
 });
-
 
 test("workspace_exec dispatch failures become terminal results with the original error", async () => { const { env, principal, task } = await makeWorkspaceEnv(); const failed = await executeWorkspaceTool({ env, principal, task, toolName: "workspace_exec", args: { commands: ["git branch --show-current"], timeout_ms: 10000 }, agentProvider: "gpt", toolCallId: "tc-dispatch-failed", runnerDispatch: async () => { throw new Error("github_mcp_tool_error:request_id_mismatch"); } });
   assert.equal(failed.ok, false); assert.equal(failed.status, "failed"); assert.equal(failed.error, "github_mcp_tool_error:request_id_mismatch"); assert.deepEqual(failed.logs, ["github_mcp_tool_error:request_id_mismatch"]); });
@@ -452,7 +450,6 @@ test("secret write API writes CF and GH targets with zero plaintext in response 
   assert.equal(metaRes.status, 200);
   assert.equal((await metaRes.text()).includes(dummyVal), false);
 });
-
 
 test("workspace_exec cancels timed-out runner and records tool_call_id in the evidence ledger", async () => {
   const { env, principal, task, harness, initialSha, readAuditEvents, readLedger } = await makeWorkspaceEnv();
