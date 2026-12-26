@@ -24,6 +24,11 @@ export async function clearTaskAlarm(storage, lane) {
   return null;
 }
 
+export async function clearAllTaskAlarms(storage) {
+  await storage.delete(SCHEDULE_KEY);
+  await storage.deleteAlarm?.();
+}
+
 export async function takeDueTaskAlarm(storage, nowMs = Date.now()) {
   const schedule = await storage.get(SCHEDULE_KEY) || {};
   const due = Object.entries(schedule).filter(([, at]) => Number.isFinite(at) && at <= nowMs)
