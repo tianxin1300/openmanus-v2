@@ -154,7 +154,7 @@ export async function acceptClaim(storage, body, nowMs = Date.now()) {
   if (!Number.isFinite(runCreatedMs) || runCreatedMs < claim.dispatchedAt - 5000) return { status: 409, error: "run_predates_dispatch" };
   const next = { ...claim, claimed: true, runId: body.runId, tokenHash: body.tokenHash, tokenExpiresAt: nowMs + STREAM_TOKEN_TTL_MS };
   await storage.put("claim:" + body.toolCallId, next);
-  return { status: 200, expiresAt: new Date(next.tokenExpiresAt).toISOString() };
+  return { status: 200, expiresAt: new Date(next.tokenExpiresAt).toISOString(), runId: next.runId };
 }
 
 export async function verifyClaimBatch(storage, body, nowMs = Date.now()) {
