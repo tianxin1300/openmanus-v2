@@ -95,11 +95,15 @@ async function gh(path, token, options = {}) {
   return { response, data, raw };
 }
 
+const TRUSTED_WORKFLOW_BLOB_SHA = Object.freeze({
+  ".github/workflows/controlled-workflow-dispatch-relay.yml": "e9114bbecb3aa2f2fec26494eb9c814a1551320b",
+  ".github/workflows/workspace-runner.yml": "263969cdc5ce629eb76fad82c5d10af71335c1af",
+});
 function decodeWorkflowContent(encoded) {
   const binary = atob(String(encoded || "").replace(/\s/g, ""));
   return Uint8Array.from(binary, char => char.charCodeAt(0));
 }
-async function repositoryFileSource(token, repo, path) {
+export async function repositoryFileSource(token, repo, path) {
   const encodedPath = path.split("/").map(encodeURIComponent).join("/");
   const result = await gh("/repos/" + repo + "/contents/" + encodedPath + "?ref=main", token);
   let bytes = null;
@@ -129,6 +133,8 @@ async function repositoryFileSource(token, repo, path) {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", payload));
   const blobSha = Array.from(digest, value => value.toString(16).padStart(2, "0")).join("");
   if (!/^[0-9a-f]{40}$/.test(expectedSha) || blobSha !== expectedSha) throw new Error("repository_blob_sha_mismatch:" + path);
+  const trustedBlobSha = TRUSTED_WORKFLOW_BLOB_SHA[path];
+  if (trustedBlobSha && blobSha !== trustedBlobSha) throw new Error("trusted_workflow_anchor_mismatch:" + path);
   return new TextDecoder().decode(bytes).replace(/\r\n/g, "\n").replace(/\\n/g, "\n");
 }
 async function workflowSource(token, repo, filename) {
