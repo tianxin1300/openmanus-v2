@@ -386,6 +386,12 @@ test("workspace-runner.yml securely collects sandbox results into the single RES
   assert.match(yml, /sudo env RUNNER_UID="\$\(id -u\)" RUNNER_GID="\$\(id -g\)" "\$\(command -v node\)" scripts\/runner-collect-results\.mjs "\$SANDBOX_RESULT_DIR" "\$RESULT_DIR" "\$COMMAND_COUNT"/);
   assert.doesNotMatch(yml, /compgen -G "\$SANDBOX_RESULT_DIR\/command-\*\.log"/);
   assert.doesNotMatch(yml, /sudo cp "\$SANDBOX_RESULT_DIR"\/command-\*\.log/);
+  assert.match(yml, /name: Privileged collect sandbox execution artifacts/);
+  assert.match(yml, /id: collect_artifacts/);
+  assert.match(yml, /runner_result_source_path_invalid/);
+  const collectIndex = yml.indexOf("id: collect_artifacts");
+  assert.ok(yml.indexOf("id: run_batch") < collectIndex);
+  assert.ok(collectIndex < yml.indexOf("Final sanitize and validate execution artifacts"));
   assert.match(yml, /workspace-exec-result-collected/);
   assert.match(yml, /files\.length === 0/);
   const collector = readFileSync(new URL("../../scripts/runner-collect-results.mjs", import.meta.url), "utf8");
