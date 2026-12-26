@@ -203,6 +203,9 @@ export async function executeWorkspaceTool({
   }
 
   const isReadOnlyExec = toolName === "workspace_exec" && isReadOnlyCommandBatch(cleanArgs.commands);
+  const patchBlobSha = cleanArgs.patch_blob_sha === undefined ? "" : String(cleanArgs.patch_blob_sha || "").trim();
+  if (patchBlobSha && !/^[0-9a-f]{40}$/.test(patchBlobSha)) return { ok: false, error: "invalid_patch_blob_sha", status: 400 };
+  if (patchBlobSha && isReadOnlyExec) return { ok: false, error: "patch_blob_requires_write_execution", status: 400 };
   let execBranch = branch || execCtx.ref || "main"; let branchFallback = null;
   if (execBranch && execBranch !== "main" && execBranch !== "master") { try { const live = await getBranch(env, repo, execBranch, { task }); if (!live?.commit?.sha) throw new Error("branch_not_found:" + execBranch); } catch (err) { if (isBranchNotFoundError(err)) { branchFallback = { from: execBranch, to: "main", reason: "branch_not_found", notice: buildBranchFallbackNotice({ branch: execBranch, reason: "branch_not_found" }) }; execBranch = "main"; } } }
   if (toolName !== "workspace_read_range" && !isReadOnlyExec && isProtectedBranch(branch)) {
@@ -357,6 +360,7 @@ export async function executeWorkspaceTool({
         repo: payload.repo, branch: payload.branch, task_id: payload.taskId, tool_call_id: payload.toolCallId,
         commands_json: JSON.stringify(payload.commands), timeout_sec: String(payload.timeoutSec), snapshot_sha: payload.snapshotSha, request_id: reqId,
         read_only: payload.readOnly ? "true" : "false",
+        ...(payload.patchBlobSha ? { patch_blob_sha: payload.patchBlobSha } : {}),
         ...(payload.claimId && payload.tenantKey ? { claim_id: payload.claimId, tenant_key: payload.tenantKey } : {}),
       },
     }, scope);
@@ -434,7 +438,7 @@ export async function executeWorkspaceTool({
     execResult = await dispatch({
       repo, branch: execBranch, readOnly: isReadOnlyExec, taskId: task.taskId, toolCallId: callId, requestId,
       claimId: claim?.ok ? claim.claimId : "", tenantKey: claim?.ok ? claim.tenantKey : "",
-      commands: cmdCheck.commands, timeoutMs, timeoutSec, snapshotSha: beforeSha, signal,
+      commands: cmdCheck.commands, timeoutMs, timeoutSec, snapshotSha: beforeSha, patchBlobSha, signal,
     });
   } catch (error) {
     const detail = String(error instanceof Error ? error.message : error || "workspace_dispatch_failed").slice(0, 240);
