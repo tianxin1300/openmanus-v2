@@ -48,6 +48,11 @@ async function save(storage, state) {
 export async function advanceWorkspaceExecAlarm({ env, task, storage, setAlarm, callTool = callGithubMcpTool }) {
   let state = await storage.get("workspaceExec");
   if (!state || state.status !== "pending") return false;
+  const taskSnapshot = await storage.get("task");
+  if (taskSnapshot?.status === "CANCELLED") {
+    await save(storage, { ...state, status: "cancelled", phase: "cancelled", error: "task_cancelled", completedAt: Date.now() });
+    return false;
+  }
   const now = Date.now();
   if (now >= state.deadlineAt) {
     await save(storage, { ...state, status: "timed_out", error: state.runId ? "workspace_runner_timeout" : "runner_claim_timeout", completedAt: now });
