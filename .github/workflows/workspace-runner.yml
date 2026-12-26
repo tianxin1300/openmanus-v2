@@ -437,12 +437,31 @@ jobs:
           sudo chmod -R u+rwX "$GITHUB_WORKSPACE"
           COMMAND_COUNT="$(printf '%s' "$COMMANDS_JSON" | jq -r 'if type == "array" then length else 1 end')"
           if [ -f "$PATCH_FILE" ]; then COMMAND_COUNT=$((COMMAND_COUNT + 2)); fi
+          printf '%s\n' "$SANDBOX_RESULT_DIR" > "$RUNNER_TEMP/workspace-exec-result-source"
+          printf '%s\n' "$COMMAND_COUNT" > "$RUNNER_TEMP/workspace-exec-result-command-count"
+          sudo rm -rf "$SANDBOX_HOME"
+          exit "$EXEC_STATUS"
+
+      - name: Privileged collect sandbox execution artifacts
+        id: collect_artifacts
+        if: always()
+        env:
+          RESULT_DIR: ${{ runner.temp }}/workspace-exec-result
+        run: |
+          set -euo pipefail
+          SOURCE_FILE="$RUNNER_TEMP/workspace-exec-result-source"
+          COUNT_FILE="$RUNNER_TEMP/workspace-exec-result-command-count"
+          if [ ! -f "$SOURCE_FILE" ] || [ ! -f "$COUNT_FILE" ]; then echo "::error::runner_result_collection_metadata_missing"; exit 1; fi
+          SANDBOX_RESULT_DIR="$(cat "$SOURCE_FILE")"
+          COMMAND_COUNT="$(cat "$COUNT_FILE")"
+          if ! [[ "$SANDBOX_RESULT_DIR" =~ ^/tmp/workspace-exec-result\.[A-Za-z0-9]+$ ]]; then echo "::error::runner_result_source_path_invalid"; exit 1; fi
+          if ! [[ "$COMMAND_COUNT" =~ ^[0-9]+$ ]]; then echo "::error::runner_result_command_count_invalid"; exit 1; fi
           COLLECT_STATUS=0
           sudo env RUNNER_UID="$(id -u)" RUNNER_GID="$(id -g)" "$(command -v node)" scripts/runner-collect-results.mjs "$SANDBOX_RESULT_DIR" "$RESULT_DIR" "$COMMAND_COUNT" || COLLECT_STATUS=$?
-          sudo rm -rf "$SANDBOX_HOME" "$SANDBOX_RESULT_DIR"
+          sudo rm -rf -- "$SANDBOX_RESULT_DIR"
+          rm -f "$SOURCE_FILE" "$COUNT_FILE"
           if [ "$COLLECT_STATUS" -ne 0 ]; then exit "$COLLECT_STATUS"; fi
           touch "$RUNNER_TEMP/workspace-exec-result-collected"
-          exit "$EXEC_STATUS"
 
       - name: Final sanitize and validate execution artifacts
         id: sanitize_artifacts
