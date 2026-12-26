@@ -2,6 +2,28 @@ import { sealSecret } from "./sealed-box.js";
 import { validateGitOpsArtifact } from "./git-ops-evidence.mjs";
 import { verifyGitOpsArtifactWithRetry } from "./git-ops-worker-evidence.mjs";
 import { OPERATIONAL_TOOL_NAMES, OPERATIONAL_TOOLS, handleOperationalTool } from "./operational-tools.js";
+import { BlobUploadSession, MAX_BLOB_BYTES } from "./blob-upload-session.mjs";
+
+const BLOB_UPLOAD_TOOL_NAMES = new Set(["blob_upload_start", "blob_upload_append", "blob_upload_finalize"]);
+function blobUploadOwner(context, repo) {
+  if (!context || context.direct_bearer === true || typeof context.user !== "string" || !context.user || typeof context.installation_id !== "string" || !context.installation_id || typeof context.task_id !== "string" || !context.task_id) throw new Error("signed_upload_context_required");
+  if (context.repo !== repo) throw new Error("upload_repository_context_mismatch");
+  // Bind the session to the signed user + installation + task + repository;
+  // JSON encoding keeps the fields unambiguous even if a value contains ":".
+  return JSON.stringify([context.user, context.installation_id, context.task_id, repo]);
+}
+function blobUploadNamespace(env) {
+  if (!env?.BLOB_UPLOADS || typeof env.BLOB_UPLOADS.idFromName !== "function" || typeof env.BLOB_UPLOADS.get !== "function") throw new Error("blob_upload_namespace_unavailable");
+  return env.BLOB_UPLOADS;
+}
+async function blobUploadSessionCall(env, uploadId, payload) {
+  if (!/^blob-upload-[0-9a-f-]{36}$/.test(String(uploadId || ""))) throw new Error("upload_id_invalid");
+  const namespace = blobUploadNamespace(env);
+  const response = await namespace.get(namespace.idFromName(uploadId)).fetch("https://blob-upload.internal/", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+  const data = await response.json();
+  if (!data?.ok) throw new Error(String(data?.error || "blob_upload_failed").slice(0, 120));
+  return data;
+}
 
 const REPO_FULL_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const RELAY = "controlled-workflow-dispatch-relay.yml";
@@ -1332,6 +1354,38 @@ const page=Math.min(100,Math.max(1,Number(args.per_page||30))),p=Math.max(1,Numb
 
 async function callTool(name, args, context, env) {
   const token = context && context.installation_token;
+  if (BLOB_UPLOAD_TOOL_NAMES.has(name)) {
+    const repo = String(args.repo || "");
+    requireAllowedRepo(env, repo, context);
+    const owner = blobUploadOwner(context, repo);
+    if (name === "blob_upload_start") {
+      const uploadId = "blob-upload-" + crypto.randomUUID();
+      const result = await blobUploadSessionCall(env, uploadId, { action: "start", owner, repo, total_size: args.total_size, purpose: args.purpose, encoding: args.encoding || "utf-8" });
+      return { content: [{ type: "text", text: JSON.stringify({ upload_id: uploadId, repository: repo, total_size: result.total_size, max_chunk_size: result.max_chunk_size, expires_at: result.expires_at }) }] };
+    }
+    const uploadId = String(args.upload_id || "");
+    if (name === "blob_upload_append") {
+      const result = await blobUploadSessionCall(env, uploadId, { action: "append", owner, sequence: args.sequence, chunk: args.chunk });
+      return { content: [{ type: "text", text: JSON.stringify({ upload_id: uploadId, sequence: result.sequence, received_size: result.received_size, total_size: result.total_size }) }] };
+    }
+    const prepared = await blobUploadSessionCall(env, uploadId, { action: "prepare_finalize", owner });
+    if (prepared.idempotent) return { content: [{ type: "text", text: JSON.stringify({ upload_id: uploadId, sha: prepared.finalized_sha, size_bytes: prepared.size, idempotent: true }) }] };
+    // prepareFinalize claimed the session (open -> finalizing) and issued a
+    // one-time token. Any failure below must roll the session back to open
+    // with that token so the upload can be appended to / finalized again;
+    // if this worker dies first, the token lease expiry reclaims it.
+    try {
+      const blobResponse = await gh("/repos/" + repo + "/git/blobs", token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: prepared.content_b64, encoding: "base64" }) });
+      if (!blobResponse.response.ok || !/^[0-9a-f]{40}$/.test(String(blobResponse.data?.sha || ""))) throw new Error("github_blob_create_failed_http_" + blobResponse.response.status);
+      const sha = String(blobResponse.data.sha);
+      if (prepared.expected_sha && sha !== prepared.expected_sha) throw new Error("upload_blob_sha_mismatch");
+      const finalized = await blobUploadSessionCall(env, uploadId, { action: "finalize", owner, sha, finalize_token: prepared.finalize_token });
+      return { content: [{ type: "text", text: JSON.stringify({ upload_id: uploadId, sha, size_bytes: finalized.size, idempotent: finalized.idempotent === true }) }] };
+    } catch (error) {
+      await blobUploadSessionCall(env, uploadId, { action: "rollback_finalize", owner, finalize_token: prepared.finalize_token }).catch(() => {});
+      throw error;
+    }
+  }
   if (name === "get_branch_protection") {
     if (context.operation !== "get_branch_protection" || !repoAllowed(env, context.repo, context) || args.repo !== context.repo ||
         (context.direct_bearer !== true && context.internal_tool !== "get_branch_protection")) {
@@ -1484,7 +1538,10 @@ const TOOLS = [...OPERATIONAL_TOOLS,
 
 {name:"get_ref",description:"Read a Git reference in an authorized repository.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},ref:{type:"string"}},required:["repo","ref"],additionalProperties:false}},
 {name:"get_tree",description:"Read a Git tree by SHA; recursive=true includes nested entries.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},tree_sha:{type:"string",pattern:"^[0-9a-fA-F]{40}$"},recursive:{type:"boolean"}},required:["repo","tree_sha"],additionalProperties:false}},
-{name:"create_blob",description:"Create a Git blob from complete UTF-8/base64 content or ordered string chunks (up to 20 MiB total).",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},content:{type:"string"},chunks:{type:"array",items:{type:"string"},minItems:1,maxItems:256},encoding:{type:"string",enum:["utf-8","base64"]}},required:["repo"],anyOf:[{required:["content"]},{required:["chunks"]}],additionalProperties:false}},
+{name:"create_blob",description:"Create a Git blob from complete UTF-8/base64 content or ordered string chunks (up to 20 MiB total).",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$"},content:{type:"string"},chunks:{type:"array",items:{type:"string"},minItems:1,maxItems:256},encoding:{type:"string",enum:["utf-8","base64"]}},required:["repo"],anyOf:[{required:["content"]},{required:["chunks"]}],additionalProperties:false}},
+{name:"blob_upload_start",description:"Start a Durable Object backed Git Blob upload session; signed Gateway context required.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$"},total_size:{type:"integer",minimum:1,maximum:20971520},purpose:{type:"string",minLength:1,maxLength:160},encoding:{type:"string",enum:["utf-8","base64"]}},required:["repo","total_size","purpose"],additionalProperties:false}},
+{name:"blob_upload_append",description:"Append the next ordered chunk to a Git Blob upload session; chunks are bounded at 32 KiB.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$"},upload_id:{type:"string",pattern:"^blob-upload-[0-9a-f-]{36}$"},sequence:{type:"integer",minimum:0},chunk:{type:"string",minLength:1}},required:["repo","upload_id","sequence","chunk"],additionalProperties:false}},
+{name:"blob_upload_finalize",description:"Finalize a complete Git Blob upload session and return its Git Blob SHA.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$"},upload_id:{type:"string",pattern:"^blob-upload-[0-9a-f-]{36}$"}},required:["repo","upload_id"],additionalProperties:false}},
 {name:"create_tree",description:"Create a Git tree from validated blob/tree/commit entries in an authorized repository.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},base_tree:{type:"string",pattern:"^[0-9a-fA-F]{40}$"},tree:{type:"array",minItems:1,maxItems:1000,items:{type:"object",properties:{path:{type:"string"},mode:{type:"string",enum:["100644","100755","040000","160000","120000"]},type:{type:"string",enum:["blob","tree","commit"]},sha:{type:"string",pattern:"^[0-9a-fA-F]{40}$"}},required:["path","mode","type","sha"],additionalProperties:false}}},required:["repo","tree"],additionalProperties:false}},
 {name:"create_commit",description:"Create a Git commit with a tree and one or more parent commits.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},message:{type:"string",minLength:1,maxLength:5000},tree_sha:{type:"string",pattern:"^[0-9a-fA-F]{40}$"},parents:{type:"array",items:{type:"string",pattern:"^[0-9a-fA-F]{40}$"},minItems:1,maxItems:20}},required:["repo","message","tree_sha","parents"],additionalProperties:false}},
 {name:"update_ref",description:"Update an existing non-default branch ref; main, master, protected and default branches are rejected. Optional expected_sha checks the current head before updating.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},ref:{type:"string"},sha:{type:"string",pattern:"^[0-9a-fA-F]{40}$"},force:{type:"boolean"},expected_sha:{type:"string",pattern:"^[0-9a-fA-F]{40}$"}},required:["repo","ref","sha"],additionalProperties:false}},
@@ -1524,6 +1581,7 @@ const TOOLS = [...OPERATIONAL_TOOLS,
 {name:"get_token_permissions",description:"Probe token identity, rate limits and repository permissions without disclosing the token.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"}},required:[],additionalProperties:false}},
 {name:"codespaces_list",description:"Read the authenticated user Codespaces using the fixed GET /user/codespaces endpoint; returns only status, count, name, state and repository.",inputSchema:{type:"object",properties:{},required:[],additionalProperties:false}}
 ];;
+export { BlobUploadSession };
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
