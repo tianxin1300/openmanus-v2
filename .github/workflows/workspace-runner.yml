@@ -566,6 +566,12 @@ jobs:
             writeFileSync(join(dir, "workspace-exec-manifest.json"), JSON.stringify({ version: 1, files: entries }, null, 2));
           '
 
+      - name: Final sanitize and validate execution artifacts
+        if: always()
+        env:
+          RESULT_DIR: ${{ runner.temp }}/workspace-exec-result
+        run: node --input-type=module -e 'import { sanitizeRunnerArtifacts } from "./scripts/runner-log-policy.mjs"; sanitizeRunnerArtifacts(process.env.RESULT_DIR);'
+
       - name: Emit command output to runner logs
         if: always()
         env:
