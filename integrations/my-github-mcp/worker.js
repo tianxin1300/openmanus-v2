@@ -100,19 +100,35 @@ function decodeWorkflowContent(encoded) {
   return Uint8Array.from(binary, char => char.charCodeAt(0));
 }
 async function repositoryFileSource(token, repo, path) {
-  const result = await gh("/repos/" + repo + "/contents/" + path.split("/").map(encodeURIComponent).join("/") + "?ref=main", token);
-  if (!result.response.ok || !result.data || result.data.encoding !== "base64" || typeof result.data.content !== "string") {
-    throw new Error("repository_source_unavailable:" + path);
+  const encodedPath = path.split("/").map(encodeURIComponent).join("/");
+  const result = await gh("/repos/" + repo + "/contents/" + encodedPath + "?ref=main", token);
+  let bytes = null;
+  let expectedSha = "";
+  if (result.response.ok && result.data && result.data.encoding === "base64" && typeof result.data.content === "string" && result.data.content.trim()) {
+    bytes = decodeWorkflowContent(result.data.content);
+    expectedSha = String(result.data.sha || "");
+  } else {
+    const ref = await gh("/repos/" + repo + "/git/ref/heads/main", token);
+    const commitSha = String(ref.data?.object?.sha || "");
+    if (!ref.response.ok || !/^[0-9a-f]{40}$/.test(commitSha)) throw new Error("repository_ref_unavailable:" + path + ":http_" + ref.response.status);
+    const commit = await gh("/repos/" + repo + "/git/commits/" + commitSha, token);
+    const treeSha = String(commit.data?.tree?.sha || "");
+    if (!commit.response.ok || !/^[0-9a-f]{40}$/.test(treeSha)) throw new Error("repository_tree_unavailable:" + path + ":http_" + commit.response.status);
+    const tree = await gh("/repos/" + repo + "/git/trees/" + treeSha + "?recursive=1", token);
+    if (!tree.response.ok || !Array.isArray(tree.data?.tree)) throw new Error("repository_tree_read_failed:" + path + ":http_" + tree.response.status);
+    const entry = tree.data.tree.find(item => item.path === path && item.type === "blob" && /^[0-9a-f]{40}$/.test(String(item.sha || "")));
+    if (!entry) throw new Error("repository_path_not_found:" + path);
+    expectedSha = entry.sha;
+    const blob = await gh("/repos/" + repo + "/git/blobs/" + expectedSha, token);
+    if (!blob.response.ok || blob.data?.encoding !== "base64" || typeof blob.data?.content !== "string") throw new Error("repository_blob_read_failed:" + path + ":http_" + blob.response.status);
+    bytes = decodeWorkflowContent(blob.data.content);
   }
-  const bytes = decodeWorkflowContent(result.data.content);
   const prefix = enc.encode("blob " + bytes.length + "\0");
   const payload = new Uint8Array(prefix.length + bytes.length);
   payload.set(prefix); payload.set(bytes, prefix.length);
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", payload));
   const blobSha = Array.from(digest, value => value.toString(16).padStart(2, "0")).join("");
-  if (!/^[0-9a-f]{40}$/.test(String(result.data.sha || "")) || blobSha !== result.data.sha) {
-    throw new Error("repository_blob_sha_mismatch:" + path);
-  }
+  if (!/^[0-9a-f]{40}$/.test(expectedSha) || blobSha !== expectedSha) throw new Error("repository_blob_sha_mismatch:" + path);
   return new TextDecoder().decode(bytes).replace(/\r\n/g, "\n").replace(/\\n/g, "\n");
 }
 async function workflowSource(token, repo, filename) {
