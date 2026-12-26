@@ -431,6 +431,11 @@ export async function executeWorkspaceTool({
       changedPaths: [],
       logs: [detail || "workspace_dispatch_failed"],
     };
+    if (!runnerDispatch) {
+      await taskRecordStub(env, task.userId, repo, task.taskId).fetch("https://task.internal/workspace-exec/finish", {
+        method: "POST", body: JSON.stringify({ toolCallId: callId, status: "failed", error: detail || "workspace_dispatch_failed" }),
+      }).catch(() => {});
+    }
   }
   let cancelled = execResult?.status === "cancelled";
   if (execResult?.status === "timed_out" && execResult?.runId) {
