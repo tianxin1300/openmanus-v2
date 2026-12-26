@@ -545,8 +545,15 @@ jobs:
           echo "AFTER_SHA=$(git rev-parse HEAD)"
           echo "CHANGED_PATHS=${{ steps.commit_task_branch.outputs.changed_paths }}"
 
-      - name: Build and verify execution log manifest
+      - name: Final sanitize and validate execution artifacts
+        id: sanitize_artifacts
         if: always()
+        env:
+          RESULT_DIR: ${{ runner.temp }}/workspace-exec-result
+        run: node --input-type=module -e 'import { sanitizeRunnerArtifacts } from "./scripts/runner-log-policy.mjs"; sanitizeRunnerArtifacts(process.env.RESULT_DIR);'
+
+      - name: Build and verify execution log manifest
+        if: always() && steps.sanitize_artifacts.outcome == 'success'
         env:
           RESULT_DIR: ${{ runner.temp }}/workspace-exec-result
         run: |
@@ -566,14 +573,8 @@ jobs:
             writeFileSync(join(dir, "workspace-exec-manifest.json"), JSON.stringify({ version: 1, files: entries }, null, 2));
           '
 
-      - name: Final sanitize and validate execution artifacts
-        if: always()
-        env:
-          RESULT_DIR: ${{ runner.temp }}/workspace-exec-result
-        run: node --input-type=module -e 'import { sanitizeRunnerArtifacts } from "./scripts/runner-log-policy.mjs"; sanitizeRunnerArtifacts(process.env.RESULT_DIR);'
-
       - name: Emit command output to runner logs
-        if: always()
+        if: always() && steps.sanitize_artifacts.outcome == 'success'
         env:
           RESULT_PATH: ${{ runner.temp }}/workspace-exec-result/workspace-exec-result.json
         run: |
@@ -594,7 +595,7 @@ jobs:
           fi
 
       - name: Upload complete execution log artifact
-        if: always()
+        if: always() && steps.sanitize_artifacts.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: workspace-exec-${{ inputs.tool_call_id }}
