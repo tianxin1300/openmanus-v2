@@ -122,6 +122,7 @@ function makeRepoHarness({ repo, branch, initialSha, initialFiles = {} }) {
     mcpCalls,
     getHeadSha: () => headSha,
     setHeadSha: (sha) => { headSha = sha; },
+    setOnDispatch: (callback) => { onDispatch = callback; },
   };
 }
 
