@@ -32,12 +32,12 @@ function post(stub, path, body) {
 
 export async function registerRunnerClaim(env, task, toolCallId) {
   try {
-    if (!env?.TASKS || !task?.userId || !REPO_RE.test(String(task.repo || "")) || !ID_RE.test(String(task.taskId || "")) || !ID_RE.test(String(toolCallId || ""))) {
+    if (!env?.TASKS || !task?.userId || !REPO_RE.test(String(task.repo || "")) || !ID_RE.test(String(task.taskId || "")) || !ID_RE.test(String(toolCallId || "")) || !/^(?:main|code\/[A-Za-z0-9._/-]+)$/.test(String(task.branch || "")) || String(task.branch || "").split("/").some(part => !part || part === "." || part === "..")) {
       return { ok: false, reason: "invalid_claim_inputs", message: "Runner 认领参数缺失或不合法，实时输出未建立。" };
     }
     const claimId = generateClaimId();
     const tenantKey = await runnerTenantKey(task.userId);
-    const pointer = { userId: task.userId, tenantKey, claimId, repo: task.repo, taskId: task.taskId, toolCallId, claimDeadline: Date.now() + CLAIM_WINDOW_MS };
+    const pointer = { userId: task.userId, tenantKey, claimId, repo: task.repo, taskId: task.taskId, branch: task.branch, toolCallId, claimDeadline: Date.now() + CLAIM_WINDOW_MS };
     const ptrRes = await post(pointerStub(env, tenantKey, claimId), "/claim/pointer", pointer);
     if (!ptrRes.ok) {
       return { ok: false, reason: "claim_pointer_http_" + ptrRes.status, message: "Runner 认领指针写入失败（HTTP " + ptrRes.status + "），实时输出不可用。" };
@@ -77,10 +77,10 @@ function isRunnerPrincipal(principal, env) {
 
 async function resolveClaim(env, body) {
   const repo = String(body?.repo || ""), taskId = String(body?.task_id || ""), toolCallId = String(body?.tool_call_id || "");
-  const claimId = String(body?.claim_id || ""), tenantKey = String(body?.tenant_key || "");
-  if (!REPO_RE.test(repo) || !ID_RE.test(taskId) || !ID_RE.test(toolCallId) || !CLAIM_ID_RE.test(claimId) || !TENANT_KEY_RE.test(tenantKey)) return null;
+  const claimId = String(body?.claim_id || ""), tenantKey = String(body?.tenant_key || ""), branch = String(body?.branch || "");
+  if (!REPO_RE.test(repo) || !ID_RE.test(taskId) || !ID_RE.test(toolCallId) || !CLAIM_ID_RE.test(claimId) || !TENANT_KEY_RE.test(tenantKey) || !/^(?:main|code\/[A-Za-z0-9._/-]+)$/.test(branch) || branch.split("/").some(part => !part || part === "." || part === "..")) return null;
   const pointer = await (await pointerStub(env, tenantKey, claimId).fetch(TASK_URL + "/claim/pointer")).json().catch(() => null);
-  if (!pointer || !pointer.userId || pointer.tenantKey !== tenantKey || pointer.claimId !== claimId || pointer.repo !== repo || pointer.taskId !== taskId || pointer.toolCallId !== toolCallId) return null;
+  if (!pointer || !pointer.userId || pointer.tenantKey !== tenantKey || pointer.claimId !== claimId || pointer.repo !== repo || pointer.taskId !== taskId || pointer.toolCallId !== toolCallId || pointer.branch !== branch) return null;
   return { pointer, claimId, tenantKey, toolCallId, stub: taskRecordStub(env, pointer.userId, pointer.repo, pointer.taskId) };
 }
 
