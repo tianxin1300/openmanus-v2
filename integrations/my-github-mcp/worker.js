@@ -1151,10 +1151,12 @@ const page=Math.min(100,Math.max(1,Number(args.per_page||30))),p=Math.max(1,Numb
   }
 
   if(name==="download_artifact"){
-   const artifactId=id("artifact_id"),result=await api("GET",rp+"/actions/artifacts/"+artifactId);
-   const artifact={id:result.id,name:result.name,size_in_bytes:result.size_in_bytes,expired:result.expired,created_at:result.created_at,expires_at:result.expires_at,workflow_run:result.workflow_run?{id:result.workflow_run.id,head_sha:result.workflow_run.head_sha}:null};
+    const artifactId=id("artifact_id"),result=await api("GET",rp+"/actions/artifacts/"+artifactId);
+    const artifact={id:result.id,name:result.name,size_in_bytes:result.size_in_bytes,expired:result.expired,created_at:result.created_at,expires_at:result.expires_at,workflow_run:result.workflow_run?{id:result.workflow_run.id,head_sha:result.workflow_run.head_sha}:null};
     if(args.page===undefined)return{repository:repo,artifact,download_url:result.archive_download_url||null,download_url_requires_github_authorization:true};
     if(result.expired)throw new Error("artifact_expired");
+    const archiveSize=Number(result.size_in_bytes);
+    if(!Number.isSafeInteger(archiveSize)||archiveSize<0||archiveSize>MAX_ARTIFACT_ARCHIVE_BYTES)throw new Error("artifact_archive_size_out_of_range");
     const page=Number(args.page),pageSize=Number(args.page_size||200);
     if(!Number.isInteger(page)||page<1||!Number.isInteger(pageSize)||pageSize<1||pageSize>2000)throw new Error("invalid_artifact_page");
     const archiveResponse=await fetch(API+rp+"/actions/artifacts/"+artifactId+"/zip",{headers:{Authorization:"Bearer "+token,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","User-Agent":"my-github-mcp"},redirect:"manual"});
@@ -1165,14 +1167,22 @@ const page=Math.min(100,Math.max(1,Number(args.per_page||30))),p=Math.max(1,Numb
       archive=await fetch(location,{redirect:"error"});
     }
     if(!archive.ok)throw new Error("artifact_archive_download_failed_http_"+archive.status);
-    const files=await unzipTextEntries(await archive.arrayBuffer());
+    const archiveBytes=await archive.arrayBuffer();
+    if(archiveBytes.byteLength>MAX_ARTIFACT_ARCHIVE_BYTES)throw new Error("artifact_archive_size_out_of_range");
+    const files=await unzipTextEntries(archiveBytes);
+    let manifestInfo=null;
+    if(String(artifact.name||"").startsWith("workspace-exec-")) manifestInfo=await verifyWorkspaceLogManifest(files);
     const fileName=String(args.file||"");
-    const selected=fileName?files[fileName]:Object.keys(files).filter(name=>/command-\d+-(stdout|stderr)\.log$/.test(name)).sort().map(name=>files[name]).join("\n");
+    const logNames=Object.keys(files).filter(name=>/^command-\d+-(stdout|stderr)\.log$/.test(name)).sort((a,b)=>{
+      const ai=Number(a.match(/^command-(\d+)-/)[1]),bi=Number(b.match(/^command-(\d+)-/)[1]);
+      return ai-bi||a.localeCompare(b);
+    });
+    const selected=fileName?files[fileName]:logNames.map(name=>files[name]).join("\n");
     if(typeof selected!=="string")throw new Error("artifact_file_not_found");
     const lines=selected.split("\n"),totalPages=Math.max(1,Math.ceil(lines.length/pageSize)),start=(page-1)*pageSize;
-    return{repository:repo,artifact,page,page_size:pageSize,total_lines:lines.length,total_pages:totalPages,has_next:page<totalPages,content:lines.slice(start,start+pageSize).join("\n")};
+    const selectedBytes=enc.encode(selected).byteLength;
+    return{repository:repo,artifact,page,page_size:pageSize,total_lines:lines.length,total_pages:totalPages,has_next:page<totalPages,total_bytes:selectedBytes,file_manifest:manifestInfo?.files||[],manifest_total_bytes:manifestInfo?.total_bytes??null,manifest_sha256:manifestInfo?.manifest_sha256??null,content:lines.slice(start,start+pageSize).join("\n")};
   }
-
   if(name==="rerun_failed_jobs"){
    const runId=id("run_id"),result=await gh(rp+"/actions/runs/"+runId+"/rerun-failed-jobs",token,{method:"POST"});
    if(result.response.status!==201&&result.response.status!==200)throw new Error("github_rerun_failed_jobs_http_"+result.response.status);
