@@ -14,6 +14,7 @@ function makeStorage(seed = {}) {
     async put(key, value) { values.set(key, structuredClone(value)); },
     async delete(key) { values.delete(key); },
     async setAlarm(when) { alarm = when; },
+    async deleteAlarm() { alarm = null; },
     getAlarm() { return alarm; },
     values,
   };
