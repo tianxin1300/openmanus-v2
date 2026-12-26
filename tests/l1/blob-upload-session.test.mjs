@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { BlobUploadSession, MAX_BLOB_BYTES, MAX_CHUNK_BYTES, MAX_CHUNKS, FINALIZED_RETENTION_MS } from "../../integrations/my-github-mcp/blob-upload-session.mjs";
+import { BlobUploadSession, MAX_BLOB_BYTES, MAX_CHUNK_BYTES, MAX_CHUNKS, FINALIZED_RETENTION_MS, FINALIZE_TOKEN_TTL_MS, UPLOAD_TTL_MS } from "../../integrations/my-github-mcp/blob-upload-session.mjs";
 
 class FakeStorage {
   constructor() { this.values = new Map(); this.alarm = null; }
@@ -24,6 +24,16 @@ function session() {
 function gitBlobSha(bytes) {
   const header = Buffer.from(`blob ${bytes.byteLength}\0`);
   return createHash("sha1").update(Buffer.concat([header, Buffer.from(bytes)])).digest("hex");
+}
+
+// Simulated clock: product code reads Date.now(), so tests advance time
+// through the real start/append/prepare paths without editing stored meta.
+async function withClock(fn) {
+  const realNow = Date.now;
+  let now = 1_700_000_000_000;
+  Date.now = () => now;
+  try { return await fn({ advance: (ms) => { now += ms; }, now: () => now }); }
+  finally { Date.now = realNow; }
 }
 
 const owner = "user-1|installation-1|tianxin1300/openmanus-v2";
@@ -149,19 +159,53 @@ test("rollback after GitHub failure reopens the session", async () => {
   assert.equal((await upload.finalize({ owner, sha, finalize_token: reprepared.finalize_token })).finalized_sha, sha);
 });
 
-test("expired finalize lease rolls back to open via access and alarm", async () => {
-  const { upload, storage } = session();
-  await upload.start({ owner, repo, total_size: 1, purpose: "lease", encoding: "utf-8" });
-  await upload.append({ owner, sequence: 0, chunk: "a" });
-  await upload.prepareFinalize({ owner });
-  const meta = await storage.get("meta");
-  meta.finalize_token_expires_at = Date.now() - 1;
-  meta.expires_at = Date.now() + 60000;
-  await storage.put("meta", meta);
-  await upload.alarm();
-  assert.equal((await storage.get("meta")).state, "open");
-  const reprepared = await upload.prepareFinalize({ owner });
-  assert.equal(reprepared.ok, true);
+test("lease expiry recovers open with a fresh window via alarm and via access", async () => {
+  // Real path, no meta edits: prepare lands 1 minute before the session TTL,
+  // so the 5-minute lease outlives expires_at. Advancing past the lease must
+  // recover the session, not delete it for the already-passed expires_at.
+  for (const mode of ["alarm", "access"]) {
+    await withClock(async (clock) => {
+      const { upload, storage } = session();
+      const started = await upload.start({ owner, repo, total_size: 2, purpose: "lease", encoding: "utf-8" });
+      clock.advance(UPLOAD_TTL_MS - 60_000);
+      assert.equal((await upload.append({ owner, sequence: 0, chunk: "ab" })).ok, true);
+      const prepared = await upload.prepareFinalize({ owner });
+      assert.equal(prepared.ok, true);
+      // Prepare must not move the session expiry to the lease deadline.
+      let meta = await storage.get("meta");
+      assert.equal(meta.expires_at, started.expires_at);
+      assert.equal(meta.finalize_lease_expires_at, clock.now() + FINALIZE_TOKEN_TTL_MS);
+      assert.equal(storage.alarm, meta.finalize_lease_expires_at);
+      // Advance past both the lease and the original session expiry.
+      clock.advance(FINALIZE_TOKEN_TTL_MS + 60_000);
+      assert.ok(clock.now() > started.expires_at);
+      if (mode === "alarm") {
+        await upload.alarm();
+      } else {
+        // A cross-owner probe must not trigger recovery side effects.
+        const before = JSON.stringify(await storage.get("meta"));
+        assert.deepEqual(await upload.append({ owner: "stranger|i|t|" + repo, sequence: 1, chunk: "c" }), { ok: false, error: "upload_not_found" });
+        assert.equal(JSON.stringify(await storage.get("meta")), before);
+      }
+      // Append reaches open-state validation (content is already complete, so
+      // it is bounded by total_size) instead of expired/not_found/finalizing.
+      assert.equal((await upload.append({ owner, sequence: 1, chunk: "c" })).error, "upload_total_size_exceeded");
+      meta = await storage.get("meta");
+      assert.ok(meta, mode + ": session must survive lease recovery");
+      assert.equal(meta.state, "open");
+      assert.equal(meta.finalize_token, null);
+      assert.ok(meta.expires_at >= clock.now() + UPLOAD_TTL_MS - 1000, mode + ": fresh full window");
+      assert.equal(storage.alarm, meta.expires_at, mode + ": alarm reset to new expiry");
+      assert.ok(await storage.get("chunk:0", "arrayBuffer"), mode + ": chunks intact");
+      // A fresh prepare issues a new token and finalize succeeds.
+      const reprepared = await upload.prepareFinalize({ owner });
+      assert.equal(reprepared.ok, true);
+      assert.notEqual(reprepared.finalize_token, prepared.finalize_token);
+      const sha = gitBlobSha(new TextEncoder().encode("ab"));
+      assert.equal(reprepared.expected_sha, sha);
+      assert.equal((await upload.finalize({ owner, sha, finalize_token: reprepared.finalize_token })).finalized_sha, sha);
+    });
+  }
 });
 
 test("concurrent appends of the same sequence admit exactly one", async () => {
@@ -176,27 +220,32 @@ test("concurrent appends of the same sequence admit exactly one", async () => {
 });
 
 test("finalized meta is retained 24h then alarm reclaims meta and residual chunks", async () => {
-  const { upload, storage } = session();
-  await upload.start({ owner, repo, total_size: 1, purpose: "retention", encoding: "utf-8" });
-  await upload.append({ owner, sequence: 0, chunk: "a" });
-  const prepared = await upload.prepareFinalize({ owner });
-  const sha = gitBlobSha(new TextEncoder().encode("a"));
-  const before = Date.now();
-  await upload.finalize({ owner, sha, finalize_token: prepared.finalize_token });
-  const meta = await storage.get("meta");
-  assert.ok(meta.retention_expires_at >= before + FINALIZED_RETENTION_MS);
-  assert.ok(Math.abs(storage.alarm - meta.retention_expires_at) < 1000);
-  // Simulate a crash that left a chunk behind; alarm before retention keeps all.
-  await storage.put("chunk:0", new TextEncoder().encode("a").buffer);
-  await upload.alarm();
-  assert.ok(await storage.get("meta"));
-  // After retention, alarm deletes meta and residual chunks.
-  meta.retention_expires_at = Date.now() - 1;
-  await storage.put("meta", meta);
-  await upload.alarm();
-  assert.equal(await storage.get("meta"), undefined);
-  assert.equal(await storage.get("chunk:0"), undefined);
-  assert.deepEqual(await upload.prepareFinalize({ owner }), { ok: false, error: "upload_not_found" });
+  await withClock(async (clock) => {
+    const { upload, storage } = session();
+    await upload.start({ owner, repo, total_size: 1, purpose: "retention", encoding: "utf-8" });
+    await upload.append({ owner, sequence: 0, chunk: "a" });
+    const prepared = await upload.prepareFinalize({ owner });
+    const sha = gitBlobSha(new TextEncoder().encode("a"));
+    const before = clock.now();
+    await upload.finalize({ owner, sha, finalize_token: prepared.finalize_token });
+    const meta = await storage.get("meta");
+    assert.equal(meta.retention_expires_at, before + FINALIZED_RETENTION_MS);
+    assert.equal(storage.alarm, meta.retention_expires_at);
+    // Simulate a crash that left a chunk behind; alarm before retention keeps all.
+    await storage.put("chunk:0", new TextEncoder().encode("a").buffer);
+    clock.advance(FINALIZED_RETENTION_MS - 1000);
+    await upload.alarm();
+    assert.ok(await storage.get("meta"));
+    assert.equal((await upload.finalize({ owner, sha })).idempotent, true);
+    // Real time advance past retention: alarm deletes meta and residual chunks,
+    // and repeat finalize/prepare afterwards return upload_not_found.
+    clock.advance(2000);
+    await upload.alarm();
+    assert.equal(await storage.get("meta"), undefined);
+    assert.equal(await storage.get("chunk:0"), undefined);
+    assert.deepEqual(await upload.finalize({ owner, sha }), { ok: false, error: "upload_not_found" });
+    assert.deepEqual(await upload.prepareFinalize({ owner }), { ok: false, error: "upload_not_found" });
+  });
 });
 
 test("chunk, chunk-count and total-size boundaries are exact", async () => {
@@ -225,6 +274,31 @@ test("chunk, chunk-count and total-size boundaries are exact", async () => {
   assert.equal((await tooMany.upload.append({ owner, sequence: MAX_CHUNKS, chunk: "x" })).error, "upload_sequence_invalid");
 });
 
+test("uploads exactly 20 MiB in 32 KiB chunks and finalizes with matching SHA", async () => {
+  const { upload, storage } = session();
+  assert.equal((await upload.start({ owner, repo, total_size: MAX_BLOB_BYTES, purpose: "big", encoding: "base64" })).ok, true);
+  const chunkCount = MAX_BLOB_BYTES / MAX_CHUNK_BYTES;
+  const parts = [];
+  for (let sequence = 0; sequence < chunkCount; sequence++) {
+    // Deterministic distinct real bytes per chunk (sequence stamped in head).
+    const chunk = Buffer.alloc(MAX_CHUNK_BYTES, sequence & 0xff);
+    chunk.writeUInt16LE(sequence, 0);
+    parts.push(chunk);
+    const r = await upload.append({ owner, sequence, chunk: chunk.toString("base64") });
+    if (!r.ok) assert.fail("sequence " + sequence + " rejected: " + r.error);
+  }
+  const expected = Buffer.concat(parts);
+  assert.equal(expected.byteLength, MAX_BLOB_BYTES);
+  const prepared = await upload.prepareFinalize({ owner });
+  assert.equal(prepared.ok, true);
+  assert.equal(prepared.size, MAX_BLOB_BYTES);
+  const sha = gitBlobSha(expected);
+  assert.equal(prepared.expected_sha, sha);
+  assert.equal(Buffer.from(prepared.content_b64, "base64").equals(expected), true);
+  assert.equal((await upload.finalize({ owner, sha, finalize_token: prepared.finalize_token })).finalized_sha, sha);
+  assert.equal(await storage.get("chunk:0"), undefined);
+});
+
 // Worker-level: existence hiding, rollback on GitHub failure, in-flight finalize.
 import mcpWorker from "../../integrations/my-github-mcp/worker.js";
 import { createHmac } from "node:crypto";
@@ -237,15 +311,18 @@ test("worker hides existence, rolls back on GitHub failure, blocks in-flight app
     return { fetch: (url, init) => upload.fetch(new Request(url, init)) };
   } };
   const env = { MCP_DISPATCH_TOKEN: "test-mcp-dispatch-token", GATEWAY_GITHUB_TOKEN: "ghp_test_fixture_secret_token_1234567890", MCP_ALLOWED_REPOSITORIES: JSON.stringify(["tianxin1300/*"]), BLOB_UPLOADS: namespace };
-  const call = async (name, args, taskId = "task-blob-1") => {
+  const callRaw = async (name, args, opts = {}) => {
     const now = Math.floor(Date.now() / 1000);
-    const context = { aud: "my-github-mcp", iat: now, exp: now + 60, repo, user: "user-1", installation_id: "42", installation_token: "installation-token-fixture", task_id: taskId, request_id: "request-12345678", allowed_paths: [] };
+    const context = { aud: "my-github-mcp", iat: now, exp: now + 60, repo: opts.contextRepo || repo, user: opts.user || "user-1", installation_id: "42", installation_token: "installation-token-fixture", task_id: opts.taskId || "task-blob-1", request_id: "request-12345678", allowed_paths: [] };
     const payload = Buffer.from(JSON.stringify(context)).toString("base64url");
     const signature = createHmac("sha256", "test-mcp-dispatch-token").update(payload).digest("base64url");
     const res = await mcpWorker.fetch(new Request("https://mcp.internal/mcp", { method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + "test-mcp-dispatch-token", "X-Openmanus-Context": payload, "X-Openmanus-Signature": signature },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) }), env);
-    const data = await res.json();
+      body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name, arguments: args } }) }), env);
+    return { status: res.status, data: await res.json() };
+  };
+  const call = async (name, args, taskId) => {
+    const { data } = await callRaw(name, args, { taskId });
     return data.error ? { error: data.error.message } : JSON.parse(data.result.content[0].text);
   };
   const fin = (id, task) => call("blob_upload_finalize", { repo, upload_id: id }, task);
@@ -260,6 +337,20 @@ test("worker hides existence, rolls back on GitHub failure, blocks in-flight app
     assert.match(missingAppend.error, /upload_not_found/);
     assert.equal((await call("blob_upload_append", { repo, upload_id: id1, sequence: 0, chunk: "x" }, "task-blob-2")).error, missingAppend.error);
     assert.equal((await fin(id1, "task-blob-2")).error, (await fin(missingId)).error);
+    // Full JSON-RPC responses (same request id) are field-for-field identical
+    // for a nonexistent id vs cross-task, cross-user and cross-repo access,
+    // for both append and finalize. No field is excluded from comparison.
+    const otherRepo = "tianxin1300/other-repo";
+    for (const [name, argsFor] of [
+      ["blob_upload_append", (id, r) => ({ repo: r, upload_id: id, sequence: 0, chunk: "x" })],
+      ["blob_upload_finalize", (id, r) => ({ repo: r, upload_id: id })],
+    ]) {
+      const missing = await callRaw(name, argsFor(missingId, repo));
+      assert.match(JSON.stringify(missing.data), /upload_not_found/);
+      assert.deepEqual(await callRaw(name, argsFor(id1, repo), { taskId: "task-blob-2" }), missing);
+      assert.deepEqual(await callRaw(name, argsFor(id1, repo), { user: "user-2" }), missing);
+      assert.deepEqual(await callRaw(name, argsFor(id1, otherRepo), { contextRepo: otherRepo }), missing);
+    }
     globalThis.fetch = async () => Response.json({ message: "boom" }, { status: 500 });
     assert.match((await fin(id1)).error, /github_blob_create_failed_http_500/);
     globalThis.fetch = async () => Response.json({ sha: shaOf("ab") });

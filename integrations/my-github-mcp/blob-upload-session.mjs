@@ -7,7 +7,10 @@ export const MAX_CHUNKS = 8192;
 // How long a finalize lease (state "finalizing") may be held while the worker
 // creates the GitHub blob. If the worker dies mid-finalize, the lease expires
 // and the session rolls back to "open" (lazily on access, or via alarm), so a
-// crashed finalize can never wedge the session.
+// crashed finalize can never wedge the session. The lease deadline
+// (finalize_lease_expires_at) is separate from the session expiry
+// (expires_at): prepare never moves expires_at, and lease-expiry recovery
+// grants a fresh full session window instead of deleting the session.
 export const FINALIZE_TOKEN_TTL_MS = 5 * 60 * 1000;
 // Finalized meta is kept this long for idempotent finalize replay, then the
 // alarm deletes meta plus any chunks a crash left behind.
@@ -90,6 +93,25 @@ export class BlobUploadSession {
     if (typeof this.storage.setAlarm === "function") await this.storage.setAlarm(when);
   }
 
+  // Lease deadline, tolerating meta written before the field was renamed.
+  leaseExpiresAt(meta) {
+    return meta.finalize_lease_expires_at ?? meta.finalize_token_expires_at ?? null;
+  }
+
+  // finalizing -> open after lease expiry (or explicit rollback): the session
+  // gets a fresh full window from the recovery moment and the alarm is reset
+  // to the new expiry, so recovery can never immediately delete the session
+  // for an expires_at that passed while the lease was held.
+  async recoverToOpen(meta, now) {
+    meta.state = "open";
+    meta.finalize_token = null;
+    meta.finalize_lease_expires_at = null;
+    delete meta.finalize_token_expires_at;
+    meta.expires_at = Math.max(meta.expires_at || 0, now + UPLOAD_TTL_MS);
+    await this.storage.put("meta", meta);
+    await this.setAlarm(meta.expires_at);
+  }
+
   // Existence must not leak: a missing session and a session owned by someone
   // else (any user/installation/task/repo mismatch) return the identical
   // upload_not_found result. The owner check runs before any expiry/state
@@ -110,13 +132,12 @@ export class BlobUploadSession {
       }
       return { meta };
     }
-    if (meta.state === "finalizing" && meta.finalize_token_expires_at > now) return { meta };
+    if (meta.state === "finalizing" && this.leaseExpiresAt(meta) > now) return { meta };
     if (meta.state === "finalizing") {
-      // Lease expired: the finalizing worker is gone, roll back to open.
-      meta.state = "open";
-      meta.finalize_token = null;
-      meta.finalize_token_expires_at = null;
-      await this.storage.put("meta", meta);
+      // Lease expired: the finalizing worker is gone, roll back to open with
+      // a fresh session window (never delete for the pre-lease expires_at).
+      await this.recoverToOpen(meta, now);
+      return { meta };
     }
     if (meta.expires_at <= now) {
       await this.storage.deleteAll();
@@ -152,7 +173,7 @@ export class BlobUploadSession {
       expires_at: Date.now() + UPLOAD_TTL_MS,
       state: "open",
       finalize_token: null,
-      finalize_token_expires_at: null,
+      finalize_lease_expires_at: null,
       finalized_sha: null,
       finalized_at: null,
       retention_expires_at: null,
@@ -198,11 +219,13 @@ export class BlobUploadSession {
     const now = Date.now();
     meta.state = "finalizing";
     meta.finalize_token = crypto.randomUUID();
-    meta.finalize_token_expires_at = now + FINALIZE_TOKEN_TTL_MS;
-    // Give finalize a window even when prepare lands on the TTL boundary.
-    meta.expires_at = Math.max(meta.expires_at, meta.finalize_token_expires_at);
+    meta.finalize_lease_expires_at = now + FINALIZE_TOKEN_TTL_MS;
+    delete meta.finalize_token_expires_at;
+    // expires_at is deliberately untouched: the lease is a separate deadline.
+    // While the lease is valid the session stays finalizable even if
+    // expires_at passes; if the lease lapses, recovery grants a fresh window.
     await this.storage.put("meta", meta);
-    await this.setAlarm(meta.finalize_token_expires_at);
+    await this.setAlarm(meta.finalize_lease_expires_at);
     let binary = "";
     for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
     return { ok: true, content_b64: btoa(binary), size: bytes.byteLength, repo: meta.repo, purpose: meta.purpose, expected_sha: expectedSha, finalize_token: meta.finalize_token };
@@ -225,7 +248,8 @@ export class BlobUploadSession {
     meta.finalized_at = now;
     meta.retention_expires_at = now + FINALIZED_RETENTION_MS;
     meta.finalize_token = null;
-    meta.finalize_token_expires_at = null;
+    meta.finalize_lease_expires_at = null;
+    delete meta.finalize_token_expires_at;
     await this.storage.put("meta", meta);
     // Arm retention cleanup before deleting chunks: if the object crashes
     // mid-delete, the alarm still reclaims meta and residual chunks.
@@ -242,11 +266,9 @@ export class BlobUploadSession {
     if (meta.state !== "finalizing" || !meta.finalize_token || input.finalize_token !== meta.finalize_token) {
       return fail("upload_finalize_token_invalid");
     }
-    meta.state = "open";
-    meta.finalize_token = null;
-    meta.finalize_token_expires_at = null;
-    await this.storage.put("meta", meta);
-    await this.setAlarm(meta.expires_at);
+    // Same recovery as lease expiry: a rollback near/past the session TTL
+    // must leave a usable open session, not one the alarm deletes at once.
+    await this.recoverToOpen(meta, Date.now());
     return { ok: true, state: "open", received_size: meta.received_size, total_size: meta.total_size };
   }
 
@@ -277,11 +299,11 @@ export class BlobUploadSession {
       return;
     }
     if (meta.state === "finalizing") {
-      if (meta.finalize_token_expires_at > now) { await this.setAlarm(meta.finalize_token_expires_at); return; }
-      meta.state = "open";
-      meta.finalize_token = null;
-      meta.finalize_token_expires_at = null;
-      await this.storage.put("meta", meta);
+      if (this.leaseExpiresAt(meta) > now) { await this.setAlarm(this.leaseExpiresAt(meta)); return; }
+      // Lease expired: recover to open with a fresh full window; do not fall
+      // through to the expires_at check, which may already be in the past.
+      await this.recoverToOpen(meta, now);
+      return;
     }
     if (meta.expires_at <= now) await this.storage.deleteAll();
     else await this.setAlarm(meta.expires_at);
