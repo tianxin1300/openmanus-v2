@@ -84,6 +84,10 @@ export class TaskRecord {
     if (request.method === "GET" && url.pathname.endsWith("/claim/pointer")) {
       return Response.json((await this.state.storage.get("claimPointer")) ?? null);
     }
+    if (request.method === "GET" && url.pathname.endsWith("/claim/read")) {
+      const toolCallId = url.searchParams.get("tool_call_id") || "";
+      return Response.json((await this.state.storage.get("claim:" + toolCallId)) ?? null);
+    }
     if (request.method === "GET" && url.pathname.endsWith("/index/list")) {
       return Response.json({ tasks: (await this.state.storage.get("index")) ?? [] });
     }
