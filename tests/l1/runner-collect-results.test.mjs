@@ -47,7 +47,7 @@ test("Runner collects sandbox logs into the single sanitized manifest and upload
     const stdout = readFileSync(join(result, "command-0-stdout.log"), "utf8");
     assert.doesNotMatch(stdout, /sandbox-secret/);
     assert.match(stdout, /\[REDACTED\]/);
-    assert.deepEqual(manifestFiles.map((item) => item.name), ["command-0-stdout.log", "command-0-stderr.log"]);
+    assert.deepEqual(manifestFiles.map((item) => item.name), ["command-0-stderr.log", "command-0-stdout.log"]);
     const uploadFiles = readdirSync(result).sort();
     assert.deepEqual(uploadFiles, ["command-0-stderr.log", "command-0-stdout.log", "workspace-exec-manifest.json", "workspace-exec-result.json"].sort());
     assert.equal(JSON.parse(readFileSync(join(result, "workspace-exec-manifest.json"), "utf8")).files.length, 2);
