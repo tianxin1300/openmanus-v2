@@ -398,5 +398,6 @@ test("workspace-runner.yml securely collects sandbox results into the single RES
   assert.match(collector, /constants\.O_NOFOLLOW/);
   assert.match(collector, /runner_result_filename_invalid/);
   assert.match(collector, /runner_result_command_logs_missing/);
-  assert.match(yml, /sudo rm -rf "\$SANDBOX_HOME" "\$SANDBOX_RESULT_DIR"/);
+  assert.match(yml, /sudo rm -rf "\$SANDBOX_HOME"/);
+  assert.match(yml, /sudo rm -rf -- "\$SANDBOX_RESULT_DIR"/);
 });
