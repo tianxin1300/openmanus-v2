@@ -4,15 +4,15 @@ import { AsyncLocalStorage } from "node:async_hooks";
 const als = new AsyncLocalStorage();
 const TOOLS_TTL_MS = 10 * 60 * 1000;
 const modelNames = new Map();
-let toolsCache = new WeakMap();
+let toolsCache = null;
 let originalFetch = null;
 
-export function clearTurnCaches() { toolsCache = new WeakMap(); }
+export function clearTurnCaches() { toolsCache = null; }
 
 export function createTurn(env = {}) {
   const external = Number(env.SUBREQUEST_LIMIT_EXTERNAL) || 50;
   const internal = Number(env.SUBREQUEST_LIMIT_INTERNAL) || 1000;
-  return { limits: { external, internal }, external: 0, internal: 0, externalByKind: {}, internalByKind: {}, attempts: [], stopped: false };
+  return { limits: { external, internal }, external: 0, internal: 0, externalByKind: {}, internalByKind: {}, attempts: [], stopped: false, toolListCache: null, lastSuccessfulModel: null };
 }
 
 export function nearLimit(turn) {
@@ -55,6 +55,7 @@ async function countedFetch(input, init) {
     try {
       const response = await originalFetch.call(globalThis, input, init);
       attempt.outcome = response.ok ? "ok" : String(response.status);
+      if (response.ok) turn.lastSuccessfulModel = model;
       if (response.ok && model.startsWith("ep-")) {
         const data = await response.clone().json().catch(() => null);
         if (typeof data?.model === "string" && data.model && !data.model.startsWith("ep-")) modelNames.set(model, data.model);
@@ -99,16 +100,22 @@ function cachedMcp(turn, binding) {
     async fetch(request) {
       const rpc = await request.clone().json().catch(() => null);
       const isList = rpc?.method === "tools/list";
-      const cached = toolsCache.get(binding);
+      const cached = toolsCache;
       if (isList && cached && cached.expiresAt > Date.now()) {
+        turn.toolListCache = { status: "hit", toolCount: cached.result.tools?.length || 0, expiresAt: cached.expiresAt };
         return Response.json({ jsonrpc: "2.0", id: rpc.id, result: cached.result });
       }
+      if (isList) turn.toolListCache = { status: "miss" };
       turn.internal += 1;
       turn.internalByKind.mcp = (turn.internalByKind.mcp || 0) + 1;
       const response = await binding.fetch(request);
       if (isList && response.ok) {
         const data = await response.clone().json().catch(() => null);
-        if (Array.isArray(data?.result?.tools) && data.result.tools.length) toolsCache.set(binding, { result: data.result, expiresAt: Date.now() + TOOLS_TTL_MS });
+        if (Array.isArray(data?.result?.tools) && data.result.tools.length) {
+          const expiresAt = Date.now() + TOOLS_TTL_MS;
+          toolsCache = { result: data.result, expiresAt };
+          turn.toolListCache = { status: "miss", toolCount: data.result.tools.length, expiresAt };
+        }
       }
       return response;
     },
@@ -116,7 +123,7 @@ function cachedMcp(turn, binding) {
 }
 
 export function instrumentEnv(turn, env) {
-  const out = { ...env, GITHUB_APP_FETCH: countedGithubFetch(env.GITHUB_APP_FETCH, turn) };
+  const out = { ...env, TURN_METRICS: turn, GITHUB_APP_FETCH: countedGithubFetch(env.GITHUB_APP_FETCH, turn) };
   for (const name of ["TASKS", "CONNECTIONS", "AUDIT"]) if (env[name]) out[name] = countedNamespace(turn, name, env[name]);
   if (env.MY_GITHUB_MCP) out.MY_GITHUB_MCP = cachedMcp(turn, env.MY_GITHUB_MCP);
   return out;
@@ -150,14 +157,11 @@ export async function scrubResponse(response) {
   return new Response(text, { status: response.status, statusText: response.statusText, headers });
 }
 
-const REASONS = { 429: "限流(429)", 401: "密钥无效(401)", 402: "额度不足(402)", 403: "无权限(403)", 404: "模型不可用(404)", timeout: "超时", network: "网络错误", ok: "返回空内容" };
-const reasonText = (outcome) => REASONS[outcome] || "接口错误(" + outcome + ")";
-
 export function rotationFor(attempts, preferredModel = "") {
-  const last = attempts.at(-1);
-  if (!last || last.outcome !== "ok") return null;
+  const last = [...attempts].reverse().find((attempt) => attempt.outcome === "ok");
+  if (!last) return null;
   const first = attempts[0];
-  if (first.model !== last.model) return { from: displayModel(first.model), to: displayModel(last.model), reason: reasonText(first.outcome) };
+  if (first.outcome !== "ok" && first.model !== last.model) return { from: displayModel(first.model), to: displayModel(last.model), reason: "上游请求未成功，已切换到可用模型" };
   if (preferredModel && preferredModel !== last.model) return { from: displayModel(preferredModel), to: displayModel(last.model), reason: "所选模型未配置可用密钥" };
   return null;
 }

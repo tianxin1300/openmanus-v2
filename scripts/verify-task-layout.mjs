@@ -210,6 +210,8 @@ export async function checkTaskRestore(page) {
   const routeApi = async (route) => {
     const u = new URL(route.request().url());
     const p = u.pathname;
+    if (p === "/api/tasks/restore-invalid-404") return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "thread_not_found" }) });
+    if (p === "/api/tasks/restore-temporary-503") return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "service_unavailable" }) });
     if (p === "/api/session") {
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ authenticated: true, user: { id: "u1", email: "dev@example.com" }, allowedRepos: [repoA] }) });
     }
@@ -242,8 +244,30 @@ export async function checkTaskRestore(page) {
   };
 
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => localStorage.removeItem("v2_conversations"));
   await page.route("**/api/**", routeApi);
   await page.goto(`${BASE_URL}/`, { waitUntil: "networkidle" });
+
+  await page.evaluate((id) => localStorage.setItem("v2_conversations", JSON.stringify({ "tianxin1300/openmanus-v2": id })), chatThread.taskId);
+  await page.reload({ waitUntil: "networkidle" });
+  await page.waitForSelector("#chat-view:not([hidden])");
+  await page.waitForFunction(() => (document.querySelector("#conversation")?.textContent || "").includes("纯问答不会建分支"));
+  assert.ok((await page.locator("#conversation").textContent()).includes("状态机保证任务按受控转移推进"), "valid persisted ID must restore complete history");
+
+  await page.evaluate(() => localStorage.setItem("v2_conversations", JSON.stringify({ "tianxin1300/openmanus-v2": "restore-temporary-503" })));
+  await page.reload({ waitUntil: "networkidle" });
+  await page.waitForSelector("#chat-view:not([hidden])");
+  await page.waitForSelector("#conversation button:has-text(\"重试读取\")");
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("v2_conversations") || "{}")["tianxin1300/openmanus-v2"]), "restore-temporary-503");
+
+  await page.evaluate(() => localStorage.setItem("v2_conversations", JSON.stringify({ "tianxin1300/openmanus-v2": "restore-invalid-404" })));
+  await page.reload({ waitUntil: "networkidle" });
+  await page.waitForSelector("#home-view:not([hidden])");
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("v2_conversations") || "{}")["tianxin1300/openmanus-v2"]), undefined);
+
+  await page.evaluate(() => localStorage.removeItem("v2_conversations"));
+  await page.reload({ waitUntil: "networkidle" });
+  await page.waitForSelector("#home-view:not([hidden])");
   await page.waitForSelector(".conv-title");
   const titles = await page.locator(".conv-title").allTextContents();
   assert.ok(titles.includes(awaitingTask.instruction), "awaiting task must appear in home list");

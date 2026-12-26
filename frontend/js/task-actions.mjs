@@ -127,6 +127,7 @@ export function isChatThread(task) {
 
 export function syncThreadUrl(targetRepo, id) {
   const params = new URLSearchParams(location.search);
+  params.delete("thread");
   if (targetRepo) params.set("repo", targetRepo);
   if (id) params.set("taskId", id);
   else params.delete("taskId");

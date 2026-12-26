@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { clearTurnCaches, createTurn, instrumentEnv, nearLimit, rotationFor, runTurn, scrubEndpoints } from "../../src/shared/turn-budget.mjs";
-import { conversationFor, startNewConversation, withConversation } from "../../frontend/js/api.mjs";
+import { clearStoredConversationId, conversationFor, storedConversationId, startNewConversation, withConversation } from "../../frontend/js/api.mjs";
+import { isTerminalStatus } from "../../frontend/js/progress.mjs";
 
 test("same conversation id is reused until the plus action starts a new one", () => {
   const first = conversationFor("o/r").conversationId;
   assert.equal(conversationFor("o/r").conversationId, first);
+  assert.equal(storedConversationId("o/r"), first);
   const otherRepo = conversationFor("o/other").conversationId;
   startNewConversation("o/r");
   assert.notEqual(conversationFor("o/r").conversationId, first);
@@ -25,10 +27,10 @@ test("tool list is cached and custom GitHub fetches are counted per turn", async
     const counted = instrumentEnv(turn, env);
     await counted.GITHUB_APP_FETCH("https://api.github.com/app/installations/1");
     await counted.MY_GITHUB_MCP.fetch(new Request("https://x/mcp", { method: "POST", body: JSON.stringify({ id: i, method: "tools/list" }) }));
-    counts.push([turn.external, turn.internal, turn.externalByKind.github_app || 0, turn.internalByKind.mcp || 0]);
+    counts.push([turn.external, turn.internal, turn.externalByKind.github_app || 0, turn.internalByKind.mcp || 0, turn.toolListCache?.status]);
   }
   assert.deepEqual([github, mcp], [3, 1]);
-  assert.deepEqual(counts, [[1, 1, 1, 1], [1, 0, 1, 0], [1, 0, 1, 0]]);
+  assert.deepEqual(counts, [[1, 1, 1, 1, "miss"], [1, 0, 1, 0, "hit"], [1, 0, 1, 0, "hit"]]);
 });
 
 test("external calls are counted and model calls stop before the limit", async () => {
@@ -43,12 +45,14 @@ test("external calls are counted and model calls stop before the limit", async (
     await assert.rejects(call, /subrequest_budget_near_limit/);
   });
   assert.equal(turn.external, 9);
+  assert.equal(turn.lastSuccessfulModel, "m");
   globalThis.fetch = real;
 });
 
-test("endpoint ids are hidden and rotation says from, to and why", () => {
+test("endpoint ids are hidden and successful retries do not expose transient 413 errors", () => {
   assert.ok(!scrubEndpoints('{"model":"ep-20260101000000-abcde"}').includes("ep-2026"));
-  assert.deepEqual(rotationFor([{ model: "a", outcome: "429" }, { model: "b", outcome: "ok" }]), { from: "a", to: "b", reason: "限流(429)" });
+  assert.deepEqual(rotationFor([{ model: "a", outcome: "413" }, { model: "b", outcome: "ok" }]), { from: "a", to: "b", reason: "上游请求未成功，已切换到可用模型" });
+  assert.equal(rotationFor([{ model: "a", outcome: "413" }, { model: "a", outcome: "ok" }]), null);
 });
 
 test("a failed send keeps the conversation id for the retry", async () => {
@@ -66,4 +70,21 @@ test("three consecutive sends remain in one conversation", async () => {
   await withConversation("o/three", null, {}, send);
   await withConversation("o/three", null, {}, send);
   assert.equal(new Set(sent).size, 1);
+});
+
+test("deleted conversation ids can be cleared without affecting other repositories", () => {
+  const first = conversationFor("o/clear").conversationId;
+  const other = conversationFor("o/keep").conversationId;
+  clearStoredConversationId("o/clear");
+  assert.equal(storedConversationId("o/clear"), null);
+  assert.equal(storedConversationId("o/keep"), other);
+  assert.notEqual(conversationFor("o/clear").conversationId, first);
+});
+
+test("CHAT ends only the chat turn and is not a backend task terminal status", () => {
+  assert.equal(isTerminalStatus("CHAT"), false);
+  assert.equal(isTerminalStatus("EXECUTING"), false);
+  assert.equal(isTerminalStatus("VERIFYING"), false);
+  assert.equal(isTerminalStatus("DELIVERED"), true);
+  assert.equal(isTerminalStatus("FAILED"), true);
 });

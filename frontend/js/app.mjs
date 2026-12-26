@@ -1,4 +1,4 @@
-import { api, startNewConversation } from "./api.mjs";
+import { api, clearStoredConversationId, startNewConversation, storedConversationId } from "./api.mjs";
 import { t } from "./i18n.mjs";
 import { showDiff } from "./diff.mjs";
 import { isTerminalStatus, renderIdleProgress, renderProgress } from "./progress.mjs";
@@ -231,8 +231,21 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
     }
   } catch (error) {
     if (seq !== loadSeq) return;
+    if (error?.status === 404) {
+      clearStoredConversationId(targetRepo);
+      currentTask = null; activeChatThread = null; activeChatThreadId = null;
+      syncThreadUrl(targetRepo, "");
+      showHomeView();
+      homeView.refresh();
+      showToast("这条对话已不存在，已返回对话列表。");
+      return;
+    }
     $("#conversation").replaceChildren();
-    addMessage("assistant", "读取任务失败：" + (error?.message || "未知错误"));
+    addMessage("assistant", "暂时无法读取这条对话，已保留对话 ID。服务恢复后可重试。");
+    const retry = document.createElement("button");
+    retry.type = "button"; retry.className = "secondary-btn"; retry.textContent = "重试读取";
+    retry.addEventListener("click", () => loadTaskById(id, targetRepo, { markRead }));
+    $("#conversation").append(retry);
     return;
   }
   if (seq !== loadSeq) return;
@@ -378,6 +391,8 @@ async function submitPrompt(text, explicitRepo) {
         try { paint(await api.task(currentTask.taskId, currentTask.repo)); } catch {}
       }
     } else if (result.kind === "chat" || result.kind === "clarify") {
+      if (result.toolCache?.status === "hit") showToast("GitHub 工具清单：缓存命中（10 分钟内未重新拉取）");
+      else if (result.toolCache?.status === "miss") showToast("GitHub 工具清单：已刷新并挂载 " + (result.toolCount || 0) + " 项");
       if (result.rootThreadId) rootThreadId = result.rootThreadId;
       if (result.lastWorkTaskId) lastWorkTaskId = result.lastWorkTaskId;
       if (result.boundBranch) boundBranch = result.boundBranch;
@@ -483,13 +498,14 @@ if (fixture) {
       try { await refreshGitHubApp(); } catch { ghNotice = { notice: t("githubStatusRefreshFailed"), noticeTone: "error" }; }
       try { sessionStorage.removeItem("v2_github_return"); } catch {} history.replaceState({}, "", location.pathname);
     }
-    const id = params.get("taskId"), repository = params.get("repo"), viewParam = params.get("view");
+    const id = params.get("taskId") || params.get("thread") || "", repository = params.get("repo"), viewParam = params.get("view");
     if (repository) setRepo(repository);
     else if (userSettings.activeRepo && allowedRepos.includes(userSettings.activeRepo)) setRepo(userSettings.activeRepo);
     else if (!repo() && allowedRepos.length) setRepo(allowedRepos[0]);
     renderTopbarRepositories(); taskPanel.discover();
+    const restoreId = id || storedConversationId(repo());
     if (ghNotice) { showHomeView(); toolsSheet.openRepositorySettings(ghNotice); }
-    else if (id && repo()) await loadTaskById(id, repo());
+    else if (restoreId && repo()) await loadTaskById(restoreId, repo());
     else if (viewParam === "chat") showChatView();
     else showHomeView();
   } catch { $("#session-state").textContent = "登录"; $("#home-avatar").textContent = "登录"; }

@@ -8,6 +8,7 @@ import { getProvider } from "../../src/providers/index.mjs";
 import { listKeyBindings } from "../../src/orchestrator/settings.mjs";
 import { computeDiffRows, buildDiffChunks, countRowStats, summarizeDiffFiles } from "../../frontend/js/diff-core.mjs";
 import { shortModelName, fileTypeLabel } from "../../frontend/js/icons.mjs";
+import { clearTurnCaches } from "../../src/shared/turn-budget.mjs";
 
 const b64u = (v) => Buffer.from(typeof v === "string" ? v : JSON.stringify(v)).toString("base64url");
 
@@ -95,6 +96,7 @@ function mockFetch(access, modelHandler) {
 }
 
 test("semantic routing: plain chat Q&A returns pure text with no branch, task, or PR", async () => {
+  clearTurnCaches();
   const access = await makeAccessFixture();
   const mcpCalls = [];
   const env = makeEnv(access, mcpCalls);
@@ -117,6 +119,7 @@ test("semantic routing: plain chat Q&A returns pure text with no branch, task, o
 });
 
 test("single agent loop: ambiguous request gets contextual reply in 1 model call without starting task or branch", async () => {
+  clearTurnCaches();
   const access = await makeAccessFixture();
   const mcpCalls = [];
   const env = makeEnv(access, mcpCalls);
@@ -144,6 +147,7 @@ test("single agent loop: ambiguous request gets contextual reply in 1 model call
 });
 
 test("single agent loop: explicit change request mounts tools and enters model loop directly", async () => {
+  clearTurnCaches();
   const access = await makeAccessFixture();
   const mcpCalls = [];
   const env = makeEnv(access, mcpCalls);
