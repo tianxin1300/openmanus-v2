@@ -174,7 +174,7 @@ jobs:
           if [ "$(jq -r '.encoding // ""' "$RESPONSE")" != "base64" ]; then echo "::error::patch_blob_encoding_invalid"; exit 1; fi
           PATCH_FILE="$RUNNER_TEMP/patch.diff"
           jq -r '.content' "$RESPONSE" | tr -d '\n' | base64 -d > "$PATCH_FILE"
-          PATCH_EXPECTED_SIZE="$SIZE" bash scripts/runner-verify-patch-blob.sh
+          PATCH_FILE="$PATCH_FILE" PATCH_EXPECTED_SIZE="$SIZE" bash scripts/runner-verify-patch-blob.sh
 
       - name: Verify snapshot SHA
         if: inputs.snapshot_sha != ''
