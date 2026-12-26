@@ -462,7 +462,7 @@ async function unzipTextEntries(arrayBuffer) {
 async function verifyWorkspaceLogManifest(files) {
   let manifest;
   try { manifest = JSON.parse(String(files["workspace-exec-manifest.json"] || "")); } catch { throw new Error("workspace_log_manifest_invalid"); }
-  if (!manifest || manifest.version !== 1 || !Array.isArray(manifest.files) || manifest.files.length > MAX_ARTIFACT_ENTRIES) {
+  if (!manifest || manifest.version !== 1 || !Array.isArray(manifest.files) || manifest.files.length === 0 || manifest.files.length > MAX_ARTIFACT_ENTRIES) {
     throw new Error("workspace_log_manifest_invalid");
   }
   const actualNames = Object.keys(files).filter(name => /^command-\d+-(stdout|stderr)\.log$/.test(name)).sort();
