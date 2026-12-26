@@ -89,6 +89,12 @@ test("trusted relay workflow anchor rejects executable tampering through Content
   const apiResponse = (content) => json({ encoding: "base64", content: Buffer.from(content).toString("base64"), sha: gitBlobSha(content) });
   await withFetch(async (url) => {
     assert.match(String(url), /contents\/\.github\/workflows\/controlled-workflow-dispatch-relay\.yml\?ref=main$/);
+    return apiResponse(source);
+  }, async () => {
+    assert.equal(await repositoryFileSource(GH_TOKEN, REPO, path), source.replace(/\r\n/g, "\n").replace(/\\n/g, "\n"));
+  });
+  await withFetch(async (url) => {
+    assert.match(String(url), /contents\/\.github\/workflows\/controlled-workflow-dispatch-relay\.yml\?ref=main$/);
     return apiResponse(tampered);
   }, async () => {
     await assert.rejects(repositoryFileSource(GH_TOKEN, REPO, path), /trusted_workflow_anchor_mismatch/);
