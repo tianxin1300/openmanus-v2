@@ -123,7 +123,7 @@ test("3. terminal event chain is fail-visible across claim failure, missing toke
     idFromName: (k) => k,
     get: () => ({ fetch: async () => new Response(JSON.stringify({ error: "boom" }), { status: 500 }) }),
   };
-  const claimRes = await registerRunnerClaim({ TASKS: failTasks }, { userId: "u1", repo: "o/r", taskId: "t1" }, "tc1");
+  const claimRes = await registerRunnerClaim({ TASKS: failTasks }, { userId: "u1", repo: "o/r", taskId: "t1", branch: "code/t1" }, "tc1");
   assert.equal(claimRes.ok, false);
   assert.match(claimRes.reason, /claim_pointer_http_500/);
   assert.match(claimRes.message, /认领/);
