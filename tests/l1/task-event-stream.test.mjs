@@ -180,7 +180,12 @@ test("runner claims a one-time token after run verification and streams deduplic
   assert.equal(claimPayload.runUrl, "https://github.com/acme-org/test-repo/actions/runs/4242");
   assert.match(token, /^[A-Za-z0-9_-]{43}$/);
   assert.ok(calls.some((c) => c.name === "get_run" && c.arguments.run_id === 4242));
-  assert.equal((await handleRunnerClaim(claimRequest({ ...identity, run_id: 4242, run_attempt: 1 }), env, RUNNER)).status, 409);
+  const retriedClaim = await handleRunnerClaim(claimRequest({ ...identity, run_id: 4242, run_attempt: 1 }), env, RUNNER);
+  assert.equal(retriedClaim.status, 200);
+  const retriedPayload = await retriedClaim.json();
+  assert.equal(retriedPayload.idempotent, true);
+  assert.equal(retriedPayload.token, token);
+  assert.equal(calls.filter((call) => call.name === "get_run").length, 1);
 
   const batch = { ...identity, seq: 1, events: [{ type: "command.started", data: { index: 0, command: "npm test" } }, { type: "output", data: { index: 0, stream: "stdout", lines: ["ok 1"] } }, { type: "status", data: { to: "DELIVERED" } }] };
   assert.equal((await handleRunnerEvents(claimRequest(batch, "x".repeat(43)), env, RUNNER)).status, 401);
