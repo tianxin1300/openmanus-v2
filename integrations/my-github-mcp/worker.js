@@ -431,9 +431,7 @@ async function unzipTextEntries(arrayBuffer) {
     if (!name || name.startsWith("/") || name.includes("\\") || name.split("/").some(part => part === ".." || part === "." || part === "")) {
       throw new Error("artifact_zip_entry_name_invalid");
     }
-    if (!/^(?:workspace-exec-result\\.json|workspace-exec-manifest\\.json|command-\\d+-(?:stdout|stderr)\\.log)$/.test(name) || Object.hasOwn(files, name)) {
-      throw new Error("artifact_zip_entry_unexpected_or_duplicate");
-    }
+    if (Object.hasOwn(files, name)) throw new Error("artifact_zip_entry_duplicate");
     if (compressedSize > MAX_ARTIFACT_ENTRY_BYTES) throw new Error("artifact_zip_compressed_entry_too_large");
     const localNameLength = view.getUint16(localOffset + 26, true);
     const localExtraLength = view.getUint16(localOffset + 28, true);
@@ -453,6 +451,36 @@ async function unzipTextEntries(arrayBuffer) {
     cursor += 46 + nameLength + extraLength + commentLength;
   }
   return files;
+}
+
+async function verifyWorkspaceLogManifest(files) {
+  let manifest;
+  try { manifest = JSON.parse(String(files["workspace-exec-manifest.json"] || "")); } catch { throw new Error("workspace_log_manifest_invalid"); }
+  if (!manifest || manifest.version !== 1 || !Array.isArray(manifest.files) || manifest.files.length > MAX_ARTIFACT_ENTRIES) {
+    throw new Error("workspace_log_manifest_invalid");
+  }
+  const actualNames = Object.keys(files).filter(name => /^command-\d+-(stdout|stderr)\.log$/.test(name)).sort();
+  const expectedNames = manifest.files.map(item => String(item?.name || "")).sort();
+  if (actualNames.length !== expectedNames.length || actualNames.some((name, index) => name !== expectedNames[index])) {
+    throw new Error("workspace_log_manifest_file_set_mismatch");
+  }
+  const verified = [];
+  let totalBytes = 0;
+  for (const entry of manifest.files) {
+    const content = files[entry.name];
+    if (typeof content !== "string") throw new Error("workspace_log_manifest_file_missing");
+    const bytes = enc.encode(content);
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    const sha256 = Array.from(digest, value => value.toString(16).padStart(2, "0")).join("");
+    const lines = content.split("\n").length;
+    if (Number(entry.size_bytes) !== bytes.byteLength || Number(entry.total_lines) !== lines || String(entry.sha256 || "") !== sha256) {
+      throw new Error("workspace_log_manifest_integrity_mismatch");
+    }
+    totalBytes += bytes.byteLength;
+    if (totalBytes > MAX_ARTIFACT_TOTAL_BYTES) throw new Error("workspace_log_manifest_total_size_exceeded");
+    verified.push({ name: entry.name, size_bytes: bytes.byteLength, total_lines: lines, sha256 });
+  }
+  return { files: verified, total_bytes: totalBytes, manifest_sha256: Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(files["workspace-exec-manifest.json"]))), value => value.toString(16).padStart(2, "0")).join("") };
 }
 async function downloadWorkbenchArtifact(token, repo, runId, requestId) {
   const listing = await gh("/repos/" + repo + "/actions/runs/" + encodeURIComponent(runId) + "/artifacts?per_page=100", token);
