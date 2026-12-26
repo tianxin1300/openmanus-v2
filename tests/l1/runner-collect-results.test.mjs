@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -53,6 +53,32 @@ test("Runner collects sandbox logs into the single sanitized manifest and upload
     assert.equal(JSON.parse(readFileSync(join(result, "workspace-exec-manifest.json"), "utf8")).files.length, 2);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Runner result collection rejects symlinks, directories, and unexpected filenames", () => {
+  for (const kind of ["symlink", "directory", "unexpected"]) {
+    const root = mkdtempSync(join(tmpdir(), "runner-result-invalid-"));
+    const sandbox = join(root, "sandbox");
+    const result = join(root, "result");
+    try {
+      mkdirSync(sandbox);
+      mkdirSync(result);
+      if (kind === "symlink") {
+        const target = join(root, "outside.log");
+        writeFileSync(target, "outside");
+        symlinkSync(target, join(sandbox, "command-0-stdout.log"));
+      } else if (kind === "directory") {
+        mkdirSync(join(sandbox, "nested"));
+      } else {
+        writeFileSync(join(sandbox, "extra.txt"), "not allowed");
+      }
+      const attempt = spawnSync(process.execPath, [collector.pathname, sandbox, result, "1"], { encoding: "utf8" });
+      assert.notEqual(attempt.status, 0, kind);
+      assert.deepEqual(readdirSync(result), [], kind);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   }
 });
 
