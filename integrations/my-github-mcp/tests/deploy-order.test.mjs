@@ -82,8 +82,8 @@ test("tools/list verifier retries transient 401 until the newly provisioned bind
     }
   });
   assert.equal(attempts, 2);
-  assert.equal(report.declared_count, 70);
-  assert.equal(report.production_count, 70);
+  assert.equal(report.declared_count, 73);
+  assert.equal(report.production_count, 73);
 });
 
 test("tools/list verifier fails closed after propagation retry budget is exhausted", async () => {

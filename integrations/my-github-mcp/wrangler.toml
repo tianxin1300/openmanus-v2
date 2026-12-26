@@ -24,6 +24,14 @@ MCP_ALLOWED_REPOSITORIES = '["tianxin1300/*"]'
 binding = "GATEWAY"
 service = "openmanus-gateway"
 
+[[durable_objects.bindings]]
+name = "BLOB_UPLOADS"
+class_name = "BlobUploadSession"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["BlobUploadSession"]
+
 [observability]
 enabled = true
 head_sampling_rate = 1.0
