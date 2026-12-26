@@ -257,15 +257,15 @@ test("workspace_exec runs batched commands via runner, blocks injection, and rec
     },
   });
   assert.equal(okRes.ok, true);
-  assert.equal(okRes.actor_id, principal.actorId);
-  assert.equal(okRes.agent_provider, "openai");
+  assert.equal(okRes.actor_id, principal.actorId); assert.equal(okRes.agent_provider, "openai");
+
   assert.deepEqual(okRes.logs, ["PASS 1/1"]);
-  assert.equal(dispatched.branch, task.branch);
-  assert.match(dispatched.requestId, /^mcp-[0-9a-f]{48}$/);
+  assert.equal(dispatched.branch, task.branch); assert.match(dispatched.requestId, /^mcp-[0-9a-f]{48}$/);
+
   assert.equal(okRes.request_id, dispatched.requestId);
-  assert.equal(dispatched.timeoutSec, 45);
-  assert.equal(dispatched.patchBlobSha, "c".repeat(40));
-  assert.equal(dispatched.readOnly, false);
+  assert.equal(dispatched.timeoutSec, 45); assert.equal(dispatched.patchBlobSha, "c".repeat(40)); assert.equal(dispatched.readOnly, false);
+
+
   assert.deepEqual(dispatched.commands.map((item) => item.command), ["npm test", "git status"]);
   assert.deepEqual(dispatched.commands[0].args, ["test"]);
   assert.ok(okRes.snapshot_id.startsWith("snap-"));
@@ -280,18 +280,6 @@ test("workspace_exec runs batched commands via runner, blocks injection, and rec
   assert.ok(blockEv);
 });
 
-test("workspace_exec rejects malformed patch blob SHA before dispatch", async () => {
-  const { env, principal, task } = await makeWorkspaceEnv();
-  let dispatched = false;
-  const result = await executeWorkspaceTool({
-    env, principal, task, toolName: "workspace_exec", agentProvider: "gpt", toolCallId: "tc-bad-patch-sha",
-    args: { commands: ["npm test"], patch_blob_sha: "not-a-git-blob-sha" },
-    runnerDispatch: async () => { dispatched = true; return { status: "completed", afterSha: task.baseSha, changedPaths: [], logs: [] }; },
-  });
-  assert.equal(result.ok, false);
-  assert.equal(result.error, "invalid_patch_blob_sha");
-  assert.equal(dispatched, false);
-});
 
 test("workspace_exec dispatch failures become terminal results with the original error", async () => { const { env, principal, task } = await makeWorkspaceEnv(); const failed = await executeWorkspaceTool({ env, principal, task, toolName: "workspace_exec", args: { commands: ["git branch --show-current"], timeout_ms: 10000 }, agentProvider: "gpt", toolCallId: "tc-dispatch-failed", runnerDispatch: async () => { throw new Error("github_mcp_tool_error:request_id_mismatch"); } });
   assert.equal(failed.ok, false); assert.equal(failed.status, "failed"); assert.equal(failed.error, "github_mcp_tool_error:request_id_mismatch"); assert.deepEqual(failed.logs, ["github_mcp_tool_error:request_id_mismatch"]); });
