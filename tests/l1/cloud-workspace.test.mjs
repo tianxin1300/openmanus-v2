@@ -99,8 +99,10 @@ function makeRepoHarness({ repo, branch, initialSha, initialFiles = {} }) {
       }
       if (name === "dispatch_workflow") {
         dispatchedToolCallId = args.target_inputs.tool_call_id;
+        if (onDispatch) await onDispatch(args.target_inputs);
         return ok({ dispatched: true });
       }
+      if (name === "get_run") return ok({ id: 7001, status: "completed", conclusion: "success", html_url: "https://github.com/acme-org/ws-repo/actions/runs/7001" });
       if (name === "list_runs") {
         return ok({ workflow_runs: [{
           id: 7001, display_title: "Workspace Exec " + dispatchedToolCallId,
