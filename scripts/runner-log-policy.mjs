@@ -1,4 +1,5 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 export const MAX_LOG_FILE_BYTES = 5 * 1024 * 1024;
 export const MAX_TOTAL_LOG_BYTES = 20 * 1024 * 1024;
@@ -30,4 +31,28 @@ export function appendBoundedLog(budget, filePath, chunk) {
   budget.fileBytes.set(filePath, currentFileBytes + bytes);
   budget.totalBytes += bytes;
   return { ok: true, bytes, text };
+}
+
+export function sanitizeRunnerArtifacts(resultDir) {
+  const names = readdirSync(resultDir);
+  const logs = names.filter(name => /^command-\d+-(stdout|stderr)\.log$/.test(name));
+  let totalBytes = 0;
+  for (const name of logs) {
+    const path = join(resultDir, name);
+    const original = readFileSync(path, "utf8");
+    const safe = redactLogText(original);
+    const bytes = new TextEncoder().encode(safe).byteLength;
+    if (bytes > MAX_LOG_FILE_BYTES) throw new Error("runner_log_file_size_limit_exceeded");
+    totalBytes += bytes;
+    if (totalBytes > MAX_TOTAL_LOG_BYTES) throw new Error("runner_log_total_size_limit_exceeded");
+    writeFileSync(path, safe, "utf8");
+  }
+  const resultPath = join(resultDir, "workspace-exec-result.json");
+  if (names.includes("workspace-exec-result.json")) {
+    const original = readFileSync(resultPath, "utf8");
+    const safe = redactLogText(original);
+    JSON.parse(safe);
+    writeFileSync(resultPath, safe, "utf8");
+  }
+  return { files: logs.length, total_bytes: totalBytes };
 }
