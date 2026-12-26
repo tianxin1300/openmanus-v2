@@ -148,7 +148,10 @@ export async function acceptClaim(storage, body, nowMs = Date.now()) {
   if ((claim.claimId && claim.claimId !== body.claimId) || (claim.userId && body.userId && claim.userId !== body.userId)) {
     return { status: 403, error: "claim_identity_mismatch" };
   }
-  if (claim.claimed) return { status: 409, error: "claim_already_used" };
+  if (claim.claimed) {
+    if (Number(claim.runId) === Number(body.runId) && claim.tokenHash === body.tokenHash) return { status: 200, alreadyClaimed: true, expiresAt: new Date(claim.tokenExpiresAt).toISOString(), runId: claim.runId };
+    return { status: 409, error: "claim_already_used" };
+  }
   if (claim.closed || nowMs > claim.claimDeadline) return { status: 410, error: "claim_window_expired" };
   const runCreatedMs = Date.parse(body.runCreatedAt || "");
   if (!Number.isFinite(runCreatedMs) || runCreatedMs < claim.dispatchedAt - 5000) return { status: 409, error: "run_predates_dispatch" };
