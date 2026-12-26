@@ -311,7 +311,9 @@ test("Workspace Runner accepts bounded Git blob patches and retains complete com
   ]);
   assert.match(runner, /patch_blob_sha:/);
   assert.match(runner, /patch_blob_download_failed_http_/);
-  assert.match(runner, /patch_blob_size_out_of_range/);
+  const patchVerifier = await read("../../scripts/runner-verify-patch-blob.sh");
+  assert.match(patchVerifier, /patch_blob_size_out_of_range/);
+  assert.match(patchVerifier, /git hash-object/);
   assert.match(runner, /PATCH_FILE="\$RUNNER_TEMP\/patch\.diff"/);
   assert.match(runner, /git apply --check \[verified patch blob\]/);
   assert.match(runner, /args: \["apply", patchPath\]/);
@@ -321,6 +323,7 @@ test("Workspace Runner accepts bounded Git blob patches and retains complete com
   assert.match(logPolicy, /MAX_TOTAL_LOG_BYTES/);
   assert.match(logPolicy, /redactLogText/);
   assert.match(runner, /appendFileSync\(logPath, text/);
+  assert.match(runner, /Final sanitize and validate execution artifacts/);
   assert.match(runner, /Build and verify execution log manifest/);
   assert.match(runner, /Upload complete execution log artifact/);
   assert.match(relay, /relay_workspace_patch_blob_sha_invalid/);
@@ -333,6 +336,7 @@ test("Workspace Runner accepts bounded Git blob patches and retains complete com
   const integrationTests = await read("../../integrations/my-github-mcp/tests/tools.test.mjs");
   assert.match(integrationTests, /validates the Runner manifest and reads complete logs by page/);
   assert.match(logPolicy, /appendBoundedLog/);
+  assert.match(logPolicy, /sanitizeRunnerArtifacts/);
   assert.match(worker, /TRUSTED_WORKFLOW_BLOB_SHA/);
   assert.match(worker, /trusted_workflow_anchor_mismatch/);
   assert.match(integrationTests, /total_pages, 2/);
