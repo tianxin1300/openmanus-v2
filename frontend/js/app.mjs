@@ -16,7 +16,7 @@ import { createTaskPanel } from "./task-panel.mjs";
 import { createApprovalCardElement, resolveApprovalCardElement } from "./approval-card.mjs";
 function renderApprovalCard(card, targetRepo, taskId) { const conv = $("#conversation"); if (!conv || !card) return; const el = createApprovalCardElement({ card, onDecision: async ({ approvalCard, decision, cardEl, badgeEl, actionsEl }) => { const res = await api.approvalDecision(taskId, targetRepo, { actionId: approvalCard.actionId, decision }); resolveApprovalCardElement(cardEl, badgeEl, actionsEl, res.decision === "approve" ? "approved" : "rejected"); if (res.boundPrCleared || res.boundPr?.state === "closed") { boundPr = null; if (currentTask?.pr) currentTask.pr = null; } else if (res.boundPr) boundPr = res.boundPr; if (res.task) { activeChatThread = res.task; if (res.hasEvents || res.commandExecution) taskPanel.track(res.task, { focus: true, resubscribe: true }); } syncThreadBindingBar(); if (res.reply) addMessage("assistant", res.reply, { modelUsed: res.modelUsed }); } }); conv.append(el); conv.scrollTop = conv.scrollHeight; }
 function mergeConversationMessages(rootMessages, taskMessages) { const merged = new Map(); for (const message of [...(Array.isArray(rootMessages) ? rootMessages : []), ...(Array.isArray(taskMessages) ? taskMessages : [])]) if (message && typeof message.content === "string") merged.set([message.role, message.content, message.at || ""].join("\\u0000"), message); return [...merged.values()].sort((a, b) => (Date.parse(a.at || "") || 0) - (Date.parse(b.at || "") || 0)); }
-import { isChatThread, syncThreadUrl, restoreTaskThread, notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove, runTaskDeploy, runAuditRecover, showToast } from "./task-actions.mjs";
+import { isChatThread, syncThreadUrl, restoreTaskThread, notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove, runTaskDeploy, runAuditRecover, renderConversationLoadError, showToast } from "./task-actions.mjs";
 const $ = (s) => document.querySelector(s);
 const homeViewEl = $("#home-view");
 const chatViewEl = $("#chat-view");
@@ -231,21 +231,7 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
     }
   } catch (error) {
     if (seq !== loadSeq) return;
-    if (error?.status === 404) {
-      clearStoredConversationId(targetRepo);
-      currentTask = null; activeChatThread = null; activeChatThreadId = null;
-      syncThreadUrl(targetRepo, "");
-      showHomeView();
-      homeView.refresh();
-      showToast("这条对话已不存在，已返回对话列表。");
-      return;
-    }
-    $("#conversation").replaceChildren();
-    addMessage("assistant", "暂时无法读取这条对话，已保留对话 ID。服务恢复后可重试。");
-    const retry = document.createElement("button");
-    retry.type = "button"; retry.className = "secondary-btn"; retry.textContent = "重试读取";
-    retry.addEventListener("click", () => loadTaskById(id, targetRepo, { markRead }));
-    $("#conversation").append(retry);
+    renderConversationLoadError(error, { targetRepo, clearStoredConversationId, reset: () => { currentTask = null; activeChatThread = null; activeChatThreadId = null; syncThreadUrl(targetRepo, ""); }, showHomeView, refreshHome: () => homeView.refresh(), showToast, addMessage, conversation: $("#conversation"), retry: () => loadTaskById(id, targetRepo, { markRead }) });
     return;
   }
   if (seq !== loadSeq) return;
