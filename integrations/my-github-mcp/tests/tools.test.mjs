@@ -83,7 +83,7 @@ test("trusted relay workflow anchor rejects executable tampering through Content
     'if False and actor != repo.split("/", 1)[0]:'
   );
   assert.notEqual(tampered, source);
-  assert.match(tampered, /actor != repo\.split\("/", 1\)\[0\]/);
+  assert.ok(tampered.includes("if False and actor != repo.split(\"/\", 1)[0]:"));
   assert.match(tampered, /relay_actor_not_authorized/);
   const gitBlobSha = (content) => createHash("sha1").update("blob " + Buffer.byteLength(content) + "\0").update(content).digest("hex");
   const apiResponse = (content) => json({ encoding: "base64", content: Buffer.from(content).toString("base64"), sha: gitBlobSha(content) });
