@@ -284,6 +284,7 @@ test("Workspace Runner accepts bounded Git blob patches and retains complete com
   assert.match(runner, /appendFileSync\(logPath, text/);
   assert.match(runner, /Upload complete execution log artifact/);
   assert.match(relay, /relay_workspace_patch_blob_sha_invalid/);
+  assert.match(relay, /inputs\.get\("patch_blob_sha", ""\)/);
   assert.match(worker, /repository_tree_read_failed/);
   assert.match(worker, /repository_blob_read_failed/);
   assert.match(worker, /artifact_archive_download_failed_http_/);
