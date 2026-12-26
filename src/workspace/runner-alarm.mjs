@@ -7,8 +7,10 @@ function parseResult(result) {
 }
 
 function logText(result) {
-  const value = result?.structuredContent || result?.content?.find((item) => item.type === "text")?.text || result;
-  if (typeof value === "string") return value;
+  let value = result?.structuredContent || result?.content?.find((item) => item.type === "text")?.text || result;
+  if (typeof value === "string") {
+    try { value = JSON.parse(value); } catch { return value; }
+  }
   if (typeof value?.logs === "string") return value.logs;
   return (result?.content || []).map((item) => item.text || "").join("\n");
 }
