@@ -372,7 +372,7 @@ jobs:
               .replace(/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED]")
               .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]")
               .replace(/((?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret)\s*[:=]\s*)["']?[^,\s"']+/gi, "$1[REDACTED]");
-            const emit = (type, data) => process.stdout.write(JSON.stringify({ type, data }) + "\n");
+            const emit = (type, data) => process.stdout.write(JSON.stringify({ type, data: JSON.parse(redactLogText(JSON.stringify(data))) }) + "\n");
             const runCommand = (binary, args, index) => new Promise((resolve) => {
               const startedAt = Date.now();
               const child = spawn(binary, args, { timeout: timeoutMs, stdio: ["ignore", "pipe", "pipe"] });
@@ -435,7 +435,7 @@ jobs:
               emit("command.started", { index, command: cmd });
               const res = await runCommand(binary, args, index);
               emit("command.finished", { index, command: cmd, exitCode: res.exitCode, timedOut: res.timedOut, durationMs: res.durationMs });
-              results.push({ command: cmd, exitCode: res.exitCode, timedOut: res.timedOut, stdout: res.stdout, stderr: res.stderr });
+              results.push({ command: redactLogText(cmd), exitCode: res.exitCode, timedOut: res.timedOut, stdout: res.stdout, stderr: res.stderr });
               if (res.exitCode !== 0 || res.error) break;
             }
             const failed = results.some((r) => r.exitCode !== 0 || r.timedOut);
