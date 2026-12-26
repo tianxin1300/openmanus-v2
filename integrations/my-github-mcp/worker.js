@@ -955,6 +955,24 @@ const GENERIC_TOOL_NAMES=new Set("get_repo list_repos search_code search_code_co
 const validOwnedRepo=v=>typeof v==="string"&&REPO_FULL_NAME_RE.test(v),ep=v=>encodeURIComponent(String(v));
 const qp=(path,values)=>{const q=new URLSearchParams();for(const[k,v]of Object.entries(values||{}))if(v!==undefined&&v!==null&&v!=="")q.set(k,String(v));return q.size?path+"?"+q.toString():path;};
 const positiveId=(v,k)=>{const n=Number(v);if(!Number.isSafeInteger(n)||n<1)throw new Error("invalid_"+k);return n;};
+const BLOB_UPLOAD_TOOL_NAMES = new Set(["blob_upload_start", "blob_upload_append", "blob_upload_finalize"]);
+function blobUploadOwner(context, repo) {
+  if (!context || context.direct_bearer === true || typeof context.user !== "string" || !context.user || typeof context.installation_id !== "string" || !context.installation_id) throw new Error("signed_upload_context_required");
+  return context.user + "|" + context.installation_id + "|" + repo;
+}
+function blobUploadNamespace(env) {
+  if (!env?.BLOB_UPLOADS || typeof env.BLOB_UPLOADS.idFromName !== "function" || typeof env.BLOB_UPLOADS.get !== "function") throw new Error("blob_upload_durable_object_unavailable");
+  return env.BLOB_UPLOADS;
+}
+async function blobUploadSessionCall(env, uploadId, payload) {
+  const namespace = blobUploadNamespace(env);
+  const id = namespace.idFromName(uploadId);
+  const stub = namespace.get(id);
+  const response = await stub.fetch("https://blob-upload.internal/", { method: "POST", body: JSON.stringify(payload), headers: { "content-type": "application/json" } });
+  const result = await response.json();
+  if (!response.ok || !result?.ok) throw new Error(String(result?.error || "blob_upload_failed").slice(0, 160));
+  return result;
+}
 async function genericGitHubTool(name,args,context,env){
  const token=context?.installation_token;if(typeof token!=="string"||!token)throw new Error("github_token_unavailable");
  if(name==="codespaces_list"){
