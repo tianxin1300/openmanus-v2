@@ -62,7 +62,8 @@ async function readEvents(env, task, after = 0) {
 }
 
 function claimRequest(body, token) {
-  return new Request("https://worker.test/api/runner/x", { method: "POST", headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) }, body: JSON.stringify(body) });
+  const payload = { branch: "code/demo", ...body };
+  return new Request("https://worker.test/api/runner/x", { method: "POST", headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) }, body: JSON.stringify(payload) });
 }
 
 test("TaskRecord persists status, CI and deploy changes as ordered events with replay cursor", async () => {
@@ -164,6 +165,7 @@ test("runner claims a one-time token after run verification and streams deduplic
   assert.equal((await handleRunnerClaim(claimRequest({ ...identity, run_id: 4242, run_attempt: 1 }), env, USER)).status, 403);
   assert.equal((await handleRunnerClaim(claimRequest({ ...identity, tool_call_id: "tc-other", run_id: 4242, run_attempt: 1 }), env, RUNNER)).status, 404);
   assert.equal((await handleRunnerClaim(claimRequest({ repo: REPO, task_id: task.taskId, tool_call_id: "tc-live", run_id: 4242, run_attempt: 1 }), env, RUNNER)).status, 404);
+  assert.equal((await handleRunnerClaim(claimRequest({ ...identity, branch: "code/another-task", run_id: 4242, run_attempt: 1 }), env, RUNNER)).status, 404);
   const claimed = await handleRunnerClaim(claimRequest({ ...identity, run_id: 4242, run_attempt: 1 }), env, RUNNER);
   assert.equal(claimed.status, 200);
   const { token } = await claimed.json();
