@@ -254,13 +254,13 @@ export async function checkTaskRestore(page) {
   await page.waitForFunction(() => (document.querySelector("#conversation")?.textContent || "").includes("纯问答不会建分支"));
   assert.ok((await page.locator("#conversation").textContent()).includes("状态机保证任务按受控转移推进"), "valid persisted ID must restore complete history");
 
-  await page.evaluate(() => localStorage.setItem("v2_conversations", JSON.stringify({ "tianxin1300/openmanus-v2": "restore-temporary-503" })));
+  await page.evaluate(() => { const url = new URL(location.href); url.searchParams.delete("taskId"); url.searchParams.delete("thread"); history.replaceState({}, "", url); localStorage.setItem("v2_conversations", JSON.stringify({ "tianxin1300/openmanus-v2": "restore-temporary-503" })); });
   await page.reload({ waitUntil: "networkidle" });
   await page.waitForSelector("#chat-view:not([hidden])");
   await page.waitForSelector("#conversation button:has-text(\"重试读取\")");
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("v2_conversations") || "{}")["tianxin1300/openmanus-v2"]), "restore-temporary-503");
 
-  await page.evaluate(() => localStorage.setItem("v2_conversations", JSON.stringify({ "tianxin1300/openmanus-v2": "restore-invalid-404" })));
+  await page.evaluate(() => { const url = new URL(location.href); url.searchParams.delete("taskId"); url.searchParams.delete("thread"); history.replaceState({}, "", url); localStorage.setItem("v2_conversations", JSON.stringify({ "tianxin1300/openmanus-v2": "restore-invalid-404" })); });
   await page.reload({ waitUntil: "networkidle" });
   await page.waitForSelector("#home-view:not([hidden])");
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("v2_conversations") || "{}")["tianxin1300/openmanus-v2"]), undefined);
