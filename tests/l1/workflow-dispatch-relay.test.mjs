@@ -338,6 +338,8 @@ test("Workspace Runner accepts bounded Git blob patches and retains complete com
   assert.match(logPolicy, /appendBoundedLog/);
   assert.match(logPolicy, /sanitizeRunnerArtifacts/);
   assert.match(worker, /TRUSTED_WORKFLOW_BLOB_SHA/);
+  assert.match(worker, /controlled-workflow-dispatch-relay\.yml/);
+  assert.match(worker, /workspace-runner\.yml/);
   assert.match(worker, /trusted_workflow_anchor_mismatch/);
   assert.match(integrationTests, /total_pages, 2/);
 });
