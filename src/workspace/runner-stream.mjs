@@ -18,6 +18,15 @@ export async function runnerTenantKey(userId) {
   return sha256Hex("runner-tenant\u0000" + String(userId || ""));
 }
 
+async function deriveClaimToken(env, { toolCallId, claimId, runId, userId }) {
+  const secret = String(env?.MCP_DISPATCH_TOKEN || env?.GIT_OPS_RELAY_HMAC_SECRET || "");
+  if (!secret) throw new Error("runner_claim_token_secret_unavailable");
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const message = ["workspace-runner-claim", userId, claimId, toolCallId, String(runId)].join("\\u0000");
+  const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message));
+  return base64url(new Uint8Array(signature));
+}
+
 function generateClaimId() {
   return base64url(crypto.getRandomValues(new Uint8Array(24)));
 }
