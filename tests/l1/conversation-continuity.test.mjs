@@ -12,6 +12,7 @@ import { handleChat, startTask } from "../../src/orchestrator/entry.mjs";
 import { handleChatTurn } from "../../src/orchestrator/chat-turn.mjs";
 import { locateFileAcrossCandidates } from "../../src/tools/github.mjs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
+import { isTerminalStatus } from "../../frontend/js/progress.mjs";
 import { createTaskRecord, getTaskRecord, listTaskRecords } from "../../src/workflow/task-store.mjs";
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 
@@ -397,7 +398,6 @@ test("frontend renders #thread-binding-bar and forwards rootThreadId", () => {
   const api = readFileSync(join(REPO_ROOT, "frontend/js/api.mjs"), "utf8");
   const app = readFileSync(join(REPO_ROOT, "frontend/js/app.mjs"), "utf8");
   const entry = readFileSync(join(REPO_ROOT, "src/orchestrator/entry.mjs"), "utf8");
-  const progress = readFileSync(join(REPO_ROOT, "frontend/js/progress.mjs"), "utf8");
   const memory = readFileSync(join(REPO_ROOT, "docs/PROJECT_MEMORY.md"), "utf8");
   const fixture = readFileSync(join(REPO_ROOT, "frontend/js/fixture.mjs"), "utf8");
   assert.ok(html.includes('id="thread-binding-bar"'));
@@ -411,7 +411,7 @@ test("frontend renders #thread-binding-bar and forwards rootThreadId", () => {
   assert.ok(app.includes("function enterRepoThread(text, target) { if (currentTask || activeChatThreadId || activeChatThread)"));
   assert.ok(app.includes("mergeConversationMessages(rootThread.messages, latest.messages)"));
   assert.ok(app.includes("result.toolCache?.status === \"hit\""));
-  assert.ok(progress.includes("\"CHAT\""));
+  assert.equal(isTerminalStatus("CHAT"), true);
   assert.ok(app.includes("toolCache"));
   assert.ok(entry.includes("instruction: userPrompt.slice(0, 140)"));
   assert.ok(app.includes("const activeRepo = currentTask?.repo || activeChatThread?.repo ||"));
