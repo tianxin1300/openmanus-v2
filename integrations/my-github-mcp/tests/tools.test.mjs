@@ -1,5 +1,6 @@
 import test from "node:test";
 import { createHash } from "node:crypto";
+import { deflateRawSync } from "node:zlib";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import sodium from "libsodium-wrappers-sumo";
@@ -83,6 +84,26 @@ function storedZipEntries(entries) {
     local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(filename.length, 26);
     central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6); central.writeUInt16LE(0, 8); central.writeUInt16LE(0, 10);
     central.writeUInt32LE(data.length, 20); central.writeUInt32LE(data.length, 24); central.writeUInt16LE(filename.length, 28); central.writeUInt32LE(offset, 42);
+    localParts.push(local, filename, data);
+    centralParts.push(central, filename);
+    offset += local.length + filename.length + data.length;
+  }
+  const centralSize = centralParts.reduce((sum, part) => sum + part.length, 0);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(centralSize, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...localParts, ...centralParts, end]);
+}
+
+function deflatedZipEntries(entries) {
+  const localParts = [], centralParts = [];
+  let offset = 0;
+  for (const [name, content] of entries) {
+    const filename = Buffer.from(name), raw = Buffer.from(content), data = deflateRawSync(raw), local = Buffer.alloc(30), central = Buffer.alloc(46);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0, 6); local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(data.length, 18); local.writeUInt32LE(raw.length, 22); local.writeUInt16LE(filename.length, 26);
+    central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6); central.writeUInt16LE(0, 8); central.writeUInt16LE(8, 10);
+    central.writeUInt32LE(data.length, 20); central.writeUInt32LE(raw.length, 24); central.writeUInt16LE(filename.length, 28); central.writeUInt32LE(offset, 42);
     localParts.push(local, filename, data);
     centralParts.push(central, filename);
     offset += local.length + filename.length + data.length;
@@ -449,6 +470,29 @@ test("download_artifact sorts command numbers, verifies manifests, and rejects u
   }, async () => {
     const response = await call("download_artifact", { artifact_id: 104, page: 1 });
     assert.match(JSON.stringify(response), /artifact_archive_size_out_of_range/);
+  });
+});
+
+test("download_artifact caps individual and aggregate ZIP expansion", async () => {
+  const perEntryZip = deflatedZipEntries([["large.log", Buffer.alloc(6 * 1024 * 1024 + 1, 0x61)]]);
+  await withFetch(async (url) => {
+    if (String(url).endsWith("/actions/artifacts/105")) return json({ id: 105, name: "generic-large-entry", size_in_bytes: perEntryZip.length, expired: false });
+    if (String(url).endsWith("/actions/artifacts/105/zip")) return new Response(perEntryZip);
+    throw new Error("unexpected per-entry artifact URL " + url);
+  }, async () => {
+    const response = await call("download_artifact", { artifact_id: 105, page: 1 });
+    assert.match(JSON.stringify(response), /artifact_zip_entry_too_large/);
+  });
+
+  const content = Buffer.alloc(5 * 1024 * 1024, 0x62);
+  const totalZip = deflatedZipEntries(Array.from({ length: 5 }, (_, index) => ["large-" + index + ".log", content]));
+  await withFetch(async (url) => {
+    if (String(url).endsWith("/actions/artifacts/106")) return json({ id: 106, name: "generic-large-total", size_in_bytes: totalZip.length, expired: false });
+    if (String(url).endsWith("/actions/artifacts/106/zip")) return new Response(totalZip);
+    throw new Error("unexpected total artifact URL " + url);
+  }, async () => {
+    const response = await call("download_artifact", { artifact_id: 106, page: 1 });
+    assert.match(JSON.stringify(response), /artifact_zip_total_uncompressed_too_large/);
   });
 });
 
