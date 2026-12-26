@@ -303,10 +303,11 @@ export class TaskRecord {
     let due = await takeDueTaskAlarm(this.state.storage);
     if (!due) {
       const now = Date.now(), exec = await this.state.storage.get("workspaceExec");
-      if (exec?.status === "pending") await scheduleTaskAlarm(this.state.storage, "workspace", now + 1);
-      if (task.deployStatus === "pending") await scheduleTaskAlarm(this.state.storage, "deploy", now + 1);
-      if (task.status === "AWAITING_APPROVAL" && task.ci?.status === "pending") await scheduleTaskAlarm(this.state.storage, "ci", now + 1);
-      if (task.status === "AWAITING_APPROVAL") await scheduleTaskAlarm(this.state.storage, "approval-expiry", Math.max(now + 1, Date.parse(task.approvalExpiresAt || "") || now + 1));
+      const schedule = await this.state.storage.get("alarmSchedule") || {};
+      if (exec?.status === "pending" && !Number.isFinite(schedule.workspace)) await scheduleTaskAlarm(this.state.storage, "workspace", now + 1);
+      if (task.deployStatus === "pending" && !Number.isFinite(schedule.deploy)) await scheduleTaskAlarm(this.state.storage, "deploy", now + 1);
+      if (task.status === "AWAITING_APPROVAL" && task.ci?.status === "pending" && !Number.isFinite(schedule.ci)) await scheduleTaskAlarm(this.state.storage, "ci", now + 1);
+      if (task.status === "AWAITING_APPROVAL" && !Number.isFinite(schedule["approval-expiry"])) await scheduleTaskAlarm(this.state.storage, "approval-expiry", Math.max(now + 1, Date.parse(task.approvalExpiresAt || "") || now + 1));
       due = await takeDueTaskAlarm(this.state.storage, now + 2);
     }
     if (!due) return;
