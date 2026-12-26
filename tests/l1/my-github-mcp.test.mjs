@@ -93,7 +93,7 @@ test("tools/list declares 78 tools with strict schemas and includes blob upload 
     "dispatch_workflow", "get_task_status", "get_file", "get_file_range", "search_code_context", "list_file_commits", "get_pr_diff", "get_check_status", "batch_patch", "move_file", "create_tag", "create_release", "list_secret_names", "set_secret", "list_variable_names", "set_variable", "download_artifact", "rerun_failed_jobs", "update_file", "patch_file",
     "create_file", "delete_file", "create_branch", "delete_branch", "list_branches",
     "get_branch", "list_commits", "get_commit", "get_tree", "create_tree",
-    "create_blob", "create_commit", "update_ref", "compare_commits", "list_prs",
+    "create_blob", "blob_upload_start", "blob_upload_append", "blob_upload_finalize", "create_commit", "update_ref", "compare_commits", "list_prs",
     "get_pr", "create_pr", "update_pr", "close_pr", "merge_pr", "list_pr_files",
     "list_issues", "get_issue", "create_issue", "list_workflows", "list_runs",
     "get_run", "list_run_jobs", "get_job_logs", "cancel_run", "rerun_run",
