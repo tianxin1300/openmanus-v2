@@ -444,6 +444,13 @@ jobs:
           sudo chmod -R u+rwX "$RESULT_DIR"
           exit "$EXEC_STATUS"
 
+      - name: Final sanitize and validate execution artifacts
+        id: sanitize_artifacts
+        if: always()
+        env:
+          RESULT_DIR: ${{ runner.temp }}/workspace-exec-result
+        run: node --input-type=module -e 'import { sanitizeRunnerArtifacts } from "./scripts/runner-log-policy.mjs"; sanitizeRunnerArtifacts(process.env.RESULT_DIR);'
+
       - name: Remove patch input before staging task changes
         if: always()
         run: rm -f "$RUNNER_TEMP/patch.diff"
@@ -545,12 +552,6 @@ jobs:
           echo "AFTER_SHA=$(git rev-parse HEAD)"
           echo "CHANGED_PATHS=${{ steps.commit_task_branch.outputs.changed_paths }}"
 
-      - name: Final sanitize and validate execution artifacts
-        id: sanitize_artifacts
-        if: always()
-        env:
-          RESULT_DIR: ${{ runner.temp }}/workspace-exec-result
-        run: node --input-type=module -e 'import { sanitizeRunnerArtifacts } from "./scripts/runner-log-policy.mjs"; sanitizeRunnerArtifacts(process.env.RESULT_DIR);'
 
       - name: Build and verify execution log manifest
         if: always() && steps.sanitize_artifacts.outcome == 'success'
