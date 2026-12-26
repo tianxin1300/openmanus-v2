@@ -71,7 +71,8 @@ jobs:
 
           if workflow == "workspace-runner.yml":
               required = {"repo", "branch", "task_id", "tool_call_id", "commands_json", "timeout_sec", "snapshot_sha", "request_id", "read_only", "claim_id", "tenant_key"}
-              if set(inputs) != required:
+              optional = {"patch_blob_sha"}
+              if not required.issubset(inputs) or set(inputs) - required - optional:
                   raise SystemExit("relay_workspace_runner_input_schema_invalid")
               if inputs["read_only"] not in {"true", "false"}:
                   raise SystemExit("relay_workspace_read_only_invalid")
