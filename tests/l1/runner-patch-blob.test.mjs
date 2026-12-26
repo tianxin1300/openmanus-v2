@@ -37,6 +37,12 @@ test("Runner patch verifier fails closed on a mismatched SHA and an oversized pa
     });
     assert.notEqual(mismatch.status, 0);
     assert.match(mismatch.stdout + mismatch.stderr, /patch_blob_sha_mismatch/);
+    const malformed = spawnSync("bash", [verifier.pathname], {
+      cwd: root, encoding: "utf8",
+      env: { ...process.env, PATCH_FILE: file, PATCH_BLOB_SHA: "bad-sha", PATCH_EXPECTED_SIZE: "5" },
+    });
+    assert.notEqual(malformed.status, 0);
+    assert.match(malformed.stdout + malformed.stderr, /invalid_patch_blob_sha/);
 
     writeFileSync(file, Buffer.alloc(20 * 1024 * 1024 + 1, 0x61));
     const oversized = spawnSync("bash", [verifier.pathname], {
