@@ -317,7 +317,7 @@ test("Workspace Runner accepts bounded Git blob patches and retains complete com
   assert.match(runner, /PATCH_FILE="\$RUNNER_TEMP\/patch\.diff"/);
   assert.match(runner, /git apply --check \[verified patch blob\]/);
   assert.match(runner, /args: \["apply", patchPath\]/);
-  assert.match(runner, /bash scripts\/runner-verify-patch-blob\.sh/);
+  assert.match(runner, /PATCH_FILE="\\$PATCH_FILE" PATCH_EXPECTED_SIZE="\\$SIZE" bash scripts\/runner-verify-patch-blob\.sh/);
   const logPolicy = await read("../../scripts/runner-log-policy.mjs");
   assert.match(logPolicy, /MAX_LOG_FILE_BYTES/);
   assert.match(logPolicy, /MAX_TOTAL_LOG_BYTES/);
@@ -326,6 +326,8 @@ test("Workspace Runner accepts bounded Git blob patches and retains complete com
   assert.match(runner, /Final sanitize and validate execution artifacts/);
   assert.ok(runner.indexOf("Final sanitize and validate execution artifacts") < runner.indexOf("Build and verify execution log manifest"));
   assert.match(runner, /steps\.sanitize_artifacts\.outcome == 'success'/);
+  assert.match(runner, /id: build_log_manifest/);
+  assert.match(runner, /steps\.build_log_manifest\.outcome == 'success'/);
   assert.match(runner, /Build and verify execution log manifest/);
   assert.match(runner, /Upload complete execution log artifact/);
   assert.match(relay, /relay_workspace_patch_blob_sha_invalid/);
