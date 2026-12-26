@@ -1218,6 +1218,34 @@ const page=Math.min(100,Math.max(1,Number(args.per_page||30))),p=Math.max(1,Numb
  const gitBranch=value=>{let ref=String(value||"").trim();if(ref.startsWith("refs/heads/"))ref=ref.slice("refs/heads/".length);else if(ref.startsWith("heads/"))ref=ref.slice("heads/".length);else if(ref.startsWith("refs/")||ref.startsWith("tags/"))throw new Error("branch_ref_required");if(!validRef(ref)||ref.split("/").some(part=>!part||part==="."||part===".."))throw new Error("invalid_branch");if(["main","master"].includes(ref.toLowerCase()))throw new Error("protected_default_branch_update_forbidden");return ref;};
  if(name==="get_ref"){const ref=gitRef(args.ref);return await api("GET",rp+"/git/ref/"+ref.split("/").map(ep).join("/"));}
  if(name==="get_tree"){const sha=gitSha(args.tree_sha,"tree_sha");return await api("GET",rp+"/git/trees/"+sha+(args.recursive===true?"?recursive=1":""));}
+ if(BLOB_UPLOAD_TOOL_NAMES.has(name)){
+  if(args.repo!==repo||repo!==context.repo)throw new Error("upload_repository_context_mismatch");
+  const owner=blobUploadOwner(context,repo);
+  if(name==="blob_upload_start"){
+   const totalSize=Number(args.total_size);
+   if(!Number.isSafeInteger(totalSize)||totalSize<1||totalSize>MAX_BLOB_BYTES)throw new Error(totalSize>MAX_BLOB_BYTES?"upload_total_size_exceeded":"upload_total_size_invalid");
+   const encoding=String(args.encoding||"");
+   if(!["utf-8","base64"].includes(encoding))throw new Error("upload_encoding_invalid");
+   const purpose=String(args.purpose||"").trim();
+   if(!purpose||purpose.length>160)throw new Error("upload_purpose_invalid");
+   const uploadId="blob-upload-"+crypto.randomUUID();
+   const started=await blobUploadSessionCall(env,uploadId,{action:"start",owner,repo,total_size:totalSize,encoding,purpose});
+   return{upload_id:uploadId,repository:repo,purpose,total_size:started.total_size,encoding,max_chunk_size:started.max_chunk_size,expires_at:started.expires_at};
+  }
+  const uploadId=String(args.upload_id||"");
+  if(!/^blob-upload-[0-9a-f-]{36}$/.test(uploadId))throw new Error("upload_id_invalid");
+  if(name==="blob_upload_append"){
+   const result=await blobUploadSessionCall(env,uploadId,{action:"append",owner,sequence:args.sequence,chunk:args.chunk});
+   return{upload_id:uploadId,sequence:result.sequence,received_size:result.received_size,total_size:result.total_size};
+  }
+  const prepared=await blobUploadSessionCall(env,uploadId,{action:"prepare_finalize",owner});
+  if(prepared.idempotent)return{upload_id:uploadId,sha:prepared.finalized_sha,size_bytes:prepared.size,idempotent:true};
+  if(typeof prepared.content_b64!=="string"||prepared.size<1||prepared.size>MAX_BLOB_BYTES)throw new Error("upload_finalize_payload_invalid");
+  const blob=await api("POST",rp+"/git/blobs",{content:prepared.content_b64,encoding:"base64"});
+  const sha=gitSha(blob.sha,"created_blob_sha");
+  const finalized=await blobUploadSessionCall(env,uploadId,{action:"finalize",owner,sha});
+  return{upload_id:uploadId,sha:finalized.finalized_sha,size_bytes:finalized.size,idempotent:finalized.idempotent===true};
+ }
  if(name==="create_blob"){
   const encoding=args.encoding||"utf-8";if(!["utf-8","base64"].includes(encoding))throw new Error("invalid_blob_encoding");
   const hasContent=typeof args.content==="string",hasChunks=Array.isArray(args.chunks);if(hasContent===hasChunks)throw new Error("blob_content_or_chunks_required");
