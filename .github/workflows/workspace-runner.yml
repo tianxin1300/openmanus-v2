@@ -367,11 +367,11 @@ jobs:
             const MAX_TOTAL_LOG_BYTES = 20 * 1024 * 1024;
             let totalLogBytes = 0;
             const redactLogText = (value) => String(value)
-              .replace(/(authorization\\s*:\\s*bearer\\s+)[^\\s"\\x27]+/gi, "$1[REDACTED]")
-              .replace(/\\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\\b/g, "[REDACTED]")
-              .replace(/\\bAKIA[0-9A-Z]{16}\\b/g, "[REDACTED]")
-              .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\\s\\S]*?-----END [^-]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]")
-              .replace(/((?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret)\\s*[:=]\\s*)["\\x27]?[^,\\s"\\x27]+/gi, "$1[REDACTED]");
+              .replace(/(authorization\s*:\s*bearer\s+)[^\s"']+/gi, "$1[REDACTED]")
+              .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "[REDACTED]")
+              .replace(/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED]")
+              .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]")
+              .replace(/((?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret)\s*[:=]\s*)["']?[^,\s"']+/gi, "$1[REDACTED]");
             const emit = (type, data) => process.stdout.write(JSON.stringify({ type, data }) + "\n");
             const runCommand = (binary, args, index) => new Promise((resolve) => {
               const startedAt = Date.now();
@@ -564,6 +564,27 @@ error: logLimitExceeded ? { message: "runner_log_size_limit_exceeded" } : spawnE
           git -c core.hooksPath=/dev/null -c credential.helper= -c http.extraheader="AUTHORIZATION: basic ${AUTH_HEADER}" push "https://github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${TARGET_BRANCH}"
           echo "AFTER_SHA=$(git rev-parse HEAD)"
           echo "CHANGED_PATHS=${{ steps.commit_task_branch.outputs.changed_paths }}"
+
+      - name: Build and verify execution log manifest
+        if: always()
+        env:
+          RESULT_DIR: ${{ runner.temp }}/workspace-exec-result
+        run: |
+          node --input-type=module -e '
+            import { createHash } from "node:crypto";
+            import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+            import { join } from "node:path";
+            const dir = process.env.RESULT_DIR;
+            const files = readdirSync(dir).filter((name) => /^command-\d+-(stdout|stderr)\.log$/.test(name)).sort((a, b) => {
+              const ai = Number(a.match(/^command-(\d+)-/)[1]), bi = Number(b.match(/^command-(\d+)-/)[1]);
+              return ai - bi || a.localeCompare(b);
+            });
+            const entries = files.map((name) => {
+              const bytes = readFileSync(join(dir, name));
+              return { name, size_bytes: bytes.length, total_lines: bytes.toString("utf8").split("\\n").length, sha256: createHash("sha256").update(bytes).digest("hex") };
+            });
+            writeFileSync(join(dir, "workspace-exec-manifest.json"), JSON.stringify({ version: 1, files: entries }, null, 2));
+          '
 
       - name: Emit command output to runner logs
         if: always()
