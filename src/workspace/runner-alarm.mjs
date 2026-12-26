@@ -54,7 +54,7 @@ export async function advanceWorkspaceExecAlarm({ env, task, storage, setAlarm, 
     const claim = await storage.get("claim:" + state.toolCallId);
     if (!claim?.claimed || !Number.isSafeInteger(Number(claim.runId))) {
       if (state.readOnly) {
-        const listing = parseResult(await callGithubMcpTool(env, "list_runs", { repo: state.repo, event: "workflow_dispatch", branch: "main", per_page: 100, page: 1 }, { task }));
+        const listing = parseResult(await callTool(env, "list_runs", { repo: state.repo, event: "workflow_dispatch", branch: "main", per_page: 100, page: 1 }, { task }));
         const runs = Array.isArray(listing) ? listing : listing?.workflow_runs || listing?.runs || [];
         const found = runs.find((run) => run?.path?.includes(".github/workflows/workspace-runner.yml")
           && run.event === "workflow_dispatch" && run.head_branch === "main"
@@ -77,7 +77,7 @@ export async function advanceWorkspaceExecAlarm({ env, task, storage, setAlarm, 
   }
   try {
     if (state.phase === "get_run") {
-      const run = parseResult(await callGithubMcpTool(env, "get_run", { repo: state.repo, run_id: state.runId }, { task }));
+      const run = parseResult(await callTool(env, "get_run", { repo: state.repo, run_id: state.runId }, { task }));
       if (!run || Number(run.id) !== state.runId) throw new Error("workspace_run_id_mismatch");
       if (run.status !== "completed") {
         const attempts = (state.attempts || 0) + 1;
@@ -91,7 +91,7 @@ export async function advanceWorkspaceExecAlarm({ env, task, storage, setAlarm, 
       return true;
     }
     if (state.phase === "get_jobs") {
-      const raw = parseResult(await callGithubMcpTool(env, "list_run_jobs", { repo: state.repo, run_id: state.runId, filter: "latest", per_page: 100, page: 1 }, { task }));
+      const raw = parseResult(await callTool(env, "list_run_jobs", { repo: state.repo, run_id: state.runId, filter: "latest", per_page: 100, page: 1 }, { task }));
       const jobs = Array.isArray(raw) ? raw : raw?.jobs || [];
       const job = jobs.find((item) => item.name === "exec") || jobs[0] || null;
       if (!job) throw new Error("workspace_runner_exec_job_missing");
@@ -101,7 +101,7 @@ export async function advanceWorkspaceExecAlarm({ env, task, storage, setAlarm, 
       return true;
     }
     if (state.phase === "get_logs") {
-      const raw = await callGithubMcpTool(env, "get_job_logs", { repo: state.repo, job_id: state.jobId }, { task });
+      const raw = await callTool(env, "get_job_logs", { repo: state.repo, job_id: state.jobId }, { task });
       const parsed = parseLogs(logText(raw), state.snapshotSha);
       const success = state.runConclusion === "success" && state.jobConclusion === "success";
       await save(storage, {
