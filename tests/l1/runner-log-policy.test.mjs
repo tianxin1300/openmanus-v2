@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,6 +9,7 @@ import {
   appendBoundedLog,
   createLogBudget,
   redactLogText,
+  sanitizeRunnerArtifacts,
 } from "../../scripts/runner-log-policy.mjs";
 
 test("Runner log policy redacts credentials before persisting text", () => {
@@ -22,6 +23,29 @@ test("Runner log policy redacts credentials before persisting text", () => {
     assert.doesNotMatch(persisted, /bearer-secret|private-key|ghp_123/);
     assert.match(persisted, /\[REDACTED\]/);
     assert.match(redactLogText("password=hidden"), /password=\[REDACTED\]/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("final artifact sanitization catches split secrets and sensitive JSON fields", () => {
+  const root = mkdtempSync(join(tmpdir(), "runner-log-final-sanitize-"));
+  try {
+    const budget = createLogBudget();
+    const logPath = join(root, "command-0-stdout.log");
+    appendBoundedLog(budget, logPath, "Authoriz");
+    appendBoundedLog(budget, logPath, "ation: Bearer split-secret");
+    writeFileSync(join(root, "workspace-exec-result.json"), JSON.stringify({
+      nested: { api_key: "json-secret", output: "ghp_123456789012345678901234567890" },
+      stderr: "-----BEGIN PRIVATE KEY-----\\nprivate-material\\n-----END PRIVATE KEY-----",
+    }));
+    sanitizeRunnerArtifacts(root);
+    const log = readFileSync(logPath, "utf8");
+    const result = JSON.parse(readFileSync(join(root, "workspace-exec-result.json"), "utf8"));
+    assert.doesNotMatch(log, /split-secret/);
+    assert.equal(result.nested.api_key, "[REDACTED]");
+    assert.doesNotMatch(result.nested.output, /ghp_123/);
+    assert.doesNotMatch(result.stderr, /private-material/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
