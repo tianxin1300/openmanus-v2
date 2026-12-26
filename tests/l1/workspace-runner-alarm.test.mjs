@@ -161,6 +161,10 @@ test("TaskRecord DO alarm advances workspace without overwriting deploy CI or ap
   await scheduleTaskAlarm(storage, "deploy", now + 10000);
   await scheduleTaskAlarm(storage, "ci", now + 20000);
   await scheduleTaskAlarm(storage, "approval-expiry", now + 60000);
+  const dueSchedule = await storage.get("alarmSchedule");
+  dueSchedule.workspace = now - 1;
+  await storage.put("alarmSchedule", dueSchedule);
+  await storage.setAlarm(now - 1);
   await record.alarm();
   assert.equal((await storage.get("workspaceExec")).phase, "get_jobs");
   const remaining = await storage.get("alarmSchedule");
