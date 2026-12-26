@@ -187,6 +187,20 @@ async function makeWorkspaceEnv({ userId = "u-ws-1", repo = "acme-org/ws-repo", 
     executionContext: execCtx,
     workspaceSnapshots: [],
   };
+  const taskStub = taskRecordStub(env, userId, repo, taskId);
+  const created = await taskStub.fetch("https://task.internal/create", { method: "POST", body: JSON.stringify({ ...task, status: "CHAT", version: 1 }) });
+  if (!created.ok) throw new Error("task_record_fixture_create_failed:" + created.status);
+  harness.setOnDispatch(async (inputs) => {
+    const accepted = await taskStub.fetch("https://task.internal/claim/accept", {
+      method: "POST",
+      body: JSON.stringify({
+        toolCallId: inputs.tool_call_id, claimId: inputs.claim_id, userId,
+        runId: 7001, runCreatedAt: new Date().toISOString(),
+        runUrl: "https://github.com/acme-org/ws-repo/actions/runs/7001", tokenHash: "h".repeat(64),
+      }),
+    });
+    if (!accepted.ok) throw new Error("runner_claim_fixture_failed:" + accepted.status);
+  });
   const readAuditEvents = () => auditFor(env, task).read();
   const readLedger = () => auditFor(env, task).readLedger();
   return { env, principal, task, harness, initialSha, readAuditEvents, readLedger };
