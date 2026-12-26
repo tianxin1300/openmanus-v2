@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { advanceWorkspaceExecAlarm } from "../../src/workspace/runner-alarm.mjs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { mountMcpTools } from "../../src/tools/mcp-catalog.mjs";
+import { callMcp } from "../../src/tools/mcp-rpc.mjs";
 
 function makeStorage(seed = {}) {
   const values = new Map(Object.entries(seed));
