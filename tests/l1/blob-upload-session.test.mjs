@@ -351,12 +351,22 @@ test("worker hides existence, rolls back on GitHub failure, blocks in-flight app
   const env = { MCP_DISPATCH_TOKEN: "test-mcp-dispatch-token", GATEWAY_GITHUB_TOKEN: "ghp_test_fixture_secret_token_1234567890", MCP_ALLOWED_REPOSITORIES: JSON.stringify(["tianxin1300/*"]), BLOB_UPLOADS: namespace };
   const callRaw = async (name, args, opts = {}) => {
     const now = Math.floor(Date.now() / 1000);
-    const context = { aud: "my-github-mcp", iat: now, exp: now + 60, repo: opts.contextRepo || repo, user: opts.user || "user-1", installation_id: "42", installation_token: "installation-token-fixture", task_id: opts.taskId || "task-blob-1", request_id: "request-12345678", allowed_paths: [] };
+    const secret = "test-mcp-dispatch-token";
+    const body = { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name, arguments: args } };
+    const normalize = value => Array.isArray(value) ? value.map(normalize) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map(k => [k, normalize(value[k])])) : value;
+    const bodyHash = createHash("sha256").update(JSON.stringify(normalize({ name, arguments: args }))).digest("hex");
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const material = await crypto.subtle.importKey("raw", Buffer.from(secret), "HKDF", false, ["deriveKey"]);
+    const aesKey = await crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: Buffer.from("openmanus-blob-installation-token-v1"), info: Buffer.from("my-github-mcp-context-token") }, material, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
+    const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, aesKey, Buffer.from("installation-token-fixture"));
+    const context = { aud: "my-github-mcp", iat: now, exp: now + 60, repo: opts.contextRepo || repo, user: opts.user || "user-1", installation_id: "42",
+      installation_token_ciphertext: Buffer.from(cipher).toString("base64url"), installation_token_iv: Buffer.from(iv).toString("base64url"),
+      task_id: opts.taskId || "task-blob-1", request_id: "request-12345678", nonce: crypto.randomUUID(), body_sha256: bodyHash, allowed_paths: [] };
     const payload = Buffer.from(JSON.stringify(context)).toString("base64url");
-    const signature = createHmac("sha256", "test-mcp-dispatch-token").update(payload).digest("base64url");
+    const signature = createHmac("sha256", secret).update(payload).digest("base64url");
     const res = await mcpWorker.fetch(new Request("https://mcp.internal/mcp", { method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + "test-mcp-dispatch-token", "X-Openmanus-Context": payload, "X-Openmanus-Signature": signature },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name, arguments: args } }) }), env);
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + secret, "X-Openmanus-Context": payload, "X-Openmanus-Signature": signature },
+      body: JSON.stringify(body) }), env);
     return { status: res.status, data: await res.json() };
   };
   const call = async (name, args, taskId) => {

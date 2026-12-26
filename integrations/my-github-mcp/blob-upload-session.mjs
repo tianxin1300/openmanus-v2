@@ -90,7 +90,9 @@ export class BlobUploadSession {
   }
 
   async setAlarm(when) {
-    if (typeof this.storage.setAlarm === "function") await this.storage.setAlarm(when);
+    if (typeof this.storage.setAlarm !== "function") return;
+    const existing = typeof this.storage.getAlarm === "function" ? await this.storage.getAlarm() : null;
+    await this.storage.setAlarm(existing === null ? when : Math.min(existing, when));
   }
 
   // Lease deadline, tolerating meta written before the field was renamed.
@@ -146,6 +148,15 @@ export class BlobUploadSession {
     return { meta };
   }
 
+  consumeNonce(input) { return this.enqueue(async () => {
+    const expiresAt = Number(input.expires_at);
+    const now = Date.now();
+    if (!Number.isSafeInteger(expiresAt) || expiresAt < now - 2000 || expiresAt > now + 62000) return fail("nonce_expiry_invalid");
+    if (await this.storage.get("signed_nonce")) return fail("signed_nonce_replayed");
+    await this.storage.put("signed_nonce", { expires_at: expiresAt });
+    await this.setAlarm(expiresAt + 2000);
+    return { ok: true };
+  }); }
   start(input) { return this.enqueue(() => this.startLocked(input)); }
   append(input) { return this.enqueue(() => this.appendLocked(input)); }
   prepareFinalize(input) { return this.enqueue(() => this.prepareFinalizeLocked(input)); }
@@ -277,7 +288,8 @@ export class BlobUploadSession {
     try { input = await request.json(); } catch { return Response.json(fail("upload_request_invalid"), { status: 400 }); }
     try {
       const action = String(input.action || "");
-      const result = action === "start" ? await this.start(input)
+      const result = action === "consume_nonce" ? await this.consumeNonce(input)
+        : action === "start" ? await this.start(input)
         : action === "append" ? await this.append(input)
           : action === "prepare_finalize" ? await this.prepareFinalize(input)
             : action === "finalize" ? await this.finalize(input)
@@ -290,22 +302,43 @@ export class BlobUploadSession {
   }
 
   async alarmLocked() {
-    const meta = await this.storage.get("meta");
-    if (!meta) return;
+    // The currently-fired alarm has been consumed; clear it before recomputing
+    // the next deadline from the remaining nonce and session records.
+    if (typeof this.storage.deleteAlarm === "function") await this.storage.deleteAlarm();
     const now = Date.now();
+    const nonce = await this.storage.get("signed_nonce");
+    let nonceAlarm = null;
+    if (nonce) {
+      nonceAlarm = nonce.expires_at + 2000;
+      if (nonceAlarm <= now) {
+        await this.storage.delete("signed_nonce");
+        nonceAlarm = null;
+      }
+    }
+    const meta = await this.storage.get("meta");
+    if (!meta) {
+      if (nonceAlarm !== null) await this.setAlarm(nonceAlarm);
+      return;
+    }
     if (meta.state === "finalized") {
       if (meta.retention_expires_at && meta.retention_expires_at <= now) await this.storage.deleteAll();
-      else if (meta.retention_expires_at) await this.setAlarm(meta.retention_expires_at);
+      else if (meta.retention_expires_at) await this.setAlarm(nonceAlarm === null ? meta.retention_expires_at : Math.min(nonceAlarm, meta.retention_expires_at));
+      else if (nonceAlarm !== null) await this.setAlarm(nonceAlarm);
       return;
     }
     if (meta.state === "finalizing") {
-      if (this.leaseExpiresAt(meta) > now) { await this.setAlarm(this.leaseExpiresAt(meta)); return; }
+      const leaseExpiresAt = this.leaseExpiresAt(meta);
+      if (leaseExpiresAt > now) {
+        await this.setAlarm(nonceAlarm === null ? leaseExpiresAt : Math.min(nonceAlarm, leaseExpiresAt));
+        return;
+      }
       // Lease expired: recover to open with a fresh full window; do not fall
       // through to the expires_at check, which may already be in the past.
       await this.recoverToOpen(meta, now);
+      if (nonceAlarm !== null) await this.setAlarm(Math.min(nonceAlarm, meta.expires_at));
       return;
     }
     if (meta.expires_at <= now) await this.storage.deleteAll();
-    else await this.setAlarm(meta.expires_at);
+    else await this.setAlarm(nonceAlarm === null ? meta.expires_at : Math.min(nonceAlarm, meta.expires_at));
   }
 }
