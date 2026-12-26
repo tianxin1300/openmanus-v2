@@ -320,6 +320,7 @@ export class TaskRecord {
       if (exec?.status === "pending") {
         const { advanceWorkspaceExecAlarm } = await import("../workspace/runner-alarm.mjs");
         await advanceWorkspaceExecAlarm({ env: this.env, task, storage: this.state.storage, setAlarm: (when) => scheduleTaskAlarm(this.state.storage, "workspace", when) });
+        if ((await this.state.storage.get("workspaceExec"))?.status !== "pending") await clearTaskAlarm(this.state.storage, "workspace");
       } else await clearTaskAlarm(this.state.storage, "workspace");
       return;
     }
