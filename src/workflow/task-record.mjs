@@ -286,7 +286,7 @@ export class TaskRecord {
     if (workspaceExec?.status === "pending") {
       const { advanceWorkspaceExecAlarm } = await import("../workspace/runner-alarm.mjs");
       await advanceWorkspaceExecAlarm({ env: this.env, task, storage: this.state.storage, setAlarm: (when) => this.state.storage.setAlarm(when) });
-      return;
+      if ((await this.state.storage.get("workspaceExec"))?.status === "pending") return;
     }
     if (task.deployStatus === "pending") {
       const { syncPendingDeployment, scheduleDeployFollowUpAlarm } = await import("../orchestrator/deploy.mjs");
