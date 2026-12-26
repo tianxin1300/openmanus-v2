@@ -228,7 +228,7 @@ export class TaskRecord {
       return Response.json({ deleted: true, taskId: body.taskId });
     }
     if (url.pathname.endsWith("/start")) {
-      await this.state.storage.setAlarm(Date.now() + 1);
+      await scheduleTaskAlarm(this.state.storage, "task-start", Date.now() + 1);
       return Response.json({ scheduled: true }, { status: 202 });
     }
     if (url.pathname.endsWith("/ci/schedule") || url.pathname.endsWith("/deploy/schedule")) {
