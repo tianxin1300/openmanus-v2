@@ -95,24 +95,46 @@ async function gh(path, token, options = {}) {
   return { response, data, raw };
 }
 
+const TRUSTED_WORKFLOW_BLOB_SHA = Object.freeze({
+  ".github/workflows/controlled-workflow-dispatch-relay.yml": "e9114bbecb3aa2f2fec26494eb9c814a1551320b",
+  ".github/workflows/workspace-runner.yml": "1f34d0351c2f83eed119c5ae3d04db234ba2c2ce",
+});
 function decodeWorkflowContent(encoded) {
   const binary = atob(String(encoded || "").replace(/\s/g, ""));
   return Uint8Array.from(binary, char => char.charCodeAt(0));
 }
-async function repositoryFileSource(token, repo, path) {
-  const result = await gh("/repos/" + repo + "/contents/" + path.split("/").map(encodeURIComponent).join("/") + "?ref=main", token);
-  if (!result.response.ok || !result.data || result.data.encoding !== "base64" || typeof result.data.content !== "string") {
-    throw new Error("repository_source_unavailable:" + path);
+export async function repositoryFileSource(token, repo, path) {
+  const encodedPath = path.split("/").map(encodeURIComponent).join("/");
+  const result = await gh("/repos/" + repo + "/contents/" + encodedPath + "?ref=main", token);
+  let bytes = null;
+  let expectedSha = "";
+  if (result.response.ok && result.data && result.data.encoding === "base64" && typeof result.data.content === "string" && result.data.content.trim()) {
+    bytes = decodeWorkflowContent(result.data.content);
+    expectedSha = String(result.data.sha || "");
+  } else {
+    const ref = await gh("/repos/" + repo + "/git/ref/heads/main", token);
+    const commitSha = String(ref.data?.object?.sha || "");
+    if (!ref.response.ok || !/^[0-9a-f]{40}$/.test(commitSha)) throw new Error("repository_ref_unavailable:" + path + ":http_" + ref.response.status);
+    const commit = await gh("/repos/" + repo + "/git/commits/" + commitSha, token);
+    const treeSha = String(commit.data?.tree?.sha || "");
+    if (!commit.response.ok || !/^[0-9a-f]{40}$/.test(treeSha)) throw new Error("repository_tree_unavailable:" + path + ":http_" + commit.response.status);
+    const tree = await gh("/repos/" + repo + "/git/trees/" + treeSha + "?recursive=1", token);
+    if (!tree.response.ok || !Array.isArray(tree.data?.tree)) throw new Error("repository_tree_read_failed:" + path + ":http_" + tree.response.status);
+    const entry = tree.data.tree.find(item => item.path === path && item.type === "blob" && /^[0-9a-f]{40}$/.test(String(item.sha || "")));
+    if (!entry) throw new Error("repository_path_not_found:" + path);
+    expectedSha = entry.sha;
+    const blob = await gh("/repos/" + repo + "/git/blobs/" + expectedSha, token);
+    if (!blob.response.ok || blob.data?.encoding !== "base64" || typeof blob.data?.content !== "string") throw new Error("repository_blob_read_failed:" + path + ":http_" + blob.response.status);
+    bytes = decodeWorkflowContent(blob.data.content);
   }
-  const bytes = decodeWorkflowContent(result.data.content);
   const prefix = enc.encode("blob " + bytes.length + "\0");
   const payload = new Uint8Array(prefix.length + bytes.length);
   payload.set(prefix); payload.set(bytes, prefix.length);
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", payload));
   const blobSha = Array.from(digest, value => value.toString(16).padStart(2, "0")).join("");
-  if (!/^[0-9a-f]{40}$/.test(String(result.data.sha || "")) || blobSha !== result.data.sha) {
-    throw new Error("repository_blob_sha_mismatch:" + path);
-  }
+  if (!/^[0-9a-f]{40}$/.test(expectedSha) || blobSha !== expectedSha) throw new Error("repository_blob_sha_mismatch:" + path);
+  const trustedBlobSha = TRUSTED_WORKFLOW_BLOB_SHA[path];
+  if (trustedBlobSha && blobSha !== trustedBlobSha) throw new Error("trusted_workflow_anchor_mismatch:" + path);
   return new TextDecoder().decode(bytes).replace(/\r\n/g, "\n").replace(/\\n/g, "\n");
 }
 async function workflowSource(token, repo, filename) {
@@ -134,6 +156,8 @@ function relaySourceContractValid(source) {
     /relay_git_ops_input_schema_invalid/, /relay_git_ops_source_branch_denied/, /relay_git_ops_resolution_invalid/,
     /GIT_OPS_RELAY_HMAC_SECRET/, /hmac\.new\(/, /expires_at/, /signature/,
     /relay_workspace_runner_input_schema_invalid/,
+    /patch_blob_sha/,
+    /relay_workspace_patch_blob_sha_invalid/,
     /relay_workspace_branch_scope_denied/,
     /relay_ci_input_schema_invalid/,
     /relay_duplicate_request_id/,
@@ -355,7 +379,37 @@ async function verifyContext(request, env) {
     throw new Error("signed_gateway_context_invalid");
   }
 }
+const MAX_ARTIFACT_ARCHIVE_BYTES = 30 * 1024 * 1024;
+const MAX_ARTIFACT_ENTRY_BYTES = 6 * 1024 * 1024;
+const MAX_ARTIFACT_TOTAL_BYTES = 24 * 1024 * 1024;
+const MAX_ARTIFACT_ENTRIES = 64;
+async function readZipEntryLimited(stream, maxBytes) {
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new Error("artifact_zip_entry_too_large");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return bytes;
+}
 async function unzipTextEntries(arrayBuffer) {
+  if (!(arrayBuffer instanceof ArrayBuffer) || arrayBuffer.byteLength < 22 || arrayBuffer.byteLength > MAX_ARTIFACT_ARCHIVE_BYTES) {
+    throw new Error("artifact_zip_archive_size_invalid");
+  }
   const bytes = new Uint8Array(arrayBuffer);
   const view = new DataView(arrayBuffer);
   let eocd = -1;
@@ -364,31 +418,75 @@ async function unzipTextEntries(arrayBuffer) {
   }
   if (eocd < 0) throw new Error("artifact_zip_directory_missing");
   const count = view.getUint16(eocd + 10, true);
+  if (count > MAX_ARTIFACT_ENTRIES) throw new Error("artifact_zip_entry_count_exceeded");
   let cursor = view.getUint32(eocd + 16, true);
   const files = Object.create(null);
+  let totalUncompressedBytes = 0;
   for (let i = 0; i < count; i++) {
-    if (view.getUint32(cursor, true) !== 0x02014b50) throw new Error("artifact_zip_entry_invalid");
+    if (cursor + 46 > bytes.length || view.getUint32(cursor, true) !== 0x02014b50) throw new Error("artifact_zip_entry_invalid");
     const method = view.getUint16(cursor + 10, true);
     const compressedSize = view.getUint32(cursor + 20, true);
     const nameLength = view.getUint16(cursor + 28, true);
     const extraLength = view.getUint16(cursor + 30, true);
     const commentLength = view.getUint16(cursor + 32, true);
     const localOffset = view.getUint32(cursor + 42, true);
-    const name = new TextDecoder().decode(bytes.subarray(cursor + 46, cursor + 46 + nameLength));
+    const nameStart = cursor + 46;
+    const nameEnd = nameStart + nameLength;
+    if (nameEnd + extraLength + commentLength > bytes.length || localOffset + 30 > bytes.length) throw new Error("artifact_zip_entry_bounds_invalid");
+    const name = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(nameStart, nameEnd));
+    if (!name || name.startsWith("/") || name.includes("\\") || name.split("/").some(part => part === ".." || part === "." || part === "")) {
+      throw new Error("artifact_zip_entry_name_invalid");
+    }
+    if (Object.hasOwn(files, name)) throw new Error("artifact_zip_entry_duplicate");
+    if (compressedSize > MAX_ARTIFACT_ENTRY_BYTES) throw new Error("artifact_zip_compressed_entry_too_large");
     const localNameLength = view.getUint16(localOffset + 26, true);
     const localExtraLength = view.getUint16(localOffset + 28, true);
     const dataStart = localOffset + 30 + localNameLength + localExtraLength;
+    if (dataStart + compressedSize > bytes.length) throw new Error("artifact_zip_data_bounds_invalid");
     const compressed = bytes.subarray(dataStart, dataStart + compressedSize);
     let raw;
     if (method === 0) raw = compressed;
     else if (method === 8) {
       const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-      raw = new Uint8Array(await new Response(stream).arrayBuffer());
+      raw = await readZipEntryLimited(stream, MAX_ARTIFACT_ENTRY_BYTES);
     } else throw new Error("artifact_zip_compression_unsupported");
-    files[name] = new TextDecoder().decode(raw);
+    if (raw.byteLength > MAX_ARTIFACT_ENTRY_BYTES) throw new Error("artifact_zip_entry_too_large");
+    totalUncompressedBytes += raw.byteLength;
+    if (totalUncompressedBytes > MAX_ARTIFACT_TOTAL_BYTES) throw new Error("artifact_zip_total_uncompressed_too_large");
+    files[name] = new TextDecoder("utf-8", { fatal: true }).decode(raw);
     cursor += 46 + nameLength + extraLength + commentLength;
   }
   return files;
+}
+
+async function verifyWorkspaceLogManifest(files) {
+  let manifest;
+  try { manifest = JSON.parse(String(files["workspace-exec-manifest.json"] || "")); } catch { throw new Error("workspace_log_manifest_invalid"); }
+  if (!manifest || manifest.version !== 1 || !Array.isArray(manifest.files) || manifest.files.length === 0 || manifest.files.length > MAX_ARTIFACT_ENTRIES) {
+    throw new Error("workspace_log_manifest_invalid");
+  }
+  const actualNames = Object.keys(files).filter(name => /^command-\d+-(stdout|stderr)\.log$/.test(name)).sort();
+  const expectedNames = manifest.files.map(item => String(item?.name || "")).sort();
+  if (actualNames.length !== expectedNames.length || actualNames.some((name, index) => name !== expectedNames[index])) {
+    throw new Error("workspace_log_manifest_file_set_mismatch");
+  }
+  const verified = [];
+  let totalBytes = 0;
+  for (const entry of manifest.files) {
+    const content = files[entry.name];
+    if (typeof content !== "string") throw new Error("workspace_log_manifest_file_missing");
+    const bytes = enc.encode(content);
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    const sha256 = Array.from(digest, value => value.toString(16).padStart(2, "0")).join("");
+    const lines = content.split("\n").length;
+    if (Number(entry.size_bytes) !== bytes.byteLength || Number(entry.total_lines) !== lines || String(entry.sha256 || "") !== sha256) {
+      throw new Error("workspace_log_manifest_integrity_mismatch");
+    }
+    totalBytes += bytes.byteLength;
+    if (totalBytes > MAX_ARTIFACT_TOTAL_BYTES) throw new Error("workspace_log_manifest_total_size_exceeded");
+    verified.push({ name: entry.name, size_bytes: bytes.byteLength, total_lines: lines, sha256 });
+  }
+  return { files: verified, total_bytes: totalBytes, manifest_sha256: Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(files["workspace-exec-manifest.json"]))), value => value.toString(16).padStart(2, "0")).join("") };
 }
 async function downloadWorkbenchArtifact(token, repo, runId, requestId) {
   const listing = await gh("/repos/" + repo + "/actions/runs/" + encodeURIComponent(runId) + "/artifacts?per_page=100", token);
@@ -1059,10 +1157,38 @@ const page=Math.min(100,Math.max(1,Number(args.per_page||30))),p=Math.max(1,Numb
   }
 
   if(name==="download_artifact"){
-   const artifactId=id("artifact_id"),result=await api("GET",rp+"/actions/artifacts/"+artifactId);
-   return{repository:repo,artifact:{id:result.id,name:result.name,size_in_bytes:result.size_in_bytes,expired:result.expired,created_at:result.created_at,expires_at:result.expires_at,workflow_run:result.workflow_run?{id:result.workflow_run.id,head_sha:result.workflow_run.head_sha}:null},download_url:result.archive_download_url||null,download_url_requires_github_authorization:true};
+    const artifactId=id("artifact_id"),result=await api("GET",rp+"/actions/artifacts/"+artifactId);
+    const artifact={id:result.id,name:result.name,size_in_bytes:result.size_in_bytes,expired:result.expired,created_at:result.created_at,expires_at:result.expires_at,workflow_run:result.workflow_run?{id:result.workflow_run.id,head_sha:result.workflow_run.head_sha}:null};
+    if(args.page===undefined)return{repository:repo,artifact,download_url:result.archive_download_url||null,download_url_requires_github_authorization:true};
+    if(result.expired)throw new Error("artifact_expired");
+    const archiveSize=Number(result.size_in_bytes);
+    if(!Number.isSafeInteger(archiveSize)||archiveSize<0||archiveSize>MAX_ARTIFACT_ARCHIVE_BYTES)throw new Error("artifact_archive_size_out_of_range");
+    const page=Number(args.page),pageSize=Number(args.page_size||200);
+    if(!Number.isInteger(page)||page<1||!Number.isInteger(pageSize)||pageSize<1||pageSize>2000)throw new Error("invalid_artifact_page");
+    const archiveResponse=await fetch(API+rp+"/actions/artifacts/"+artifactId+"/zip",{headers:{Authorization:"Bearer "+token,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","User-Agent":"my-github-mcp"},redirect:"manual"});
+    let archive=archiveResponse;
+    if(archiveResponse.status>=300&&archiveResponse.status<400){
+      const location=archiveResponse.headers.get("location");
+      if(!location||!location.startsWith("https://"))throw new Error("artifact_archive_redirect_invalid");
+      archive=await fetch(location,{redirect:"error"});
+    }
+    if(!archive.ok)throw new Error("artifact_archive_download_failed_http_"+archive.status);
+    const archiveBytes=await archive.arrayBuffer();
+    if(archiveBytes.byteLength>MAX_ARTIFACT_ARCHIVE_BYTES)throw new Error("artifact_archive_size_out_of_range");
+    const files=await unzipTextEntries(archiveBytes);
+    let manifestInfo=null;
+    if(String(artifact.name||"").startsWith("workspace-exec-")) manifestInfo=await verifyWorkspaceLogManifest(files);
+    const fileName=String(args.file||"");
+    const logNames=Object.keys(files).filter(name=>/^command-\d+-(stdout|stderr)\.log$/.test(name)).sort((a,b)=>{
+      const ai=Number(a.match(/^command-(\d+)-/)[1]),bi=Number(b.match(/^command-(\d+)-/)[1]);
+      return ai-bi||a.localeCompare(b);
+    });
+    const selected=fileName?files[fileName]:logNames.map(name=>files[name]).join("\n");
+    if(typeof selected!=="string")throw new Error("artifact_file_not_found");
+    const lines=selected.split("\n"),totalPages=Math.max(1,Math.ceil(lines.length/pageSize)),start=(page-1)*pageSize;
+    const selectedBytes=enc.encode(selected).byteLength;
+    return{repository:repo,artifact,page,page_size:pageSize,total_lines:lines.length,total_pages:totalPages,has_next:page<totalPages,total_bytes:selectedBytes,file_manifest:manifestInfo?.files||[],manifest_total_bytes:manifestInfo?.total_bytes??null,manifest_sha256:manifestInfo?.manifest_sha256??null,content:lines.slice(start,start+pageSize).join("\n")};
   }
-
   if(name==="rerun_failed_jobs"){
    const runId=id("run_id"),result=await gh(rp+"/actions/runs/"+runId+"/rerun-failed-jobs",token,{method:"POST"});
    if(result.response.status!==201&&result.response.status!==200)throw new Error("github_rerun_failed_jobs_http_"+result.response.status);
@@ -1341,7 +1467,7 @@ const TOOLS = [...OPERATIONAL_TOOLS,
  {name:"set_secret",description:"Risk: secret (write). Encrypt a repository Actions secret with GitHub's public key using Libsodium sealed boxes; plaintext is never returned or logged.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},secret_name:{type:"string",pattern:"^[A-Za-z_][A-Za-z0-9_]*$",maxLength:256},secret_value:{type:"string",minLength:1,maxLength:49152}},required:["repo","secret_name","secret_value"],additionalProperties:false}},
  {name:"list_variable_names",description:"Risk: read. List repository Actions variable names and timestamps; never returns variable values.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},per_page:{type:"integer",minimum:1,maximum:100},page:{type:"integer",minimum:1}},required:["repo"],additionalProperties:false}},
  {name:"set_variable",description:"Risk: write. Create or update a repository Actions variable without echoing its value.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},variable_name:{type:"string",pattern:"^[A-Za-z_][A-Za-z0-9_]*$",maxLength:256},value:{type:"string",maxLength:49152}},required:["repo","variable_name","value"],additionalProperties:false}},
- {name:"download_artifact",description:"Risk: read. Read artifact metadata and its authenticated GitHub archive download URL; does not expose workflow secrets.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},artifact_id:{type:"integer",minimum:1}},required:["repo","artifact_id"],additionalProperties:false}},
+ {name:"download_artifact",description:"Risk: read. Read artifact metadata or retrieve complete text log files by page; page_size is limited to 2000 lines.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},artifact_id:{type:"integer",minimum:1},file:{type:"string",maxLength:256},page:{type:"integer",minimum:1},page_size:{type:"integer",minimum:1,maximum:2000}},required:["repo","artifact_id"],additionalProperties:false}},
  {name:"rerun_failed_jobs",description:"Risk: write. Request rerun of only failed jobs in a workflow run.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},run_id:{type:"integer",minimum:1}},required:["repo","run_id"],additionalProperties:false}},
 {name:"update_file",description:"Update a file in a configured allowlisted repository; non-default and unprotected branches only.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},path:{type:"string"},branch:{type:"string"},content:{type:"string"},message:{type:"string"}},required:["repo","path","branch","content"],additionalProperties:false}},
 {name:"get_branch_protection",description:"Read branch protection in a configured allowlisted repository.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},branch:{type:"string"}},required:["repo","branch"],additionalProperties:false}},

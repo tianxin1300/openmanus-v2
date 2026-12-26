@@ -24,6 +24,11 @@ on:
         description: JSON array of validated workspace commands
         required: true
         type: string
+      patch_blob_sha:
+        description: Optional Git blob SHA for a binary-safe patch payload (maximum 20 MiB)
+        required: false
+        default: ""
+        type: string
       timeout_sec:
         description: Command batch timeout in seconds (10-300)
         required: false
@@ -104,6 +109,8 @@ jobs:
           INPUT_REPO: ${{ inputs.repo }}
           TASK_ID: ${{ inputs.task_id }}
           TOOL_CALL_ID: ${{ inputs.tool_call_id }}
+          TARGET_BRANCH: ${{ inputs.branch }}
+          READ_ONLY: ${{ inputs.read_only }}
           CLAIM_ID: ${{ inputs.claim_id }}
           TENANT_KEY: ${{ inputs.tenant_key }}
         run: |
@@ -112,6 +119,7 @@ jobs:
           STREAM_DIR="$RUNNER_TEMP/task-stream"
           mkdir -p "$STREAM_DIR"
           if [ -z "$CF_ACCESS_CLIENT_ID" ] || [ -z "$CF_ACCESS_CLIENT_SECRET" ]; then
+            if [ "$READ_ONLY" != "true" ]; then echo "::error::runner_branch_claim_credentials_required"; exit 1; fi
             echo "STREAM_CLAIM_REASON=missing_access_credentials"
             echo "stream_claim_status=failed" >> "$GITHUB_OUTPUT"
             echo "stream_claim_reason=missing_access_credentials" >> "$GITHUB_OUTPUT"
@@ -119,16 +127,18 @@ jobs:
             exit 0
           fi
           if [ -z "$CLAIM_ID" ] || [ -z "$TENANT_KEY" ]; then
+            if [ "$READ_ONLY" != "true" ]; then echo "::error::runner_branch_claim_identity_required"; exit 1; fi
             echo "STREAM_CLAIM_REASON=missing_claim_identity"
             echo "stream_claim_status=failed" >> "$GITHUB_OUTPUT"
             echo "stream_claim_reason=missing_claim_identity" >> "$GITHUB_OUTPUT"
             echo "::warning::Runner claim identity missing; live task stream disabled."
             exit 0
           fi
-          BODY="$(jq -cn --arg repo "$INPUT_REPO" --arg task "$TASK_ID" --arg call "$TOOL_CALL_ID" --arg claim "$CLAIM_ID" --arg tenant "$TENANT_KEY" --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '{repo:$repo,task_id:$task,tool_call_id:$call,claim_id:$claim,tenant_key:$tenant,run_id:$run,run_attempt:$attempt}')"
+          BODY="$(jq -cn --arg repo "$INPUT_REPO" --arg task "$TASK_ID" --arg branch "$TARGET_BRANCH" --arg call "$TOOL_CALL_ID" --arg claim "$CLAIM_ID" --arg tenant "$TENANT_KEY" --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '{repo:$repo,task_id:$task,branch:$branch,tool_call_id:$call,claim_id:$claim,tenant_key:$tenant,run_id:$run,run_attempt:$attempt}')"
           RESPONSE="$(curl -sS -m 20 -X POST "$WORKER_URL/api/runner/claim" -H "content-type: application/json" -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" --data "$BODY" || true)"
           TOKEN="$(printf '%s' "$RESPONSE" | jq -r '.token // empty' 2>/dev/null || true)"
           if [ -z "$TOKEN" ]; then
+            if [ "$READ_ONLY" != "true" ]; then echo "::error::runner_task_branch_claim_failed"; exit 1; fi
             CLAIM_ERR="$(printf '%s' "$RESPONSE" | jq -r '.error // "no_response"' 2>/dev/null | head -c 80 || echo "no_response")"
             echo "STREAM_CLAIM_REASON=claim_rejected:${CLAIM_ERR}"
             echo "stream_claim_status=failed" >> "$GITHUB_OUTPUT"
@@ -146,6 +156,25 @@ jobs:
           ref: ${{ inputs.branch }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Download and validate patch blob
+        if: inputs.patch_blob_sha != ''
+        env:
+          PATCH_BLOB_SHA: ${{ inputs.patch_blob_sha }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$PATCH_BLOB_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::invalid_patch_blob_sha"; exit 1; fi
+          RESPONSE="$(mktemp)"
+          trap 'rm -f "$RESPONSE"' EXIT
+          STATUS="$(curl -sS -o "$RESPONSE" -w '%{http_code}' -H "Authorization: Bearer $GITHUB_TOKEN" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' "https://api.github.com/repos/$GITHUB_REPOSITORY/git/blobs/$PATCH_BLOB_SHA")"
+          if [ "$STATUS" != "200" ]; then echo "::error::patch_blob_download_failed_http_$STATUS"; exit 1; fi
+          SIZE="$(jq -r '.size // 0' "$RESPONSE")"
+          if ! [[ "$SIZE" =~ ^[0-9]+$ ]] || [ "$SIZE" -lt 1 ] || [ "$SIZE" -gt 20971520 ]; then echo "::error::patch_blob_size_out_of_range"; exit 1; fi
+          if [ "$(jq -r '.encoding // ""' "$RESPONSE")" != "base64" ]; then echo "::error::patch_blob_encoding_invalid"; exit 1; fi
+          PATCH_FILE="$RUNNER_TEMP/patch.diff"
+          jq -r '.content' "$RESPONSE" | tr -d '\n' | base64 -d > "$PATCH_FILE"
+          PATCH_FILE="$PATCH_FILE" PATCH_EXPECTED_SIZE="$SIZE" bash scripts/runner-verify-patch-blob.sh
 
       - name: Verify snapshot SHA
         if: inputs.snapshot_sha != ''
@@ -173,6 +202,8 @@ jobs:
           CLAIM_ID: ${{ inputs.claim_id }}
           TENANT_KEY: ${{ inputs.tenant_key }}
           READ_ONLY: ${{ inputs.read_only }}
+          TARGET_BRANCH: ${{ inputs.branch }}
+          PATCH_FILE: ${{ runner.temp }}/patch.diff
           INPUT_REPO: ${{ inputs.repo }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.RUNNER_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.RUNNER_ACCESS_CLIENT_SECRET }}
@@ -188,6 +219,7 @@ jobs:
           ACTIONS_CACHE_URL: ""
         run: |
           set -euo pipefail
+          rm -f "$RUNNER_TEMP/workspace-exec-result-collected"
           RUNNER_USER="$(id -un)"
           RUNNER_GROUP="$(id -gn)"
           SANDBOX_HOME="$(mktemp -d /tmp/workspace-exec.XXXXXX)"
@@ -210,7 +242,7 @@ jobs:
           let token = "";
           try { token = readFileSync(process.env.STREAM_DIR + "/token", "utf8").trim(); } catch {}
           const endpoint = process.env.WORKER_URL + "/api/runner/events";
-          const identity = { repo: process.env.INPUT_REPO, task_id: process.env.TASK_ID, tool_call_id: process.env.TOOL_CALL_ID, claim_id: process.env.CLAIM_ID, tenant_key: process.env.TENANT_KEY };
+          const identity = { repo: process.env.INPUT_REPO, task_id: process.env.TASK_ID, branch: process.env.TARGET_BRANCH, tool_call_id: process.env.TOOL_CALL_ID, claim_id: process.env.CLAIM_ID, tenant_key: process.env.TENANT_KEY };
           const headers = { "content-type": "application/json", authorization: "Bearer " + token, "CF-Access-Client-Id": process.env.CF_ACCESS_CLIENT_ID || "", "CF-Access-Client-Secret": process.env.CF_ACCESS_CLIENT_SECRET || "" };
           let queue = [], seq = 0, failures = 0, sending = Promise.resolve();
           const flush = () => {
@@ -297,33 +329,54 @@ jobs:
             "COMMANDS_JSON=$COMMANDS_JSON" \
             "TASK_ID=$TASK_ID" \
             "TOOL_CALL_ID=$TOOL_CALL_ID" \
-            "READ_ONLY=$READ_ONLY" \
+             "READ_ONLY=$READ_ONLY" \
+             "TARGET_BRANCH=$TARGET_BRANCH" \
+             "PATCH_FILE=$PATCH_FILE" \
             "RUNNER_TEMP=$SANDBOX_RESULT_DIR"
           set +e
           sudo -u nobody -- /usr/bin/env -i "${SANDBOX_ENV_ARGS[@]}" node --input-type=module -e '
             import { spawn, spawnSync } from "node:child_process";
-            import { mkdirSync, writeFileSync } from "node:fs";
+            import { existsSync, mkdirSync, writeFileSync } from "node:fs";
             import { join } from "node:path";
+            import { appendBoundedLog, createLogBudget, redactLogText } from "./scripts/runner-log-policy.mjs";
             const commands = JSON.parse(process.env.COMMANDS_JSON || "[]");
-            const beforeSha = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+             const beforeSha = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+             const expectedBranch = process.env.TARGET_BRANCH;
+             if (spawnSync("git", ["branch", "--show-current"], { encoding: "utf8" }).stdout.trim() !== expectedBranch) throw new Error("runner_task_branch_mismatch");
             if (!Array.isArray(commands) || commands.length < 1 || commands.length > 20) {
               throw new Error("commands_count_out_of_range");
             }
+             const patchPath = process.env.PATCH_FILE || "";
+             if (patchPath && existsSync(patchPath)) {
+              if (commands.length > 18) throw new Error("patch_command_budget_exceeded");
+              commands.unshift(
+               { ok: true, command: "git apply --check [verified patch blob]", binary: "git", args: ["apply", "--check", patchPath] },
+               { ok: true, command: "git apply [verified patch blob]", binary: "git", args: ["apply", patchPath] }
+              );
+            }
             const allowedBins = new Set(["node", "npm", "git", "ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "echo", "pwd", "test", "mkdir", "cp", "mv"]);
-            const allowedGit = new Set(["status", "diff", "log", "show", "rev-parse", "ls-files", "add", "branch", "grep", "stash"]);
+            const allowedGit = new Set(["status", "diff", "log", "show", "rev-parse", "ls-files", "add", "branch", "grep", "stash", "apply"]);
             const allowedNpm = new Set(["test", "run", "ci", "ls", "audit", "--version"]);
             const allowedNpmScripts = new Set(["test", "build", "lint", "typecheck", "check"]);
             const nodeDeniedFlags = new Set(["-e", "--eval", "-p", "--print"]);
             const deniedRe = /(?:\b(?:curl|wget|fetch|nc|ncat|netcat|telnet|ssh|scp|sftp|rsync|sudo|su|doas|chmod|chown|chgrp|mount|umount|chroot|mkfs|fdisk|dd|shutdown|reboot|halt|poweroff|killall|pkill|eval|exec|source|printenv|env|export|set)\b|\brm\b|\bgit\s+push\b|\bgit\s+reset\s+--hard\b|\bterraform\s+destroy\b|\bkubectl\s+delete\b|(?:^|[\s/])(?:\.env|\.ssh|\.aws|\.npmrc|\.git-credentials|id_rsa|id_ed25519|secrets?\.json)(?:$|[\s/])|\.\.(?:\/|$)|[;&|\x60<>]|\$\(|\$\{)/i;
             const timeoutMs = Number(process.env.TIMEOUT_SEC || "120") * 1000;
             const results = [];
-            const emit = (type, data) => process.stdout.write(JSON.stringify({ type, data }) + "\n");
+            const logBudget = createLogBudget();
+            const emit = (type, data) => process.stdout.write(JSON.stringify({ type, data: JSON.parse(redactLogText(JSON.stringify(data))) }) + "\n");
             const runCommand = (binary, args, index) => new Promise((resolve) => {
               const startedAt = Date.now();
+              for (const stream of ["stdout", "stderr"]) {
+                writeFileSync(join(process.env.RUNNER_TEMP || ".", "command-" + index + "-" + stream + ".log"), "", { flag: "w", mode: 0o600 });
+              }
               const child = spawn(binary, args, { timeout: timeoutMs, stdio: ["ignore", "pipe", "pipe"] });
               const pending = { stdout: "", stderr: "" }, tail = { stdout: "", stderr: "" };
+              let logLimitExceeded = false;
               const onData = (stream, limit) => (chunk) => {
-                const text = String(chunk);
+                const logPath = join(process.env.RUNNER_TEMP || ".", "command-" + index + "-" + stream + ".log");
+                const appended = appendBoundedLog(logBudget, logPath, chunk);
+                if (!appended.ok) { logLimitExceeded = true; child.kill("SIGTERM"); return; }
+                const text = appended.text;
                 tail[stream] = (tail[stream] + text).slice(-limit);
                 const parts = (pending[stream] + text).split("\n");
                 pending[stream] = parts.pop();
@@ -336,7 +389,7 @@ jobs:
               child.on("close", (code, signal) => {
                 for (const stream of ["stdout", "stderr"]) if (pending[stream]) emit("output", { index, stream, lines: [pending[stream]] });
                 const durationMs = Date.now() - startedAt;
-                resolve({ exitCode: code ?? 1, timedOut: Boolean(signal) && durationMs >= timeoutMs - 100, error: spawnError, durationMs, stdout: tail.stdout, stderr: tail.stderr });
+                resolve({ exitCode: code ?? 1, timedOut: Boolean(signal) && durationMs >= timeoutMs - 100, error: logLimitExceeded ? { message: "runner_log_size_limit_exceeded" } : spawnError, durationMs, stdout: tail.stdout, stderr: tail.stderr });
               });
             });
             const readOnlyMode = process.env.READ_ONLY === "true";
@@ -368,7 +421,7 @@ jobs:
               emit("command.started", { index, command: cmd });
               const res = await runCommand(binary, args, index);
               emit("command.finished", { index, command: cmd, exitCode: res.exitCode, timedOut: res.timedOut, durationMs: res.durationMs });
-              results.push({ command: cmd, exitCode: res.exitCode, timedOut: res.timedOut, stdout: res.stdout, stderr: res.stderr });
+              results.push({ command: redactLogText(cmd), exitCode: res.exitCode, timedOut: res.timedOut, stdout: res.stdout, stderr: res.stderr });
               if (res.exitCode !== 0 || res.error) break;
             }
             const failed = results.some((r) => r.exitCode !== 0 || r.timedOut);
@@ -382,15 +435,44 @@ jobs:
           set -e
           sudo chown -R -h "$RUNNER_USER:$RUNNER_GROUP" "$GITHUB_WORKSPACE"
           sudo chmod -R u+rwX "$GITHUB_WORKSPACE"
-          if sudo test -f "$SANDBOX_RESULT_DIR/workspace-exec-result.json" && ! sudo test -L "$SANDBOX_RESULT_DIR/workspace-exec-result.json"; then
-            mkdir -p "$RESULT_DIR"
-            rm -f "$RESULT_DIR/workspace-exec-result.json"
-            sudo install -o "$RUNNER_USER" -g "$RUNNER_GROUP" -m 600 "$SANDBOX_RESULT_DIR/workspace-exec-result.json" "$RESULT_DIR/workspace-exec-result.json"
-          fi
-          sudo rm -rf "$SANDBOX_HOME" "$SANDBOX_RESULT_DIR"
-          sudo chown -R "$RUNNER_USER:$RUNNER_GROUP" "$RESULT_DIR"
-          sudo chmod -R u+rwX "$RESULT_DIR"
+          COMMAND_COUNT="$(printf '%s' "$COMMANDS_JSON" | jq -r 'if type == "array" then length else 1 end')"
+          if [ -f "$PATCH_FILE" ]; then COMMAND_COUNT=$((COMMAND_COUNT + 2)); fi
+          printf '%s\n' "$SANDBOX_RESULT_DIR" > "$RUNNER_TEMP/workspace-exec-result-source"
+          printf '%s\n' "$COMMAND_COUNT" > "$RUNNER_TEMP/workspace-exec-result-command-count"
+          sudo rm -rf "$SANDBOX_HOME"
           exit "$EXEC_STATUS"
+
+      - name: Privileged collect sandbox execution artifacts
+        id: collect_artifacts
+        if: always()
+        env:
+          RESULT_DIR: ${{ runner.temp }}/workspace-exec-result
+        run: |
+          set -euo pipefail
+          SOURCE_FILE="$RUNNER_TEMP/workspace-exec-result-source"
+          COUNT_FILE="$RUNNER_TEMP/workspace-exec-result-command-count"
+          if [ ! -f "$SOURCE_FILE" ] || [ ! -f "$COUNT_FILE" ]; then echo "::error::runner_result_collection_metadata_missing"; exit 1; fi
+          SANDBOX_RESULT_DIR="$(cat "$SOURCE_FILE")"
+          COMMAND_COUNT="$(cat "$COUNT_FILE")"
+          if ! [[ "$SANDBOX_RESULT_DIR" =~ ^/tmp/workspace-exec-result\.[A-Za-z0-9]+$ ]]; then echo "::error::runner_result_source_path_invalid"; exit 1; fi
+          if ! [[ "$COMMAND_COUNT" =~ ^[0-9]+$ ]]; then echo "::error::runner_result_command_count_invalid"; exit 1; fi
+          COLLECT_STATUS=0
+          sudo env RUNNER_UID="$(id -u)" RUNNER_GID="$(id -g)" "$(command -v node)" scripts/runner-collect-results.mjs "$SANDBOX_RESULT_DIR" "$RESULT_DIR" "$COMMAND_COUNT" || COLLECT_STATUS=$?
+          sudo rm -rf -- "$SANDBOX_RESULT_DIR"
+          rm -f "$SOURCE_FILE" "$COUNT_FILE"
+          if [ "$COLLECT_STATUS" -ne 0 ]; then exit "$COLLECT_STATUS"; fi
+          touch "$RUNNER_TEMP/workspace-exec-result-collected"
+
+      - name: Final sanitize and validate execution artifacts
+        id: sanitize_artifacts
+        if: always()
+        env:
+          RESULT_DIR: ${{ runner.temp }}/workspace-exec-result
+        run: node --input-type=module -e 'import { sanitizeRunnerArtifacts } from "./scripts/runner-log-policy.mjs"; sanitizeRunnerArtifacts(process.env.RESULT_DIR);'
+
+      - name: Remove patch input before staging task changes
+        if: always()
+        run: rm -f "$RUNNER_TEMP/patch.diff"
 
       - name: Commit task branch updates without credentials
         id: commit_task_branch
@@ -434,7 +516,7 @@ jobs:
           CHANGED_PATHS=""
           git reset --mixed HEAD
           if [ -n "$(git status --porcelain)" ]; then
-            git add -A
+             bash scripts/runner-stage-workspace.sh
             git reset -- .env .env.* .git-credentials .npmrc .ssh .aws id_rsa id_ed25519 secrets.json '*.pem' '*.key' '*.p12' '*.pfx' 2>/dev/null || true
             if [ -n "$(git diff --cached --name-only)" ]; then
               CHANGED_PATHS="$(git diff --cached --name-only | paste -sd, -)"
@@ -489,8 +571,33 @@ jobs:
           echo "AFTER_SHA=$(git rev-parse HEAD)"
           echo "CHANGED_PATHS=${{ steps.commit_task_branch.outputs.changed_paths }}"
 
+
+      - name: Build and verify execution log manifest
+        id: build_log_manifest
+        if: always() && steps.sanitize_artifacts.outcome == 'success'
+        env:
+          RESULT_DIR: ${{ runner.temp }}/workspace-exec-result
+        run: |
+          if [ ! -f "$RUNNER_TEMP/workspace-exec-result-collected" ]; then echo "::error::runner_result_collection_not_completed"; exit 1; fi
+          node --input-type=module -e '
+            import { createHash } from "node:crypto";
+            import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+            import { join } from "node:path";
+            const dir = process.env.RESULT_DIR;
+            const files = readdirSync(dir).filter((name) => /^command-\d+-(stdout|stderr)\.log$/.test(name)).sort((a, b) => {
+              const ai = Number(a.match(/^command-(\d+)-/)[1]), bi = Number(b.match(/^command-(\d+)-/)[1]);
+              return ai - bi || a.localeCompare(b);
+            });
+            if (files.length === 0) throw new Error("runner_result_command_logs_missing");
+            const entries = files.map((name) => {
+              const bytes = readFileSync(join(dir, name));
+              return { name, size_bytes: bytes.length, total_lines: bytes.toString("utf8").split("\n").length, sha256: createHash("sha256").update(bytes).digest("hex") };
+            });
+            writeFileSync(join(dir, "workspace-exec-manifest.json"), JSON.stringify({ version: 1, files: entries }, null, 2));
+          '
+
       - name: Emit command output to runner logs
-        if: always()
+        if: always() && steps.build_log_manifest.outcome == 'success'
         env:
           RESULT_PATH: ${{ runner.temp }}/workspace-exec-result/workspace-exec-result.json
         run: |
@@ -510,13 +617,14 @@ jobs:
             '
           fi
 
-      - name: Upload execution log summary
-        if: always()
+      - name: Upload complete execution log artifact
+        if: always() && steps.build_log_manifest.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: workspace-exec-${{ inputs.tool_call_id }}
-          path: ${{ runner.temp }}/workspace-exec-result/workspace-exec-result.json
+          path: ${{ runner.temp }}/workspace-exec-result/
           if-no-files-found: ignore
+          retention-days: 14
 
       - name: Cleanup execution result
         if: always()

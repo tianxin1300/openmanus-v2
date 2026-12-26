@@ -121,9 +121,9 @@ test("2. buildPullRequestBody emits APPROVED_FILES markers and passes checkPrFil
 test("3. terminal event chain is fail-visible across claim failure, missing token, and persist failure", async () => {
   const failTasks = {
     idFromName: (k) => k,
-    get: () => ({ fetch: async () => new Response(JSON.stringify({ error: "boom" }), { status: 500 }) }),
+    get: (key) => ({ fetch: async () => String(key).startsWith("__runner_branch_owner__") ? Response.json({ ok: true }) : new Response(JSON.stringify({ error: "boom" }), { status: 500 }) }),
   };
-  const claimRes = await registerRunnerClaim({ TASKS: failTasks }, { userId: "u1", repo: "o/r", taskId: "t1" }, "tc1");
+  const claimRes = await registerRunnerClaim({ TASKS: failTasks }, { userId: "u1", repo: "o/r", taskId: "t1", branch: "code/t1" }, "tc1");
   assert.equal(claimRes.ok, false);
   assert.match(claimRes.reason, /claim_pointer_http_500/);
   assert.match(claimRes.message, /认领/);

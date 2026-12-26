@@ -244,7 +244,7 @@ test("workspace_exec runs batched commands via runner, blocks injection, and rec
   let dispatched = null;
   const okRes = await executeWorkspaceTool({
     env, principal, task, toolName: "workspace_exec",
-    args: { commands: ["npm test", "git status"], timeout_ms: 45000, actor_id: "spoofed-model-actor" },
+    args: { commands: ["npm test", "git status"], timeout_ms: 45000, patch_blob_sha: "c".repeat(40), actor_id: "spoofed-model-actor" },
     agentProvider: "gpt", toolCallId: "tc-exec-1",
     runnerDispatch: async (payload) => {
       dispatched = payload;
@@ -257,13 +257,14 @@ test("workspace_exec runs batched commands via runner, blocks injection, and rec
     },
   });
   assert.equal(okRes.ok, true);
-  assert.equal(okRes.actor_id, principal.actorId);
-  assert.equal(okRes.agent_provider, "openai");
+  assert.equal(okRes.actor_id, principal.actorId); assert.equal(okRes.agent_provider, "openai");
+
   assert.deepEqual(okRes.logs, ["PASS 1/1"]);
-  assert.equal(dispatched.branch, task.branch);
-  assert.match(dispatched.requestId, /^mcp-[0-9a-f]{48}$/);
+  assert.equal(dispatched.branch, task.branch); assert.match(dispatched.requestId, /^mcp-[0-9a-f]{48}$/);
+
   assert.equal(okRes.request_id, dispatched.requestId);
-  assert.equal(dispatched.timeoutSec, 45);
+  assert.equal(dispatched.timeoutSec, 45); assert.equal(dispatched.patchBlobSha, "c".repeat(40)); assert.equal(dispatched.readOnly, false);
+
   assert.deepEqual(dispatched.commands.map((item) => item.command), ["npm test", "git status"]);
   assert.deepEqual(dispatched.commands[0].args, ["test"]);
   assert.ok(okRes.snapshot_id.startsWith("snap-"));
@@ -449,7 +450,6 @@ test("secret write API writes CF and GH targets with zero plaintext in response 
   assert.equal(metaRes.status, 200);
   assert.equal((await metaRes.text()).includes(dummyVal), false);
 });
-
 
 test("workspace_exec cancels timed-out runner and records tool_call_id in the evidence ledger", async () => {
   const { env, principal, task, harness, initialSha, readAuditEvents, readLedger } = await makeWorkspaceEnv();

@@ -62,7 +62,8 @@ async function readEvents(env, task, after = 0) {
 }
 
 function claimRequest(body, token) {
-  return new Request("https://worker.test/api/runner/x", { method: "POST", headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) }, body: JSON.stringify(body) });
+  const payload = { branch: "code/demo", ...body };
+  return new Request("https://worker.test/api/runner/x", { method: "POST", headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) }, body: JSON.stringify(payload) });
 }
 
 test("TaskRecord persists status, CI and deploy changes as ordered events with replay cursor", async () => {
@@ -157,6 +158,9 @@ test("runner claims a one-time token after run verification and streams deduplic
   await createTaskRecord(env, task);
   const registered = await registerRunnerClaim(env, task, "tc-live");
   assert.equal(registered?.ok, true);
+  const otherOwner = await registerRunnerClaim(env, { ...task, userId: "user-2", taskId: "task-stream-other" }, "tc-other-user");
+  assert.equal(otherOwner.ok, false);
+  assert.equal(otherOwner.reason, "runner_branch_owned_by_another_task");
   assert.match(registered.claimId, /^[A-Za-z0-9_-]{32,128}$/);
   assert.match(registered.tenantKey, /^[0-9a-f]{64}$/);
   const identity = { repo: REPO, task_id: task.taskId, tool_call_id: "tc-live", claim_id: registered.claimId, tenant_key: registered.tenantKey };
@@ -164,6 +168,7 @@ test("runner claims a one-time token after run verification and streams deduplic
   assert.equal((await handleRunnerClaim(claimRequest({ ...identity, run_id: 4242, run_attempt: 1 }), env, USER)).status, 403);
   assert.equal((await handleRunnerClaim(claimRequest({ ...identity, tool_call_id: "tc-other", run_id: 4242, run_attempt: 1 }), env, RUNNER)).status, 404);
   assert.equal((await handleRunnerClaim(claimRequest({ repo: REPO, task_id: task.taskId, tool_call_id: "tc-live", run_id: 4242, run_attempt: 1 }), env, RUNNER)).status, 404);
+  assert.equal((await handleRunnerClaim(claimRequest({ ...identity, branch: "code/another-task", run_id: 4242, run_attempt: 1 }), env, RUNNER)).status, 404);
   const claimed = await handleRunnerClaim(claimRequest({ ...identity, run_id: 4242, run_attempt: 1 }), env, RUNNER);
   assert.equal(claimed.status, 200);
   const { token } = await claimed.json();
@@ -198,7 +203,7 @@ test("claim verification rejects runs that do not match the dispatch", async () 
 test("claim pointers are isolated by tenant dimension and opaque random claim ID", async () => {
   const { env } = makeEnv();
   const taskA = baseTask("task-tenant-iso");
-  const taskB = { ...baseTask("task-tenant-iso"), userId: "user-2", actorId: "user-2" };
+  const taskB = { ...baseTask("task-tenant-iso"), userId: "user-2", actorId: "user-2", branch: "code/demo-user-2" };
   await createTaskRecord(env, taskA);
   await createTaskRecord(env, taskB);
   const regA = await registerRunnerClaim(env, taskA, "tc-same");
@@ -247,9 +252,9 @@ test("executor backfills final log tail when token expired or stream degraded ev
     runnerDispatch: async (payload) => {
       assert.match(payload.claimId, /^[A-Za-z0-9_-]{32,128}$/);
       assert.match(payload.tenantKey, /^[0-9a-f]{64}$/);
-      const claimed = await handleRunnerClaim(claimRequest({ repo: REPO, task_id: task.taskId, tool_call_id: "tc-tail", claim_id: payload.claimId, tenant_key: payload.tenantKey, run_id: 8080, run_attempt: 1 }), env, RUNNER);
+      const claimed = await handleRunnerClaim(claimRequest({ repo: REPO, task_id: task.taskId, branch: task.branch, tool_call_id: "tc-tail", claim_id: payload.claimId, tenant_key: payload.tenantKey, run_id: 8080, run_attempt: 1 }), env, RUNNER);
       const { token } = await claimed.json();
-      await handleRunnerEvents(claimRequest({ repo: REPO, task_id: task.taskId, tool_call_id: "tc-tail", claim_id: payload.claimId, tenant_key: payload.tenantKey, seq: 1, events: [{ type: "output", data: { index: 0, lines: ["partial line 1"] } }] }, token), env, RUNNER);
+      await handleRunnerEvents(claimRequest({ repo: REPO, task_id: task.taskId, branch: task.branch, tool_call_id: "tc-tail", claim_id: payload.claimId, tenant_key: payload.tenantKey, seq: 1, events: [{ type: "output", data: { index: 0, lines: ["partial line 1"] } }] }, token), env, RUNNER);
       // Simulate interrupted push: no final:true batch arrives
       return { status: "completed", afterSha: "a".repeat(40), changedPaths: [], logs: ["partial line 1\nfinal tail line 2"], runId: 8080 };
     },

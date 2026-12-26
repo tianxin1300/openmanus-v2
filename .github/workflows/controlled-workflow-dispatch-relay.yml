@@ -71,7 +71,8 @@ jobs:
 
           if workflow == "workspace-runner.yml":
               required = {"repo", "branch", "task_id", "tool_call_id", "commands_json", "timeout_sec", "snapshot_sha", "request_id", "read_only", "claim_id", "tenant_key"}
-              if set(inputs) != required:
+              optional = {"patch_blob_sha"}
+              if not required.issubset(inputs) or set(inputs) - required - optional:
                   raise SystemExit("relay_workspace_runner_input_schema_invalid")
               if inputs["read_only"] not in {"true", "false"}:
                   raise SystemExit("relay_workspace_read_only_invalid")
@@ -85,6 +86,9 @@ jobs:
                   raise SystemExit("relay_workspace_branch_scope_denied")
               if len(str(inputs["commands_json"])) > 8000:
                   raise SystemExit("relay_workspace_command_payload_too_large")
+              patch_blob_sha = str(inputs.get("patch_blob_sha", ""))
+              if patch_blob_sha and not re.fullmatch(r"[0-9a-f]{40}", patch_blob_sha):
+                  raise SystemExit("relay_workspace_patch_blob_sha_invalid")
               if not re.fullmatch(r"task-[A-Za-z0-9][A-Za-z0-9._:-]{7,100}", str(inputs["task_id"])):
                   raise SystemExit("relay_task_id_invalid")
               if not re.fullmatch(r"[A-Za-z0-9._:-]{8,160}", str(inputs["tool_call_id"])):

@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTaskStreams } from "../../frontend/js/task-stream.mjs";
@@ -69,6 +69,16 @@ function extractRunnerScripts() {
 test("workspace runner emits command output line by line and the streamer forwards batches with the claimed token", async () => {
   const { streamer, command } = extractRunnerScripts();
   const dir = mkdtempSync(join(tmpdir(), "runner-stream-"));
+  const workspace = join(dir, "workspace");
+  mkdirSync(workspace, { recursive: true });
+  execFileSync("git", ["init", "-q", "-b", "code/test-task-panel"], { cwd: workspace });
+  execFileSync("git", ["config", "user.name", "Runner fixture"], { cwd: workspace });
+  execFileSync("git", ["config", "user.email", "runner-fixture@example.invalid"], { cwd: workspace });
+  writeFileSync(join(workspace, "README.md"), "fixture\n");
+  execFileSync("git", ["add", "README.md"], { cwd: workspace });
+  execFileSync("git", ["commit", "-qm", "runner fixture"], { cwd: workspace });
+  mkdirSync(join(workspace, "scripts"), { recursive: true });
+  writeFileSync(join(workspace, "scripts", "runner-log-policy.mjs"), readFileSync(new URL("../../scripts/runner-log-policy.mjs", import.meta.url)));
   writeFileSync(join(dir, "streamer.mjs"), streamer);
   writeFileSync(join(dir, "token"), "t".repeat(43));
   const batches = [];
@@ -79,11 +89,12 @@ test("workspace runner emits command output line by line and the streamer forwar
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   try {
-    const env = { PATH: process.env.PATH, TIMEOUT_SEC: "30", TASK_ID: "task-1", TOOL_CALL_ID: "tc-1", RUNNER_TEMP: dir,
+    const targetBranch = "code/test-task-panel";
+    const env = { PATH: process.env.PATH, TIMEOUT_SEC: "30", TASK_ID: "task-1", TOOL_CALL_ID: "tc-1", TARGET_BRANCH: targetBranch, RUNNER_TEMP: dir,
       COMMANDS_JSON: JSON.stringify([{ command: "echo first", binary: "echo", args: ["first"] }, { command: "ls missing-dir", binary: "ls", args: ["missing-dir-xyz"] }]) };
-    const exec = spawn(process.execPath, ["--input-type=module", "-e", command], { env, stdio: ["ignore", "pipe", "inherit"] });
+    const exec = spawn(process.execPath, ["--input-type=module", "-e", command], { cwd: workspace, env, stdio: ["ignore", "pipe", "inherit"] });
     const pipe = spawn(process.execPath, [join(dir, "streamer.mjs")], {
-      env: { PATH: process.env.PATH, STREAM_DIR: dir, WORKER_URL: "http://127.0.0.1:" + server.address().port, INPUT_REPO: "o/r", TASK_ID: "task-1", TOOL_CALL_ID: "tc-1", CLAIM_ID: "c".repeat(32), TENANT_KEY: "a".repeat(64), CF_ACCESS_CLIENT_ID: "id", CF_ACCESS_CLIENT_SECRET: "secret" },
+      env: { PATH: process.env.PATH, STREAM_DIR: dir, WORKER_URL: "http://127.0.0.1:" + server.address().port, INPUT_REPO: "o/r", TASK_ID: "task-1", TARGET_BRANCH: targetBranch, TOOL_CALL_ID: "tc-1", CLAIM_ID: "c".repeat(32), TENANT_KEY: "a".repeat(64), CF_ACCESS_CLIENT_ID: "id", CF_ACCESS_CLIENT_SECRET: "secret" },
       stdio: ["pipe", "ignore", "inherit"] });
     exec.stdout.pipe(pipe.stdin);
     const [execCode] = await Promise.all([new Promise((r) => exec.on("close", r)), new Promise((r) => pipe.on("close", r))]);

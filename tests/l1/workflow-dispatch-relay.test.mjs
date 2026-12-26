@@ -74,11 +74,37 @@ function runRelayValidator(relay, inputs, overrides = {}) {
     GITHUB_TOKEN: "fixture-token",
     ...overrides,
   };
+  const bootstrap = `
+import json, urllib.request
+captured_dispatch = []
+class FakeResponse:
+    def __init__(self, status, payload): self.status, self.payload = status, payload
+    def __enter__(self): return self
+    def __exit__(self, *args): return False
+    def read(self): return json.dumps(self.payload).encode()
+def fake_urlopen(request, timeout=20):
+    url = request.full_url
+    method = getattr(request, "method", "GET")
+    if method == "POST" and url.endswith("/actions/workflows/workspace-runner.yml/dispatches"):
+        captured_dispatch.append(json.loads(request.data or b"{}"))
+        return FakeResponse(204, {})
+    if url.endswith("/actions/workflows/workspace-runner.yml/runs?event=workflow_dispatch&per_page=100"):
+        return FakeResponse(200, {"workflow_runs":[]})
+    if url.endswith("/git/ref/heads/main"):
+        return FakeResponse(200, {"object":{"sha":"a"*40}})
+    if url.endswith("/actions/workflows/workspace-runner.yml"):
+        return FakeResponse(200, {"state":"active","path":".github/workflows/workspace-runner.yml"})
+    raise AssertionError("unexpected relay API URL: " + url)
+urllib.request.urlopen = fake_urlopen
+exec(${JSON.stringify(script)})
+print("captured_dispatch=" + json.dumps(captured_dispatch))
+`;
+
   try {
-    execFileSync("python3", ["-c", script], { encoding: "utf8", env: { ...process.env, ...env } });
-    return { ok: true, stderr: "" };
+    const stdout = execFileSync("python3", ["-c", bootstrap], { encoding: "utf8", env: { ...process.env, ...env } });
+    return { ok: true, stdout, stderr: "" };
   } catch (error) {
-    return { ok: false, stderr: String(error.stderr || "") };
+    return { ok: false, stdout: String(error.stdout || ""), stderr: String(error.stderr || "") };
   }
 }
 
@@ -176,9 +202,16 @@ test("Relay workspace-runner schema accepts executor fields and rejects drift", 
   assert.match(executor, /read_only: payload\.readOnly \? "true" : "false"/);
   assert.match(executor, /claim_id: payload\.claimId/);
   assert.match(executor, /tenant_key: payload\.tenantKey/);
-  const valid = runRelayValidator(relay, validWorkspaceInputs());
-  assert.equal(valid.ok, false);
-  assert.doesNotMatch(valid.stderr, /relay_workspace_runner_input_schema_invalid|relay_workspace_read_only_invalid|relay_workspace_claim_id_invalid|relay_workspace_tenant_key_invalid|relay_actor_not_authorized|relay_target_request_id_mismatch|relay_request_id_invalid/);
+  const patchSha = "c".repeat(40);
+  const valid = runRelayValidator(relay, validWorkspaceInputs({ patch_blob_sha: patchSha }));
+  assert.equal(valid.ok, true, valid.stderr);
+  assert.match(valid.stdout, /target_dispatch_accepted=true/);
+  assert.match(valid.stdout, new RegExp(patchSha));
+  assert.match(valid.stdout, /captured_dispatch=/);
+  const invalidSha = runRelayValidator(relay, validWorkspaceInputs({ patch_blob_sha: "not-a-sha" }));
+  assert.match(invalidSha.stderr, /relay_workspace_patch_blob_sha_invalid/);
+  const unknown = runRelayValidator(relay, validWorkspaceInputs({ unexpected_field: "must-not-pass" }));
+  assert.match(unknown.stderr, /relay_workspace_runner_input_schema_invalid/);
   const missing = validWorkspaceInputs();
   delete missing.claim_id;
   assert.match(runRelayValidator(relay, missing).stderr, /relay_workspace_runner_input_schema_invalid/);
@@ -268,6 +301,51 @@ test("Git Ops Runner executes trusted main code in an isolated PR worktree", asy
   assert.ok(worker.includes('repositoryFileSource(token, repo, "integrations/my-github-mcp/git-ops-evidence.mjs")'));
   assert.ok(worker.includes("evidenceChecks"));
   assert.ok(worker.includes("gitOpsRunnerBotContractReserved(source)"));
+});
+
+test("Workspace Runner accepts bounded Git blob patches and retains complete command logs", async () => {
+  const [runner, relay, worker] = await Promise.all([
+    read("../../.github/workflows/workspace-runner.yml"),
+    read("../../.github/workflows/controlled-workflow-dispatch-relay.yml"),
+    read("../../integrations/my-github-mcp/worker.js")
+  ]);
+  assert.match(runner, /patch_blob_sha:/);
+  assert.match(runner, /patch_blob_download_failed_http_/);
+  const patchVerifier = await read("../../scripts/runner-verify-patch-blob.sh");
+  assert.match(patchVerifier, /patch_blob_size_out_of_range/);
+  assert.match(patchVerifier, /git hash-object/);
+  assert.match(runner, /PATCH_FILE="\$RUNNER_TEMP\/patch\.diff"/);
+  assert.match(runner, /git apply --check \[verified patch blob\]/);
+  assert.match(runner, /args: \["apply", patchPath\]/);
+  assert.match(runner, /PATCH_FILE="\$PATCH_FILE" PATCH_EXPECTED_SIZE="\$SIZE" bash scripts\/runner-verify-patch-blob\.sh/);
+  const logPolicy = await read("../../scripts/runner-log-policy.mjs");
+  assert.match(logPolicy, /MAX_LOG_FILE_BYTES/);
+  assert.match(logPolicy, /MAX_TOTAL_LOG_BYTES/);
+  assert.match(logPolicy, /redactLogText/);
+  assert.match(logPolicy, /appendBoundedLog\(budget, filePath, chunk\)/);
+  assert.match(runner, /Final sanitize and validate execution artifacts/);
+  assert.ok(runner.indexOf("Final sanitize and validate execution artifacts") < runner.indexOf("Build and verify execution log manifest"));
+  assert.match(runner, /steps\.sanitize_artifacts\.outcome == 'success'/);
+  assert.match(runner, /id: build_log_manifest/);
+  assert.match(runner, /steps\.build_log_manifest\.outcome == 'success'/);
+  assert.match(runner, /Build and verify execution log manifest/);
+  assert.match(runner, /Upload complete execution log artifact/);
+  assert.match(relay, /relay_workspace_patch_blob_sha_invalid/);
+  assert.match(relay, /inputs\.get\("patch_blob_sha", ""\)/);
+  assert.match(worker, /repository_tree_read_failed/);
+  assert.match(worker, /repository_blob_read_failed/);
+  assert.match(worker, /artifact_archive_download_failed_http_/);
+  assert.match(worker, /total_pages:totalPages/);
+  assert.match(worker, /page_size:pageSize/);
+  const integrationTests = await read("../../integrations/my-github-mcp/tests/tools.test.mjs");
+  assert.match(integrationTests, /validates the Runner manifest and reads complete logs by page/);
+  assert.match(logPolicy, /appendBoundedLog/);
+  assert.match(logPolicy, /sanitizeRunnerArtifacts/);
+  assert.match(worker, /TRUSTED_WORKFLOW_BLOB_SHA/);
+  assert.match(worker, /controlled-workflow-dispatch-relay\.yml/);
+  assert.match(worker, /workspace-runner\.yml/);
+  assert.match(worker, /trusted_workflow_anchor_mismatch/);
+  assert.match(integrationTests, /total_pages, 2/);
 });
 
 test("Workspace Runner writes stdout, stderr, and execution evidence outside the checkout", async () => {
