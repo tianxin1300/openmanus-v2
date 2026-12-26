@@ -26,6 +26,10 @@ function pointerStub(env, tenantKey, claimId) {
   return env.TASKS.get(env.TASKS.idFromName(runnerClaimPointerKey(tenantKey, claimId)));
 }
 
+function branchOwnerStub(env, repo, branch) {
+  return env.TASKS.get(env.TASKS.idFromName("__runner_branch_owner__\\u0000" + String(repo).toLowerCase() + "\\u0000" + branch));
+}
+
 function post(stub, path, body) {
   return stub.fetch(TASK_URL + path, { method: "POST", body: JSON.stringify(body) });
 }
@@ -34,6 +38,12 @@ export async function registerRunnerClaim(env, task, toolCallId) {
   try {
     if (!env?.TASKS || !task?.userId || !REPO_RE.test(String(task.repo || "")) || !ID_RE.test(String(task.taskId || "")) || !ID_RE.test(String(toolCallId || "")) || !/^(?:main|code\/[A-Za-z0-9._/-]+)$/.test(String(task.branch || "")) || String(task.branch || "").split("/").some(part => !part || part === "." || part === "..")) {
       return { ok: false, reason: "invalid_claim_inputs", message: "Runner 认领参数缺失或不合法，实时输出未建立。" };
+    }
+    const ownerTaskId = ID_RE.test(String(task.rootThreadId || "")) ? String(task.rootThreadId) : String(task.taskId);
+    if (task.branch !== "main") {
+      const owner = { userId: task.userId, tenantKey: "runner-branch-owner", claimId: "runner-branch-owner", repo: task.repo, taskId: ownerTaskId, branch: task.branch, toolCallId: "runner-branch-owner", claimDeadline: Number.MAX_SAFE_INTEGER };
+      const lock = await post(branchOwnerStub(env, task.repo, task.branch), "/claim/pointer", owner);
+      if (!lock.ok) return { ok: false, reason: lock.status === 409 ? "runner_branch_owned_by_another_task" : "runner_branch_owner_lock_http_" + lock.status, message: "该 code 分支已绑定其他任务线程，拒绝跨任务写入。" };
     }
     const claimId = generateClaimId();
     const tenantKey = await runnerTenantKey(task.userId);
