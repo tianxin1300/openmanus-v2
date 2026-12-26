@@ -1398,6 +1398,27 @@ const page=Math.min(100,Math.max(1,Number(args.per_page||30))),p=Math.max(1,Numb
 
 async function callTool(name, args, context, env) {
   const token = context && context.installation_token;
+  if (BLOB_UPLOAD_TOOL_NAMES.has(name)) {
+    const repo = String(args.repo || "");
+    requireAllowedRepo(env, repo, context);
+    const owner = blobUploadOwner(context, repo);
+    if (name === "blob_upload_start") {
+      const uploadId = "blob-upload-" + crypto.randomUUID();
+      const result = await blobUploadSessionCall(env, uploadId, { action: "start", owner, repo, total_size: args.total_size, purpose: args.purpose, encoding: args.encoding || "utf-8" });
+      return { content: [{ type: "text", text: JSON.stringify({ upload_id: uploadId, repository: repo, total_size: result.total_size, max_chunk_size: result.max_chunk_size, expires_at: result.expires_at }) }] };
+    }
+    const uploadId = String(args.upload_id || "");
+    if (name === "blob_upload_append") {
+      const result = await blobUploadSessionCall(env, uploadId, { action: "append", owner, sequence: args.sequence, chunk: args.chunk });
+      return { content: [{ type: "text", text: JSON.stringify({ upload_id: uploadId, sequence: result.sequence, received_size: result.received_size, total_size: result.total_size }) }] };
+    }
+    const prepared = await blobUploadSessionCall(env, uploadId, { action: "prepare_finalize", owner });
+    if (prepared.idempotent) return { content: [{ type: "text", text: JSON.stringify({ upload_id: uploadId, sha: prepared.finalized_sha, size_bytes: prepared.size, idempotent: true }) }] };
+    const blob = await api("POST", "/repos/" + repo + "/git/blobs", { content: prepared.content_b64, encoding: "base64" });
+    const sha = gitSha(blob.sha, "created_blob_sha");
+    const finalized = await blobUploadSessionCall(env, uploadId, { action: "finalize", owner, sha });
+    return { content: [{ type: "text", text: JSON.stringify({ upload_id: uploadId, sha, size_bytes: finalized.size, idempotent: finalized.idempotent === true }) }] };
+  }
   if (name === "get_branch_protection") {
     if (context.operation !== "get_branch_protection" || !repoAllowed(env, context.repo, context) || args.repo !== context.repo ||
         (context.direct_bearer !== true && context.internal_tool !== "get_branch_protection")) {
