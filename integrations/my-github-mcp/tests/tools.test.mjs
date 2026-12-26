@@ -392,6 +392,54 @@ test("download_artifact validates the Runner manifest and reads complete logs by
   });
 });
 
+test("download_artifact sorts command numbers, verifies manifests, and rejects unsafe ZIP paths", async () => {
+  const two = "command-2-stdout.log", ten = "command-10-stdout.log";
+  const twoText = "two", tenText = "ten";
+  const manifestFor = (hash = false) => JSON.stringify({ version: 1, files: [
+    { name: two, size_bytes: Buffer.byteLength(twoText), total_lines: 1, sha256: hash ? "0".repeat(64) : createHash("sha256").update(twoText).digest("hex") },
+    { name: ten, size_bytes: Buffer.byteLength(tenText), total_lines: 1, sha256: createHash("sha256").update(tenText).digest("hex") },
+  ] });
+  const numericZip = storedZipEntries([[ten, tenText], [two, twoText], ["workspace-exec-manifest.json", manifestFor()]]);
+  await withFetch(async (url) => {
+    if (String(url).endsWith("/actions/artifacts/101")) return json({ id: 101, name: "workspace-exec-numeric", size_in_bytes: numericZip.length, expired: false });
+    if (String(url).endsWith("/actions/artifacts/101/zip")) return new Response(numericZip);
+    throw new Error("unexpected numeric artifact URL " + url);
+  }, async () => {
+    const response = await call("download_artifact", { artifact_id: 101, page: 1, page_size: 10 });
+    const data = JSON.parse(response.result.content[0].text);
+    assert.equal(data.content, "two\nten");
+    assert.deepEqual(data.file_manifest.map((item) => item.name), [two, ten]);
+  });
+
+  const corruptZip = storedZipEntries([[two, twoText], [ten, tenText], ["workspace-exec-manifest.json", manifestFor(true)]]);
+  await withFetch(async (url) => {
+    if (String(url).endsWith("/actions/artifacts/102")) return json({ id: 102, name: "workspace-exec-corrupt", size_in_bytes: corruptZip.length, expired: false });
+    if (String(url).endsWith("/actions/artifacts/102/zip")) return new Response(corruptZip);
+    throw new Error("unexpected corrupt artifact URL " + url);
+  }, async () => {
+    const response = await call("download_artifact", { artifact_id: 102, page: 1 });
+    assert.match(JSON.stringify(response), /workspace_log_manifest_integrity_mismatch/);
+  });
+
+  const unsafeZip = storedZipEntries([["../evil.log", "nope"]]);
+  await withFetch(async (url) => {
+    if (String(url).endsWith("/actions/artifacts/103")) return json({ id: 103, name: "generic-artifact", size_in_bytes: unsafeZip.length, expired: false });
+    if (String(url).endsWith("/actions/artifacts/103/zip")) return new Response(unsafeZip);
+    throw new Error("unexpected unsafe artifact URL " + url);
+  }, async () => {
+    const response = await call("download_artifact", { artifact_id: 103, page: 1 });
+    assert.match(JSON.stringify(response), /artifact_zip_entry_name_invalid/);
+  });
+
+  await withFetch(async (url) => {
+    if (String(url).endsWith("/actions/artifacts/104")) return json({ id: 104, name: "generic-artifact", size_in_bytes: 31 * 1024 * 1024, expired: false });
+    throw new Error("archive size cap must reject before downloading ZIP");
+  }, async () => {
+    const response = await call("download_artifact", { artifact_id: 104, page: 1 });
+    assert.match(JSON.stringify(response), /artifact_archive_size_out_of_range/);
+  });
+});
+
 test("rerun_failed_jobs invokes the failed-jobs-only endpoint", async () => {
   await withFetch(async (input, init = {}) => {
     const url = new URL(typeof input === "string" ? input : input.url);
