@@ -268,7 +268,9 @@ test("target workflows expose request_id correlation required by the controlled 
   assert.match(runner, /REQUEST_ID: \$\{\{ inputs\.request_id \}\}/);
   assert.match(ci, /request_id:/);
   assert.match(ci, /inputs\.request_id/);
-  assert.match(executor, /String\(item\.display_title \|\| ""\)\.includes\(runName\)/);
+  assert.match(executor, /taskRecordStub\(env, task\.userId, payload\.repo, payload\.taskId\)/);
+  assert.match(executor, /workspace-exec\/read/);
+  assert.doesNotMatch(executor, /callGithubMcpTool\(env, "list_runs"/);
 });
 
 
