@@ -37,6 +37,16 @@ async function withFetch(handler, fn) {
   globalThis.fetch = handler;
   try { await fn(); } finally { globalThis.fetch = original; }
 }
+function storedZipEntry(name, content) {
+  const filename = Buffer.from(name), data = Buffer.from(content), local = Buffer.alloc(30), central = Buffer.alloc(46), end = Buffer.alloc(22);
+  local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0, 6); local.writeUInt16LE(0, 8);
+  local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(filename.length, 26);
+  central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6); central.writeUInt16LE(0, 8); central.writeUInt16LE(0, 10);
+  central.writeUInt32LE(data.length, 20); central.writeUInt32LE(data.length, 24); central.writeUInt16LE(filename.length, 28);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(46 + filename.length, 12); end.writeUInt32LE(30 + filename.length + data.length, 16);
+  return Buffer.concat([local, filename, data, central, filename, end]);
+}
 
 test("MCP_VERIFY_TOKEN authenticates tools/list only, without enabling tool calls", async () => {
   const verificationToken = "ephemeral-verification-token-fixture-1234567890";
@@ -304,16 +314,31 @@ test("set_variable creates or updates without echoing the variable value", async
   });
 });
 
-test("download_artifact returns metadata and the authenticated archive URL", async () => {
-  await withFetch(async (input) => {
+test("download_artifact returns metadata and reads complete Runner logs by page", async () => {
+  const zip = storedZipEntry("command-0-stdout.log", "alpha\nbeta\ngamma");
+  await withFetch(async (input, init = {}) => {
     const url = new URL(typeof input === "string" ? input : input.url);
-    assert.equal(url.pathname, "/repos/" + REPO + "/actions/artifacts/99");
-    return json({ id: 99, name: "test.zip", size_in_bytes: 1234, expired: false, archive_download_url: "https://api.github.com/artifacts/99.zip" });
+    if (url.pathname === "/repos/" + REPO + "/actions/artifacts/99") {
+      return json({ id: 99, name: "workspace-exec-test.zip", size_in_bytes: zip.length, expired: false, archive_download_url: "https://api.github.com/artifacts/99.zip" });
+    }
+    if (url.pathname === "/repos/" + REPO + "/actions/artifacts/99/zip") {
+      assert.equal(init.redirect, "manual");
+      return new Response(null, { status: 302, headers: { location: "https://artifact-download.example/99.zip" } });
+    }
+    if (url.href === "https://artifact-download.example/99.zip") return new Response(zip);
+    throw new Error("unexpected_artifact_fetch:" + url.href);
   }, async () => {
-    const result = JSON.parse((await call("download_artifact", { artifact_id: 99 })).result.content[0].text);
-    assert.equal(result.artifact.id, 99);
-    assert.equal(result.download_url, "https://api.github.com/artifacts/99.zip");
-    assert.equal(result.download_url_requires_github_authorization, true);
+    const metadata = JSON.parse((await call("download_artifact", { artifact_id: 99 })).result.content[0].text);
+    assert.equal(metadata.artifact.id, 99);
+    assert.equal(metadata.download_url_requires_github_authorization, true);
+    const first = JSON.parse((await call("download_artifact", { artifact_id: 99, page: 1, page_size: 2 })).result.content[0].text);
+    assert.equal(first.content, "alpha\nbeta");
+    assert.equal(first.total_lines, 3);
+    assert.equal(first.total_pages, 2);
+    assert.equal(first.has_next, true);
+    const second = JSON.parse((await call("download_artifact", { artifact_id: 99, page: 2, page_size: 2 })).result.content[0].text);
+    assert.equal(second.content, "gamma");
+    assert.equal(second.has_next, false);
   });
 });
 
