@@ -1,5 +1,6 @@
 import { t } from "./i18n.mjs";
 const TERMINAL_STATUSES = [
+  "CHAT",
   "AWAITING_APPROVAL",
   "DELIVERED",
   "FAILED",
