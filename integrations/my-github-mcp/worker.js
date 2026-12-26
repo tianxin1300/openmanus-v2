@@ -1093,9 +1093,9 @@ const page=Math.min(100,Math.max(1,Number(args.per_page||30))),p=Math.max(1,Numb
     if(!archive.ok)throw new Error("artifact_archive_download_failed_http_"+archive.status);
     const files=await unzipTextEntries(await archive.arrayBuffer());
     const fileName=String(args.file||"");
-    const selected=fileName?files[fileName]:Object.keys(files).filter(name=>/command-\\d+-(stdout|stderr)\\.log$/.test(name)).sort().map(name=>files[name]).join("\\n");
+    const selected=fileName?files[fileName]:Object.keys(files).filter(name=>/command-\d+-(stdout|stderr)\.log$/.test(name)).sort().map(name=>files[name]).join("\n");
     if(typeof selected!=="string")throw new Error("artifact_file_not_found");
-    const lines=selected.split("\\n"),totalPages=Math.max(1,Math.ceil(lines.length/pageSize)),start=(page-1)*pageSize;
+    const lines=selected.split("\n"),totalPages=Math.max(1,Math.ceil(lines.length/pageSize)),start=(page-1)*pageSize;
     return{repository:repo,artifact,page,page_size:pageSize,total_lines:lines.length,total_pages:totalPages,has_next:page<totalPages,content:lines.slice(start,start+pageSize).join("\\n")};
   }
 
