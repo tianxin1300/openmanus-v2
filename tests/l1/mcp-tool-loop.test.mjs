@@ -425,3 +425,22 @@ test("runChatToolLoop preserves tool cache state while emitting mount diagnostic
   assert.deepEqual(mounted.data.filteredTools, ["delete_secret", "delete_variable", "set_secret", "set_variable"]);
   assert.equal(mounted.data.mountedCount, 3);
 });
+
+test("runChatToolLoop suppresses mount events on tool cache hits", async () => {
+  const env = makeEnv();
+  env.TURN_METRICS = { toolListCache: { status: "hit", toolCount: SAMPLE_SPECS.length } };
+  const thread = { taskId: "chat-mount-cache-hit", userId: USER.userId, repo: REPO, status: "CHAT", threadType: "chat", messages: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+  await createTaskRecord(env, thread);
+  const res = await runChatToolLoop({
+    env, user: USER, repo: REPO, chatTask: thread, canonicalThread: thread,
+    provider: { async completeDetailed() { return { text: "缓存命中。", tool_calls: [] }; } },
+    message: "继续对话",
+    persist: async ({ reply }) => ({ ...thread, reply }),
+    listSpecs: async () => SAMPLE_SPECS,
+  });
+  const body = await res.json();
+  assert.equal(body.toolCache.status, "hit");
+  assert.equal(body.hasEvents, false);
+  const events = await listTaskEvents(env, thread, 0);
+  assert.equal(events.events.some((event) => event.type === "tool.mounted"), false);
+});
