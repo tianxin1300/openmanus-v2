@@ -130,7 +130,6 @@ export async function handleRunnerClaim(request, env, principal) {
   const body = await readJson(request);
   const resolved = await resolveClaim(env, body);
   if (!resolved) return json({ error: "claim_not_found" }, 404);
-  if (Date.now() > resolved.pointer.claimDeadline) return json({ error: "claim_window_expired" }, 410);
   const runId = Number(body.run_id);
   if (!Number.isSafeInteger(runId) || runId < 1 || Number(body.run_attempt) !== 1) return json({ error: "invalid_run_identity" }, 400);
   const task = await (await resolved.stub.fetch(TASK_URL + "/read")).json().catch(() => null);
