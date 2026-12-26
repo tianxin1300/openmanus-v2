@@ -53,7 +53,7 @@ export function sanitizeRunnerArtifacts(resultDir) {
     const sanitize = value => {
       if (typeof value === "string") return redactLogText(value);
       if (Array.isArray(value)) return value.map(sanitize);
-      if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, sanitize(item)]));
+      if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, /(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret|authorization)/i.test(key) ? "[REDACTED]" : sanitize(item)]));
       return value;
     };
     writeFileSync(resultPath, JSON.stringify(sanitize(original)), "utf8");
