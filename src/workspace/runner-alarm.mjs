@@ -54,7 +54,14 @@ export async function advanceWorkspaceExecAlarm({ env, task, storage, setAlarm, 
     const claim = await storage.get("claim:" + state.toolCallId);
     if (!claim?.claimed || !Number.isSafeInteger(Number(claim.runId))) {
       if (state.readOnly) {
-        const listing = parseResult(await callTool(env, "list_runs", { repo: state.repo, event: "workflow_dispatch", branch: "main", per_page: 100, page: 1 }, { task }));
+        let listing;
+        try { listing = parseResult(await callTool(env, "list_runs", { repo: state.repo, event: "workflow_dispatch", branch: "main", per_page: 100, page: 1 }, { task })); }
+        catch (error) {
+          const attempts = (state.attempts || 0) + 1;
+          await save(storage, { ...state, attempts, lastErrorCode: isSubrequestLimit(error) ? "worker_subrequest_limit_exceeded" : String(error?.code || error?.message || "workspace_alarm_error").slice(0, 120), lastCheckedAt: now });
+          await setAlarm(now + nextDelay(attempts));
+          return true;
+        }
         const runs = Array.isArray(listing) ? listing : listing?.workflow_runs || listing?.runs || [];
         const found = runs.find((run) => run?.path?.includes(".github/workflows/workspace-runner.yml")
           && run.event === "workflow_dispatch" && run.head_branch === "main"
