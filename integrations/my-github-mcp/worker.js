@@ -1078,7 +1078,25 @@ const page=Math.min(100,Math.max(1,Number(args.per_page||30))),p=Math.max(1,Numb
 
   if(name==="download_artifact"){
    const artifactId=id("artifact_id"),result=await api("GET",rp+"/actions/artifacts/"+artifactId);
-   return{repository:repo,artifact:{id:result.id,name:result.name,size_in_bytes:result.size_in_bytes,expired:result.expired,created_at:result.created_at,expires_at:result.expires_at,workflow_run:result.workflow_run?{id:result.workflow_run.id,head_sha:result.workflow_run.head_sha}:null},download_url:result.archive_download_url||null,download_url_requires_github_authorization:true};
+   const artifact={id:result.id,name:result.name,size_in_bytes:result.size_in_bytes,expired:result.expired,created_at:result.created_at,expires_at:result.expires_at,workflow_run:result.workflow_run?{id:result.workflow_run.id,head_sha:result.workflow_run.head_sha}:null};
+    if(args.page===undefined)return{repository:repo,artifact,download_url:result.archive_download_url||null,download_url_requires_github_authorization:true};
+    if(result.expired)throw new Error("artifact_expired");
+    const page=Number(args.page),pageSize=Number(args.page_size||200);
+    if(!Number.isInteger(page)||page<1||!Number.isInteger(pageSize)||pageSize<1||pageSize>2000)throw new Error("invalid_artifact_page");
+    const archiveResponse=await fetch(API+rp+"/actions/artifacts/"+artifactId+"/zip",{headers:{Authorization:"Bearer "+token,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","User-Agent":"my-github-mcp"},redirect:"manual"});
+    let archive=archiveResponse;
+    if(archiveResponse.status>=300&&archiveResponse.status<400){
+      const location=archiveResponse.headers.get("location");
+      if(!location||!location.startsWith("https://"))throw new Error("artifact_archive_redirect_invalid");
+      archive=await fetch(location,{redirect:"error"});
+    }
+    if(!archive.ok)throw new Error("artifact_archive_download_failed_http_"+archive.status);
+    const files=await unzipTextEntries(await archive.arrayBuffer());
+    const fileName=String(args.file||"");
+    const selected=fileName?files[fileName]:Object.keys(files).filter(name=>/command-\\d+-(stdout|stderr)\\.log$/.test(name)).sort().map(name=>files[name]).join("\\n");
+    if(typeof selected!=="string")throw new Error("artifact_file_not_found");
+    const lines=selected.split("\\n"),totalPages=Math.max(1,Math.ceil(lines.length/pageSize)),start=(page-1)*pageSize;
+    return{repository:repo,artifact,page,page_size:pageSize,total_lines:lines.length,total_pages:totalPages,has_next:page<totalPages,content:lines.slice(start,start+pageSize).join("\\n")};
   }
 
   if(name==="rerun_failed_jobs"){
