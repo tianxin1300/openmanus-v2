@@ -281,6 +281,12 @@ export class TaskRecord {
   async alarm() {
     const task = await this.state.storage.get("task");
     if (!task) return;
+    const workspaceExec = await this.state.storage.get("workspaceExec");
+    if (workspaceExec?.status === "pending") {
+      const { advanceWorkspaceExecAlarm } = await import("../workspace/runner-alarm.mjs");
+      await advanceWorkspaceExecAlarm({ env: this.env, task, storage: this.state.storage, setAlarm: (when) => this.state.storage.setAlarm(when) });
+      return;
+    }
     if (task.deployStatus === "pending") {
       const { syncPendingDeployment, scheduleDeployFollowUpAlarm } = await import("../orchestrator/deploy.mjs");
       const updated = await syncPendingDeployment(this.env, task);
