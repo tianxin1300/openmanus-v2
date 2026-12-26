@@ -1370,12 +1370,21 @@ async function callTool(name, args, context, env) {
     }
     const prepared = await blobUploadSessionCall(env, uploadId, { action: "prepare_finalize", owner });
     if (prepared.idempotent) return { content: [{ type: "text", text: JSON.stringify({ upload_id: uploadId, sha: prepared.finalized_sha, size_bytes: prepared.size, idempotent: true }) }] };
-    const blobResponse = await gh("/repos/" + repo + "/git/blobs", token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: prepared.content_b64, encoding: "base64" }) });
-    if (!blobResponse.response.ok || !/^[0-9a-f]{40}$/.test(String(blobResponse.data?.sha || ""))) throw new Error("github_blob_create_failed_http_" + blobResponse.response.status);
-    const sha = String(blobResponse.data.sha);
-    if (prepared.expected_sha && sha !== prepared.expected_sha) throw new Error("upload_blob_sha_mismatch");
-    const finalized = await blobUploadSessionCall(env, uploadId, { action: "finalize", owner, sha });
-    return { content: [{ type: "text", text: JSON.stringify({ upload_id: uploadId, sha, size_bytes: finalized.size, idempotent: finalized.idempotent === true }) }] };
+    // prepareFinalize claimed the session (open -> finalizing) and issued a
+    // one-time token. Any failure below must roll the session back to open
+    // with that token so the upload can be appended to / finalized again;
+    // if this worker dies first, the token lease expiry reclaims it.
+    try {
+      const blobResponse = await gh("/repos/" + repo + "/git/blobs", token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: prepared.content_b64, encoding: "base64" }) });
+      if (!blobResponse.response.ok || !/^[0-9a-f]{40}$/.test(String(blobResponse.data?.sha || ""))) throw new Error("github_blob_create_failed_http_" + blobResponse.response.status);
+      const sha = String(blobResponse.data.sha);
+      if (prepared.expected_sha && sha !== prepared.expected_sha) throw new Error("upload_blob_sha_mismatch");
+      const finalized = await blobUploadSessionCall(env, uploadId, { action: "finalize", owner, sha, finalize_token: prepared.finalize_token });
+      return { content: [{ type: "text", text: JSON.stringify({ upload_id: uploadId, sha, size_bytes: finalized.size, idempotent: finalized.idempotent === true }) }] };
+    } catch (error) {
+      await blobUploadSessionCall(env, uploadId, { action: "rollback_finalize", owner, finalize_token: prepared.finalize_token }).catch(() => {});
+      throw error;
+    }
   }
   if (name === "get_branch_protection") {
     if (context.operation !== "get_branch_protection" || !repoAllowed(env, context.repo, context) || args.repo !== context.repo ||

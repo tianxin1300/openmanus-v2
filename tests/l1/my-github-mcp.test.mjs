@@ -468,7 +468,7 @@ test("blob upload tools require signed user/task/repo context and finalize idemp
   assert.match(started.upload_id || "", /^blob-upload-[0-9a-f-]{36}$/, JSON.stringify(started));
   assert.equal((await call("blob_upload_append", { repo, upload_id: started.upload_id, sequence: 0, chunk: "a" })).received_size, 1);
   // Same user and repo but a different signed task cannot touch the session.
-  assert.match((await call("blob_upload_append", { repo, upload_id: started.upload_id, sequence: 1, chunk: "b" }, "task-blob-2")).error, /upload_owner_mismatch/);
+  assert.match((await call("blob_upload_append", { repo, upload_id: started.upload_id, sequence: 1, chunk: "b" }, "task-blob-2")).error, /upload_not_found/);
   assert.equal((await call("blob_upload_append", { repo, upload_id: started.upload_id, sequence: 1, chunk: "bc" })).received_size, 3);
 
   const expectedSha = createHash("sha1").update(Buffer.concat([Buffer.from("blob 3\0"), Buffer.from(content)])).digest("hex");
@@ -486,6 +486,7 @@ test("blob upload tools require signed user/task/repo context and finalize idemp
     const again = await call("blob_upload_finalize", { repo, upload_id: started.upload_id });
     assert.deepEqual(again, { upload_id: started.upload_id, sha: expectedSha, size_bytes: 3, idempotent: true });
     assert.equal(githubCalls, 1, "idempotent finalize must not recreate the blob");
+
   } finally {
     globalThis.fetch = originalFetch;
   }

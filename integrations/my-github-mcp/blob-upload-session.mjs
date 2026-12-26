@@ -4,6 +4,14 @@ export const UPLOAD_TTL_MS = 15 * 60 * 1000;
 // Chunks may be smaller than MAX_CHUNK_BYTES (e.g. UTF-8 boundary splits), so the
 // sequence count is bounded separately instead of by ceil(total_size / MAX_CHUNK_BYTES).
 export const MAX_CHUNKS = 8192;
+// How long a finalize lease (state "finalizing") may be held while the worker
+// creates the GitHub blob. If the worker dies mid-finalize, the lease expires
+// and the session rolls back to "open" (lazily on access, or via alarm), so a
+// crashed finalize can never wedge the session.
+export const FINALIZE_TOKEN_TTL_MS = 5 * 60 * 1000;
+// Finalized meta is kept this long for idempotent finalize replay, then the
+// alarm deletes meta plus any chunks a crash left behind.
+export const FINALIZED_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 const enc = new TextEncoder();
 
@@ -52,35 +60,79 @@ async function gitBlobSha(bytes) {
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
+// Session state machine: open -> finalizing -> finalized.
+// prepareFinalize atomically (inside the serial queue) moves open -> finalizing
+// and issues a one-time token; append is rejected while finalizing; finalize
+// must present the token to reach finalized; rollbackFinalize with the token
+// (or lease expiry) returns finalizing -> open when GitHub blob creation fails.
+//
+// Concurrency control: a per-object serial promise queue wraps every action.
+// The DO input gate already serializes storage-only stretches, but it opens
+// during non-storage awaits (prepareFinalize's crypto.subtle.digest), and
+// blockConcurrencyWhile would block all concurrency unconditionally (Cloudflare
+// reserves it for initialization/migration). The queue is narrower: it only
+// serializes this session's own state transitions, which is exactly the
+// read-modify-write surface that must stay atomic.
 export class BlobUploadSession {
   constructor(state) {
     this.state = state;
     this.storage = state.storage;
+    this.queue = Promise.resolve();
   }
 
-  async load(owner) {
+  enqueue(fn) {
+    const run = this.queue.then(fn, fn);
+    this.queue = run.then(() => {}, () => {});
+    return run;
+  }
+
+  async setAlarm(when) {
+    if (typeof this.storage.setAlarm === "function") await this.storage.setAlarm(when);
+  }
+
+  // Existence must not leak: a missing session and a session owned by someone
+  // else (any user/installation/task/repo mismatch) return the identical
+  // upload_not_found result. The owner check runs before any expiry/state
+  // disclosure, and a cross-owner probe never deletes or mutates the session.
+  // Only the rightful owner can observe upload_expired for their own session.
+  async loadForOwner(owner) {
     const meta = await this.storage.get("meta");
-    if (!meta) throw new Error("upload_not_found");
-    if (meta.expires_at <= Date.now() && !meta.finalized_sha) {
-      await this.state.storage.deleteAll();
+    if (!meta || meta.owner !== owner) return { error: fail("upload_not_found") };
+    const now = Date.now();
+    if (!meta.state) { // meta written before the state machine existed
+      meta.state = meta.finalized_sha ? "finalized" : "open";
+      if (meta.state === "finalized" && !meta.retention_expires_at) meta.retention_expires_at = now + FINALIZED_RETENTION_MS;
+    }
+    if (meta.state === "finalized") {
+      if (meta.retention_expires_at && meta.retention_expires_at <= now) {
+        await this.storage.deleteAll();
+        return { error: fail("upload_not_found") };
+      }
+      return { meta };
+    }
+    if (meta.state === "finalizing" && meta.finalize_token_expires_at > now) return { meta };
+    if (meta.state === "finalizing") {
+      // Lease expired: the finalizing worker is gone, roll back to open.
+      meta.state = "open";
+      meta.finalize_token = null;
+      meta.finalize_token_expires_at = null;
+      await this.storage.put("meta", meta);
+    }
+    if (meta.expires_at <= now) {
+      await this.storage.deleteAll();
       throw new Error("upload_expired");
     }
-    if (meta.owner !== owner) throw new Error("upload_owner_mismatch");
-    return meta;
+    return { meta };
   }
 
-  // Owner mismatch is a normal rejection result; expiry/not-found stay thrown so
-  // callers cannot confuse a dead session with a merely unauthorized one.
-  async loadForOwner(owner) {
-    try {
-      return { meta: await this.load(owner) };
-    } catch (error) {
-      if (error?.message === "upload_owner_mismatch") return { error: fail("upload_owner_mismatch") };
-      throw error;
-    }
-  }
+  start(input) { return this.enqueue(() => this.startLocked(input)); }
+  append(input) { return this.enqueue(() => this.appendLocked(input)); }
+  prepareFinalize(input) { return this.enqueue(() => this.prepareFinalizeLocked(input)); }
+  finalize(input) { return this.enqueue(() => this.finalizeLocked(input)); }
+  rollbackFinalize(input) { return this.enqueue(() => this.rollbackFinalizeLocked(input)); }
+  alarm() { return this.enqueue(() => this.alarmLocked()); }
 
-  async start(input) {
+  async startLocked(input) {
     if (await this.storage.get("meta")) return fail("upload_already_started");
     const totalSize = Number(input.total_size);
     if (!Number.isSafeInteger(totalSize) || totalSize < 1) return fail("upload_total_size_invalid");
@@ -98,18 +150,24 @@ export class BlobUploadSession {
       received_size: 0,
       next_sequence: 0,
       expires_at: Date.now() + UPLOAD_TTL_MS,
+      state: "open",
+      finalize_token: null,
+      finalize_token_expires_at: null,
       finalized_sha: null,
+      finalized_at: null,
+      retention_expires_at: null,
     };
     await this.storage.put("meta", meta);
-    if (typeof this.state.storage.setAlarm === "function") await this.state.storage.setAlarm(meta.expires_at);
+    await this.setAlarm(meta.expires_at);
     return { ok: true, total_size: totalSize, max_chunk_size: MAX_CHUNK_BYTES, expires_at: meta.expires_at };
   }
 
-  async append(input) {
+  async appendLocked(input) {
     const loaded = await this.loadForOwner(input.owner);
     if (loaded.error) return loaded.error;
     const meta = loaded.meta;
-    if (meta.finalized_sha) return fail("upload_already_finalized");
+    if (meta.state === "finalized") return fail("upload_already_finalized");
+    if (meta.state === "finalizing") return fail("upload_finalizing");
     const sequence = Number(input.sequence);
     if (!Number.isSafeInteger(sequence) || sequence < 0 || sequence >= Math.min(meta.total_size, MAX_CHUNKS)) return fail("upload_sequence_invalid");
     if (sequence !== meta.next_sequence) return fail(sequence < meta.next_sequence ? "upload_duplicate_sequence" : "upload_sequence_out_of_order");
@@ -124,33 +182,72 @@ export class BlobUploadSession {
     return { ok: true, sequence, received_size: meta.received_size, total_size: meta.total_size };
   }
 
-  async prepareFinalize(input) {
+  async prepareFinalizeLocked(input) {
     const loaded = await this.loadForOwner(input.owner);
     if (loaded.error) return loaded.error;
     const meta = loaded.meta;
-    if (meta.finalized_sha) return { ok: true, finalized_sha: meta.finalized_sha, size: meta.total_size, idempotent: true };
+    if (meta.state === "finalized") return { ok: true, finalized_sha: meta.finalized_sha, size: meta.total_size, idempotent: true };
+    if (meta.state === "finalizing") return fail("upload_finalizing");
     if (meta.received_size !== meta.total_size || meta.next_sequence < 1) return fail("upload_missing_chunks");
     let bytes;
     try { bytes = await readBytes(this.storage, meta); } catch (error) { return fail(error.message); }
     if (bytes.byteLength !== meta.total_size) return fail("upload_size_mismatch");
+    const expectedSha = await gitBlobSha(bytes);
+    // Claim the session only after the content is proven readable, still inside
+    // the serial queue, so no append/finalize can interleave with the claim.
+    const now = Date.now();
+    meta.state = "finalizing";
+    meta.finalize_token = crypto.randomUUID();
+    meta.finalize_token_expires_at = now + FINALIZE_TOKEN_TTL_MS;
+    // Give finalize a window even when prepare lands on the TTL boundary.
+    meta.expires_at = Math.max(meta.expires_at, meta.finalize_token_expires_at);
+    await this.storage.put("meta", meta);
+    await this.setAlarm(meta.finalize_token_expires_at);
     let binary = "";
     for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-    return { ok: true, content_b64: btoa(binary), size: bytes.byteLength, repo: meta.repo, purpose: meta.purpose, expected_sha: await gitBlobSha(bytes) };
+    return { ok: true, content_b64: btoa(binary), size: bytes.byteLength, repo: meta.repo, purpose: meta.purpose, expected_sha: expectedSha, finalize_token: meta.finalize_token };
   }
 
-  async finalize(input) {
+  async finalizeLocked(input) {
     const loaded = await this.loadForOwner(input.owner);
     if (loaded.error) return loaded.error;
     const meta = loaded.meta;
-    if (!isSha(input.sha)) return fail("upload_sha_invalid");
-    if (meta.finalized_sha) return meta.finalized_sha === input.sha
+    if (meta.state === "finalized") return meta.finalized_sha === input.sha
       ? { ok: true, finalized_sha: meta.finalized_sha, size: meta.total_size, idempotent: true }
       : fail("upload_finalize_sha_conflict");
-    if (meta.received_size !== meta.total_size || meta.next_sequence < 1) return fail("upload_missing_chunks");
+    if (meta.state !== "finalizing" || !meta.finalize_token || input.finalize_token !== meta.finalize_token) {
+      return fail("upload_finalize_token_invalid");
+    }
+    if (!isSha(input.sha)) return fail("upload_sha_invalid");
+    const now = Date.now();
+    meta.state = "finalized";
     meta.finalized_sha = input.sha;
+    meta.finalized_at = now;
+    meta.retention_expires_at = now + FINALIZED_RETENTION_MS;
+    meta.finalize_token = null;
+    meta.finalize_token_expires_at = null;
     await this.storage.put("meta", meta);
+    // Arm retention cleanup before deleting chunks: if the object crashes
+    // mid-delete, the alarm still reclaims meta and residual chunks.
+    await this.setAlarm(meta.retention_expires_at);
     for (let sequence = 0; sequence < meta.next_sequence; sequence++) await this.storage.delete("chunk:" + sequence);
     return { ok: true, finalized_sha: input.sha, size: meta.total_size, idempotent: false };
+  }
+
+  async rollbackFinalizeLocked(input) {
+    const loaded = await this.loadForOwner(input.owner);
+    if (loaded.error) return loaded.error;
+    const meta = loaded.meta;
+    if (meta.state === "finalized") return fail("upload_already_finalized");
+    if (meta.state !== "finalizing" || !meta.finalize_token || input.finalize_token !== meta.finalize_token) {
+      return fail("upload_finalize_token_invalid");
+    }
+    meta.state = "open";
+    meta.finalize_token = null;
+    meta.finalize_token_expires_at = null;
+    await this.storage.put("meta", meta);
+    await this.setAlarm(meta.expires_at);
+    return { ok: true, state: "open", received_size: meta.received_size, total_size: meta.total_size };
   }
 
   async fetch(request) {
@@ -162,15 +259,31 @@ export class BlobUploadSession {
         : action === "append" ? await this.append(input)
           : action === "prepare_finalize" ? await this.prepareFinalize(input)
             : action === "finalize" ? await this.finalize(input)
-              : fail("upload_action_invalid");
+              : action === "rollback_finalize" ? await this.rollbackFinalize(input)
+                : fail("upload_action_invalid");
       return Response.json(result, { status: result.ok ? 200 : 400 });
     } catch (error) {
       return Response.json(fail(String(error?.message || "upload_failed").slice(0, 120)), { status: 400 });
     }
   }
 
-  async alarm() {
+  async alarmLocked() {
     const meta = await this.storage.get("meta");
-    if (meta && !meta.finalized_sha && meta.expires_at <= Date.now()) await this.storage.deleteAll();
+    if (!meta) return;
+    const now = Date.now();
+    if (meta.state === "finalized") {
+      if (meta.retention_expires_at && meta.retention_expires_at <= now) await this.storage.deleteAll();
+      else if (meta.retention_expires_at) await this.setAlarm(meta.retention_expires_at);
+      return;
+    }
+    if (meta.state === "finalizing") {
+      if (meta.finalize_token_expires_at > now) { await this.setAlarm(meta.finalize_token_expires_at); return; }
+      meta.state = "open";
+      meta.finalize_token = null;
+      meta.finalize_token_expires_at = null;
+      await this.storage.put("meta", meta);
+    }
+    if (meta.expires_at <= now) await this.storage.deleteAll();
+    else await this.setAlarm(meta.expires_at);
   }
 }
