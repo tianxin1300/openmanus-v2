@@ -4,6 +4,7 @@ import { auditFor } from "../audit/index.mjs";
 import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
 import { completeStepTiming, computeTaskTimings } from "./step-timing.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
+import { scheduleTaskAlarm } from "../workflow/alarm-scheduler.mjs";
 
 const MAX_PENDING_CI_AGE_MS = 15 * 60 * 1000;
 
