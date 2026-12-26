@@ -4,6 +4,7 @@ import {
   appendEvents, readEvents, clearEvents, taskChangeEvents, streamFinished, sseFrame,
   registerClaim, acceptClaim, verifyClaimBatch, closeClaim, RUNNER_EVENT_TYPES,
 } from "./task-events.mjs";
+import { scheduleTaskAlarm, clearTaskAlarm, clearAllTaskAlarms, takeDueTaskAlarm } from "./alarm-scheduler.mjs";
 
 const ALARM_SKIP_STATUSES = new Set([
   "CHAT",
