@@ -4,6 +4,7 @@ import { removeTaskIndexEntry, updateTaskRecord } from "../workflow/task-store.m
 import { evaluatePolicy } from "../policy/index.mjs";
 import { json } from "../shared/http.mjs";
 import { owned } from "./tasks.mjs";
+import { scheduleTaskAlarm } from "../workflow/alarm-scheduler.mjs";
 
 export const APPROVAL_TTL_MS = 6 * 60 * 60 * 1000;
 const RUNNING_STATUSES = new Set(["RECEIVED", "CONTEXT_BOUND", "PLANNED", "AUTHORIZED", "ASSIGNED", "EXECUTING", "VERIFYING"]);
