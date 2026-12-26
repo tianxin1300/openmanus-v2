@@ -20,8 +20,8 @@ test("Runner log policy redacts credentials before persisting text", () => {
     assert.equal(result.ok, true);
     const persisted = readFileSync(file, "utf8");
     assert.doesNotMatch(persisted, /bearer-secret|private-key|ghp_123/);
-    assert.match(persisted, /\\[REDACTED\\]/);
-    assert.match(redactLogText("password=hidden"), /password=\\[REDACTED\\]/);
+    assert.match(persisted, /\[REDACTED\]/);
+    assert.match(redactLogText("password=hidden"), /password=\[REDACTED\]/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
