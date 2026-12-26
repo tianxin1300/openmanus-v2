@@ -100,6 +100,15 @@ export async function mountMcpTools(env, { listSpecs = listMcpToolSpecs } = {}) 
         message: "GitHub MCP 工具清单为空，当前未挂载可调用工具，无法执行仓库查询、PR 操作或命令。",
       };
     }
+    const advertisedNames = rawSpecs.map((item) => String(item?.name || "").trim()).filter(Boolean);
+    const nameCounts = new Map();
+    for (const name of advertisedNames) nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
+    const diagnostics = {
+      advertisedCount: advertisedNames.length,
+      duplicateTools: [...nameCounts].filter(([, count]) => count > 1).map(([name]) => name).sort(),
+      filteredTools: advertisedNames.filter((name) => classifyMcpTool(name) === "forbidden").sort(),
+      missingRequired: REQUIRED_WORKSPACE_MCP_TOOLS.filter((name) => !nameCounts.has(name)),
+    };
     const tools = [];
     const toolMap = new Map();
     for (const raw of rawSpecs) {
