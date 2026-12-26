@@ -219,6 +219,7 @@ jobs:
           ACTIONS_CACHE_URL: ""
         run: |
           set -euo pipefail
+          rm -f "$RUNNER_TEMP/workspace-exec-result-collected"
           RUNNER_USER="$(id -un)"
           RUNNER_GROUP="$(id -gn)"
           SANDBOX_HOME="$(mktemp -d /tmp/workspace-exec.XXXXXX)"
@@ -440,6 +441,7 @@ jobs:
           sudo env RUNNER_UID="$(id -u)" RUNNER_GID="$(id -g)" node scripts/runner-collect-results.mjs "$SANDBOX_RESULT_DIR" "$RESULT_DIR" "$COMMAND_COUNT" || COLLECT_STATUS=$?
           sudo rm -rf "$SANDBOX_HOME" "$SANDBOX_RESULT_DIR"
           if [ "$COLLECT_STATUS" -ne 0 ]; then exit "$COLLECT_STATUS"; fi
+          touch "$RUNNER_TEMP/workspace-exec-result-collected"
           exit "$EXEC_STATUS"
 
       - name: Final sanitize and validate execution artifacts
@@ -557,6 +559,7 @@ jobs:
         env:
           RESULT_DIR: ${{ runner.temp }}/workspace-exec-result
         run: |
+          if [ ! -f "$RUNNER_TEMP/workspace-exec-result-collected" ]; then echo "::error::runner_result_collection_not_completed"; exit 1; fi
           node --input-type=module -e '
             import { createHash } from "node:crypto";
             import { readdirSync, readFileSync, writeFileSync } from "node:fs";
