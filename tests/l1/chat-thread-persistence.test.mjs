@@ -303,12 +303,13 @@ test("provider HTTP failure returns status/body and retains the prewritten user 
   const conversationId = "chat-12345678-1234-4123-8123-123456789abc";
   const turnId = "12345678-1234-4123-8123-123456789abc";
   const originalFetch = globalThis.fetch;
+  const objectKey = ["user-1", repo, conversationId].join(String.fromCharCode(0));
   let userWasPersistedBeforeProviderCall = false;
   globalThis.fetch = async (input) => {
     const url = typeof input === "string" ? input : input.url;
     if (url.startsWith(access.issuer + "/cdn-cgi/access/certs")) return Response.json(access.jwks);
     if (url.startsWith("https://api.groq.com/")) {
-      const record = tasks.objects.get(`user-1\\u0000${repo}\\u0000${conversationId}`)?.storage.map.get("task");
+      const record = tasks.objects.get(objectKey)?.storage.map.get("task");
       userWasPersistedBeforeProviderCall = Boolean(record?.messages?.some((item) => item.role === "user" && item.turnId === turnId));
       return new Response("provider denied", { status: 401 });
     }
@@ -324,7 +325,7 @@ test("provider HTTP failure returns status/body and retains the prewritten user 
     assert.equal(response.status, 500, responseBody);
     assert.ok(responseBody.includes("provider_http_401"), responseBody);
     assert.equal(userWasPersistedBeforeProviderCall, true);
-    const record = tasks.objects.get(`user-1\\u0000${repo}\\u0000${conversationId}`)?.storage.map.get("task");
+    const record = tasks.objects.get(objectKey)?.storage.map.get("task");
     assert.equal(record.messages.filter((item) => item.turnId === turnId && item.role === "user").length, 1);
     assert.equal(record.messages.find((item) => item.turnId === turnId && item.role === "assistant")?.deliveryState, "failed");
     assert.equal(record.lastTurnStatus, "failed");
