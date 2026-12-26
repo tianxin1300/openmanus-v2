@@ -234,7 +234,8 @@ export class TaskRecord {
     if (url.pathname.endsWith("/ci/schedule") || url.pathname.endsWith("/deploy/schedule")) {
       const body = await request.json().catch(() => ({}));
       const delayMs = Math.min(60000, Math.max(500, Number(body?.delayMs) || 12000));
-      await this.state.storage.setAlarm(Date.now() + delayMs);
+      const lane = url.pathname.endsWith("/ci/schedule") ? "ci" : "deploy";
+      await scheduleTaskAlarm(this.state.storage, lane, Date.now() + delayMs);
       return Response.json({ scheduled: true, delayMs }, { status: 202 });
     }
     if (url.pathname.endsWith("/update")) {
