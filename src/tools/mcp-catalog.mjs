@@ -85,6 +85,8 @@ export function summarizeToolPayload(payload, maxLen = 600) {
   return String(raw || "").slice(0, maxLen);
 }
 
+const REQUIRED_WORKSPACE_MCP_TOOLS = Object.freeze(["get_branch", "get_file", "get_file_range", "get_commit", "get_tree", "create_branch", "update_file", "patch_file", "delete_file", "dispatch_workflow", "list_runs", "get_run", "list_run_jobs", "get_job_logs", "cancel_run"]);
+
 export async function mountMcpTools(env, { listSpecs = listMcpToolSpecs } = {}) {
   try {
     const rawSpecs = await listSpecs(env);
