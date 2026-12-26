@@ -6,6 +6,7 @@ import { evaluatePolicy } from "../policy/index.mjs";
 import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
 import { json, readJson } from "../shared/http.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
+import { scheduleTaskAlarm } from "../workflow/alarm-scheduler.mjs";
 
 async function cfJson(url, token, options = {}) {
   const res = await fetch(url, {
