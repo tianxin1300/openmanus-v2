@@ -149,7 +149,7 @@ export async function acceptClaim(storage, body, nowMs = Date.now()) {
     return { status: 403, error: "claim_identity_mismatch" };
   }
   if (claim.claimed) {
-    if (Number(claim.runId) === Number(body.runId) && claim.tokenHash === body.tokenHash) return { status: 200, alreadyClaimed: true, expiresAt: new Date(claim.tokenExpiresAt).toISOString(), runId: claim.runId };
+    if (Number(claim.runId) === Number(body.runId) && claim.tokenHash === body.tokenHash) return { status: 200, alreadyClaimed: true, expiresAt: new Date(claim.tokenExpiresAt).toISOString(), runId: claim.runId, runUrl: claim.runUrl || null };
     return { status: 409, error: "claim_already_used" };
   }
   if (claim.closed || nowMs > claim.claimDeadline) return { status: 410, error: "claim_window_expired" };
