@@ -554,6 +554,7 @@ jobs:
 
 
       - name: Build and verify execution log manifest
+        id: build_log_manifest
         if: always() && steps.sanitize_artifacts.outcome == 'success'
         env:
           RESULT_DIR: ${{ runner.temp }}/workspace-exec-result
@@ -575,7 +576,7 @@ jobs:
           '
 
       - name: Emit command output to runner logs
-        if: always() && steps.sanitize_artifacts.outcome == 'success'
+        if: always() && steps.build_log_manifest.outcome == 'success'
         env:
           RESULT_PATH: ${{ runner.temp }}/workspace-exec-result/workspace-exec-result.json
         run: |
@@ -596,7 +597,7 @@ jobs:
           fi
 
       - name: Upload complete execution log artifact
-        if: always() && steps.sanitize_artifacts.outcome == 'success'
+        if: always() && steps.build_log_manifest.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: workspace-exec-${{ inputs.tool_call_id }}
