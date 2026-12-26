@@ -76,6 +76,7 @@ function runRelayValidator(relay, inputs, overrides = {}) {
   };
   const bootstrap = `
 import json, urllib.request
+captured_dispatch = []
 class FakeResponse:
     def __init__(self, status, payload): self.status, self.payload = status, payload
     def __enter__(self): return self
@@ -83,18 +84,21 @@ class FakeResponse:
     def read(self): return json.dumps(self.payload).encode()
 def fake_urlopen(request, timeout=20):
     url = request.full_url
-    if "/actions/workflows/workspace-runner.yml" in url:
-        return FakeResponse(200, {"state":"active","path":".github/workflows/workspace-runner.yml"})
-    if "/git/ref/heads/main" in url:
-        return FakeResponse(200, {"object":{"sha":"a"*40}})
+    method = getattr(request, "method", "GET")
+    if method == "POST" and url.endswith("/actions/workflows/workspace-runner.yml/dispatches"):
+        captured_dispatch.append(json.loads(request.data or b"{}"))
+        return FakeResponse(204, {})
     if url.endswith("/actions/workflows/workspace-runner.yml/runs?event=workflow_dispatch&per_page=100"):
         return FakeResponse(200, {"workflow_runs":[]})
-    if url.endswith("/actions/workflows/workspace-runner.yml/dispatches"):
-        return FakeResponse(204, {})
+    if url.endswith("/git/ref/heads/main"):
+        return FakeResponse(200, {"object":{"sha":"a"*40}})
+    if url.endswith("/actions/workflows/workspace-runner.yml"):
+        return FakeResponse(200, {"state":"active","path":".github/workflows/workspace-runner.yml"})
     raise AssertionError("unexpected relay API URL: " + url)
 urllib.request.urlopen = fake_urlopen
 exec(${JSON.stringify(script)})
-`;
+print("captured_dispatch=" + json.dumps(captured_dispatch))
+
   try {
     const stdout = execFileSync("python3", ["-c", bootstrap], { encoding: "utf8", env: { ...process.env, ...env } });
     return { ok: true, stdout, stderr: "" };
@@ -201,6 +205,8 @@ test("Relay workspace-runner schema accepts executor fields and rejects drift", 
   const valid = runRelayValidator(relay, validWorkspaceInputs({ patch_blob_sha: patchSha }));
   assert.equal(valid.ok, true, valid.stderr);
   assert.match(valid.stdout, /target_dispatch_accepted=true/);
+  assert.match(valid.stdout, new RegExp(patchSha));
+  assert.match(valid.stdout, /captured_dispatch=/);
   const invalidSha = runRelayValidator(relay, validWorkspaceInputs({ patch_blob_sha: "not-a-sha" }));
   assert.match(invalidSha.stderr, /relay_workspace_patch_blob_sha_invalid/);
   const unknown = runRelayValidator(relay, validWorkspaceInputs({ unexpected_field: "must-not-pass" }));
