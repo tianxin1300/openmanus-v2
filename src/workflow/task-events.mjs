@@ -155,7 +155,7 @@ export async function acceptClaim(storage, body, nowMs = Date.now()) {
   if (claim.closed || nowMs > claim.claimDeadline) return { status: 410, error: "claim_window_expired" };
   const runCreatedMs = Date.parse(body.runCreatedAt || "");
   if (!Number.isFinite(runCreatedMs) || runCreatedMs < claim.dispatchedAt - 5000) return { status: 409, error: "run_predates_dispatch" };
-  const next = { ...claim, claimed: true, runId: body.runId, tokenHash: body.tokenHash, tokenExpiresAt: nowMs + STREAM_TOKEN_TTL_MS };
+  const next = { ...claim, claimed: true, runId: body.runId, runUrl: body.runUrl || null, tokenHash: body.tokenHash, tokenExpiresAt: nowMs + STREAM_TOKEN_TTL_MS };
   await storage.put("claim:" + body.toolCallId, next);
   return { status: 200, expiresAt: new Date(next.tokenExpiresAt).toISOString(), runId: next.runId };
 }
