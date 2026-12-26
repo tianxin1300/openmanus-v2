@@ -377,7 +377,7 @@ test("handleConfirmedChatCommand mirrors runner output events onto chat thread",
   assert.ok(ev.events.some((e) => e.type === "exec.finished"));
 });
 
-test("workspace-runner.yml writes result JSON into a writable sandbox temp dir and installs it back to RESULT_DIR", () => {
+test("workspace-runner.yml securely collects sandbox results into the single RESULT_DIR", () => {
   const yml = readFileSync(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
   assert.match(yml, /SANDBOX_RESULT_DIR="\$\(mktemp -d \/tmp\/workspace-exec-result\.XXXXXX\)"/);
   assert.match(yml, /sudo chown nobody:nogroup "\$SANDBOX_RESULT_DIR"/);
