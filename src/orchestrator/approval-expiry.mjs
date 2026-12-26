@@ -59,7 +59,7 @@ export async function scheduleApprovalExpiryAlarm(state, task, nowMs = Date.now(
   if (!state?.storage?.setAlarm) return false;
   const expiresMs = getApprovalExpiresAtMs(task);
   const targetMs = Number.isFinite(expiresMs) ? Math.max(nowMs + 500, expiresMs) : nowMs + APPROVAL_TTL_MS;
-  await state.storage.setAlarm(targetMs);
+  await scheduleTaskAlarm(state.storage, "approval-expiry", targetMs);
   return true;
 }
 
