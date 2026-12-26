@@ -208,6 +208,44 @@ test("lease expiry recovers open with a fresh window via alarm and via access", 
   }
 });
 
+test("explicit rollback after original expiry recovers open with a fresh window", async () => {
+  // Real path, simulated clock, no meta edits: prepare lands 1 minute before
+  // the session TTL; advancing 2 minutes puts now past the original
+  // expires_at while the 5-minute lease is still valid. An explicit rollback
+  // at that point must recover open with a fresh window, not delete.
+  await withClock(async (clock) => {
+    const { upload, storage } = session();
+    const started = await upload.start({ owner, repo, total_size: 2, purpose: "rollback-expiry", encoding: "utf-8" });
+    clock.advance(UPLOAD_TTL_MS - 60_000);
+    assert.equal((await upload.append({ owner, sequence: 0, chunk: "ab" })).ok, true);
+    const prepared = await upload.prepareFinalize({ owner });
+    assert.equal(prepared.ok, true);
+    clock.advance(120_000);
+    assert.ok(clock.now() > started.expires_at, "original expires_at has passed");
+    let meta = await storage.get("meta");
+    assert.ok(meta.finalize_lease_expires_at > clock.now(), "lease still valid at rollback");
+    const rolled = await upload.rollbackFinalize({ owner, finalize_token: prepared.finalize_token });
+    assert.equal(rolled.ok, true);
+    assert.equal(rolled.state, "open");
+    meta = await storage.get("meta");
+    assert.ok(meta, "session must survive explicit rollback past original expiry");
+    assert.equal(meta.state, "open");
+    assert.equal(meta.finalize_token, null);
+    assert.equal(meta.expires_at, clock.now() + UPLOAD_TTL_MS, "fresh full 15-minute window from rollback");
+    assert.equal(storage.alarm, meta.expires_at, "alarm updated to new expiry");
+    const chunk = await storage.get("chunk:0", "arrayBuffer");
+    assert.ok(chunk, "chunks intact");
+    assert.equal(new TextDecoder().decode(chunk), "ab");
+    // Re-prepare issues a new token and finalize succeeds with matching SHA.
+    const reprepared = await upload.prepareFinalize({ owner });
+    assert.equal(reprepared.ok, true);
+    assert.notEqual(reprepared.finalize_token, prepared.finalize_token);
+    const sha = gitBlobSha(new TextEncoder().encode("ab"));
+    assert.equal(reprepared.expected_sha, sha);
+    assert.equal((await upload.finalize({ owner, sha, finalize_token: reprepared.finalize_token })).finalized_sha, sha);
+  });
+});
+
 test("concurrent appends of the same sequence admit exactly one", async () => {
   const { upload } = session();
   await upload.start({ owner, repo, total_size: 4, purpose: "race", encoding: "utf-8" });
