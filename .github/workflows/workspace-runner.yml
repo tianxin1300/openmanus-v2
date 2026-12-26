@@ -174,11 +174,7 @@ jobs:
           if [ "$(jq -r '.encoding // ""' "$RESPONSE")" != "base64" ]; then echo "::error::patch_blob_encoding_invalid"; exit 1; fi
           PATCH_FILE="$RUNNER_TEMP/patch.diff"
           jq -r '.content' "$RESPONSE" | tr -d '\n' | base64 -d > "$PATCH_FILE"
-          ACTUAL_SIZE="$(wc -c < "$PATCH_FILE" | tr -d ' ')"
-          if [ "$ACTUAL_SIZE" != "$SIZE" ]; then echo "::error::patch_blob_size_mismatch"; exit 1; fi
-          ACTUAL_BLOB_SHA="$(git hash-object "$PATCH_FILE")"
-          if [ "$ACTUAL_BLOB_SHA" != "$PATCH_BLOB_SHA" ]; then echo "::error::patch_blob_sha_mismatch"; exit 1; fi
-          chmod 0444 "$PATCH_FILE"
+          PATCH_EXPECTED_SIZE="$SIZE" bash scripts/runner-verify-patch-blob.sh
 
       - name: Verify snapshot SHA
         if: inputs.snapshot_sha != ''
