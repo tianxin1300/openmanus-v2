@@ -163,7 +163,8 @@ test("TaskRecord DO alarm advances workspace without overwriting deploy CI or ap
   await storage.put("alarmSchedule", dueSchedule);
   await storage.setAlarm(now - 1);
   await record.alarm();
-  assert.equal((await storage.get("workspaceExec")).phase, "get_jobs");
+  assert.equal((await storage.get("workspaceExec")).status, "pending");
+  assert.equal((await storage.get("workspaceExec")).attempts, 1);
   const remaining = await storage.get("alarmSchedule");
   assert.deepEqual(Object.keys(remaining).sort(), ["approval-expiry", "ci", "deploy", "workspace"]);
   assert.ok(remaining.deploy > remaining.workspace);
