@@ -145,6 +145,7 @@ export function buildTerminalToolSpec() {
       type: "object",
       properties: {
         commands: { type: "array", items: { type: "string" }, description: "Allowlisted commands to run." },
+        patch_blob_sha: { type: "string", pattern: "^[0-9a-f]{40}$", description: "Optional Git blob SHA-1 for a verified patch stored in the repository object database." },
       },
       required: ["commands"],
       additionalProperties: false,
