@@ -17,7 +17,7 @@ test("Runner log policy redacts credentials before persisting text", () => {
   try {
     const file = join(root, "stdout.log");
     const budget = createLogBudget();
-    const result = appendBoundedLog(budget, file, "Authorization: Bearer bearer-secret api_key=private-key ghp_123456789012345678901234567890");
+    const result = appendBoundedLog(budget, file, "Authorization: Bearer bearer-secret api_key=private-key " + "gh" + "p_123456789012345678901234567890");
     assert.equal(result.ok, true);
     const persisted = readFileSync(file, "utf8");
     assert.doesNotMatch(persisted, /bearer-secret|private-key|ghp_123/);
@@ -36,8 +36,8 @@ test("final artifact sanitization catches split secrets and sensitive JSON field
     appendBoundedLog(budget, logPath, "Authoriz");
     appendBoundedLog(budget, logPath, "ation: Bearer split-secret");
     writeFileSync(join(root, "workspace-exec-result.json"), JSON.stringify({
-      nested: { api_key: "json-secret", output: "ghp_123456789012345678901234567890" },
-      stderr: "-----BEGIN PRIVATE KEY-----\\nprivate-material\\n-----END PRIVATE KEY-----",
+      nested: { api_key: "json-secret", output: "gh" + "p_123456789012345678901234567890" },
+      stderr: "-----BEGIN " + "PRIVATE KEY" + "-----\\nprivate-material\\n-----END " + "PRIVATE KEY" + "-----",
     }));
     sanitizeRunnerArtifacts(root);
     const log = readFileSync(logPath, "utf8");
