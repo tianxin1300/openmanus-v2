@@ -17,6 +17,22 @@ function makeStorage(seed = {}) {
   };
 }
 
+test("MCP mount diagnostics report duplicates, forbidden tools, and missing workspace capabilities", async () => {
+  const result = await mountMcpTools({}, { listSpecs: async () => [
+    { name: "get_branch", description: "branch lookup" },
+    { name: "get_branch", description: "duplicate branch lookup" },
+    { name: "set_secret", description: "must not mount" },
+    { name: "get_run", description: "run lookup" },
+  ] });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.diagnostics.duplicateTools, ["get_branch"]);
+  assert.deepEqual(result.diagnostics.filteredTools, ["set_secret"]);
+  assert.ok(result.diagnostics.missingRequired.includes("dispatch_workflow"));
+  assert.equal(result.diagnostics.advertisedCount, 4);
+  assert.equal(result.diagnostics.mountedCount, 2);
+  assert.equal(result.tools.length, 2);
+});
+
 const pendingState = (patch = {}) => ({
   status: "pending", phase: "get_run", repo: "acme/repo", taskId: "task-runner-1",
   toolCallId: "tc-runner-1", requestId: "mcp-" + "a".repeat(48),
