@@ -365,6 +365,9 @@ jobs:
             const emit = (type, data) => process.stdout.write(JSON.stringify({ type, data: JSON.parse(redactLogText(JSON.stringify(data))) }) + "\n");
             const runCommand = (binary, args, index) => new Promise((resolve) => {
               const startedAt = Date.now();
+              for (const stream of ["stdout", "stderr"]) {
+                writeFileSync(join(process.env.RUNNER_TEMP || ".", "command-" + index + "-" + stream + ".log"), "", { flag: "w", mode: 0o600 });
+              }
               const child = spawn(binary, args, { timeout: timeoutMs, stdio: ["ignore", "pipe", "pipe"] });
               const pending = { stdout: "", stderr: "" }, tail = { stdout: "", stderr: "" };
               let logLimitExceeded = false;
@@ -431,17 +434,12 @@ jobs:
           set -e
           sudo chown -R -h "$RUNNER_USER:$RUNNER_GROUP" "$GITHUB_WORKSPACE"
           sudo chmod -R u+rwX "$GITHUB_WORKSPACE"
-          if sudo test -f "$SANDBOX_RESULT_DIR/workspace-exec-result.json" && ! sudo test -L "$SANDBOX_RESULT_DIR/workspace-exec-result.json"; then
-            mkdir -p "$RESULT_DIR"
-            rm -f "$RESULT_DIR/workspace-exec-result.json"
-            sudo install -o "$RUNNER_USER" -g "$RUNNER_GROUP" -m 600 "$SANDBOX_RESULT_DIR/workspace-exec-result.json" "$RESULT_DIR/workspace-exec-result.json"
-          fi
-          if compgen -G "$SANDBOX_RESULT_DIR/command-*.log" > /dev/null; then
-            sudo cp "$SANDBOX_RESULT_DIR"/command-*.log "$RESULT_DIR/"
-          fi
+          COMMAND_COUNT="$(printf '%s' "$COMMANDS_JSON" | jq -r 'if type == "array" then length else 1 end')"
+          if [ -f "$PATCH_FILE" ]; then COMMAND_COUNT=$((COMMAND_COUNT + 2)); fi
+          COLLECT_STATUS=0
+          sudo env RUNNER_UID="$(id -u)" RUNNER_GID="$(id -g)" node scripts/runner-collect-results.mjs "$SANDBOX_RESULT_DIR" "$RESULT_DIR" "$COMMAND_COUNT" || COLLECT_STATUS=$?
           sudo rm -rf "$SANDBOX_HOME" "$SANDBOX_RESULT_DIR"
-          sudo chown -R "$RUNNER_USER:$RUNNER_GROUP" "$RESULT_DIR"
-          sudo chmod -R u+rwX "$RESULT_DIR"
+          if [ "$COLLECT_STATUS" -ne 0 ]; then exit "$COLLECT_STATUS"; fi
           exit "$EXEC_STATUS"
 
       - name: Final sanitize and validate execution artifacts
@@ -568,6 +566,7 @@ jobs:
               const ai = Number(a.match(/^command-(\d+)-/)[1]), bi = Number(b.match(/^command-(\d+)-/)[1]);
               return ai - bi || a.localeCompare(b);
             });
+            if (files.length === 0) throw new Error("runner_result_command_logs_missing");
             const entries = files.map((name) => {
               const bytes = readFileSync(join(dir, name));
               return { name, size_bytes: bytes.length, total_lines: bytes.toString("utf8").split("\n").length, sha256: createHash("sha256").update(bytes).digest("hex") };
