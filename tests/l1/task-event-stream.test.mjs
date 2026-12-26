@@ -128,7 +128,10 @@ test("claim window, single use and token expiry are enforced by TaskRecord claim
   const ok = await acceptClaim(storage, { toolCallId: "tc-9", runId: 1, runCreatedAt: new Date(now).toISOString(), tokenHash: "h" }, now + 1000);
   assert.equal(ok.status, 200);
   assert.equal(Date.parse(ok.expiresAt), now + 1000 + STREAM_TOKEN_TTL_MS);
-  assert.equal((await acceptClaim(storage, { toolCallId: "tc-9", runId: 1, runCreatedAt: new Date(now).toISOString(), tokenHash: "h2" }, now + 2000)).status, 409);
+  const retry = await acceptClaim(storage, { toolCallId: "tc-9", runId: 1, runCreatedAt: new Date(now).toISOString(), tokenHash: "h" }, now + 2000);
+  assert.equal(retry.status, 200);
+  assert.equal(retry.alreadyClaimed, true);
+  assert.equal((await acceptClaim(storage, { toolCallId: "tc-9", runId: 2, runCreatedAt: new Date(now).toISOString(), tokenHash: "h2" }, now + 2000)).status, 409);
   assert.equal((await verifyClaimBatch(storage, { toolCallId: "tc-9", tokenHash: "x", seq: 1 }, now + 2000)).status, 401);
   assert.equal((await verifyClaimBatch(storage, { toolCallId: "tc-9", tokenHash: "h", seq: 1 }, now + 1000 + STREAM_TOKEN_TTL_MS + 1)).status, 410);
 });
