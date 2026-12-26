@@ -75,6 +75,38 @@ test("trusted workflow blob anchor rejects executable tampering that preserves m
   });
 });
 
+test("trusted relay workflow anchor rejects executable tampering through Contents and Git Blob fallback", async () => {
+  const path = ".github/workflows/controlled-workflow-dispatch-relay.yml";
+  const source = readFileSync(new URL("../../../.github/workflows/controlled-workflow-dispatch-relay.yml", import.meta.url), "utf8");
+  const tampered = source.replace(
+    'if actor != repo.split("/", 1)[0]:',
+    'if False and actor != repo.split("/", 1)[0]:'
+  );
+  assert.notEqual(tampered, source);
+  assert.match(tampered, /actor != repo\.split\("/", 1\)\[0\]/);
+  assert.match(tampered, /relay_actor_not_authorized/);
+  const gitBlobSha = (content) => createHash("sha1").update("blob " + Buffer.byteLength(content) + "\0").update(content).digest("hex");
+  const apiResponse = (content) => json({ encoding: "base64", content: Buffer.from(content).toString("base64"), sha: gitBlobSha(content) });
+  await withFetch(async (url) => {
+    assert.match(String(url), /contents\/\.github\/workflows\/controlled-workflow-dispatch-relay\.yml\?ref=main$/);
+    return apiResponse(tampered);
+  }, async () => {
+    await assert.rejects(repositoryFileSource(GH_TOKEN, REPO, path), /trusted_workflow_anchor_mismatch/);
+  });
+  const tamperedSha = gitBlobSha(tampered);
+  await withFetch(async (url) => {
+    const value = String(url);
+    if (value.includes("/contents/.github/workflows/controlled-workflow-dispatch-relay.yml?ref=main")) return json({ message: "contents endpoint unavailable" }, 503);
+    if (value.endsWith("/git/ref/heads/main")) return json({ object: { sha: "d".repeat(40) } });
+    if (value.endsWith("/git/commits/" + "d".repeat(40))) return json({ tree: { sha: "e".repeat(40) } });
+    if (value.endsWith("/git/trees/" + "e".repeat(40) + "?recursive=1")) return json({ tree: [{ path, type: "blob", sha: tamperedSha }] });
+    if (value.endsWith("/git/blobs/" + tamperedSha)) return json({ encoding: "base64", content: Buffer.from(tampered).toString("base64") });
+    throw new Error("unexpected relay Git blob fallback URL " + value);
+  }, async () => {
+    await assert.rejects(repositoryFileSource(GH_TOKEN, REPO, path), /trusted_workflow_anchor_mismatch/);
+  });
+});
+
 function storedZipEntries(entries) {
   const localParts = [], centralParts = [];
   let offset = 0;
@@ -494,6 +526,43 @@ test("download_artifact caps individual and aggregate ZIP expansion", async () =
     const response = await call("download_artifact", { artifact_id: 106, page: 1 });
     assert.match(JSON.stringify(response), /artifact_zip_total_uncompressed_too_large/);
   });
+});
+
+test("download_artifact rejects ZIPs with more than 64 entries", async () => {
+  const zip = storedZipEntries(Array.from({ length: 65 }, (_, index) => ["entry-" + index + ".txt", "x"]));
+  await withFetch(async (url) => {
+    if (String(url).endsWith("/actions/artifacts/107")) return json({ id: 107, name: "workspace-exec-too-many-entries", size_in_bytes: zip.length, expired: false });
+    if (String(url).endsWith("/actions/artifacts/107/zip")) return new Response(zip);
+    throw new Error("unexpected oversized-entry-count artifact URL " + url);
+  }, async () => {
+    const response = await call("download_artifact", { artifact_id: 107, page: 1 });
+    assert.match(JSON.stringify(response), /artifact_zip_entry_count_exceeded/);
+  });
+});
+
+test("download_artifact independently rejects manifest file-list, size_bytes, and total_lines tampering", async () => {
+  const name = "command-0-stdout.log";
+  const content = "one\ntwo";
+  const digest = createHash("sha256").update(content).digest("hex");
+  const validEntry = { name, size_bytes: Buffer.byteLength(content), total_lines: 2, sha256: digest };
+  const cases = [
+    { id: 108, mutate: (entry) => ({ ...entry, name: "command-9-stdout.log" }), error: /workspace_log_manifest_file_set_mismatch/ },
+    { id: 109, mutate: (entry) => ({ ...entry, size_bytes: entry.size_bytes + 1 }), error: /workspace_log_manifest_integrity_mismatch/ },
+    { id: 110, mutate: (entry) => ({ ...entry, total_lines: entry.total_lines + 1 }), error: /workspace_log_manifest_integrity_mismatch/ },
+    { id: 111, mutate: () => null, error: /workspace_log_manifest_invalid/ },
+  ];
+  for (const item of cases) {
+    const manifest = JSON.stringify({ version: 1, files: item.id === 111 ? [] : [item.mutate(validEntry)] });
+    const zip = storedZipEntries([[name, content], ["workspace-exec-manifest.json", manifest]]);
+    await withFetch(async (url) => {
+      if (String(url).endsWith("/actions/artifacts/" + item.id)) return json({ id: item.id, name: "workspace-exec-manifest-tamper", size_in_bytes: zip.length, expired: false });
+      if (String(url).endsWith("/actions/artifacts/" + item.id + "/zip")) return new Response(zip);
+      throw new Error("unexpected manifest tamper artifact URL " + url);
+    }, async () => {
+      const response = await call("download_artifact", { artifact_id: item.id, page: 1 });
+      assert.match(JSON.stringify(response), item.error);
+    });
+  }
 });
 
 test("rerun_failed_jobs invokes the failed-jobs-only endpoint", async () => {
