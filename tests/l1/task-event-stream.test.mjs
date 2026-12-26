@@ -152,7 +152,7 @@ test("runMatchesClaim requires the dispatched workspace runner run", () => {
 });
 
 test("runner claims a one-time token after run verification and streams deduplicated output batches", async () => {
-  const run = { id: 4242, path: ".github/workflows/workspace-runner.yml", event: "workflow_dispatch", head_branch: "main", status: "in_progress", run_attempt: 1, display_title: "Workspace Exec tc-live · mcp-0", created_at: new Date().toISOString(), repository: { full_name: REPO } };
+  const run = { id: 4242, path: ".github/workflows/workspace-runner.yml", event: "workflow_dispatch", head_branch: "main", status: "in_progress", run_attempt: 1, display_title: "Workspace Exec tc-live · mcp-0", created_at: new Date().toISOString(), html_url: "https://github.com/acme-org/test-repo/actions/runs/4242", repository: { full_name: REPO } };
   const { env, calls } = makeEnv({ run });
   const task = baseTask("task-stream-0004");
   await createTaskRecord(env, task);
