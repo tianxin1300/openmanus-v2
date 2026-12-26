@@ -11,18 +11,14 @@ import { validateWorkspaceCommand, validateCommandBatch } from "../../src/worksp
 import { WORKSPACE_TOOL_NAMES, toOpenAITools, toGeminiFunctionDeclarations, getWorkspaceToolsForProvider } from "../../src/workspace/tools.mjs";
 import { sliceFileLineRange } from "../../src/workspace/file-ops.mjs";
 import { executeWorkspaceTool } from "../../src/workspace/executor.mjs";
-import { taskRecordStub } from "../../src/workflow/task-store.mjs";
 import { writeSecretBinding, listSecretBindingsMetadata } from "../../src/orchestrator/secret-bindings.mjs";
 
 function makeMemoryStorage() {
   const map = new Map();
-  let alarm = null;
   return {
     async get(k) { return map.has(k) ? structuredClone(map.get(k)) : undefined; },
     async put(k, v) { map.set(k, structuredClone(v)); },
     async delete(k) { map.delete(k); },
-    async setAlarm(when) { alarm = when; },
-    getAlarm() { return alarm; },
   };
 }
 
@@ -45,7 +41,6 @@ function makeRepoHarness({ repo, branch, initialSha, initialFiles = {} }) {
   const commits = new Map([[initialSha, new Map(files)]]);
   const mcpCalls = [];
   let dispatchedToolCallId = "";
-  let onDispatch = null;
   const nextSha = () => {
     seq += 1;
     const s = ("0000000000000000000000000000000000000000" + seq.toString(16)).slice(-40);
@@ -99,10 +94,8 @@ function makeRepoHarness({ repo, branch, initialSha, initialFiles = {} }) {
       }
       if (name === "dispatch_workflow") {
         dispatchedToolCallId = args.target_inputs.tool_call_id;
-        if (onDispatch) await onDispatch(args.target_inputs);
         return ok({ dispatched: true });
       }
-      if (name === "get_run") return ok({ id: 7001, status: "completed", conclusion: "success", html_url: "https://github.com/acme-org/ws-repo/actions/runs/7001" });
       if (name === "list_runs") {
         return ok({ workflow_runs: [{
           id: 7001, display_title: "Workspace Exec " + dispatchedToolCallId,
@@ -122,46 +115,23 @@ function makeRepoHarness({ repo, branch, initialSha, initialFiles = {} }) {
     mcpCalls,
     getHeadSha: () => headSha,
     setHeadSha: (sha) => { headSha = sha; },
-    setOnDispatch: (callback) => { onDispatch = callback; },
   };
 }
 
 async function makeWorkspaceEnv({ userId = "u-ws-1", repo = "acme-org/ws-repo", branch = "code/task-ws-1", initialFiles = {} } = {}) {
   const initialSha = "1111111111111111111111111111111111111111";
   const harness = makeRepoHarness({ repo, branch, initialSha, initialFiles });
-  let envRef = null;
-  const taskInstances = new Map();
-  const TASKS = {
-    idFromName(name) { return String(name); },
-    get(id) {
-      if (!taskInstances.has(id)) taskInstances.set(id, new TaskRecord({ storage: makeMemoryStorage() }, envRef));
-      const record = taskInstances.get(id);
-      record.env = envRef;
-      return {
-        fetch: async (input, init) => {
-          const request = input instanceof Request ? input : new Request(input, init);
-          const url = new URL(request.url);
-          if (request.method === "GET" && url.pathname.endsWith("/workspace-exec/read")) {
-            if ((await record.state.storage.get("workspaceExec"))?.status === "pending") await record.alarm();
-          }
-          return record.fetch(request);
-        },
-      };
-    },
-  };
   const env = {
     AUTH_ALLOWED_REPOS: repo,
     MCP_DISPATCH_TOKEN: "tok-" + "mcp-fixture",
     MY_GITHUB_MCP: harness.mcp,
     AUDIT: makeDoNamespace(AuditRecord),
-    TASKS,
     ...githubAppTestBindings([repo]),
     CLOUDFLARE_API_TOKEN: "cf-" + "fixture-val",
     CF_ACCOUNT_ID: "acct-demo",
     CF_WORKER_NAME: "worker-demo",
     GATEWAY_GITHUB_TOKEN: "gh-" + "fixture-val",
   };
-  envRef = env;
   const principal = {
     userId,
     actorId: "actor-server-" + userId,
@@ -187,20 +157,6 @@ async function makeWorkspaceEnv({ userId = "u-ws-1", repo = "acme-org/ws-repo", 
     executionContext: execCtx,
     workspaceSnapshots: [],
   };
-  const taskStub = taskRecordStub(env, userId, repo, taskId);
-  const created = await taskStub.fetch("https://task.internal/create", { method: "POST", body: JSON.stringify({ ...task, status: "CHAT", version: 1 }) });
-  if (!created.ok) throw new Error("task_record_fixture_create_failed:" + created.status);
-  harness.setOnDispatch(async (inputs) => {
-    const accepted = await taskStub.fetch("https://task.internal/claim/accept", {
-      method: "POST",
-      body: JSON.stringify({
-        toolCallId: inputs.tool_call_id, claimId: inputs.claim_id, userId,
-        runId: 7001, runCreatedAt: new Date().toISOString(),
-        runUrl: "https://github.com/acme-org/ws-repo/actions/runs/7001", tokenHash: "h".repeat(64),
-      }),
-    });
-    if (!accepted.ok) throw new Error("runner_claim_fixture_failed:" + accepted.status);
-  });
   const readAuditEvents = () => auditFor(env, task).read();
   const readLedger = () => auditFor(env, task).readLedger();
   return { env, principal, task, harness, initialSha, readAuditEvents, readLedger };
