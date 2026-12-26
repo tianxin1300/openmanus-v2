@@ -136,7 +136,7 @@ export async function handleRunnerClaim(request, env, principal) {
   const token = base64url(crypto.getRandomValues(new Uint8Array(32)));
   const response = await post(resolved.stub, "/claim/accept", {
     toolCallId: resolved.toolCallId, claimId: resolved.claimId, userId: resolved.pointer.userId,
-    runId, runCreatedAt: run.created_at, tokenHash: await sha256Hex(token),
+    runId, runCreatedAt: run.created_at, runUrl: run.html_url || null, tokenHash: await sha256Hex(token),
   });
   const accepted = await response.json().catch(() => ({}));
   if (!response.ok) return json({ error: accepted.error || "claim_rejected" }, response.status);
