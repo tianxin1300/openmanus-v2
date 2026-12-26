@@ -114,7 +114,7 @@ export async function mountMcpTools(env, { listSpecs = listMcpToolSpecs } = {}) 
     for (const raw of rawSpecs) {
       const name = String(raw?.name || "").trim();
       const access = classifyMcpTool(name);
-      if (!name || access === "forbidden") continue;
+      if (!name || access === "forbidden" || toolMap.has(name)) continue;
       const spec = {
         name,
         description: String(raw?.description || "").slice(0, 320),
