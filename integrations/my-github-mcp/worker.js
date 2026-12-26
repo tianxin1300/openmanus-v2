@@ -4,6 +4,25 @@ import { verifyGitOpsArtifactWithRetry } from "./git-ops-worker-evidence.mjs";
 import { OPERATIONAL_TOOL_NAMES, OPERATIONAL_TOOLS, handleOperationalTool } from "./operational-tools.js";
 import { BlobUploadSession, MAX_BLOB_BYTES, MAX_CHUNK_BYTES } from "./blob-upload-session.mjs";
 
+const BLOB_UPLOAD_TOOL_NAMES = new Set(["blob_upload_start", "blob_upload_append", "blob_upload_finalize"]);
+function blobUploadOwner(context, repo) {
+  if (!context || context.direct_bearer === true || typeof context.user !== "string" || !context.user || typeof context.installation_id !== "string" || !context.installation_id) throw new Error("signed_upload_context_required");
+  if (context.repo !== repo) throw new Error("upload_repository_context_mismatch");
+  return context.user + ":" + context.installation_id + ":" + repo;
+}
+function blobUploadNamespace(env) {
+  if (!env?.BLOB_UPLOADS || typeof env.BLOB_UPLOADS.idFromName !== "function" || typeof env.BLOB_UPLOADS.get !== "function") throw new Error("blob_upload_namespace_unavailable");
+  return env.BLOB_UPLOADS;
+}
+async function blobUploadSessionCall(env, uploadId, payload) {
+  if (!/^blob-upload-[0-9a-f-]{36}$/.test(String(uploadId || ""))) throw new Error("upload_id_invalid");
+  const namespace = blobUploadNamespace(env);
+  const response = await namespace.get(namespace.idFromName(uploadId)).fetch("https://blob-upload.internal/", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+  const data = await response.json();
+  if (!data?.ok) throw new Error(String(data?.error || "blob_upload_failed").slice(0, 120));
+  return data;
+}
+
 const REPO_FULL_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const RELAY = "controlled-workflow-dispatch-relay.yml";
 const API = "https://api.github.com";
