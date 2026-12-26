@@ -98,6 +98,7 @@ def fake_urlopen(request, timeout=20):
 urllib.request.urlopen = fake_urlopen
 exec(${JSON.stringify(script)})
 print("captured_dispatch=" + json.dumps(captured_dispatch))
+`;
 
   try {
     const stdout = execFileSync("python3", ["-c", bootstrap], { encoding: "utf8", env: { ...process.env, ...env } });
