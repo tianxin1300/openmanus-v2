@@ -1,4 +1,20 @@
 const SCHEDULE_KEY = "alarmSchedule";
+const memorySchedules = new WeakMap();
+
+async function readSchedule(storage) {
+  if (typeof storage?.get === "function" && typeof storage?.put === "function") return await storage.get(SCHEDULE_KEY) || {};
+  return memorySchedules.get(storage) || {};
+}
+
+async function writeSchedule(storage, schedule) {
+  if (typeof storage?.put === "function") await storage.put(SCHEDULE_KEY, schedule);
+  else memorySchedules.set(storage, schedule);
+}
+
+async function deleteSchedule(storage) {
+  if (typeof storage?.delete === "function") await storage.delete(SCHEDULE_KEY);
+  else await writeSchedule(storage, {});
+}
 
 export async function scheduleTaskAlarm(storage, lane, whenMs) {
   if (!storage?.setAlarm || !lane || !Number.isFinite(whenMs)) throw new Error("task_alarm_schedule_invalid");
