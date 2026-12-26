@@ -226,7 +226,7 @@ export async function runChatToolLoop({
           pendingAction,
           awaitingToolApproval: true,
           toolsMounted: true,
-          toolCount: allTools.length,
+          toolCount: allTools.length, toolCache,
           toolCalls: executedCalls,
           modelUsed,
           ...boundPayload,
