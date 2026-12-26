@@ -3,7 +3,6 @@ export const MAX_CHUNK_BYTES = 32 * 1024;
 export const UPLOAD_TTL_MS = 15 * 60 * 1000;
 
 const enc = new TextEncoder();
-const dec = new TextDecoder("utf-8", { fatal: true });
 
 function fail(error) {
   return { ok: false, error };
