@@ -124,7 +124,7 @@ export class TaskRecord {
     if (url.pathname.endsWith("/workspace-exec/start")) {
       const body = await request.json().catch(() => ({}));
       const task = await this.state.storage.get("task");
-      if (!task || task.taskId !== body.taskId || task.repo !== body.repo || !body.toolCallId || !body.requestId || !body.branch || !/^[0-9a-f]{40}$/.test(String(body.snapshotSha || ""))) return Response.json({ error: "workspace_exec_identity_invalid" }, { status: 400 });
+      if (!task || task.taskId !== body.taskId || task.repo !== body.repo || !body.toolCallId || !/^mcp-[0-9a-f]{48}$/.test(String(body.requestId || "")) || !/^(?:main|code\/[A-Za-z0-9._/-]+)$/.test(String(body.branch || "")) || String(body.branch || "").split("/").some((part) => !part || part === "." || part === "..") || !/^[0-9a-f]{40}$/.test(String(body.snapshotSha || "")) || typeof body.readOnly !== "boolean") return Response.json({ error: "workspace_exec_identity_invalid" }, { status: 400 });
       const current = await this.state.storage.get("workspaceExec");
       if (current?.status === "pending") return Response.json({ error: "workspace_exec_already_pending" }, { status: 409 });
       const state = { status: "pending", phase: "wait_claim", repo: task.repo, taskId: task.taskId, toolCallId: body.toolCallId, requestId: body.requestId, branch: body.branch, snapshotSha: body.snapshotSha, readOnly: body.readOnly === true, startedAt: Date.now(), deadlineAt: Date.now() + Math.min(330000, Math.max(30000, Number(body.timeoutMs) + 45000)), attempts: 0, runId: null, runUrl: null };
