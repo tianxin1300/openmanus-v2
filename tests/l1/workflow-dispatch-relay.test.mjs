@@ -74,11 +74,32 @@ function runRelayValidator(relay, inputs, overrides = {}) {
     GITHUB_TOKEN: "fixture-token",
     ...overrides,
   };
+  const bootstrap = `
+import json, urllib.request
+class FakeResponse:
+    def __init__(self, status, payload): self.status, self.payload = status, payload
+    def __enter__(self): return self
+    def __exit__(self, *args): return False
+    def read(self): return json.dumps(self.payload).encode()
+def fake_urlopen(request, timeout=20):
+    url = request.full_url
+    if "/actions/workflows/workspace-runner.yml" in url:
+        return FakeResponse(200, {"state":"active","path":".github/workflows/workspace-runner.yml"})
+    if "/git/ref/heads/main" in url:
+        return FakeResponse(200, {"object":{"sha":"a"*40}})
+    if url.endswith("/actions/workflows/workspace-runner.yml/runs?event=workflow_dispatch&per_page=100"):
+        return FakeResponse(200, {"workflow_runs":[]})
+    if url.endswith("/actions/workflows/workspace-runner.yml/dispatches"):
+        return FakeResponse(204, {})
+    raise AssertionError("unexpected relay API URL: " + url)
+urllib.request.urlopen = fake_urlopen
+exec(${JSON.stringify(script)})
+`;
   try {
-    execFileSync("python3", ["-c", script], { encoding: "utf8", env: { ...process.env, ...env } });
-    return { ok: true, stderr: "" };
+    const stdout = execFileSync("python3", ["-c", bootstrap], { encoding: "utf8", env: { ...process.env, ...env } });
+    return { ok: true, stdout, stderr: "" };
   } catch (error) {
-    return { ok: false, stderr: String(error.stderr || "") };
+    return { ok: false, stdout: String(error.stdout || ""), stderr: String(error.stderr || "") };
   }
 }
 
@@ -176,9 +197,14 @@ test("Relay workspace-runner schema accepts executor fields and rejects drift", 
   assert.match(executor, /read_only: payload\.readOnly \? "true" : "false"/);
   assert.match(executor, /claim_id: payload\.claimId/);
   assert.match(executor, /tenant_key: payload\.tenantKey/);
-  const valid = runRelayValidator(relay, validWorkspaceInputs());
-  assert.equal(valid.ok, false);
-  assert.doesNotMatch(valid.stderr, /relay_workspace_runner_input_schema_invalid|relay_workspace_read_only_invalid|relay_workspace_claim_id_invalid|relay_workspace_tenant_key_invalid|relay_actor_not_authorized|relay_target_request_id_mismatch|relay_request_id_invalid/);
+  const patchSha = "c".repeat(40);
+  const valid = runRelayValidator(relay, validWorkspaceInputs({ patch_blob_sha: patchSha }));
+  assert.equal(valid.ok, true, valid.stderr);
+  assert.match(valid.stdout, /target_dispatch_accepted=true/);
+  const invalidSha = runRelayValidator(relay, validWorkspaceInputs({ patch_blob_sha: "not-a-sha" }));
+  assert.match(invalidSha.stderr, /relay_workspace_patch_blob_sha_invalid/);
+  const unknown = runRelayValidator(relay, validWorkspaceInputs({ unexpected_field: "must-not-pass" }));
+  assert.match(unknown.stderr, /relay_workspace_runner_input_schema_invalid/);
   const missing = validWorkspaceInputs();
   delete missing.claim_id;
   assert.match(runRelayValidator(relay, missing).stderr, /relay_workspace_runner_input_schema_invalid/);
