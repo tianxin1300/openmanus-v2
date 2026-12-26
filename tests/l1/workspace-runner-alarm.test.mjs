@@ -18,6 +18,16 @@ function makeStorage(seed = {}) {
   };
 }
 
+test("Worker subrequest exhaustion has its own error code and is not translated to HTTP 413", async () => {
+  const env = { MCP_DISPATCH_TOKEN: "test-token", MY_GITHUB_MCP: { fetch: async () => { throw new Error("Too many subrequests"); } } };
+  await assert.rejects(() => callMcp(env, "tools/list", {}), (error) => {
+    assert.equal(error.code, "worker_subrequest_limit_exceeded");
+    assert.match(error.message, /worker_subrequest_limit_exceeded/);
+    assert.doesNotMatch(error.message, /413/);
+    return true;
+  });
+});
+
 test("MCP mount diagnostics report duplicates, forbidden tools, and missing workspace capabilities", async () => {
   const result = await mountMcpTools({}, { listSpecs: async () => [
     { name: "get_branch", description: "branch lookup" },
