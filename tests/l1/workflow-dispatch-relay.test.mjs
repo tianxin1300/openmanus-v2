@@ -322,7 +322,7 @@ test("Workspace Runner accepts bounded Git blob patches and retains complete com
   assert.match(logPolicy, /MAX_LOG_FILE_BYTES/);
   assert.match(logPolicy, /MAX_TOTAL_LOG_BYTES/);
   assert.match(logPolicy, /redactLogText/);
-  assert.match(runner, /appendFileSync\(logPath, text/);
+  assert.match(logPolicy, /appendBoundedLog\(budget, filePath, chunk\)/);
   assert.match(runner, /Final sanitize and validate execution artifacts/);
   assert.match(runner, /Build and verify execution log manifest/);
   assert.match(runner, /Upload complete execution log artifact/);
