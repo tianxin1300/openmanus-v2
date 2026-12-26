@@ -131,7 +131,7 @@ export class TaskRecord {
       if (current?.status === "pending") return Response.json({ error: "workspace_exec_already_pending" }, { status: 409 });
       const state = { status: "pending", phase: "wait_claim", repo: task.repo, taskId: task.taskId, toolCallId: body.toolCallId, requestId: body.requestId, branch: body.branch, snapshotSha: body.snapshotSha, readOnly: body.readOnly === true, startedAt: Date.now(), deadlineAt: Date.now() + Math.min(330000, Math.max(30000, Number(body.timeoutMs) + 45000)), attempts: 0, runId: null, runUrl: null };
       await this.state.storage.put("workspaceExec", state);
-      await this.state.storage.setAlarm(Date.now() + 1000);
+      await scheduleTaskAlarm(this.state.storage, "workspace", Date.now() + 1000);
       return Response.json({ ok: true, status: state.status });
     }
     if (url.pathname.endsWith("/workspace-exec/finish")) {
