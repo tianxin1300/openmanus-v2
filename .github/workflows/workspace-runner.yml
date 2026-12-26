@@ -109,6 +109,8 @@ jobs:
           INPUT_REPO: ${{ inputs.repo }}
           TASK_ID: ${{ inputs.task_id }}
           TOOL_CALL_ID: ${{ inputs.tool_call_id }}
+          TARGET_BRANCH: ${{ inputs.branch }}
+          READ_ONLY: ${{ inputs.read_only }}
           CLAIM_ID: ${{ inputs.claim_id }}
           TENANT_KEY: ${{ inputs.tenant_key }}
         run: |
@@ -117,6 +119,7 @@ jobs:
           STREAM_DIR="$RUNNER_TEMP/task-stream"
           mkdir -p "$STREAM_DIR"
           if [ -z "$CF_ACCESS_CLIENT_ID" ] || [ -z "$CF_ACCESS_CLIENT_SECRET" ]; then
+            if [ "$READ_ONLY" != "true" ]; then echo "::error::runner_branch_claim_credentials_required"; exit 1; fi
             echo "STREAM_CLAIM_REASON=missing_access_credentials"
             echo "stream_claim_status=failed" >> "$GITHUB_OUTPUT"
             echo "stream_claim_reason=missing_access_credentials" >> "$GITHUB_OUTPUT"
@@ -124,13 +127,14 @@ jobs:
             exit 0
           fi
           if [ -z "$CLAIM_ID" ] || [ -z "$TENANT_KEY" ]; then
+            if [ "$READ_ONLY" != "true" ]; then echo "::error::runner_branch_claim_identity_required"; exit 1; fi
             echo "STREAM_CLAIM_REASON=missing_claim_identity"
             echo "stream_claim_status=failed" >> "$GITHUB_OUTPUT"
             echo "stream_claim_reason=missing_claim_identity" >> "$GITHUB_OUTPUT"
             echo "::warning::Runner claim identity missing; live task stream disabled."
             exit 0
           fi
-          BODY="$(jq -cn --arg repo "$INPUT_REPO" --arg task "$TASK_ID" --arg call "$TOOL_CALL_ID" --arg claim "$CLAIM_ID" --arg tenant "$TENANT_KEY" --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '{repo:$repo,task_id:$task,tool_call_id:$call,claim_id:$claim,tenant_key:$tenant,run_id:$run,run_attempt:$attempt}')"
+          BODY="$(jq -cn --arg repo "$INPUT_REPO" --arg task "$TASK_ID" --arg branch "$TARGET_BRANCH" --arg call "$TOOL_CALL_ID" --arg claim "$CLAIM_ID" --arg tenant "$TENANT_KEY" --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '{repo:$repo,task_id:$task,branch:$branch,tool_call_id:$call,claim_id:$claim,tenant_key:$tenant,run_id:$run,run_attempt:$attempt}')"
           RESPONSE="$(curl -sS -m 20 -X POST "$WORKER_URL/api/runner/claim" -H "content-type: application/json" -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" --data "$BODY" || true)"
           TOKEN="$(printf '%s' "$RESPONSE" | jq -r '.token // empty' 2>/dev/null || true)"
           if [ -z "$TOKEN" ]; then
@@ -237,7 +241,7 @@ jobs:
           let token = "";
           try { token = readFileSync(process.env.STREAM_DIR + "/token", "utf8").trim(); } catch {}
           const endpoint = process.env.WORKER_URL + "/api/runner/events";
-          const identity = { repo: process.env.INPUT_REPO, task_id: process.env.TASK_ID, tool_call_id: process.env.TOOL_CALL_ID, claim_id: process.env.CLAIM_ID, tenant_key: process.env.TENANT_KEY };
+          const identity = { repo: process.env.INPUT_REPO, task_id: process.env.TASK_ID, branch: process.env.TARGET_BRANCH, tool_call_id: process.env.TOOL_CALL_ID, claim_id: process.env.CLAIM_ID, tenant_key: process.env.TENANT_KEY };
           const headers = { "content-type": "application/json", authorization: "Bearer " + token, "CF-Access-Client-Id": process.env.CF_ACCESS_CLIENT_ID || "", "CF-Access-Client-Secret": process.env.CF_ACCESS_CLIENT_SECRET || "" };
           let queue = [], seq = 0, failures = 0, sending = Promise.resolve();
           const flush = () => {
