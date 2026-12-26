@@ -103,6 +103,12 @@ test("tools/list declares 78 tools with strict schemas and includes blob upload 
     assert.ok(names.has(required), "missing tool " + required);
   }
 
+  for (const name of ["blob_upload_start", "blob_upload_append", "blob_upload_finalize"]) {
+    const tool = tools.find((entry) => entry.name === name);
+    assert.deepEqual(tool.inputSchema.additionalProperties, false);
+    assert.equal(tool.inputSchema.type, "object");
+  }
+
   const rangeTool = tools.find((tool) => tool.name === "get_file_range");
   assert.deepEqual(Object.keys(rangeTool.inputSchema.properties).sort(), ["branch", "end_line", "path", "repo", "start_line"]);
   assert.deepEqual(rangeTool.inputSchema.required, ["repo", "path", "start_line", "end_line"]);
