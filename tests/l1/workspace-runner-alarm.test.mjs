@@ -146,6 +146,30 @@ test("task alarm lanes persist independently and advance the earliest due lane",
   assert.equal((await storage.get("alarmSchedule")).ci, schedule.ci);
 });
 
+test("TaskRecord DO alarm advances workspace without overwriting deploy CI or approval lanes", async () => {
+  const now = Date.now();
+  const storage = makeStorage({
+    task: { taskId: "task-multilane", userId: "user-1", repo: "acme/repo", status: "AWAITING_APPROVAL", version: 1, deployStatus: "pending", ci: { status: "pending" }, approvalExpiresAt: new Date(now + 60000).toISOString() },
+    workspaceExec: pendingState(),
+  });
+  const env = { MCP_DISPATCH_TOKEN: "test-token", MY_GITHUB_MCP: { async fetch(request) {
+    const rpc = await request.json();
+    return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: JSON.stringify({ id: 7001, status: "completed", conclusion: "success", html_url: "https://github.com/acme/repo/actions/runs/7001" }) }] } });
+  } } };
+  const record = new TaskRecord({ storage }, env);
+  await scheduleTaskAlarm(storage, "workspace", now + 1000);
+  await scheduleTaskAlarm(storage, "deploy", now + 10000);
+  await scheduleTaskAlarm(storage, "ci", now + 20000);
+  await scheduleTaskAlarm(storage, "approval-expiry", now + 60000);
+  await record.alarm();
+  assert.equal((await storage.get("workspaceExec")).phase, "get_jobs");
+  const remaining = await storage.get("alarmSchedule");
+  assert.deepEqual(Object.keys(remaining).sort(), ["approval-expiry", "ci", "deploy", "workspace"]);
+  assert.ok(remaining.deploy > remaining.workspace);
+  assert.ok(remaining.ci > remaining.deploy);
+  assert.ok(remaining["approval-expiry"] > remaining.ci);
+});
+
 test("TaskRecord cancellation persists workspace cancelled and clears all alarm lanes", async () => {
   const storage = makeStorage({ task: { taskId: "task-cancel", userId: "user-1", repo: "acme/repo", status: "EXECUTING", version: 1 } });
   const record = new TaskRecord({ storage }, {});
