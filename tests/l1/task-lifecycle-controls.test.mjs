@@ -11,6 +11,7 @@ import { resolveLiveBoundBranch, isBranchNotFoundError } from "../../src/orchest
 import { raceWithCancel } from "../../src/orchestrator/cancel-race.mjs";
 import { handleChat } from "../../src/orchestrator/entry.mjs";
 import { auditFor } from "../../src/audit/index.mjs";
+import { createWorkSummary } from "../../frontend/js/task-panel.mjs";
 
 const REPO = "tianxin1300/openmanus-v2";
 const USER = {
@@ -252,8 +253,53 @@ test("chat tool loop stops dispatching tools after the task is cancelled mid-fli
 
 test("frontend wiring exposes stop button, clear-finished and stop-first delete", async () => {
   const panel = await readFile(new URL("../../frontend/js/task-panel.mjs", import.meta.url), "utf8");
-  assert.ok(panel.includes("bgStopBtn"), "panel must render a stop button");
+  // The stop button's DOM construction lives in summary-format.mjs (split
+  // out of task-panel.mjs); task-panel owns the onStop -> api.cancel wiring.
+  const summaryFormat = await readFile(new URL("../../frontend/js/summary-format.mjs", import.meta.url), "utf8");
+  assert.ok(summaryFormat.includes("bgStopBtn"), "summary line must render a stop button");
+  assert.ok(summaryFormat.includes("work-summary-stop"), "stop button must carry its styling hook");
   assert.ok(panel.includes("api.cancel("), "stop button must call the real cancel API");
+  // Behavioural proof, not just string scan: a running turn's summary host
+  // really contains a stop button and clicking it calls api.cancel.
+  const prevDoc = globalThis.document;
+  const makeEl = (tag) => ({
+    tag, className: "", dataset: {}, children: [], listeners: {}, hidden: false, open: false, textContent: "", disabled: false,
+    append(...nodes) { this.children.push(...nodes); },
+    replaceChildren(...nodes) { this.children = [...nodes]; },
+    addEventListener(kind, fn) { this.listeners[kind] = fn; },
+    querySelector(sel) {
+      const cls = sel.replace(/^\./, "");
+      const walk = (nodes) => {
+        for (const node of nodes) {
+          if ((node.className || "").split(" ").includes(cls)) return node;
+          const found = walk(node.children || []);
+          if (found) return found;
+        }
+        return null;
+      };
+      return walk(this.children);
+    },
+    remove() { this.removed = true; },
+  });
+  globalThis.document = { createElement: makeEl };
+  try {
+    const cancelled = [];
+    const ws = createWorkSummary({
+      api: { taskEventsUrl: () => "/e", cancel: async (id, repo) => { cancelled.push([id, repo]); } },
+      EventSourceImpl: class { addEventListener() {} close() {} },
+    });
+    ws.track({ taskId: "lc-stop-ui", repo: REPO, status: "RUNNING", turnId: "turn-stop", lastTurnStatus: "running" }, { subscribe: false });
+    ws.event("lc-stop-ui", { seq: 1, type: "tool.call.started", data: { toolCallId: "tc-stop", tool: "workspace_exec", commands: ["git branch"], turnId: "turn-stop" } });
+    const host = ws.createHost("lc-stop-ui", "turn-stop");
+    assert.equal(host.hidden, false, "running summary row is visible");
+    const stopBtn = host.querySelector(".work-summary-stop");
+    assert.ok(stopBtn, "panel must render a stop button while running");
+    assert.match(stopBtn.textContent, /^(?:停止|Stop)$/);
+    stopBtn.listeners.click({ preventDefault() {}, stopPropagation() {} });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(cancelled, [["lc-stop-ui", REPO]], "clicking stop calls the real cancel API");
+    ws.closeAll();
+  } finally { globalThis.document = prevDoc; }
   assert.ok(panel.includes("bgClearFinishedBtn"), "panel must expose clear-finished");
   assert.ok(panel.includes("api.clearFinishedTasks("), "clear button must call the clear API");
   const apiJs = await readFile(new URL("../../frontend/js/api.mjs", import.meta.url), "utf8");

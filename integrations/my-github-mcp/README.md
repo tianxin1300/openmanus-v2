@@ -209,3 +209,4 @@ The terminal `exec.finished` event and `workspace_exec` result expose `streamBat
 Explicit exec enforcement: explicit command requests force a real workspace_exec call every turn; read-only results are never reused across turns.
 <!-- source_sha alignment 2026-12-27 devin-output -->
 <!-- source_sha alignment 2026-12-27 devin-output-2 -->
+<!-- source_sha alignment 2026-12-27 devin-output-3 -->

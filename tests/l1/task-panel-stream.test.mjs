@@ -386,16 +386,18 @@ test("chat and panel stream replays deliver each assistant.delta only once", () 
   assert.equal(state.streamingText, "你好");
   assert.deepEqual(delivered, ["你好"]);
 });
-test("resetTurn clears summary while keeping lastSeq for SSE replay dedupe, and summary renders single folded details row", () => {
+test("resetTurn freezes previous turn, starts fresh current turn keeping lastSeq for SSE replay dedupe, and summary renders single folded details row", () => {
   const ws = createWorkSummary({ api: { taskEventsUrl: () => "/e" }, EventSourceImpl: FakeEventSource });
-  ws.track({ taskId: "t-turn", repo: "o/r", status: "RUNNING" }, { subscribe: false });
-  ws.event("t-turn", { seq: 1, type: "command.started", data: { toolCallId: "tc1", index: 0, command: "git status" } });
+  ws.track({ taskId: "t-turn", repo: "o/r", status: "RUNNING", turnId: "turn-1" }, { subscribe: false });
+  ws.event("t-turn", { seq: 1, type: "command.started", data: { toolCallId: "tc1", index: 0, command: "git status", turnId: "turn-1" } });
   assert.equal(ws.hasWork("t-turn"), true);
-  ws.resetTurn("t-turn");
-  assert.equal(ws.hasWork("t-turn"), false);
-  ws.event("t-turn", { seq: 1, type: "command.started", data: { toolCallId: "tc1", index: 0, command: "git status" } });
-  assert.equal(ws.hasWork("t-turn"), false);
-  ws.event("t-turn", { seq: 2, type: "command.started", data: { toolCallId: "tc2", index: 0, command: "git diff" } });
+  ws.resetTurn("t-turn", { turnId: "turn-2" });
+  assert.equal(ws.hasWork("t-turn"), false, "new turn starts with no steps");
+  assert.equal(ws.hasWork("t-turn", "turn-1"), true, "previous turn row is frozen and retained, not cleared");
+  ws.event("t-turn", { seq: 1, type: "command.started", data: { toolCallId: "tc1", index: 0, command: "git status", turnId: "turn-1" } });
+  assert.equal(ws.hasWork("t-turn"), false, "replayed seq is deduped by lastSeq, not re-applied to the new turn");
+  assert.equal(ws.state("t-turn", "turn-1").steps.length, 1, "replay does not duplicate the frozen row");
+  ws.event("t-turn", { seq: 2, type: "command.started", data: { toolCallId: "tc2", index: 0, command: "git diff", turnId: "turn-2" } });
   assert.equal(ws.hasWork("t-turn"), true);
   const prevDoc = globalThis.document;
   globalThis.document = {

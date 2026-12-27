@@ -7,7 +7,11 @@ export const DEFAULT_BRANCH = "main";
 // naming the work-task runner uses (runner.mjs), resolved once when the
 // approval card is built so card, pendingAction and execution all agree.
 export function taskBranchName(taskId) {
-  const id = String(taskId || "").replace(/^chat-/, "").replace(/[^A-Za-z0-9._-]/g, "").slice(0, 12);
+  // Runner work-task ids are hyphenless hex, so its branch suffix is 12
+  // alphanumerics; chat ids are chat-<uuid>, so strip hyphens (and any
+  // other punctuation) before truncating or the suffix would spend one
+  // of the 12 chars on the uuid's first hyphen.
+  const id = String(taskId || "").replace(/^chat-/, "").replace(/[^A-Za-z0-9]/g, "").slice(0, 12);
   return "code/task-" + (id || "chat");
 }
 

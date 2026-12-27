@@ -371,7 +371,9 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     if (event.seq <= (seqByTask.get(taskId) || 0)) return false;
     seqByTask.set(taskId, event.seq);
     const state = routeState(taskId, event);
-    state.lastSeq = event.seq;
+    // reduceTaskEvent owns state.lastSeq and drops seq <= lastSeq as a
+    // replay; pre-setting it here would make every event dedupe itself
+    // and no step (or stop button) would ever render.
     reduceTaskEvent(state, event);
     if (event.type === "assistant.delta") return true;
     if (REFRESH_TYPES.has(event.type)) onTaskEvent?.(taskId, state.repo, event);
