@@ -36,7 +36,6 @@ export function startNewConversation(repo = "") {
   return id;
 }
 export async function withConversation(repo, taskId, options, send) {
-  if (taskId) return send(options);
   const threadId = typeof options.threadId === "string" ? options.threadId.trim() : "";
   const conversationId = typeof options.conversationId === "string" ? options.conversationId.trim() : "";
   const id = conversationId || threadId;
@@ -54,6 +53,7 @@ export async function withConversation(repo, taskId, options, send) {
 const ERROR_COPY = {
   conversation_id_required: "请先打开或新建一条有效对话，再发送消息。",
   conversation_id_invalid: "当前对话 ID 无效，请从对话列表重新打开后重试。",
+  conversation_id_conflict: "当前任务与所打开的对话不匹配，已停止发送；请从原对话列表重新打开。",
   repo_required: "请先选择目标仓库，任务尚未创建。",
   invalid_repository: "仓库名称格式不正确，请使用 owner/repo 格式后重试。",
   repository_not_allowlisted: "目标仓库不在当前 GitHub App 授权范围内，未读取或修改仓库。请在 GitHub App 安装设置中加入该仓库后重试。",

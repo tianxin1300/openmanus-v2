@@ -123,6 +123,10 @@ async function readTaskCatalog(env, userId, repo, { readOnly = false } = {}) {
   return data.taskIds;
 }
 
+export async function hasTaskCatalogEntry(env, userId, repo, taskId) {
+  return (await readTaskCatalog(env, userId, repo)).includes(taskId);
+}
+
 async function readTaskIndex(env, userId, repo) {
   const stub = env.TASKS.get(env.TASKS.idFromName(taskIndexObjectKey(userId, repo)));
   const response = await stub.fetch("https://task.internal/index/list");

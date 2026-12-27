@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
-import { createTaskRecord, diagnoseTaskRecords, getTaskRecord, listTaskRecords, taskObjectKey } from "../../src/workflow/task-store.mjs";
+import { createTaskRecord, diagnoseTaskRecords, getTaskRecord, listTaskRecords, taskObjectKey, taskIndexObjectKey } from "../../src/workflow/task-store.mjs";
 import { handleChatTurn } from "../../src/orchestrator/chat-turn.mjs";
 import { diagnoseTaskIndex, listTasks } from "../../src/orchestrator/tasks.mjs";
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
@@ -202,4 +202,46 @@ test("repro: malformed and conflicting conversation IDs are rejected before pers
     assert.equal((await response.json()).error, expected);
     assert.deepEqual(await listTaskRecords(env, USER.userId, REPO), [], "invalid or conflicting identity must not create a TaskRecord");
   }
+});
+
+
+test("work-task continuation requires the original conversation ID and rejects mismatched IDs", async () => {
+  const env = makeEnv();
+  const workId = "work-task-00000000000000000000000000000001";
+  const work = {
+    ...chatRecord(workId), threadType: "work", status: "EXECUTING",
+    conversationThreadId: CHAT_ID, rootThreadId: CHAT_ID,
+  };
+  await createTaskRecord(env, work);
+  for (const [extra, expectedStatus, expectedError] of [
+    [{}, 400, "conversation_id_required"],
+    [{ conversationId: "chat-00000000-0000-4000-8000-000000000322", threadId: "chat-00000000-0000-4000-8000-000000000322" }, 409, "conversation_id_conflict"],
+  ]) {
+    const response = await handleChatTurn(new Request("https://v2.example.com/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "continue work", repo: REPO, taskId: workId, ...extra }),
+    }), env, USER);
+    assert.equal(response.status, expectedStatus);
+    assert.equal((await response.json()).error, expectedError);
+  }
+  assert.ok(await getTaskRecord(env, USER.userId, REPO, workId));
+  assert.equal((await listTaskRecords(env, USER.userId, REPO)).filter((item) => item.taskId === workId).length, 1);
+});
+
+test("a missing TaskRecord with a durable catalog pointer is not silently recreated as a new conversation", async () => {
+  const env = makeEnv();
+  const catalogStub = env.TASKS.get(env.TASKS.idFromName(taskIndexObjectKey(USER.userId, REPO)));
+  const registered = await catalogStub.fetch("https://task.internal/index/catalog/register", {
+    method: "POST", body: JSON.stringify({ taskId: CHAT_ID }),
+  });
+  assert.equal(registered.status, 200);
+  const response = await handleChatTurn(new Request("https://v2.example.com/api/chat", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ message: "must not fork", repo: REPO, threadId: CHAT_ID, conversationId: CHAT_ID }),
+  }), env, USER);
+  assert.equal(response.status, 404);
+  assert.equal((await response.json()).error, "thread_not_found");
+  assert.deepEqual(await listTaskRecords(env, USER.userId, REPO), []);
+  const catalog = await (await catalogStub.fetch("https://task.internal/index/catalog?readOnly=1")).json();
+  assert.deepEqual(catalog.taskIds, [CHAT_ID]);
 });

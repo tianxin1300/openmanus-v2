@@ -4,7 +4,7 @@ import { readUserSettings } from "./settings.mjs";
 import { authorize } from "./principal.mjs";
 import { getProvider } from "../providers/index.mjs";
 import { callGithubMcpTool } from "../tools/github.mjs";
-import { createTaskRecord, getTaskRecord, updateTaskRecord } from "../workflow/task-store.mjs";
+import { createTaskRecord, getTaskRecord, updateTaskRecord, hasTaskCatalogEntry } from "../workflow/task-store.mjs";
 import { json } from "../shared/http.mjs";
 import { auditFor } from "../audit/index.mjs";
 import {
@@ -22,6 +22,7 @@ async function ensureConversation(env, user, repo, id, message, turnId) {
   let existing = await getTaskRecord(env, user.userId, repo, id);
   if (existing && (existing.userId !== user.userId || existing.repo !== repo || existing.taskId !== id)) return false;
   if (!existing) {
+    if (await hasTaskCatalogEntry(env, user.userId, repo, id)) return { error: "thread_not_found", status: 404 };
     await auditFor(env, { userId: user.userId, repo, taskId: id }).write({
       eventId: crypto.randomUUID(), type: "chat.conversation.created", occurredAt: now, tenantId: user.userId,
       taskId: id, correlationId: crypto.randomUUID(), schemaVersion: "v1", payload: { threadType: "chat" },
@@ -100,7 +101,9 @@ async function providerOptions(env, user, body, task = null) {
 
 async function runChat(request, env, user, turn) {
   const body = await request.clone().json().catch(() => null);
-  if (!body || typeof body.message !== "string" || !body.message.trim()) return handleChat(request, env, user);
+  if (!body || typeof body.message !== "string" || !body.message.trim()) {
+    return json({ error: "chat_request_invalid", message: "消息请求无效，未发送。" }, 400);
+  }
   const message = body.message.trim(), repo = typeof body.repo === "string" ? body.repo : "";
   const taskId = typeof body.taskId === "string" ? body.taskId.trim() : "";
   const task = taskId && repo ? await getTaskRecord(env, user.userId, repo, taskId).catch(() => null) : null;
@@ -109,26 +112,33 @@ async function runChat(request, env, user, turn) {
   const suppliedId = conversationInput || threadInput;
   const fieldsMatch = !conversationInput || !threadInput || conversationInput === threadInput;
   const validConversationId = fieldsMatch && CONVERSATION_ID.test(suppliedId);
-  const idDecision = taskId ? "task_continuation" : validConversationId ? "reuse_existing" : suppliedId ? "reject_invalid" : "reject_missing";
+  const idDecision = !validConversationId ? (suppliedId ? "reject_invalid" : "reject_missing") : taskId ? "task_continuation" : "reuse_existing";
   console.info("conversation_id_decision", JSON.stringify({
     outcome: idDecision,
     provided: Boolean(suppliedId),
     fieldsMatch,
     formatValid: CONVERSATION_ID.test(suppliedId),
   }));
-  if (!taskId && !validConversationId) {
+  if (!validConversationId) {
     return json({
       error: suppliedId ? "conversation_id_invalid" : "conversation_id_required",
       message: suppliedId ? "对话 ID 无效或两个 ID 字段不一致，请从对话列表重新打开后重试。" : "发送消息前必须先打开或新建一条对话。",
     }, 400);
   }
-  const conversationId = validConversationId ? suppliedId : "";
+  if (taskId && (!task || task.userId !== user.userId || task.repo !== repo || task.taskId !== taskId)) {
+    return json({ error: "task_not_found", message: "当前任务记录不存在，已停止发送。" }, 404);
+  }
+  if (taskId) {
+    const expectedConversationId = task.conversationThreadId || task.rootThreadId || task.taskId;
+    if (expectedConversationId !== suppliedId) {
+      return json({ error: "conversation_id_conflict", message: "当前任务不属于所打开的对话，已停止发送。" }, 409);
+    }
+  }
+  const conversationId = suppliedId;
   const turnId = typeof body.turnId === "string" && /^[0-9a-f-]{36}$/i.test(body.turnId) ? body.turnId : crypto.randomUUID();
   body.turnId = turnId;
-  if (!taskId && conversationId) {
-    body.threadId = conversationId;
-    body.conversationId = conversationId;
-  }
+  body.threadId = conversationId;
+  body.conversationId = conversationId;
   const options = {};
   options.ensureConversation = (id, prompt, idempotencyKey) => ensureConversation(env, user, repo, id, prompt, idempotencyKey);
   const chosen = await providerOptions(env, user, body, task);

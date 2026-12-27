@@ -55,7 +55,8 @@ export async function handleChat(request, env, user, options = {}) {
       return json({ error: "policy_denied", message: "当前账号没有在此仓库执行这项操作的权限，任务未被修改。" }, 403);
     }
     if (/^chat-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestedThreadId) && typeof options.ensureConversation === "function") {
-      if (!(await options.ensureConversation(requestedThreadId, message, body.turnId))) return json({ error: "policy_denied" }, 403);
+      const ensured = await options.ensureConversation(requestedThreadId, message, body.turnId);
+      if (ensured !== true) return json({ error: ensured?.error || "policy_denied" }, ensured?.status || 403);
     }
     const loaded = await getTaskRecord(env, user.userId, repo, requestedThreadId);
     if (!loaded || loaded.userId !== user.userId || loaded.repo !== repo) return json({ error: "thread_not_found" }, 404);

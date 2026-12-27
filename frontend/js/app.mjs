@@ -363,10 +363,11 @@ async function submitPrompt(text, explicitRepo) {
   try {
     const result = await api.chat(text, targetRepo, activeTaskId, {
       turnId,
-      threadId: !activeTaskId ? (activeChatThreadId || currentTask?.taskId || undefined) : undefined,
-      rootThreadId: !activeTaskId ? (rootThreadId || activeChatThreadId || currentTask?.taskId || undefined) : undefined,
-      parentTaskId: !activeTaskId ? (currentTask?.taskId || lastWorkTaskId || activeChatThreadId || undefined) : undefined,
-      ref: !activeTaskId ? (boundBranch || currentTask?.branch || undefined) : undefined,
+      threadId: activeChatThreadId || activeChatThread?.taskId || currentTask?.conversationThreadId || currentTask?.rootThreadId || rootThreadId || currentTask?.taskId || undefined,
+      conversationId: activeChatThreadId || activeChatThread?.taskId || currentTask?.conversationThreadId || currentTask?.rootThreadId || rootThreadId || currentTask?.taskId || undefined,
+      rootThreadId: rootThreadId || activeChatThreadId || currentTask?.conversationThreadId || currentTask?.rootThreadId || undefined,
+      parentTaskId: currentTask?.taskId || lastWorkTaskId || activeChatThreadId || undefined,
+      ref: boundBranch || currentTask?.branch || undefined,
       preferredProvider: selectedModel.provider || undefined, preferredModel: selectedModel.model || undefined,
       approvalMode: userSettings.approvalMode, attachments: sentAttachments,
     });
