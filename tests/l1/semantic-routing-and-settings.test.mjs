@@ -132,7 +132,7 @@ test("single agent loop: ambiguous request gets contextual reply in 1 model call
     const res = await worker.fetch(new Request("https://v2.example/api/chat", {
       method: "POST",
       headers: { "content-type": "application/json", "Cf-Access-Jwt-Assertion": access.jwt },
-      body: JSON.stringify({ message: "看看这个", repo: "tianxin1300/openmanus-v2" }),
+      body: JSON.stringify({ message: "看看这个", repo: "tianxin1300/openmanus-v2", conversationId: "chat-00000000-0000-4000-8000-000000000414", threadId: "chat-00000000-0000-4000-8000-000000000414" }),
     }), env);
     assert.equal(res.status, 200);
     const data = await res.json();
