@@ -116,30 +116,3 @@ test("stream interruption after visible output stops provider failover to preven
   await assert.rejects(provider.completeDetailed([{ role: "user", content: "hi" }], { onToken: async () => {} }), (error) => error.partialStream === true);
   assert.equal(fallbackCalled, false);
 });
-
-test("api.chat starts the request, then streams TaskRecord deltas until the response completes", async () => {
-  const { api } = await import("../../frontend/js/api.mjs");
-  const originalFetch = globalThis.fetch, originalSource = globalThis.EventSource;
-  const id = "chat-70a25190-0567-4c90-a5ad-d4b7ab27423f";
-  let requestStarted = false, source;
-  const seen = [];
-  globalThis.fetch = async () => {
-    await new Promise(resolve => setTimeout(resolve, 20));
-    return new Response(JSON.stringify({ reply: "complete", threadId: id, task: { messages: [] } }), { status: 200, headers: { "content-type": "application/json" } });
-  };
-  globalThis.EventSource = class {
-    constructor(url) { assert.equal(requestStarted, true); assert.match(url, /\/api\/tasks\/chat-/); source = this; this.listeners = {}; }
-    addEventListener(type, fn) { this.listeners[type] = fn; if (type === "task") setTimeout(() => fn({ data: JSON.stringify({ seq: 1, type: "assistant.delta", data: { text: "partial" } }) }), 2); }
-    close() { this.closed = true; }
-  };
-  try {
-    const result = await api.chat("hi", "tianxin1300/openmanus-v2", null, {
-      threadId: id, conversationId: id,
-      onRequestStart: () => { requestStarted = true; },
-      onStreamEvent: event => seen.push(event.data.text),
-    });
-    assert.equal(result.reply, "complete");
-    assert.deepEqual(seen, ["partial"]);
-    assert.equal(source.closed, true);
-  } finally { globalThis.fetch = originalFetch; globalThis.EventSource = originalSource; }
-});

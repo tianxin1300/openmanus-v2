@@ -124,35 +124,25 @@ export const api = {
   taskDiagnostics: (repo) =>
     request("/api/tasks/diagnostics?repo=" + encodeURIComponent(repo)),
   taskEventsUrl: (id, repo) => "/api/tasks/" + encodeURIComponent(id) + "/events?repo=" + encodeURIComponent(repo),
-  chat: (message, repo, taskId, options = {}) => withConversation(repo, taskId, options, (requestOptions) => {
-    const conversationId = requestOptions.conversationId || requestOptions.threadId;
-    const pending = request("/api/chat", {
+  chat: (message, repo, taskId, options = {}) => withConversation(repo, taskId, options, (options) =>
+    request("/api/chat", {
       method: "POST",
       body: JSON.stringify({
-        message, repo, ...(taskId ? { taskId } : {}),
-        ...(requestOptions.threadId ? { threadId: requestOptions.threadId } : {}),
-        ...(requestOptions.turnId ? { turnId: requestOptions.turnId } : {}),
-        ...(requestOptions.conversationId ? { conversationId: requestOptions.conversationId } : {}),
-        ...(requestOptions.rootThreadId ? { rootThreadId: requestOptions.rootThreadId } : {}),
-        ...(requestOptions.parentTaskId ? { parentTaskId: requestOptions.parentTaskId } : {}),
-        ...(requestOptions.ref ? { ref: requestOptions.ref } : {}),
-        ...(requestOptions.preferredProvider ? { preferredProvider: requestOptions.preferredProvider } : {}),
-        ...(requestOptions.preferredModel ? { preferredModel: requestOptions.preferredModel } : {}),
-        ...(requestOptions.approvalMode ? { approvalMode: requestOptions.approvalMode } : {}),
-        ...(Array.isArray(requestOptions.attachments) && requestOptions.attachments.length ? { attachments: requestOptions.attachments } : {}),
+        message,
+        repo,
+        ...(taskId ? { taskId } : {}),
+        ...(options.threadId ? { threadId: options.threadId } : {}),
+        ...(options.turnId ? { turnId: options.turnId } : {}),
+        ...(options.conversationId ? { conversationId: options.conversationId } : {}),
+        ...(options.rootThreadId ? { rootThreadId: options.rootThreadId } : {}),
+        ...(options.parentTaskId ? { parentTaskId: options.parentTaskId } : {}),
+        ...(options.ref ? { ref: options.ref } : {}),
+        ...(options.preferredProvider ? { preferredProvider: options.preferredProvider } : {}),
+        ...(options.preferredModel ? { preferredModel: options.preferredModel } : {}),
+        ...(options.approvalMode ? { approvalMode: options.approvalMode } : {}),
+        ...(Array.isArray(options.attachments) && options.attachments.length ? { attachments: options.attachments } : {}),
       }),
-    });
-    requestOptions.onRequestStart?.();
-    const Source = globalThis.EventSource;
-    const source = typeof Source === "function" && conversationId
-      ? new Source("/api/tasks/" + encodeURIComponent(conversationId) + "/events?repo=" + encodeURIComponent(repo))
-      : null;
-    source?.addEventListener("task", (messageEvent) => {
-      try { requestOptions.onStreamEvent?.(JSON.parse(messageEvent.data)); } catch {}
-    });
-    source?.addEventListener("end", () => source.close());
-    return pending.finally(() => source?.close());
-  }),
+    })),
   task: (id, repo) =>
     request("/api/tasks/" + encodeURIComponent(id) + "?repo=" + encodeURIComponent(repo)),
   taskPlugins: (id, repo) =>
