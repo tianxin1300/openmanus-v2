@@ -120,7 +120,7 @@ async function main() {
   const actualBranch = String(branch.stdout || "").trim();
   if (branch.status !== 0 || actualBranch !== targetBranch) {
     const details = "runner_task_branch_mismatch expected=" + targetBranch + " actual=" + actualBranch;
-    failResult("git branch --show-current", branch.status ?? 128, branch.stdout, String(branch.stderr || details) + "\n" + details, "runner_task_branch_mismatch");
+    failResult("git branch --show-current", branch.status === 0 ? 128 : branch.status, branch.stdout, String(branch.stderr || details) + "\n" + details, "runner_task_branch_mismatch");
     return;
   }
   let commands = originalCommands.slice();

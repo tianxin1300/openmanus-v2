@@ -203,9 +203,9 @@ test("runTaskApprove refreshes terminal state and runTaskDeploy triggers SSE res
   assert.deepEqual(eventsSeen, [1, 1, 2]);
 });
 
-test("workspace-runner workflow preserves traversal regex fix", () => {
-  const yml = readFileSync(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
-  assert.ok(yml.includes(String.raw`\.\.(?:\/|$)`));
+test("workspace sandbox executor preserves traversal regex fix", () => {
+  const executor = readFileSync(new URL("../../scripts/runner-execute-sandbox.mjs", import.meta.url), "utf8");
+  assert.ok(executor.includes(String.raw`\.\.(?:\/|$)`));
 });
 
 test("workspace-runner build_sandbox_env deduplicates keys (last wins), omits empty values, blocks inherited env and excludes secrets", () => {

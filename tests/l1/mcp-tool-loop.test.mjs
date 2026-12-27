@@ -382,8 +382,9 @@ test("workspace-runner.yml securely collects sandbox results into the single RES
   assert.match(yml, /SANDBOX_RESULT_DIR="\$\(mktemp -d \/tmp\/workspace-exec-result\.XXXXXX\)"/);
   assert.match(yml, /sudo chown nobody:nogroup "\$SANDBOX_RESULT_DIR"/);
   assert.match(yml, /"RUNNER_TEMP=\$SANDBOX_RESULT_DIR"/);
-  assert.match(yml, /mkdirSync\(resultDir, \{ recursive: true \}\)/);
-  assert.match(yml, /sudo env RUNNER_UID="\$\(id -u\)" RUNNER_GID="\$\(id -g\)" "\$\(command -v node\)" scripts\/runner-collect-results\.mjs "\$SANDBOX_RESULT_DIR" "\$RESULT_DIR" "\$COMMAND_COUNT"/);
+  const collector = readFileSync(new URL("../../scripts/runner-collect-results.mjs", import.meta.url), "utf8");
+  assert.match(collector, /mkdirSync\(resultDir, \{ recursive: true \}\)/);
+  assert.match(yml, /scripts\/runner-collect-results\.mjs "\$SANDBOX_RESULT_DIR" "\$RESULT_DIR" "\$COMMAND_COUNT" "\$EXEC_STATUS"/);
   assert.doesNotMatch(yml, /compgen -G "\$SANDBOX_RESULT_DIR\/command-\*\.log"/);
   assert.doesNotMatch(yml, /sudo cp "\$SANDBOX_RESULT_DIR"\/command-\*\.log/);
   assert.match(yml, /name: Privileged collect sandbox execution artifacts/);
@@ -393,8 +394,7 @@ test("workspace-runner.yml securely collects sandbox results into the single RES
   assert.ok(yml.indexOf("id: run_batch") < collectIndex);
   assert.ok(collectIndex < yml.indexOf("Final sanitize and validate execution artifacts"));
   assert.match(yml, /workspace-exec-result-collected/);
-  assert.match(yml, /files\.length === 0/);
-  const collector = readFileSync(new URL("../../scripts/runner-collect-results.mjs", import.meta.url), "utf8");
+  assert.match(collector, /names\.length === 0/);
   assert.match(collector, /constants\.O_NOFOLLOW/);
   assert.match(collector, /runner_result_filename_invalid/);
   assert.match(collector, /runner_result_command_logs_missing/);

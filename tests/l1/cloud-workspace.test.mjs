@@ -488,7 +488,8 @@ test("secret binding metadata is isolated per user and never stores plaintext in
 
 test("workspace runner enforces command policy parity and writes result summaries to RUNNER_TEMP", () => {
   const workflow = readFileSync(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
-  assert.ok(workflow.includes("allowedGit")); assert.ok(workflow.includes("allowedNpm"));
-  assert.ok(workflow.includes("nodeDeniedFlags")); assert.ok(workflow.includes("RUNNER_TEMP"));
-  assert.ok(workflow.includes("CHANGED_PATHS=")); assert.ok(workflow.includes("STDOUT:"));
+  const executor = readFileSync(new URL("../../scripts/runner-execute-sandbox.mjs", import.meta.url), "utf8");
+  assert.ok(executor.includes("allowedGit")); assert.ok(executor.includes("allowedNpm"));
+  assert.ok(executor.includes("nodeDeniedFlags")); assert.ok(workflow.includes("RUNNER_TEMP"));
+  assert.ok(executor.includes("changedPaths")); assert.ok(executor.includes("stdout:"));
 });

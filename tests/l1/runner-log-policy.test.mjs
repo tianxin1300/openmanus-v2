@@ -12,16 +12,19 @@ import {
   sanitizeRunnerArtifacts,
 } from "../../scripts/runner-log-policy.mjs";
 
-test("workspace runner copies its log policy into the nobody-readable sandbox before importing", () => {
+test("workspace runner executes the shared log policy from the checked-out source under nobody", () => {
   const source = readFileSync(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
-  assert.match(source, /cp scripts\/runner-log-policy\.mjs "\$SANDBOX_HOME\/runner-log-policy\.mjs"/);
-  assert.match(source, /RUNNER_LOG_POLICY_PATH=\$SANDBOX_HOME\/runner-log-policy\.mjs/);
-  assert.match(source, /await import\("file:\/\/" \+ process\.env\.RUNNER_LOG_POLICY_PATH\)/);
-  assert.match(source, /runner_task_branch_mismatch:/);
+  const executor = readFileSync(new URL("../../scripts/runner-execute-sandbox.mjs", import.meta.url), "utf8");
+  assert.match(executor, /from "\.\/runner-log-policy\.mjs"/);
+  assert.match(executor, /appendBoundedLog/);
+  assert.match(executor, /redactLogText/);
+  assert.match(executor, /runner_task_branch_mismatch/);
   assert.match(source, /WORKSPACE_PARENT_PATHS=\(\)/);
   assert.match(source, /while \[\[ "\$WORKSPACE_PARENT" != "\/" \]\]/);
   assert.ok(source.includes('sudo chmod o+x "$WORKSPACE_PARENT"'));
   assert.ok(source.includes("trap restore_workspace_parent_modes EXIT"));
+  assert.match(source, /GIT_CONFIG_KEY_0=safe\.directory/);
+  assert.match(source, /cd "\$WORKSPACE_DIR"/);
 });
 
 test("Runner log policy redacts credentials before persisting text", () => {
