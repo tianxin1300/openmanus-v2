@@ -168,7 +168,7 @@ export async function listTaskRecords(env, userId, repo) {
 
 export async function diagnoseTaskRecords(env, userId, repo) {
   if (!env?.TASKS || !userId || !repo) throw new Error("task_diagnostics_identity_invalid");
-  const taskIds = await readTaskCatalog(env, userId, repo);
+  const taskIds = await readTaskCatalog(env, userId, repo, { readOnly: true });
   const [records, indexed] = await Promise.all([
     Promise.all(taskIds.map((taskId) => getTaskRecord(env, userId, repo, taskId).catch(() => null))),
     readTaskIndex(env, userId, repo),
