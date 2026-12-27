@@ -81,7 +81,6 @@ export async function owned(id, url, env, user, capability, { requireRepositoryA
 }
 
 export const diagnoseTaskIndex = (url, env, user) => diagnoseTaskIndexForUser(url, env, user, { threadListAccess, authorize });
-
 export async function listTasks(url, env, user) {
   const singleRepo = url.searchParams.get("repo") || "";
   let repos;
@@ -126,7 +125,6 @@ export async function listTasks(url, env, user) {
   });
   return json({ repos, tasks: active });
 }
-
 export async function listRepoFiles(url, env, user) {
   const repo = url.searchParams.get("repo") || "";
   if (!repo) return json({ error: "repo_required" }, 400);
@@ -140,7 +138,6 @@ export async function listRepoFiles(url, env, user) {
   const files = await listRepositoryFiles(env, repo, headSha, { user });
   return json({ repo, branch: "main", headSha, files });
 }
-
 export async function readRepoFile(url, env, user) {
   const repo = url.searchParams.get("repo") || "";
   const path = url.searchParams.get("path") || "";
