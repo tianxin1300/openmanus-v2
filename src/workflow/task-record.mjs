@@ -42,7 +42,6 @@ export function assignMessageSeq(messages, nowIso = new Date().toISOString()) {
 }
 export class TaskRecord {
   constructor(state, env) { this.state = state; this.env = env; this.subscribers = new Set(); this.heartbeat = null; }
-
   async publish(events) {
     const stored = await appendEvents(this.state.storage, events);
     if (!this.subscribers.size) return stored;
@@ -54,22 +53,18 @@ export class TaskRecord {
     }
     return stored;
   }
-
   send(sub, text) {
     sub.writer.write(new TextEncoder().encode(text)).catch(() => this.dropStream(sub));
   }
-
   dropStream(sub) {
     this.subscribers.delete(sub);
     if (!this.subscribers.size && this.heartbeat) { clearInterval(this.heartbeat); this.heartbeat = null; }
   }
-
   endStream(sub) {
     this.send(sub, "event: end\ndata: {}\n\n");
     sub.writer.close().catch(() => {});
     this.dropStream(sub);
   }
-
   openStream(after) {
     const { readable, writable } = new TransformStream();
     const sub = { writer: writable.getWriter(), lastSeq: after, ready: false, dirty: false };
@@ -89,7 +84,6 @@ export class TaskRecord {
     })().catch(() => this.dropStream(sub));
     return new Response(readable, { headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no" } });
   }
-
   async fetch(request) {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname.endsWith("/workspace-exec/read")) {
@@ -232,6 +226,11 @@ export class TaskRecord {
       await scheduleTaskAlarm(this.state.storage, "workspace", now + 1000);
       return Response.json({ ok: true, status: state.status, alreadyStarted: false });
     }
+    if (url.pathname.endsWith("/workspace-exec/cancel")) {
+      const current = await this.state.storage.get("workspaceExec");
+      if (!current || current.status !== "pending") return Response.json({ ok: true, active: false, runId: current?.runId || null, toolCallId: current?.toolCallId || null });
+      const next = await finalizeWorkspaceExec({ storage: this.state.storage, state: current, status: "cancelled", error: "task_stopped_by_user" }); await clearTaskAlarm(this.state.storage, "workspace");
+      return Response.json({ ok: true, active: true, runId: current.runId || null, runUrl: current.runUrl || null, toolCallId: current.toolCallId, state: next }); }
     if (url.pathname.endsWith("/workspace-exec/finish")) {
       const body = await request.json().catch(() => ({}));
       const current = await this.state.storage.get("workspaceExec");

@@ -28,6 +28,8 @@ export function buildApprovalCard({
   commands = [],
   patchBlobSha = "",
   fileWrites = [],
+  fileWritePreviews = [],
+  approvalBinding = null,
   timeoutMs = null,
   highImpact = null,
 } = {}) {
@@ -53,6 +55,7 @@ export function buildApprovalCard({
   const patchSha = String(patchBlobSha || pendingAction?.knownParams?.patchBlobSha || "");
   const writes = (Array.isArray(fileWrites) && fileWrites.length ? fileWrites : (pendingAction?.knownParams?.fileWrites || []))
     .filter((w) => w?.path).map((w) => ({ path: String(w.path), content: String(w.content ?? "") }));
+  const previews = isCommand && Array.isArray(fileWritePreviews) && fileWritePreviews.length ? fileWritePreviews : (isCommand ? writes.map((w) => ({ path: w.path, bytes: new TextEncoder().encode(w.content).length, sha256: "", preview: w.content, previewTruncated: false, omittedChars: 0 })) : []);
   if (isCommand) {
     title = isHighImpact ? "高风险命令需批准" : "执行命令需批准";
     summary = (writes.length
@@ -67,7 +70,10 @@ export function buildApprovalCard({
     // The card shows every command in the batch; approval covers exactly
     // this list (plus the patch), nothing is truncated away.
     detail = [
-      ...writes.map((w) => "创建文件 " + w.path + "，内容一行 \"" + w.content + "\""),
+      ...previews.flatMap((w) => [
+        "写入文件 " + w.path + "（" + w.bytes + " 字节" + (w.sha256 ? "，SHA-256 " + w.sha256 : "") + "）",
+        "内容预览：\n" + w.preview + (w.previewTruncated ? "\n…（预览截断，省略 " + w.omittedChars + " 个字符）" : ""),
+      ]),
       ...(patchSha ? ["patch_blob_sha: " + patchSha] : []),
       ...batch.map((c, i) => (batch.length > 1 || writes.length ? (i + 1) + ". " : "") + c),
     ].join("\n");
@@ -101,7 +107,7 @@ export function buildApprovalCard({
     title,
     summary,
     detail: String(detail || "").slice(0, isCommand ? 12000 : 400),
-    ...(isCommand ? { commands: batch, ...(writes.length ? { fileWrites: writes } : {}), ...(patchSha ? { patch_blob_sha: patchSha } : {}), ...(Number.isFinite(timeoutMs ?? pendingAction?.knownParams?.timeoutMs) ? { timeout_ms: timeoutMs ?? pendingAction.knownParams.timeoutMs } : {}) } : {}),
+    ...(isCommand ? { commands: batch, ...(previews.length ? { fileWrites: previews } : {}), ...(approvalBinding ? { approvalBinding } : {}), ...(patchSha ? { patch_blob_sha: patchSha } : {}), ...(Number.isFinite(timeoutMs ?? pendingAction?.knownParams?.timeoutMs) ? { timeout_ms: timeoutMs ?? pendingAction.knownParams.timeoutMs } : {}) } : {}),
     riskLevel: isHighImpact ? "high" : "write",
     highImpact: isHighImpact,
     status: "pending",
@@ -110,5 +116,24 @@ export function buildApprovalCard({
       { id: "approve", label: isHighImpact ? "确认影响并批准" : "批准执行" },
       { id: "reject", label: "拒绝" },
     ],
+  };
+}
+
+// Resolved cards keep only byte counts and hashes: previews exist
+// solely on the pending card, never in history/audit copies.
+export function resolveApprovalCard(card, status) {
+  if (!card) return null;
+  const { fileWrites, detail, ...rest } = card;
+  return {
+    ...rest,
+    status,
+    resolvedAt: new Date().toISOString(),
+    ...(Array.isArray(fileWrites) && fileWrites.length
+      ? { fileWrites: fileWrites.map((w) => ({ path: w.path, bytes: w.bytes, sha256: w.sha256 })) }
+      : {}),
+    detail: [
+      ...(Array.isArray(fileWrites) ? fileWrites.map((w) => "写入文件 " + w.path + "（" + w.bytes + " 字节，SHA-256 " + (w.sha256 || "") + "）") : []),
+      ...(Array.isArray(card.commands) ? card.commands : []),
+    ].join("\n").slice(0, 2000),
   };
 }

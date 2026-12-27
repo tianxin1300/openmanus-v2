@@ -14,6 +14,7 @@ import { actor } from "./principal.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
 import { json } from "../shared/http.mjs";
 import { upsertTurnMessage } from "./turn-messages.mjs";
+import { verifyApprovalBinding } from "./approval-binding.mjs";
 
 const ACTIVE_TASK_STATES = new Set(["RECEIVED", "CONTEXT_BOUND", "PLANNED", "AUTHORIZED", "ASSIGNED", "EXECUTING", "VERIFYING"]);
 
@@ -144,6 +145,16 @@ async function resolveCommandPending({ env, user, repo, task, message, progress,
     });
   }
   const toolCallId = task.pendingAction.knownParams?.toolCallId || null;
+  const bindingCheck = await verifyApprovalBinding(task.pendingAction.knownParams?.approvalBinding || task.pendingAction.approvalCard?.approvalBinding, {
+    commands,
+    fileWrites: task.pendingAction.knownParams?.fileWrites || [],
+    patchBlobSha: task.pendingAction.knownParams?.patchBlobSha || "",
+  });
+  if (!bindingCheck.ok) {
+    const reply = "批准的内容和现在要执行的不一致（" + bindingCheck.reasons.join("；") + "），整批已拒绝、没有执行任何命令。请重新发起写批，核对新审批卡后再批准。";
+    const next = await updateTaskRecord(env, task, null, { pendingAction: null, messages: appendTurn(task, turnId, message, reply), lastTurnId: turnId, lastTurnStatus: "complete" });
+    return json({ kind: "running_chat", taskId: task.taskId, status: next.status, task: next, turnId, progress, pendingAction: null, pendingActionCleared: true, reply });
+  }
   const startedMs = Date.now();
   await emitThreadEvents(env, task, [
     { type: "tool.approval.approved", data: { actionId: task.pendingAction.actionId, toolCallId, tool: "workspace_exec", commands } },
@@ -202,6 +213,11 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
 
   // 1) Resolve an existing pending tool/command approval if the user replied explicitly.
   const pending = task.pendingAction;
+  if (pending?.status === "pending" && ["CANCELLED", "FAILED", "EXPIRED", "TIMED_OUT"].includes(task.status) && !looksLikeCancelIntent(message)) {
+    const reply = "任务已停止，待批卡片已作废，这次没有执行任何操作。发新消息就能开始下一轮。";
+    const next = await updateTaskRecord(env, task, null, { pendingAction: null, messages: appendTurn(task, turnId, message, reply), lastTurnId: turnId, lastTurnStatus: "complete" }).catch(() => task);
+    return json({ kind: "running_chat", taskId, status: next.status, route: "approval_void", task: next, turnId, progress, pendingAction: null, pendingActionCleared: true, reply });
+  }
   if (pending && pending.status === "pending") {
     const decision = inferApprovalDecision(message);
     if (pending.actionType === "command_confirmation" && !looksLikeCancelIntent(message) && (isCommandExplainIntent(message) || isCommandExecuteIntent(message) || decision === "approve")) {

@@ -14,6 +14,27 @@ const budget = createLogBudget();
 let beforeSha = "";
 let afterSha = "";
 let failed = false;
+let activeChild = null;
+let residualProcesses = 0;
+// Stop means the whole process group dies, not just the direct child:
+// commands spawn detached (own group) and termination signals the
+// group, escalates to SIGKILL, then counts what is still alive.
+function killProcessGroup(child, signal) {
+  if (!child?.pid) return;
+  try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch {} }
+}
+function countResidual(child) {
+  if (!child?.pid) return 0;
+  try { process.kill(-child.pid, 0); return 1; } catch { return 0; }
+}
+for (const signal of ["SIGTERM", "SIGINT"]) {
+  process.on(signal, () => {
+    if (activeChild) {
+      killProcessGroup(activeChild, "SIGTERM");
+      setTimeout(() => killProcessGroup(activeChild, "SIGKILL"), 3000).unref?.();
+    }
+  });
+}
 
 if (!resultDir || resultDir === workspaceDir) throw new Error("runner_result_directory_invalid");
 mkdirSync(resultDir, { recursive: true });
@@ -58,13 +79,15 @@ async function runCommand(binary, args, index, command) {
   const tails = { stdout: "", stderr: "" };
   const pending = { stdout: "", stderr: "" };
   let logError = null;
-  const child = spawn(binary, args, { cwd: workspaceDir, env: process.env, timeout: timeoutMs, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(binary, args, { cwd: workspaceDir, env: process.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  activeChild = child;
+  const killTimer = setTimeout(() => { killProcessGroup(child, "SIGTERM"); setTimeout(() => killProcessGroup(child, "SIGKILL"), 3000).unref?.(); }, timeoutMs);
   const consume = (stream) => (chunk) => {
     try {
       const appended = appendBoundedLog(budget, stream === "stdout" ? stdoutPath : stderrPath, chunk);
       if (!appended.ok) {
         logError = "runner_log_size_limit_exceeded";
-        child.kill("SIGTERM");
+        killProcessGroup(child, "SIGTERM");
         return;
       }
       const value = appended.text;
@@ -74,7 +97,7 @@ async function runCommand(binary, args, index, command) {
       if (parts.length) emit("output", { index, stream, lines: parts });
     } catch (error) {
       logError = String(error?.message || "runner_log_write_failed");
-      child.kill("SIGTERM");
+      killProcessGroup(child, "SIGTERM");
     }
   };
   child.stdout.on("data", consume("stdout"));
@@ -82,6 +105,10 @@ async function runCommand(binary, args, index, command) {
   let spawnError = null;
   child.on("error", (error) => { spawnError = error; });
   const exitCode = await new Promise((resolveExit) => child.on("close", (code) => resolveExit(code ?? 1)));
+  clearTimeout(killTimer);
+  residualProcesses = countResidual(child);
+  if (residualProcesses) { killProcessGroup(child, "SIGKILL"); await new Promise((r) => setTimeout(r, 200)); residualProcesses = countResidual(child); }
+  activeChild = null;
   for (const stream of ["stdout", "stderr"]) if (pending[stream]) emit("output", { index, stream, lines: [pending[stream]] });
   const durationMs = Date.now() - startedAt;
   const timedOut = durationMs >= timeoutMs - 100 && exitCode !== 0;
@@ -205,6 +232,7 @@ try {
     beforeSha,
     afterSha: afterSha || beforeSha,
     changedPaths: [],
+    residualProcesses,
     ok: !failed,
     exitCode: failed ? (results.at(-1)?.exitCode || 1) : 0,
     stdout: results.map((item) => item.stdout || "").filter(Boolean).join("\n").slice(-8000),

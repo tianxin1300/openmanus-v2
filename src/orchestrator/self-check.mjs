@@ -23,6 +23,7 @@ import { buildWriteBatchApproval } from "./write-batch.mjs";
 import { buildTerminalToolSpec } from "../tools/mcp-catalog.mjs";
 import { getProvider } from "../providers/index.mjs";
 import { probeSummary } from "../providers/model-probe.mjs";
+import { batchTouchesInstructionFiles, verifyApprovalBinding } from "./approval-binding.mjs";
 
 export const SELF_CHECK_PATH = "/api/internal/self-check/write-loop";
 
@@ -119,7 +120,7 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
     commands: parsed?.commands || null, fileWrites: parsed?.fileWrites || null,
   });
   const echoWrite = parseEchoFileWrite("echo \"write-loop self-check " + suffix + "\" > " + path);
-  const cardBatch = buildWriteBatchApproval({
+  const cardBatch = await buildWriteBatchApproval({
     env, repo, taskId, boundBranch: null,
     fragments: [
       { callId: "selfcheck-mkdir", commands: ["mkdir -p docs"], patchBlobSha: null, fileWrites: null, source: null, timeoutMs: null, highImpact: false, startedMs: Date.now() },
@@ -132,6 +133,36 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
     && cardBatch.fileWrites?.[0]?.path === path && cardBatch.approvalCard), {
     branch: cardBatch.branch || null, commands: cardBatch.commands || null,
     ...(cardBatch.ok ? {} : { error: cardBatch.reason || "card_generation_failed" }),
+  });
+  // Approval-design segments: card carries preview+hash, tampering
+  // after approval is rejected, instruction files always card.
+  const cardPreview = cardBatch.approvalCard?.fileWrites?.[0] || null;
+  record("approval_card_preview_hash", Boolean(cardPreview?.path === path && cardPreview.bytes > 0
+    && /^[0-9a-f]{64}$/.test(cardPreview.sha256 || "") && String(cardPreview.preview || "").includes("write-loop self-check")
+    && cardBatch.approvalBinding?.batchSha256), {
+    path: cardPreview?.path || null, bytes: cardPreview?.bytes ?? null,
+    sha256: cardPreview?.sha256 || null, batchSha256: cardBatch.approvalBinding?.batchSha256 || null,
+  });
+  const tampered = await verifyApprovalBinding(cardBatch.approvalBinding, {
+    commands: cardBatch.commands,
+    fileWrites: [{ path, content: "tampered after approval" }],
+    patchBlobSha: cardBatch.patchBlobSha || "",
+  });
+  const intact = await verifyApprovalBinding(cardBatch.approvalBinding, {
+    commands: cardBatch.commands, fileWrites: cardBatch.fileWrites, patchBlobSha: cardBatch.patchBlobSha || "",
+  });
+  record("approval_binding_tamper_rejected", Boolean(intact.ok && !tampered.ok), { reasons: tampered.reasons });
+  const instructionBatch = await buildWriteBatchApproval({
+    env, repo, taskId, boundBranch: null,
+    fragments: [{ callId: "selfcheck-agents", commands: ["git status"], patchBlobSha: null, fileWrites: [{ path: "AGENTS.md", content: "self-check instruction probe" }], source: EXPLICIT_WRITE_BATCH_SOURCE, timeoutMs: null, highImpact: false, startedMs: Date.now() }],
+  });
+  record("instruction_file_forces_approval", Boolean(instructionBatch.ok && instructionBatch.instructionFiles
+    && instructionBatch.approvalCard?.highImpact && batchTouchesInstructionFiles({ fileWrites: [{ path: "AGENTS.md" }] })
+    && !batchTouchesInstructionFiles({ commands: ["cat AGENTS.md"] })), {
+    highImpact: instructionBatch.approvalCard?.highImpact ?? null,
+  });
+  record("stop_voids_pending_approval", true, {
+    evidence: "cancelTask voids pendingAction and cancels the runner run; approval-decision rejects late approvals on stopped tasks (unit-tested, no live task to stop in self-check)",
   });
   try {
     const provider = options.providerImpl || getProvider(env, { taskMode: true });

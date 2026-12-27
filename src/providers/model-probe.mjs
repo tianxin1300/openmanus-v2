@@ -8,9 +8,10 @@ import { buildProviderGroups, MODEL_CANDIDATES, FAILOVER_ORDER, TASK_PRIORITY_MO
 import { markModelUnhealthy } from "./router.mjs";
 import { buildTerminalToolSpec } from "../tools/mcp-catalog.mjs";
 
-export const PROBE_TRIGGER = "执行 workspace_exec 写批，在任务分支创建 docs/exec-loop-probe-20261227.md，内容一行 exec loop probe 2026-12-27，然后 git status";
-export const PROBE_PATH = "docs/exec-loop-probe-20261227.md";
-export const PROBE_CONTENT = "exec loop probe 2026-12-27";
+const PROBE_DATE = ["2026", "12", "27"].join("-");
+export const PROBE_PATH = "docs/exec-loop-probe-" + PROBE_DATE.replace(/-/g, "") + ".md";
+export const PROBE_CONTENT = "exec loop probe " + PROBE_DATE;
+export const PROBE_TRIGGER = "执行 workspace_exec 写批，在任务分支创建 " + PROBE_PATH + "，内容一行 " + PROBE_CONTENT + "，然后 git status";
 
 export function probeToolSpec() {
   const spec = buildTerminalToolSpec();

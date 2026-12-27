@@ -12,6 +12,7 @@ import { batchHasDeploymentCommand, commandBatchNeedsImpactConfirmation, isDeplo
 import { parseExplicitExecIntent, parseEchoFileWrite, validateExplicitFileWrites } from "./explicit-exec-intent.mjs";
 import { explicitFileAlreadyExists } from "./explicit-write-batch.mjs";
 import { buildApprovalCard } from "./approval-card.mjs";
+import { batchTouchesInstructionFiles } from "./approval-binding.mjs";
 import { json } from "../shared/http.mjs";
 import { emitThreadEvents, extractReadOutcome, extractTargetMeta, safeAudit, summarizePrResult, prObjectFromReadback, runReadOnlyWorkspaceExec } from "./tool-loop-helpers.mjs";
 import { getLatestEventSeq, enforceExecutionEvidence } from "./evidence-gate.mjs";
@@ -115,7 +116,7 @@ export async function runChatToolLoop({
       return json({ kind: "chat", reply, toolsMounted: false, hasToolCalls: false, toolCalls: [], modelUsed: null, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
     }
     await deltaQueue.narrate(narration, 0);
-    await safeAudit(env, targetTask, "tool.call.forced_explicit", { tool_call_id: explicitCall.id, tool_name: "workspace_exec", commands: explicitExec.commands, ...(explicitExec.fileWrites ? { fileWrites: explicitExec.fileWrites, source: explicitExec.source } : {}) });
+    await safeAudit(env, targetTask, "tool.call.forced_explicit", { tool_call_id: explicitCall.id, tool_name: "workspace_exec", commands: explicitExec.commands, ...(explicitExec.fileWrites ? { fileWrites: explicitExec.fileWrites.map((w) => ({ path: w.path, bytes: new TextEncoder().encode(w.content).length })), source: explicitExec.source } : {}) });
   }
   const augmentContent = (content, extra) => {
     try {
@@ -275,7 +276,7 @@ export async function runChatToolLoop({
         const execCmds = cmdCheck.commandStrings || cmds;
         execArgs.commands = execCmds;
         // A patch always forces write approval, even with read-only commands.
-        if (!patchBlobSha && !fileWrites && !soleDeploy && !roundHasWriteIntent && isReadOnlyCommandBatch(cmdCheck.commands)) {
+        if (!patchBlobSha && !fileWrites && !soleDeploy && !roundHasWriteIntent && isReadOnlyCommandBatch(cmdCheck.commands) && !batchTouchesInstructionFiles({ commands: execCmds })) {
           try {
             const { res, execBranch, output, executionPath, durationMs } = await raceCancel(runReadOnlyWorkspaceExec({
               env, user, repo, targetTask, boundBranch, callId, commands: execCmds, executeWorkspace, callTool, runnerDispatch, signal: abortController.signal, turnId, modelMs, timeoutMs,

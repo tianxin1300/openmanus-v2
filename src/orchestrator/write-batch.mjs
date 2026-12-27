@@ -4,6 +4,7 @@ import { buildPendingAction } from "./pending-action.mjs";
 import { buildApprovalCard } from "./approval-card.mjs";
 import { batchHasDeploymentCommand } from "./command-confirmation.mjs";
 import { resolveWriteBranch } from "./branch-fallback.mjs";
+import { batchTouchesInstructionFiles, buildApprovalBinding, buildFileWritePreviews } from "./approval-binding.mjs";
 
 // One approval card per write batch per round. When the model splits a
 // write into several workspace_exec calls in the same round (mkdir in one
@@ -60,15 +61,21 @@ export function mergeWriteFragments(fragments = []) {
 // conversation has one, otherwise an auto code/task-<id> branch. Card,
 // pendingAction.knownParams.branch and the approved execution all carry
 // this same branch; writes never land on main.
-export function buildWriteBatchApproval({ env, repo, taskId, boundBranch = null, fragments = [] }) {
+export async function buildWriteBatchApproval({ env, repo, taskId, boundBranch = null, fragments = [] }) {
   const merged = mergeWriteFragments(fragments);
   if (!merged.ok) return merged;
   const redactedCmds = merged.commands.map((c) => redactAllSecrets(c, env));
   const branch = merged.soleDeploy
     ? (boundBranch && boundBranch !== "main" ? boundBranch : null)
     : resolveWriteBranch({ boundBranch, taskId });
+  // Instruction-file writes always card as high impact; they can never
+  // ride a read-only/low-risk shortcut.
+  const instructionFiles = batchTouchesInstructionFiles({ commands: merged.commands, fileWrites: merged.fileWrites });
   const highImpact = batchHasDeploymentCommand(merged.commands)
+    || instructionFiles
     || fragments.some((f) => f.highImpact);
+  const approvalBinding = await buildApprovalBinding({ commands: redactedCmds, fileWrites: merged.fileWrites, patchBlobSha: merged.patchBlobSha || "" });
+  const fileWritePreviews = await buildFileWritePreviews(merged.fileWrites, env);
   const pendingAction = buildPendingAction({
     actionType: "command_confirmation",
     knownParams: {
@@ -78,6 +85,7 @@ export function buildWriteBatchApproval({ env, repo, taskId, boundBranch = null,
       commands: redactedCmds,
       patchBlobSha: merged.patchBlobSha,
       ...(merged.fileWrites.length ? { fileWrites: merged.fileWrites } : {}),
+      approvalBinding,
       ...(merged.source ? { source: merged.source } : {}),
       timeoutMs: merged.timeoutMs,
       toolCallId: merged.toolCallIds[0] || null,
@@ -94,12 +102,14 @@ export function buildWriteBatchApproval({ env, repo, taskId, boundBranch = null,
     commands: redactedCmds,
     patchBlobSha: merged.patchBlobSha || "",
     fileWrites: merged.fileWrites,
+    fileWritePreviews,
+    approvalBinding,
     timeoutMs: merged.timeoutMs,
     highImpact,
   });
   pendingAction.highImpact = highImpact;
   pendingAction.approvalCard = approvalCard;
-  return { ok: true, pendingAction, approvalCard, branch, commands: redactedCmds, fileWrites: merged.fileWrites, source: merged.source, patchBlobSha: merged.patchBlobSha, timeoutMs: merged.timeoutMs, toolCallIds: merged.toolCallIds };
+  return { ok: true, pendingAction, approvalCard, branch, commands: redactedCmds, fileWrites: merged.fileWrites, approvalBinding, instructionFiles, source: merged.source, patchBlobSha: merged.patchBlobSha, timeoutMs: merged.timeoutMs, toolCallIds: merged.toolCallIds };
 }
 
 // Resolve one round's collected write fragments. Returns the clarify
@@ -112,7 +122,7 @@ export async function resolveWriteBatchRound({
   executedCalls, messages, persist, emitThreadEvents, modelUsed, boundPayload,
   timing, turnStartedMs, toolCount, toolCache,
 }) {
-  const batch = buildWriteBatchApproval({ env, repo, taskId: targetTask.taskId, boundBranch, fragments });
+  const batch = await buildWriteBatchApproval({ env, repo, taskId: targetTask.taskId, boundBranch, fragments });
   if (!batch.ok) {
     for (const fragment of fragments) {
       await emitThreadEvents(env, targetTask, [
@@ -128,7 +138,7 @@ export async function resolveWriteBatchRound({
   const { pendingAction, approvalCard } = batch;
   await emitThreadEvents(env, targetTask, fragments.map((fragment) => ({
     type: "tool.approval.requested",
-    data: { toolCallId: fragment.callId, tool: "workspace_exec", commands: fragment.commands.map((c) => redactAllSecrets(c, env)), branch: batch.branch, ...(batch.fileWrites?.length ? { fileWrites: batch.fileWrites } : {}), ...(batch.source ? { source: batch.source } : {}), ...(batch.patchBlobSha ? { patch_blob_sha: batch.patchBlobSha } : {}), approvalCard },
+    data: { toolCallId: fragment.callId, tool: "workspace_exec", commands: fragment.commands.map((c) => redactAllSecrets(c, env)), branch: batch.branch, ...(batch.fileWrites?.length ? { fileWrites: batch.approvalBinding.files } : {}), ...(batch.source ? { source: batch.source } : {}), ...(batch.patchBlobSha ? { patch_blob_sha: batch.patchBlobSha } : {}), approvalCard },
   })));
   const saved = await persist({ reply: approvalCard.summary, kind: "clarify", thread: canonicalThread, modelUsed, pendingAction });
   return json({
@@ -162,6 +172,7 @@ export function roundHasWriteIntent(groups, { validateCommandBatch, isReadOnlyCo
     const cmds = (Array.isArray(args.commands) ? args.commands : []).map((c) => String(c)).filter(Boolean);
     if (cmds.some((c) => parseEchoFileWrite(c))) return true;
     const check = validateCommandBatch(cmds);
+    if (batchTouchesInstructionFiles({ commands: cmds })) return true;
     return !check.ok || !isReadOnlyCommandBatch(check.commands);
   });
 }

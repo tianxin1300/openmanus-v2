@@ -14,15 +14,14 @@ import { humanizeToolError } from "./humanize-error.mjs";
 import { getGitHubAppStatus, githubAppAccess } from "./github-app.mjs";
 import { syncPendingDocsCi } from "./async-ci.mjs";
 import { diagnoseTaskIndexForUser } from "./task-diagnostics.mjs";
+import { stopRunnerExecution } from "./task-stop.mjs";
 import { RUNNING_TASK_STATUSES, TERMINAL_TASK_STATUSES, classifyStaleTask, reconcileStaleTask, clearFinishedTaskRecords } from "./stale-tasks.mjs";
-
 async function repositoryAccess(env, user, repo) {
   if (typeof repo !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
     return { ok: false, status: 403, reason: "invalid_repository" };
   }
   return githubAppAccess(env, user, repo);
 }
-
 async function threadReadAccess(env, user, repo) {
   if (user.actorType !== "user") return repositoryAccess(env, user, repo);
   const response = await getGitHubAppStatus(env, user);
@@ -36,7 +35,6 @@ async function threadReadAccess(env, user, repo) {
     ? { ok: true, historicalReadOnly: true }
     : { ok: false, status: 403, reason: "repository_not_available_for_history" };
 }
-
 async function threadListAccess(env, user, repo) {
   if (user.actorType !== "service") return threadReadAccess(env, user, repo);
   const allowedRepos = String(env.AUTH_ALLOWED_REPOS || "").split(",").map((item) => item.trim());
@@ -44,7 +42,6 @@ async function threadListAccess(env, user, repo) {
     ? { ok: true, serviceIndexReadOnly: true }
     : { ok: false, status: 403, reason: "repository_not_available_for_service_index" };
 }
-
 function authorize(user, capability, resource) {
   return evaluatePolicy({
     principal: { tenantId: user.userId, userId: user.userId, actorId: user.actorId, capabilitySet: [capability], resourceScope: resource },
@@ -52,7 +49,6 @@ function authorize(user, capability, resource) {
     resource,
   });
 }
-
 export async function owned(id, url, env, user, capability, { requireRepositoryAccess = true, localOnly = false } = {}) {
   const repo = url.searchParams.get("repo") || "";
   if (!repo) return { error: json({ error: "repo_required" }, 400) };
@@ -79,7 +75,6 @@ export async function owned(id, url, env, user, capability, { requireRepositoryA
   }
   return { task, repo, resource };
 }
-
 export const diagnoseTaskIndex = (url, env, user) => diagnoseTaskIndexForUser(url, env, user, { threadListAccess, authorize });
 export async function listTasks(url, env, user) {
   const singleRepo = url.searchParams.get("repo") || "";
@@ -173,7 +168,6 @@ export async function readRepoFile(url, env, user) {
     throw err;
   }
 }
-
 export async function listPlugins(env, user) {
   const response = await getGitHubAppStatus(env, user);
   const connection = await response.json();
@@ -462,16 +456,20 @@ export async function requestDeploy(id, url, env, user) {
   return executeTaskDeploy(r.task, r.resource, env, user);
 }
 
-export async function cancelTask(id, url, env, user) {
+export async function cancelTask(id, url, env, user, options = {}) {
   const r = await owned(id, url, env, user, "task:cancel");
   if (r.error) return r.error;
-  if (["AWAITING_APPROVAL", "DELIVERED", "PARTIALLY_DELIVERED", "BLOCKED", "FAILED", "CANCELLED", "TIMED_OUT", "EXPIRED"].includes(r.task.status)) {
+  if (["DELIVERED", "PARTIALLY_DELIVERED", "BLOCKED", "FAILED", "CANCELLED", "TIMED_OUT", "EXPIRED"].includes(r.task.status) && !r.task.pendingAction) {
     return json({ error: "task_not_cancellable", message: "当前任务已结束（" + r.task.status + "），已不能取消；已有文件改动仍保留在分支中。" }, 409);
   }
   if (!authorize(user, "audit:append", r.resource).allowed || !authorize(user, "task:advance", r.resource).allowed) return json({ error: "policy_denied" }, 403);
-  try { await auditFor(env, r.task).write(buildEventEnvelope(r.task, "task.cancel.requested", {})); }
+  const voidedApprovals = r.task.pendingAction?.status === "pending" ? 1 : 0;
+  try { await auditFor(env, r.task).write(buildEventEnvelope(r.task, "task.cancel.requested", { voidedApprovals })); }
   catch { return json({ error: "audit_unavailable", message: "取消前审计写入失败，已停止。" }, 503); }
-  const next = await updateTaskRecord(env, r.task, "CANCELLED", { cancelRequestedAt: new Date().toISOString(), cancelledTurnId: r.task.lastTurnId || "cancelled", lastTurnStatus: "cancelled", pendingAction: null }); return json({ taskId: id, status: next.status });
+  const { runnerRunId, runnerCancelled, residualProcesses } = await stopRunnerExecution(env, user, r.repo, r.task, options);
+  const stopReport = { voidedApprovals, runnerRunId, runnerCancelled, residualProcesses };
+  const next = await updateTaskRecord(env, r.task, "CANCELLED", { cancelRequestedAt: new Date().toISOString(), cancelledTurnId: r.task.lastTurnId || "cancelled", lastTurnStatus: "cancelled", pendingAction: null, stopReport });
+  return json({ taskId: id, status: next.status, ...stopReport });
 }
 
 export { RUNNING_TASK_STATUSES, TERMINAL_TASK_STATUSES };

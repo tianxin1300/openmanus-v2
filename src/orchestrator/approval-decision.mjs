@@ -8,6 +8,8 @@ import { executeApprovedMcpWrite, emitThreadEvents } from "./tool-loop.mjs";
 import { owned } from "./tasks.mjs";
 import { resolveWriteBranch } from "./branch-fallback.mjs";
 import { upsertTurnMessage } from "./turn-messages.mjs";
+import { verifyApprovalBinding } from "./approval-binding.mjs";
+import { resolveApprovalCard } from "./approval-card.mjs";
 
 export async function decideTaskApproval(id, request, url, env, user, options = {}) {
   const r = await owned(id, url, env, user, "task:approve");
@@ -21,6 +23,9 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
     return json({ error: "invalid_decision", message: "decision 必须为 approve 或 reject。" }, 400);
   }
   const task = r.task;
+  if (["CANCELLED", "FAILED", "EXPIRED", "TIMED_OUT"].includes(task.status)) {
+    return json({ error: "approval_void_task_stopped", message: "任务已停止，待批卡片已作废，这次批准没有执行任何操作。", pendingActionCleared: true, approvalCard: resolveApprovalCard(task.pendingAction?.approvalCard || null, "void") }, 409);
+  }
   const pendingAction = task.pendingAction;
   if (!pendingAction || pendingAction.status !== "pending") {
     return json({ error: "no_pending_approval", message: "当前没有等待批准的操作。" }, 409);
@@ -53,7 +58,7 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
       { type: "tool.approval.rejected", data: { actionId: pendingAction.actionId, toolCallId: id, tool: pendingAction.knownParams?.toolName || "workspace_exec", commands: pendingAction.knownParams?.commands || [] } }
     )));
     const reply = "已拒绝执行「" + toolLabel + "」，未对仓库或 PR 做任何修改。";
-    const resolvedCard = baseCard ? { ...baseCard, status: "rejected", resolvedAt: new Date().toISOString() } : null;
+    const resolvedCard = resolveApprovalCard(baseCard, "rejected");
     const saved = await persistDecision({ reply, kind: "chat", pendingAction: null });
     return json({
       kind: "chat",
@@ -98,7 +103,7 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
       conversationThread: task,
       pendingAction,
       provider,
-      boundPayload: { approvalCard: baseCard ? { ...baseCard, status: "approved", resolvedAt: new Date().toISOString() } : null, decision: "approve" },
+      boundPayload: { approvalCard: resolveApprovalCard(baseCard, "approved"), decision: "approve" },
       persist: persistDecision,
       callTool: options.callTool,
     });
@@ -119,6 +124,14 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
     // branch or auto code/task-<id>); legacy pending actions without one
     // resolve the same way here. Never main, never ask the user.
     const branch = resolveWriteBranch({ boundBranch: pendingAction.knownParams?.branch || task.branch || task.boundBranch, taskId: task.taskId });
+    const bindingCheck = await verifyApprovalBinding(pendingAction.knownParams?.approvalBinding || baseCard?.approvalBinding, {
+      commands, fileWrites: fileWrites || [], patchBlobSha: patchBlobSha || "",
+    });
+    if (!bindingCheck.ok) {
+      const reply = "批准的内容和现在要执行的不一致（" + bindingCheck.reasons.join("；") + "），整批已拒绝、没有执行任何命令。请重新发起写批，核对新审批卡后再批准。";
+      const saved = await persistDecision({ reply, kind: "chat", pendingAction: null });
+      return json({ kind: "chat", ok: false, execStatus: 409, decision: "approve", reply, approvalCard: resolveApprovalCard(baseCard, "void"), pendingAction: null, pendingActionCleared: true, threadId: saved.taskId, repo: saved.repo, task: saved, hasEvents: false });
+    }
     const startedMs = Date.now();
     await emitThreadEvents(env, task, toolCallIds.flatMap((id) => [
       { type: "tool.approval.approved", data: { actionId: pendingAction.actionId, toolCallId: id, tool: "workspace_exec", commands, branch, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } },
@@ -159,7 +172,7 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
       retryable,
       decision: "approve",
       reply: execResult.reply,
-      approvalCard: baseCard ? { ...baseCard, status: retryable ? "pending" : "approved", ...(retryable ? {} : { resolvedAt: new Date().toISOString() }) } : null,
+      approvalCard: retryable ? baseCard : resolveApprovalCard(baseCard, "approved"),
       pendingAction: retryable ? pendingAction : null,
       pendingActionCleared: !retryable,
       ...(exec ? { commandExecution: { status: exec.status, runId: exec.run_id, runUrl: exec.run_url, branch, afterSha: exec.after_sha || null, ...(patchBlobSha ? { patchBlobSha } : {}), changedPaths: exec.changed_paths || [], output: outputLines.join("\n") } } : {}),

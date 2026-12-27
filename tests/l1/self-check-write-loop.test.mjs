@@ -73,6 +73,7 @@ test("self-check runs approved-write path, records segments, cleans branch", asy
   assert.deepEqual(body.segments.map((s) => s.segment), [
     "model_probe_summary",
     "create_task_record", "explicit_template_parse", "approval_card_generation",
+    "approval_card_preview_hash", "approval_binding_tamper_rejected", "instruction_file_forces_approval", "stop_voids_pending_approval",
     "model_tool_call_generation",
     "blob_upload_start", "blob_upload_append", "blob_upload_finalize",
     "execute_confirmed_command", "verify_branch_head", "cleanup_delete_branch",
