@@ -60,8 +60,9 @@ let logCount = 0;
 try {
   for (const name of names) {
     if (!allowed.test(name)) throw new Error("runner_result_filename_invalid");
-    const fd = openSync(join(sourceDir, name), constants.O_RDONLY | constants.O_NOFOLLOW);
+    let fd;
     try {
+      fd = openSync(join(sourceDir, name), constants.O_RDONLY | constants.O_NOFOLLOW);
       if (!fstatSync(fd).isFile()) throw new Error("runner_result_entry_not_regular_file");
       if (name.startsWith("command-")) logCount += 1;
       const bytes = readFileSync(fd);
@@ -70,7 +71,7 @@ try {
     } catch (error) {
       if (error?.code === "ELOOP" || error?.code === "EISDIR") throw new Error("runner_result_entry_not_regular_file");
       throw error;
-    } finally { closeSync(fd); }
+    } finally { if (fd !== undefined) closeSync(fd); }
   }
   if (names.length === 0) throw new Error("runner_result_file_list_empty");
   if (commandCount > 0 && logCount === 0) throw new Error("runner_result_command_logs_missing");
