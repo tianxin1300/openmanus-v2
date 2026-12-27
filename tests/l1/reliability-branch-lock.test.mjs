@@ -103,12 +103,18 @@ test("branch owner lease has a bounded TTL, heartbeat extends it, and an expired
   assert.ok(lease.expiresAt > Date.now());
   assert.ok(lease.expiresAt <= Date.now() + 30000);
 
-  const heartbeat = await post("/branch-lock/heartbeat", owner);
+  const originalNow = Date.now;
+  let heartbeat;
+  try {
+    Date.now = () => originalNow() + 1000;
+    heartbeat = await post("/branch-lock/heartbeat", owner);
+  } finally {
+    Date.now = originalNow;
+  }
   assert.equal(heartbeat.status, 200);
   const renewed = await heartbeat.json();
   assert.ok(renewed.expiresAt > lease.expiresAt);
 
-  const originalNow = Date.now;
   try {
     Date.now = () => renewed.expiresAt + 1;
     const staleHeartbeat = await post("/branch-lock/heartbeat", owner);
