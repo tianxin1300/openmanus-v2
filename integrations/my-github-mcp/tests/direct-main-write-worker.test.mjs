@@ -72,6 +72,19 @@ async function invoke(args, env) {
   return response.json();
 }
 
+test("tools/list advertises the credential and optional recovery switch as the direct write contract", async () => {
+  const response = await worker.fetch(new Request("https://mcp.internal/mcp", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + KEY, "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  }), envFor(fakeGitHub()));
+  const payload = await response.json();
+  const tool = payload.result.tools.find(item => item.name === "direct_main_write");
+  assert.ok(tool);
+  assert.deepEqual(tool.inputSchema.required, ["repo", "expected_sha", "approval_credential", "changes"]);
+  assert.equal(tool.inputSchema.properties.smoke_failure_injection.type, "boolean");
+});
+
 test("direct bearer invokes direct_main_write with MCP-side approval credential and no signed context", async () => {
   const github = fakeGitHub();
   const originalFetch = globalThis.fetch;
