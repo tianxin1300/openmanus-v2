@@ -119,7 +119,7 @@ test("chat and clarify threads persist in TaskRecord without branch, PR, taskId,
     const r2 = await worker.fetch(new Request("https://v2.example/api/chat", {
       method: "POST",
       headers: { "content-type": "application/json", "Cf-Access-Jwt-Assertion": access.jwt },
-      body: JSON.stringify({ message: "再详细一点", repo, threadId: d1.threadId }),
+      body: JSON.stringify({ message: "再详细一点", repo, threadId: d1.threadId, conversationId: d1.threadId }),
     }), env);
     assert.equal(r2.status, 200);
     const d2 = await r2.json();
