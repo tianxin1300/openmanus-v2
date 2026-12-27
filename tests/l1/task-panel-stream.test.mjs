@@ -6,7 +6,8 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTaskStreams } from "../../frontend/js/task-stream.mjs";
-import { createTaskState, reduceTaskEvent, acceptTaskEvent, runtimeLabel, applyTaskSummary } from "../../frontend/js/task-panel.mjs";
+import { createTaskState, reduceTaskEvent, acceptTaskEvent, runtimeLabel, applyTaskSummary, stripAnsi, classifyCardKind, createInlineActionCards, renderActionCard } from "../../frontend/js/task-panel.mjs";
+import { rotationFor } from "../../src/shared/turn-budget.mjs";
 import { runTaskApprove, runTaskDeploy } from "../../frontend/js/task-actions.mjs";
 
 class FakeEventSource {
@@ -44,32 +45,56 @@ test("assistant stream replaces its placeholder with incremental text and can be
   stream.finish(); assert.equal(element.removed, true);
 });
 
-test("chat panel shows the thinking phase immediately and records streamed assistant deltas", () => {
+test("chat lane emits no action cards or floating panel and streams assistant deltas", () => {
   const state = createTaskState({ taskId: "chat-1", repo: "o/r", status: "RUNNING", phase: "thinking" });
-  assert.equal(state.steps[0].title, "思考中");
-  reduceTaskEvent(state, { seq: 1, type: "assistant.delta", data: { text: "main" } });
-  reduceTaskEvent(state, { seq: 2, type: "assistant.delta", data: { text: " branch" } });
-  assert.equal(state.streamingText, "main branch");
+  assert.equal(state.steps.length, 0);
+  reduceTaskEvent(state, { seq: 1, type: "assistant.delta", data: { text: "你好" } });
+  reduceTaskEvent(state, { seq: 2, type: "assistant.delta", data: { text: "，世界" } });
+  assert.equal(state.streamingText, "你好，世界");
+  assert.equal(state.steps.length, 0);
+  const srcPanel = readFileSync(new URL("../../frontend/js/task-panel.mjs", import.meta.url), "utf8");
+  assert.equal(srcPanel.includes("bg-task-panel"), false);
+  assert.equal(srcPanel.includes("bg-task-toggle"), false);
+  assert.equal(srcPanel.includes("createTaskPanel("), false);
 });
 
-test("panel reducer groups command output into collapsible steps and tracks status/CI/deploy", () => {
-  const state = createTaskState({ taskId: "t1", repo: "o/r", instruction: "run tests", status: "EXECUTING", createdAt: "2026-01-01T00:00:00.000Z" });
+test("inline action cards classify command/file/test/commit, strip ANSI, dedupe, and keep warnings folded", () => {
+  assert.equal(stripAnsi("\u001b[32mmain\u001b[0m"), "main");
+  assert.equal(classifyCardKind({ command: "git branch --show-current" }), "command");
+  assert.equal(classifyCardKind({ command: "npm test" }), "test");
+  assert.equal(classifyCardKind({ tool: "update_file" }), "file");
+  assert.equal(classifyCardKind({ tool: "create_commit" }), "commit");
+  const state = createTaskState({ taskId: "t1", repo: "o/r", instruction: "edit and test", status: "EXECUTING", createdAt: "2026-01-01T00:00:00.000Z" });
   const events = [
-    { seq: 1, type: "exec.started", data: { toolCallId: "tc", commands: ["npm test"] } },
-    { seq: 2, type: "command.started", data: { toolCallId: "tc", index: 0, command: "npm test" } },
-    { seq: 3, type: "output", data: { toolCallId: "tc", index: 0, stream: "stdout", lines: ["ok 1", "ok 2"] } },
-    { seq: 4, type: "command.finished", data: { toolCallId: "tc", index: 0, exitCode: 0, durationMs: 1200 } },
-    { seq: 5, type: "ci", data: { status: "pending" } },
-    { seq: 6, type: "deploy", data: { status: "completed" } },
-    { seq: 7, type: "status", at: "2026-01-01T00:01:05.000Z", data: { from: "EXECUTING", to: "DELIVERED", durationMs: 65000 } },
+    { seq: 1, type: "tool.call.started", data: { toolCallId: "f1", tool: "update_file", args: JSON.stringify({ path: "src/a.mjs" }) } },
+    { seq: 2, type: "tool.call.finished", data: { toolCallId: "f1", tool: "update_file", ok: true, result: JSON.stringify({ additions: 3, deletions: 1 }) } },
+    { seq: 3, type: "exec.started", data: { toolCallId: "tc", commands: ["npm test"] } },
+    { seq: 4, type: "command.started", data: { toolCallId: "tc", index: 0, command: "npm test" } },
+    { seq: 5, type: "output", data: { toolCallId: "tc", index: 0, stream: "stdout", lines: ["\u001b[32mok 1\u001b[0m", "ok 2"] } },
+    { seq: 6, type: "command.finished", data: { toolCallId: "tc", index: 0, exitCode: 0, durationMs: 1200 } },
+    { seq: 7, type: "tool.call.started", data: { toolCallId: "c1", tool: "create_commit", args: JSON.stringify({ branch: "main" }) } },
+    { seq: 8, type: "tool.call.finished", data: { toolCallId: "c1", tool: "create_commit", ok: true, result: JSON.stringify({ branch: "main", after_sha: "abcdef123456" }) } },
+    { seq: 9, type: "stream.warning", data: { message: "\u001b[33mminor noise\u001b[0m" } },
+    { seq: 10, type: "ci", data: { status: "pending" } },
+    { seq: 11, type: "deploy", data: { status: "completed" } },
+    { seq: 12, type: "status", at: "2026-01-01T00:01:05.000Z", data: { from: "EXECUTING", to: "DELIVERED", durationMs: 65000 } },
   ];
-  for (const ev of [...events, events[2]]) reduceTaskEvent(state, ev);
-  const cmd = state.steps.find((s) => s.key === "cmd:tc:0");
-  assert.deepEqual(cmd.lines, ["ok 1", "ok 2"]);
-  assert.equal(cmd.status, "completed");
-  assert.equal(cmd.durationMs, 1200);
-  assert.deepEqual(state.lines, ["$ npm test", "ok 1", "ok 2"]);
-  assert.equal(state.steps.find((s) => s.key === "ci").status, "in_progress");
+  for (const ev of [...events, events[4]]) reduceTaskEvent(state, ev);
+  const fileCard = state.steps.find((s) => s.key === "tool:f1");
+  assert.equal(fileCard.kind, "file");
+  assert.equal(fileCard.summary, "+3 / -1");
+  const testCard = state.steps.find((s) => s.key === "cmd:tc:0");
+  assert.equal(testCard.kind, "test");
+  assert.deepEqual(testCard.lines, ["ok 1", "ok 2"]);
+  assert.equal(testCard.status, "completed");
+  assert.equal(testCard.durationMs, 1200);
+  const commitCard = state.steps.find((s) => s.key === "tool:c1");
+  assert.equal(commitCard.kind, "commit");
+  assert.equal(commitCard.summary, "main @ abcdef12");
+  assert.equal(state.steps.some((s) => s.status === "failed"), false);
+  assert.ok(state.systemLogs.includes("minor noise"));
+  assert.equal(state.steps.find((s) => s.key === "ci").status, "completed");
+  assert.equal(state.steps.some((s) => s.status === "in_progress"), false);
   assert.equal(state.steps.find((s) => s.key === "deploy").status, "completed");
   assert.equal(state.status, "DELIVERED");
   assert.match(runtimeLabel(state), /1m05s/);
@@ -135,26 +160,33 @@ test("workspace runner emits command output line by line and the streamer forwar
   }
 });
 
-test("chat completion, mounted tools, command steps, and terminal output stay unique and clean", () => {
+test("command card dedupes, silences tool.mounted noise, skips workspace_exec wrapper, and stops timers on finish", () => {
   const state = createTaskState({ taskId: "chat-terminal", repo: "o/r", status: "RUNNING", createdAt: "2026-01-01T00:00:00.000Z" });
   const events = [
     { seq: 1, type: "tool.mounted", data: { count: 78 } },
     { seq: 2, type: "tool.mounted", data: { count: 78 } },
-    { seq: 3, type: "exec.started", data: { toolCallId: "tc-branch", commands: ["git branch --show-current"] } },
-    { seq: 4, type: "command.started", data: { toolCallId: "tc-branch", index: 0, command: "git branch --show-current" } },
+    { seq: 3, type: "tool.call.started", data: { toolCallId: "tc-branch", tool: "workspace_exec" } },
+    { seq: 4, type: "exec.started", data: { toolCallId: "tc-branch", commands: ["git branch --show-current"] } },
     { seq: 5, type: "command.started", data: { toolCallId: "tc-branch", index: 0, command: "git branch --show-current" } },
-    { seq: 6, type: "output", data: { toolCallId: "tc-branch", index: 0, lines: ["\u001b[32mmain\u001b[0m"] } },
-    { seq: 7, type: "command.finished", data: { toolCallId: "tc-branch", index: 0, exitCode: 0 } },
-    { seq: 8, type: "exec.finished", data: { toolCallId: "tc-branch", status: "completed", durationMs: 18000 } },
+    { seq: 6, type: "command.started", data: { toolCallId: "tc-branch", index: 0, command: "git branch --show-current" } },
+    { seq: 7, type: "output", data: { toolCallId: "tc-branch", index: 0, lines: ["\u001b[32mmain\u001b[0m"] } },
+    { seq: 8, type: "command.finished", data: { toolCallId: "tc-branch", index: 0, exitCode: 0 } },
+    { seq: 9, type: "exec.finished", data: { toolCallId: "tc-branch", status: "completed", durationMs: 18000 } },
+    { seq: 10, type: "tool.call.finished", data: { toolCallId: "tc-branch", tool: "workspace_exec", ok: true } },
   ];
   for (const event of events) reduceTaskEvent(state, event);
   assert.equal(state.steps.filter((step) => step.key === "cmd:tc-branch:0").length, 1);
   assert.equal(state.steps.some((step) => step.key === "exec:tc-branch"), false);
-  assert.equal(state.lines.filter((line) => line.includes("工具已挂载（78 项）")).length, 1);
+  assert.equal(state.steps.some((step) => step.key === "tool:tc-branch"), false);
+  assert.equal(state.toolMountCount, 78);
   assert.equal(state.lines.filter((line) => line === "$ git branch --show-current").length, 1);
   assert.equal(state.lines.filter((line) => line === "main").length, 1);
+  // Running step stops synchronously when turn completes
+  reduceTaskEvent(state, { seq: 11, type: "command.started", at: "2026-01-01T00:00:10.000Z", data: { toolCallId: "tc-2", index: 0, command: "echo hi" } });
+  assert.equal(state.steps.find((s) => s.key === "cmd:tc-2:0").status, "in_progress");
   applyTaskSummary(state, { status: "CHAT", lastTurnStatus: "complete", updatedAt: "2026-01-01T00:00:18.000Z" });
   assert.equal(state.finishedAt, "2026-01-01T00:00:18.000Z");
+  assert.equal(state.steps.some((s) => s.status === "in_progress"), false);
   assert.match(runtimeLabel(state), /用时|Took/);
 });
 
@@ -369,4 +401,35 @@ test("chat and panel stream replays deliver each assistant.delta only once", () 
   if (acceptTaskEvent(state, event)) delivered.push(event.data.text);
   assert.equal(state.streamingText, "你好");
   assert.deepEqual(delivered, ["你好"]);
+});
+
+test("resetTurn clears cards while keeping lastSeq for SSE replay dedupe, and action cards fold logs closed", () => {
+  const cards = createInlineActionCards({ api: { taskEventsUrl: () => "/e" }, EventSourceImpl: FakeEventSource });
+  cards.track({ taskId: "t-turn", repo: "o/r", status: "RUNNING" }, { subscribe: false });
+  cards.event("t-turn", { seq: 1, type: "command.started", data: { toolCallId: "tc1", index: 0, command: "git status" } });
+  assert.equal(cards.hasCards("t-turn"), true);
+  cards.resetTurn("t-turn");
+  assert.equal(cards.hasCards("t-turn"), false);
+  cards.event("t-turn", { seq: 1, type: "command.started", data: { toolCallId: "tc1", index: 0, command: "git status" } });
+  assert.equal(cards.hasCards("t-turn"), false);
+  cards.event("t-turn", { seq: 2, type: "command.started", data: { toolCallId: "tc2", index: 0, command: "git diff" } });
+  assert.equal(cards.hasCards("t-turn"), true);
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    createElement(tag) {
+      return { tag, className: "", dataset: {}, children: [], open: true, textContent: "", addEventListener() {}, append(...nodes) { this.children.push(...nodes); } };
+    },
+  };
+  try {
+    const node = renderActionCard(cards.state("t-turn").steps[0], { systemLogs: ["sys note"] });
+    assert.equal(node.dataset.kind, "command");
+    const details = node.children.find((c) => c.tag === "details");
+    assert.ok(details && details.open === false);
+  } finally { globalThis.document = prevDoc; }
+});
+
+test("rotationFor reports rotation only after a real upstream failure", () => {
+  assert.equal(rotationFor([{ model: "b", outcome: "ok" }], "a"), null);
+  const rot = rotationFor([{ model: "a", outcome: "error" }, { model: "b", outcome: "ok" }], "a");
+  assert.ok(rot && rot.from && rot.to && rot.from !== rot.to);
 });

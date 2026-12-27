@@ -101,5 +101,5 @@ test("task-bound follow-up always mounts tools and uses task context dynamically
   assert.match(rB.reply, /SQL 回滚脚本/);
   assert.notEqual(rA.reply, rB.reply);
   const evA = await listTaskEvents(env, taskA, 0);
-  assert.ok(evA.events.some((e) => e.type === "tool.mounted"));
+  assert.equal(evA.events.some((e) => e.type === "tool.mounted"), false);
 });

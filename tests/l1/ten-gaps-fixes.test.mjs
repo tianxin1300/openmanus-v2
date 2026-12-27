@@ -21,7 +21,7 @@ import { completeWithStepHeartbeat, withStepHeartbeat } from "../../src/orchestr
 import { humanizeToolError } from "../../src/orchestrator/humanize-error.mjs";
 import { serverSteps, normalizePureChineseTitle, sanitizePlan } from "../../src/orchestrator/plan.mjs";
 import { extractTargetFilename, resolveUniqueLongDocPath } from "../../src/orchestrator/longdoc-gate.mjs";
-import { createTaskPanel, createTaskState, formatTaskStepMeta, reduceTaskEvent } from "../../frontend/js/task-panel.mjs";
+import { createInlineActionCards, createTaskState, formatTaskStepMeta, reduceTaskEvent } from "../../frontend/js/task-panel.mjs";
 import { STATUS_LABELS, renderProgress, localizeStatusLabel } from "../../frontend/js/progress.mjs";
 import { handleChat } from "../../src/orchestrator/entry.mjs";
 import { githubAppAccess } from "../../src/orchestrator/github-app.mjs";
@@ -157,8 +157,10 @@ test("3. terminal event chain is fail-visible across claim failure, missing toke
 
   const state = createTaskState({ taskId: "t1", repo: "o/r", status: "EXECUTING" });
   reduceTaskEvent(state, { seq: 1, type: "stream.warning", data: { code: "claim_failed", message: "Runner 认领失败，已回退最终日志尾部。" } });
-  assert.ok(state.lines.some((l) => l.includes("Runner 认领失败")));
-  assert.ok(state.steps.some((s) => s.kind === "warning" && s.title.includes("Runner 认领失败")));
+  assert.ok(state.systemLogs.some((l) => l.includes("Runner 认领失败")));
+  assert.equal(state.steps.some((st) => st.status === "failed"), false);
+  assert.equal(state.steps.some((s) => s.kind === "warning"), false);
+  assert.equal(state.streamWarning, "Runner 认领失败，已回退最终日志尾部。");
 });
 
 test("4. all task states and dynamic step labels render in Chinese without exposing English step.id", () => {
@@ -469,29 +471,22 @@ test("12. event persistence failure writes streamWarning out-of-band to task sna
   globalThis.setInterval = () => 0;
   try {
     let payload = listJson;
-    const panel = createTaskPanel({
+    const cards = createInlineActionCards({
       api: { tasks: async () => payload, taskEventsUrl: (id, r) => "/api/tasks/" + id + "/events?repo=" + r },
       getRepo: () => "o/r",
       EventSourceImpl: class { addEventListener() {} close() {} },
     });
-    await panel.discover();
-    const st = panel.state("t-oob-warn");
+    cards.track(payload.tasks[0]);
+    const st = cards.state("t-oob-warn");
     assert.match(st.streamWarning || "", /事件日志写入失败|事件日志持久化异常/);
-    assert.ok(st.lines.some((l) => l.includes("⚠") && /事件日志/.test(l)));
-    assert.ok(st.steps.some((s) => s.kind === "warning" && /事件日志/.test(s.title)));
-    const toggle = body.children[0];
-    toggle._listeners.click();
-    const warnNode = body.children[1].children[2].children[0];
-    assert.equal(warnNode.className, "bg-stream-warning");
-    assert.match(warnNode.textContent, /^实时日志提醒：.*事件日志/);
-    // The fixture task is a December zombie: listTasks now reconciles it to
-    // TIMED_OUT (terminal) instead of leaving it EXECUTING forever, so the
-    // manual FAILED transition no longer applies — assert the terminal state.
+    assert.ok(st.systemLogs.some((l) => /事件日志/.test(l)));
+    assert.equal(st.steps.some((s) => s.status === "failed"), false);
+    assert.equal(body.children.length, 0);
     const terminalStatus = (await getTaskRecord(env, "u1", "o/r", "t-oob-warn")).status;
     assert.equal(terminalStatus, "TIMED_OUT");
     payload = await (await listTasks(new URL("https://example.test/api/tasks?repo=o%2Fr"), env, user)).json();
-    await panel.discover();
-    assert.equal(panel.state("t-oob-warn").status, "TIMED_OUT");
+    cards.refresh(payload.tasks[0]);
+    assert.equal(cards.state("t-oob-warn").status, "TIMED_OUT");
   } finally {
     globalThis.document = origDoc; globalThis.requestAnimationFrame = origRaf; globalThis.setInterval = origInterval;
   }

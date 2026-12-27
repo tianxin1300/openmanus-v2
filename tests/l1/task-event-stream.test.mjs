@@ -228,7 +228,7 @@ test("runner claims a one-time token after run verification and streams deduplic
   const events = (await readEvents(env, task)).events;
   assert.deepEqual(events.map((e) => e.type), ["command.started", "output"]);
   assert.equal(events[1].data.toolCallId, "tc-live");
-  assert.deepEqual(await closeRunnerClaim(env, task, "tc-live"), { received: 2, tokenExpired: false, degraded: false, streamComplete: false });
+  assert.deepEqual(await closeRunnerClaim(env, task, "tc-live"), { claimed: true, received: 2, tokenExpired: false, degraded: false, streamComplete: false });
   assert.equal((await handleRunnerEvents(claimRequest({ ...batch, seq: 2 }, token), env, RUNNER)).status, 401);
   assert.equal(await sha256Hex("a"), "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb");
 });

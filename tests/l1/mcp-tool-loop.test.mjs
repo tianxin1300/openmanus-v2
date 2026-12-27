@@ -301,7 +301,7 @@ test("runChatToolLoop executes read tool closed loop and records events", async 
   assert.ok(types.includes("tool.call.finished"));
   const panelState = createTaskState(thread);
   for (const e of ev.events) reduceTaskEvent(panelState, e);
-  assert.ok(panelState.lines.some((l) => l.includes("get_pr")));
+  assert.ok(panelState.steps.some((st) => st.title.includes("get_pr")));
 });
 
 test("runChatToolLoop blocks fake write claim without execution evidence", async () => {

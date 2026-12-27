@@ -12,9 +12,9 @@ import { createWelcomeElement, createMessageElement } from "./messages.mjs";
 import { createMenuControllers, createApprovalMenus, normalizeMode } from "./menus.mjs";
 import { createFileViewer } from "./file-viewer.mjs";
 import { renderFixtureView } from "./fixture.mjs";
-import { createTaskPanel, createAssistantStream } from "./task-panel.mjs";
+import { createInlineActionCards, createAssistantStream } from "./task-panel.mjs";
 import { createApprovalCardElement, resolveApprovalCardElement } from "./approval-card.mjs";
-function renderApprovalCard(card, targetRepo, taskId) { const conv = $("#conversation"); if (!conv || !card) return; const el = createApprovalCardElement({ card, onDecision: async ({ approvalCard, decision, cardEl, badgeEl, actionsEl }) => { const res = await api.approvalDecision(taskId, targetRepo, { actionId: approvalCard.actionId, decision }); resolveApprovalCardElement(cardEl, badgeEl, actionsEl, res.decision === "approve" ? "approved" : "rejected"); if (res.boundPrCleared || res.boundPr?.state === "closed") { boundPr = null; if (currentTask?.pr) currentTask.pr = null; } else if (res.boundPr) boundPr = res.boundPr; if (res.task) { activeChatThread = res.task; if (res.hasEvents || res.commandExecution) taskPanel.track(res.task, { focus: true, resubscribe: true }); } syncThreadBindingBar(); if (res.reply) addMessage("assistant", res.reply, { modelUsed: res.modelUsed }); } }); conv.append(el); conv.scrollTop = conv.scrollHeight; }
+function renderApprovalCard(card, targetRepo, taskId) { const conv = $("#conversation"); if (!conv || !card) return; const el = createApprovalCardElement({ card, onDecision: async ({ approvalCard, decision, cardEl, badgeEl, actionsEl }) => { const res = await api.approvalDecision(taskId, targetRepo, { actionId: approvalCard.actionId, decision }); resolveApprovalCardElement(cardEl, badgeEl, actionsEl, res.decision === "approve" ? "approved" : "rejected"); if (res.boundPrCleared || res.boundPr?.state === "closed") { boundPr = null; if (currentTask?.pr) currentTask.pr = null; } else if (res.boundPr) boundPr = res.boundPr; if (res.task) { activeChatThread = res.task; if (res.hasEvents || res.commandExecution) actionCards.track(res.task, { resubscribe: true }); } syncThreadBindingBar(); if (res.reply) addMessage("assistant", res.reply, { modelUsed: res.modelUsed }); } }); conv.append(el); conv.scrollTop = conv.scrollHeight; }
 function mergeConversationMessages(rootMessages, taskMessages) { const merged = new Map(); for (const message of [...(Array.isArray(rootMessages) ? rootMessages : []), ...(Array.isArray(taskMessages) ? taskMessages : [])]) if (message && typeof message.content === "string") merged.set([message.role, message.content, message.at || ""].join("\\u0000"), message); return [...merged.values()].sort((a, b) => (Date.parse(a.at || "") || 0) - (Date.parse(b.at || "") || 0)); }
 import { isChatThread, syncThreadUrl, restoreTaskThread, notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove, runTaskDeploy, runAuditRecover, renderConversationLoadError, showToast } from "./task-actions.mjs";
 const $ = (s) => document.querySelector(s);
@@ -195,7 +195,7 @@ function clearConversation() {
   renderIdleProgress(panel);
   syncComposerMode(); syncTopbar(); syncThreadBindingBar(); syncThreadUrl(repo(), "");
 }
-function followTask(task, targetRepo) { taskPanel.track({ ...task, repo: targetRepo }, { focus: true }); }
+function followTask(task, targetRepo) { actionCards.track({ ...task, repo: targetRepo }); }
 async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
   const seq = ++loadSeq;
   showChatView();
@@ -247,7 +247,7 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
 }
 const handleCancel = () => runTaskCancel({ api, task: currentTask, addMessage, paint });
 const handleShowDiff = () => runShowDiff({ api, task: currentTask, addMessage, fileViewer });
-const executeApprove = () => runTaskApprove({ api, task: currentTask, approveBtn, approveCancelBtn, resetApproveArm, notifiedStates, addMessage, paint, onTaskUpdated: (latest, opts) => taskPanel.refresh(latest, opts) });
+const executeApprove = () => runTaskApprove({ api, task: currentTask, approveBtn, approveCancelBtn, resetApproveArm, notifiedStates, addMessage, paint, onTaskUpdated: (latest, opts) => actionCards.refresh(latest, opts) });
 const contextSheet = createContextSheet({
   api,
   getRepo: repo,
@@ -323,7 +323,7 @@ const settingsSheet = createSettingsSheet({
   onRefreshHome: () => homeView.renderGroups(),
 });
 const assistantStream = createAssistantStream({ container: $("#conversation"), createElement: createMessageElement });
-const taskPanel = createTaskPanel({ api, getRepo: repo, onListChanged: () => homeView.refresh(), onTaskEvent: (taskId, taskRepo, event) => { if (event?.type === "assistant.delta" && (taskId === activeChatThreadId || taskId === activeChatThread?.taskId || taskId === currentTask?.conversationThreadId)) assistantStream.append(event.data?.text || ""); if (currentTask?.taskId === taskId) api.task(taskId, taskRepo).then((task) => { if (currentTask?.taskId === taskId) paint(task, { notify: true }); }).catch(() => {}); } });
+const actionCards = createInlineActionCards({ api, getRepo: repo, onListChanged: () => homeView.refresh(), onTaskEvent: (taskId, taskRepo, event) => { const isActive = taskId === activeChatThreadId || taskId === activeChatThread?.taskId || taskId === currentTask?.conversationThreadId; if (isActive && event?.type === "assistant.delta") assistantStream.append(event.data?.text || ""); if (isActive && actionCards.hasCards(taskId)) assistantStream.attachCards(assistantStream.getCardsHost() || actionCards.createHost(taskId)); if (currentTask?.taskId === taskId) api.task(taskId, taskRepo).then((task) => { if (currentTask?.taskId === taskId) paint(task, { notify: true }); }).catch(() => {}); } });
 $("#chat-more-btn")?.addEventListener("click", () => {
   const thread = getActiveThread();
   if (thread) itemSheet.open(thread);
@@ -355,14 +355,15 @@ async function submitPrompt(text, explicitRepo) {
       ref: boundBranch || currentTask?.branch || undefined,
       preferredProvider: selectedModel.provider || undefined, preferredModel: selectedModel.model || undefined,
       approvalMode: userSettings.approvalMode, attachments: sentAttachments,
-      onRequestStart: () => taskPanel.track({ taskId: conversationId, repo: targetRepo, status: "RUNNING", instruction: text, phase: "thinking" }, { focus: true, open: true, subscribe: false }),
-      onStreamEvent: (event) => taskPanel.event(conversationId, event),
+      onRequestStart: () => { actionCards.resetTurn(conversationId); actionCards.track({ taskId: conversationId, repo: targetRepo, status: "RUNNING", instruction: text }, { subscribe: false }); },
+      onStreamEvent: (event) => { actionCards.event(conversationId, event); if (actionCards.hasCards(conversationId)) assistantStream.attachCards(assistantStream.getCardsHost() || actionCards.createHost(conversationId)); },
     });
     const result = await chatRequest;
-    assistantStream.finish();
-    if (result.task) taskPanel.refresh(result.task);
+    const liveCardsHost = assistantStream.finish({ keepCards: false });
+    void liveCardsHost;
+    if (result.task) actionCards.refresh({ ...result.task, lastTurnStatus: result.task.lastTurnStatus || "complete" });
     if (activeTaskId && ["running_chat", "running_clarify", "running_correction", "running_cancelled", "running_new_task"].includes(result.kind)) {
-      if (result.kind === "running_new_task" && result.spawnedTask?.taskId) taskPanel.track({ taskId: result.spawnedTask.taskId, repo: targetRepo, status: result.spawnedTask.status || "CONTEXT_BOUND", instruction: text }, { focus: false });
+      if (result.kind === "running_new_task" && result.spawnedTask?.taskId) actionCards.track({ taskId: result.spawnedTask.taskId, repo: targetRepo, status: result.spawnedTask.status || "CONTEXT_BOUND", instruction: text });
       if (typeof result.reply === "string" && result.reply.trim()) addMessage("assistant", result.reply);
       if (result.task) paint(result.task);
       else if (currentTask?.taskId && currentTask?.repo) {
@@ -376,11 +377,13 @@ async function submitPrompt(text, explicitRepo) {
       if (result.boundPrCleared || result.boundPr?.state === "closed") { boundPr = null; if (currentTask?.pr) currentTask.pr = null; } else if (result.boundPr) boundPr = result.boundPr;
       if (result.branchState) boundBranchState = result.branchState;
       if (result.threadId) { activeChatThreadId = result.threadId; activeChatThread = result.task || { taskId: result.threadId, repo: targetRepo, status: "CHAT", threadType: "chat", instruction: text, messages: [{ role: "user", content: text }, { role: "assistant", content: result.reply || "" }], updatedAt: new Date().toISOString() }; syncThreadUrl(targetRepo, result.threadId); }
-      if ((result.hasEvents || result.commandExecution || result.toolCalls?.length || result.toolMountFailed) && result.task) taskPanel.track(result.task, { focus: true, resubscribe: true });
+      const isTaskTurn = Boolean(result.routeLane === "task" || result.hasToolCalls || result.commandExecution || result.toolCalls?.length || actionCards.hasCards(conversationId));
+      if (isTaskTurn && result.task) actionCards.refresh({ ...result.task, lastTurnStatus: "complete" });
       syncThreadBindingBar();
       renderIdleProgress(panel);
       if (!selectedModel.provider && result.modelUsed?.model) menus.renderModelLabel(result.modelUsed);
-      addMessage("assistant", result.reply || result.question || "", { modelUsed: result.modelUsed, retryText: text, turnId });
+      const msgEl = addMessage("assistant", result.reply || result.question || "", { modelUsed: result.modelUsed, retryText: text, turnId });
+      if (isTaskTurn && actionCards.hasCards(conversationId)) { const host = actionCards.createHost(conversationId); msgEl.querySelector?.(".msg-body")?.before?.(host); }
       if (result.approvalCard?.status === "pending") renderApprovalCard(result.approvalCard, targetRepo, result.threadId || result.task?.taskId);
     } else if (!activeTaskId) {
       activeChatThreadId = result.threadId || result.rootThreadId || result.taskId; if (result.rootThreadId) rootThreadId = result.rootThreadId; lastWorkTaskId = result.taskId; if (result.boundBranch) boundBranch = result.boundBranch; if (result.boundPr) boundPr = result.boundPr; if (result.branchState) boundBranchState = result.branchState; expanded = false;
@@ -395,7 +398,7 @@ async function submitPrompt(text, explicitRepo) {
     }
   } catch (error) {
     assistantStream.finish();
-    taskPanel.refresh({ taskId: conversationId, repo: targetRepo, status: "FAILED", updatedAt: new Date().toISOString() });
+    actionCards.refresh({ taskId: conversationId, repo: targetRepo, status: "FAILED", updatedAt: new Date().toISOString() });
     addMessage("assistant", "请求失败：" + error.message, { retryText: text, turnId });
   } finally { sending = false; sendBtn.disabled = false; if (homeSendBtn) homeSendBtn.disabled = false; syncComposerMode(); }
 }
@@ -431,7 +434,7 @@ approveBtn.addEventListener("click", async () => {
   }
   await executeApprove();
 });
-deployBtn?.addEventListener("click", () => runTaskDeploy({ api, task: currentTask, deployBtn, addMessage, paint, onTaskUpdated: (latest, opts) => taskPanel.refresh(latest, opts) }));
+deployBtn?.addEventListener("click", () => runTaskDeploy({ api, task: currentTask, deployBtn, addMessage, paint, onTaskUpdated: (latest, opts) => actionCards.refresh(latest, opts) }));
 const approvalMenus = createApprovalMenus({
   getMode: () => userSettings.approvalMode,
   getArmed: () => confirmApproveArmed,
@@ -449,7 +452,7 @@ syncTopbar();
 const fixture = new URLSearchParams(location.search).get("fixture");
 if (fixture) {
   renderFixtureView({
-    fixture, setRepo, addMessage, paint, fileViewer, contextSheet, toolsSheet, settingsSheet, itemSheet, taskPanel,
+    fixture, setRepo, addMessage, paint, fileViewer, contextSheet, toolsSheet, settingsSheet, itemSheet, taskPanel: actionCards,
     showHomeView, showChatView, setExpanded: (v) => { expanded = v; }, menus,
     homeView,
     setAllowedRepos: (repos) => { allowedRepos = uniqueRepos(repos); githubApp = { status: "connected", installationSettingsUrl: "https://github.com/settings/installations/193439823", repositories: allowedRepos.map((fullName, index) => ({ id: String(index + 1), fullName, selected: true })) }; },
@@ -481,7 +484,7 @@ if (fixture) {
     if (repository) setRepo(repository);
     else if (userSettings.activeRepo && allowedRepos.includes(userSettings.activeRepo)) setRepo(userSettings.activeRepo);
     else if (!repo() && allowedRepos.length) setRepo(allowedRepos[0]);
-    renderTopbarRepositories(); taskPanel.discover();
+    renderTopbarRepositories();
     const restoreId = id || storedConversationId(repo());
     if (ghNotice) { showHomeView(); toolsSheet.openRepositorySettings(ghNotice); }
     else if (restoreId && repo()) await loadTaskById(restoreId, repo());

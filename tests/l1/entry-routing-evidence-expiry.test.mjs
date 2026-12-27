@@ -7,7 +7,7 @@ import { handleChat } from "../../src/orchestrator/entry.mjs";
 import { executeApprovedMcpWrite } from "../../src/orchestrator/tool-loop.mjs";
 import { APPROVAL_TTL_MS, expireTaskIfNeeded, expireTaskManually, isApprovalExpired } from "../../src/orchestrator/approval-expiry.mjs";
 import { enforceExecutionEvidence, summarizeExecutionEvidence } from "../../src/orchestrator/evidence-gate.mjs";
-import { createTaskPanel } from "../../frontend/js/task-panel.mjs";
+import { createInlineActionCards } from "../../frontend/js/task-panel.mjs";
 
 const REPO = "tianxin1300/openmanus-v2";
 const USER = { userId: "user-1", actorId: "user-1", actorType: "user", authnMethod: "cloudflare-access" };
@@ -469,15 +469,11 @@ test("PR2-5: task panel renders expire and delete buttons safely for AWAITING_AP
   globalThis.setInterval = () => 1;
   const calls = [];
   try {
-    const panel = createTaskPanel({ api: { taskEventsUrl: () => "/events", expireTask: async (id, repo) => calls.push(["expire", id, repo]), deleteTask: async (id, repo) => calls.push(["delete", id, repo]) }, getRepo: () => REPO, EventSourceImpl: null });
-    panel.track({ taskId: "t-await", repo: REPO, status: "AWAITING_APPROVAL", instruction: "626m old", createdAt: new Date(Date.now() - 626 * 60000).toISOString() }, { focus: true });
-    nodes.find((n) => n.className === "bg-task-toggle").listeners.click[0]();
-    const expireBtn = nodes.find((n) => n.className.includes("bg-task-action-btn expire"));
-    const deleteBtn = nodes.find((n) => n.className.includes("bg-task-action-btn delete"));
-    assert.ok(expireBtn && deleteBtn, "expire and delete buttons should render for AWAITING_APPROVAL");
-    await expireBtn.listeners.click[0]();
-    assert.deepEqual(calls, [["expire", "t-await", REPO]]);
-    assert.equal(panel.has("t-await"), false);
+    const cards = createInlineActionCards({ api: { taskEventsUrl: () => "/events", expireTask: async (id, repo) => calls.push(["expire", id, repo]), deleteTask: async (id, repo) => calls.push(["delete", id, repo]) }, getRepo: () => REPO, EventSourceImpl: null });
+    cards.track({ taskId: "t-await", repo: REPO, status: "AWAITING_APPROVAL", instruction: "626m old", createdAt: new Date(Date.now() - 626 * 60000).toISOString() });
+    assert.equal(nodes.some((n) => n.className === "bg-task-toggle" || n.className === "bg-task-panel"), false);
+    assert.equal(cards.has("t-await"), true);
+    assert.equal(cards.hasCards("t-await"), false);
   } finally {
     globalThis.document = prevDoc; globalThis.requestAnimationFrame = prevRaf; globalThis.setInterval = prevSetInterval;
   }
