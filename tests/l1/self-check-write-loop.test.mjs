@@ -62,7 +62,7 @@ test("self-check runs approved-write path, records segments, cleans branch", asy
     if (name === "delete_branch") return { deleted: true, verified_absent: true };
     throw new Error("unexpected probe " + name);
   };
-  const response = await handleWriteLoopSelfCheck(signedRequest(), env, { executeImpl, callTool, probeImpl });
+  const response = await handleWriteLoopSelfCheck(signedRequest(), env, { executeImpl, callTool, probeImpl, createTaskImpl: async () => ({}), deleteTaskImpl: async () => ({}) });
   assert.equal(response.status, 200);
   const body = await response.json();
   assert.equal(body.ok, true);
@@ -70,8 +70,10 @@ test("self-check runs approved-write path, records segments, cleans branch", asy
   assert.match(body.branch, /^code\/task-sc[0-9a-f]{10}$/);
   assert.equal(body.after_sha, "b".repeat(40));
   assert.deepEqual(body.segments.map((s) => s.segment), [
+    "create_task_record",
     "blob_upload_start", "blob_upload_append", "blob_upload_finalize",
     "execute_confirmed_command", "verify_branch_head", "cleanup_delete_branch",
+    "cleanup_delete_task_record",
   ]);
   assert.ok(body.segments.every((s) => s.ok));
   // Fixed shape: caller cannot influence repo/branch/file/command.
@@ -97,7 +99,7 @@ test("self-check failure still cleans up and reports segment error", async () =>
     if (name === "delete_branch") { deleted = true; return { deleted: true, verified_absent: true }; }
     throw new Error("unexpected probe " + name);
   };
-  const response = await handleWriteLoopSelfCheck(signedRequest(), env, { executeImpl, callTool, probeImpl });
+  const response = await handleWriteLoopSelfCheck(signedRequest(), env, { executeImpl, callTool, probeImpl, createTaskImpl: async () => ({}), deleteTaskImpl: async () => ({}) });
   assert.equal(response.status, 502);
   const body = await response.json();
   assert.equal(body.ok, false);

@@ -17,6 +17,7 @@ import { EXPLICIT_WRITE_BATCH_SOURCE } from "./explicit-write-batch.mjs";
 import { taskBranchName } from "./branch-fallback.mjs";
 import { actor } from "./principal.mjs";
 import { callGithubMcpTool } from "../tools/github.mjs";
+import { createTaskRecord, deleteTaskRecord } from "../workflow/task-store.mjs";
 
 export const SELF_CHECK_PATH = "/api/internal/self-check/write-loop";
 
@@ -65,6 +66,18 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
       throw error;
     }
   };
+
+  // The Runner claim / workspace-exec state machine keys off a real
+  // TaskRecord; mint a throwaway one under the self-check identity and
+  // delete it during cleanup.
+  const createTask = options.createTaskImpl || createTaskRecord;
+  const deleteTask = options.deleteTaskImpl || deleteTaskRecord;
+  try {
+    await createTask(env, { ...task, status: "RUNNING", ref: branch, messages: [], createdAt: new Date().toISOString() });
+    record("create_task_record", true);
+  } catch (error) {
+    record("create_task_record", false, { error: String(error?.message || error).slice(0, 160) });
+  }
 
   const execute = options.executeImpl || executeConfirmedCommand;
   let result = null;
@@ -115,6 +128,12 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
     });
   } catch (error) {
     record("cleanup_delete_branch", false, { error: String(error?.message || error).slice(0, 160) });
+  }
+  try {
+    await deleteTask(env, user.userId, repo, taskId);
+    record("cleanup_delete_task_record", true);
+  } catch (error) {
+    record("cleanup_delete_task_record", false, { error: String(error?.message || error).slice(0, 160) });
   }
   const ok = segments.every((s) => s.ok);
   return json({
