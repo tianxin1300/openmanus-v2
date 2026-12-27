@@ -213,4 +213,4 @@ Explicit exec enforcement: explicit command requests force a real workspace_exec
 <!-- source_sha alignment 2026-12-27 devin-output-4 -->
 <!-- source_sha alignment 2026-12-27 provider-write-loop-2 -->
 <!-- source_sha alignment 2026-12-27 provider-write-loop-3 -->
-<!-- source_sha alignment 2026-12-27 approval-click-chain -->
+<!-- source_sha alignment 2026-12-27 approval-click-chain-2 -->

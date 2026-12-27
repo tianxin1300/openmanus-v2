@@ -61,3 +61,4 @@
 .md-table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 13px; display: block; overflow-x: auto; }
 .md-table th, .md-table td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; }
 .md-table th { background: rgba(255,255,255,0.04); font-weight: 600; }
+/* source_sha alignment approval-click-chain */
