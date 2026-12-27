@@ -55,19 +55,47 @@ test("endpoint ids are hidden and successful retries do not expose transient 413
 });
 
 test("a failed send keeps the conversation id for the retry", async () => {
-  const sent = [];
-  const fail = async (options) => { sent.push(options.threadId); throw new Error("Load failed"); };
-  await assert.rejects(withConversation("o/retry", null, {}, fail));
-  await assert.rejects(withConversation("o/retry", null, {}, fail));
+  const sent = [], id = startNewConversation("o/retry"), options = { threadId: id, conversationId: id };
+  const fail = async (payload) => { sent.push(payload.threadId); throw new Error("Load failed"); };
+  await assert.rejects(withConversation("o/retry", null, options, fail));
+  await assert.rejects(withConversation("o/retry", null, options, fail));
   assert.equal(sent[0], sent[1]);
 });
 
+test("send rejects missing and malformed conversation IDs before invoking the request", async () => {
+  let invoked = false;
+  await assert.rejects(
+    withConversation("o/missing", null, {}, async () => { invoked = true; }),
+    (error) => error.code === "conversation_id_required"
+  );
+  await assert.rejects(
+    withConversation("o/invalid", null, { threadId: "chat-not-a-uuid" }, async () => { invoked = true; }),
+    (error) => error.code === "conversation_id_invalid"
+  );
+  assert.equal(invoked, false);
+});
+
+test("conflicting conversationId and threadId are rejected before invoking the request", async () => {
+  const first = startNewConversation("o/conflict");
+  const second = "chat-00000000-0000-4000-8000-000000000999";
+  let invoked = false;
+  await assert.rejects(
+    withConversation("o/conflict", null, { conversationId: first, threadId: second }, async () => { invoked = true; }),
+    (error) => error.code === "conversation_id_invalid"
+  );
+  await assert.rejects(
+    withConversation("o/conflict", null, { conversationId: first, threadId: "chat-invalid" }, async () => { invoked = true; }),
+    (error) => error.code === "conversation_id_invalid"
+  );
+  assert.equal(invoked, false);
+});
+
 test("three consecutive sends remain in one conversation", async () => {
-  const sent = [];
-  const send = async (options) => { sent.push(options.conversationId); return { threadId: options.threadId }; };
-  await withConversation("o/three", null, {}, send);
-  await withConversation("o/three", null, {}, send);
-  await withConversation("o/three", null, {}, send);
+  const sent = [], id = startNewConversation("o/three"), options = { threadId: id, conversationId: id };
+  const send = async (payload) => { sent.push(payload.conversationId); return { threadId: payload.threadId }; };
+  await withConversation("o/three", null, options, send);
+  await withConversation("o/three", null, options, send);
+  await withConversation("o/three", null, options, send);
   assert.equal(new Set(sent).size, 1);
 });
 

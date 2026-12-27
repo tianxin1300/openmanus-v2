@@ -76,21 +76,28 @@ export function summarizeTask(task) {
   };
 }
 
+async function registerTaskId(env, userId, repo, taskId) {
+  if (!env?.TASKS || !userId || !repo || !taskId) throw new Error("task_catalog_unavailable");
+  const stub = env.TASKS.get(env.TASKS.idFromName(taskIndexObjectKey(userId, repo)));
+  const response = await stub.fetch("https://task.internal/index/catalog/register", {
+    method: "POST",
+    body: JSON.stringify({ taskId }),
+  });
+  if (!response.ok) throw new Error("task_catalog_register_http_" + response.status);
+}
+
 async function indexUpsert(env, task) {
-  try {
-    if (!env?.TASKS || !task?.userId || !task?.repo || !task?.taskId) return;
-    if (task.status === "EXPIRED") {
-      await removeTaskIndexEntry(env, task.userId, task.repo, task.taskId);
-      return;
-    }
-    const stub = env.TASKS.get(env.TASKS.idFromName(taskIndexObjectKey(task.userId, task.repo)));
-    await stub.fetch("https://task.internal/index/upsert", {
-      method: "POST",
-      body: JSON.stringify(summarizeTask(task)),
-    });
-  } catch {
-    /* Best-effort task history index; never fail task state persistence or legacy minimal DO stubs. */
+  if (!env?.TASKS || !task?.userId || !task?.repo || !task?.taskId) throw new Error("task_index_identity_invalid");
+  if (task.status === "EXPIRED") {
+    await removeTaskIndexEntry(env, task.userId, task.repo, task.taskId);
+    return;
   }
+  const stub = env.TASKS.get(env.TASKS.idFromName(taskIndexObjectKey(task.userId, task.repo)));
+  const response = await stub.fetch("https://task.internal/index/upsert", {
+    method: "POST",
+    body: JSON.stringify(summarizeTask(task)),
+  });
+  if (!response.ok) throw new Error("task_index_upsert_http_" + response.status);
 }
 
 export async function removeTaskIndexEntry(env, userId, repo, taskId) {
@@ -106,8 +113,17 @@ export async function removeTaskIndexEntry(env, userId, repo, taskId) {
   }
 }
 
-export async function listTaskRecords(env, userId, repo) {
-  if (!env?.TASKS || !userId || !repo) return [];
+async function readTaskCatalog(env, userId, repo, { readOnly = false } = {}) {
+  const stub = env.TASKS.get(env.TASKS.idFromName(taskIndexObjectKey(userId, repo)));
+  const url = "https://task.internal/index/catalog" + (readOnly ? "?readOnly=1" : "");
+  const response = await stub.fetch(url);
+  if (!response.ok) throw new Error("task_index_http_" + response.status);
+  const data = await response.json().catch(() => ({}));
+  if (!Array.isArray(data?.taskIds)) throw new Error("task_catalog_response_invalid");
+  return data.taskIds;
+}
+
+async function readTaskIndex(env, userId, repo) {
   const stub = env.TASKS.get(env.TASKS.idFromName(taskIndexObjectKey(userId, repo)));
   const response = await stub.fetch("https://task.internal/index/list");
   if (!response.ok) throw new Error("task_index_http_" + response.status);
@@ -116,7 +132,65 @@ export async function listTaskRecords(env, userId, repo) {
   return data.tasks;
 }
 
+function sortTaskSummaries(tasks) {
+  return [...tasks].sort((a, b) => {
+    const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+    return pinDiff !== 0 ? pinDiff : String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
+  });
+}
+
+export async function listTaskRecords(env, userId, repo) {
+  if (!env?.TASKS || !userId || !repo) return [];
+  const taskIds = await readTaskCatalog(env, userId, repo);
+  const records = await Promise.all(taskIds.map((taskId) => getTaskRecord(env, userId, repo, taskId).catch(() => null)));
+  const summaries = [];
+  for (let i = 0; i < taskIds.length; i++) {
+    const record = records[i];
+    if (!record || record.userId !== userId || record.repo !== repo || record.taskId !== taskIds[i]) {
+      await removeTaskIndexEntry(env, userId, repo, taskIds[i]);
+      continue;
+    }
+    if (record.status !== "EXPIRED") summaries.push(summarizeTask(record));
+    else await removeTaskIndexEntry(env, userId, repo, taskIds[i]);
+  }
+  const rebuilt = sortTaskSummaries(summaries);
+  const indexed = await readTaskIndex(env, userId, repo);
+  if (JSON.stringify(indexed) !== JSON.stringify(rebuilt)) {
+    const stub = env.TASKS.get(env.TASKS.idFromName(taskIndexObjectKey(userId, repo)));
+    const response = await stub.fetch("https://task.internal/index/replace", {
+      method: "POST",
+      body: JSON.stringify({ tasks: rebuilt }),
+    });
+    if (!response.ok) throw new Error("task_index_rebuild_http_" + response.status);
+  }
+  return rebuilt;
+}
+
+export async function diagnoseTaskRecords(env, userId, repo) {
+  if (!env?.TASKS || !userId || !repo) throw new Error("task_diagnostics_identity_invalid");
+  const taskIds = await readTaskCatalog(env, userId, repo, { readOnly: true });
+  const [records, indexed] = await Promise.all([
+    Promise.all(taskIds.map((taskId) => getTaskRecord(env, userId, repo, taskId).catch(() => null))),
+    readTaskIndex(env, userId, repo),
+  ]);
+  const recordIds = records.filter((record, i) => record?.userId === userId && record?.repo === repo && record?.taskId === taskIds[i] && record.status !== "EXPIRED").map((record) => record.taskId);
+  const indexIds = indexed.map((item) => item?.taskId).filter(Boolean);
+  const recordSet = new Set(recordIds), indexSet = new Set(indexIds);
+  const missingIndexIds = recordIds.filter((id) => !indexSet.has(id));
+  const staleIndexIds = indexIds.filter((id) => !recordSet.has(id));
+  return {
+    recordCount: recordIds.length,
+    indexCount: indexIds.length,
+    difference: recordIds.length - indexIds.length,
+    missingIndexCount: missingIndexIds.length,
+    staleIndexCount: staleIndexIds.length,
+    recordCountComplete: false,
+    recordCountScope: "已登记的 TaskRecord；Worker 无法枚举 Durable Object Namespace，注册目录建立前已丢失索引的孤立记录无法从此接口发现。",
+  };
+}
+
 export async function createTaskRecord(env, task) {
+  await registerTaskId(env, task.userId, task.repo, task.taskId);
   const response = await stubFor(env, task.userId, task.repo, task.taskId).fetch("https://task.internal/create", {
     method: "POST",
     body: JSON.stringify(task),
@@ -127,6 +201,7 @@ export async function createTaskRecord(env, task) {
   return created;
 }
 export async function upsertTaskRecord(env, task) {
+  await registerTaskId(env, task.userId, task.repo, task.taskId);
   const stub = stubFor(env, task.userId, task.repo, task.taskId);
   let response = await stub.fetch("https://task.internal/upsert", {
     method: "POST",

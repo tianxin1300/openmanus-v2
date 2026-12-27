@@ -391,6 +391,9 @@ export async function executeWorkspaceTool({
   const warnings = [];
   if (branchFallback) warnings.push({ code: "branch_fallback", message: branchFallback.notice });
   const claim = await registerRunnerClaim(env, { ...task, branch: execBranch }, callId);
+  if (!claim?.leaseAcquired && execBranch !== "main") {
+    return { ok: false, status: "failed", error: claim?.reason || "runner_branch_owner_lock_failed", branch: execBranch, run_url: null, logs: [claim?.message || "分支所有权租约未建立，拒绝执行写操作。"] };
+  }
   if (!claim?.ok) warnings.push({ code: claim?.reason || "claim_failed", message: claim?.message || "Runner 认领失败，实时输出不可用，已回退为最终日志尾部兜底。" });
   const startEvents = [
     ...(warnings.length ? [{ type: "stream.warning", data: { toolCallId: callId, code: warnings[0].code, message: warnings[0].message } }] : []),
@@ -445,7 +448,7 @@ export async function executeWorkspaceTool({
   const afterSha = execResult?.afterSha || (await adapter.getBranchHead()) || beforeSha;
   const changedPaths = Array.isArray(execResult?.changedPaths) ? execResult.changedPaths : [];
   const execStatus = execResult?.status || "completed";
-  const streamed = await closeRunnerClaim(env, task, callId);
+  const streamed = await closeRunnerClaim(env, { ...task, branch: execBranch }, callId);
   if (execResult?.claimReason && !warnings.some((w) => w.code === execResult.claimReason)) {
     const isMissingToken = /missing_access|missing_claim|token_missing/.test(execResult.claimReason);
     warnings.push({ code: execResult.claimReason, message: isMissingToken ? "推送令牌缺失或认领凭据未配置（" + execResult.claimReason + "），已保留最终日志尾部兜底。" : "Runner 认领失败（" + execResult.claimReason + "），已保留最终日志尾部兜底。" });

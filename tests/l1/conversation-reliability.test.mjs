@@ -1,0 +1,181 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { TaskRecord } from "../../src/workflow/task-record.mjs";
+import { createTaskRecord, diagnoseTaskRecords, getTaskRecord, listTaskRecords } from "../../src/workflow/task-store.mjs";
+import { handleChatTurn } from "../../src/orchestrator/chat-turn.mjs";
+import { diagnoseTaskIndex, listTasks } from "../../src/orchestrator/tasks.mjs";
+import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
+
+const USER = { userId: "conversation-owner", actorId: "conversation-owner", actorType: "user", authnMethod: "cloudflare-access", email: "owner@example.com" };
+const REPO = "org-a/repo-a";
+const CHAT_ID = "chat-00000000-0000-4000-8000-000000000321";
+
+function makeStorage() {
+  const values = new Map();
+  return {
+    async get(key) { return values.has(key) ? structuredClone(values.get(key)) : undefined; },
+    async put(key, value) { values.set(key, structuredClone(value)); },
+    async delete(key) { return values.delete(key); },
+    async setAlarm() {},
+    async deleteAlarm() {},
+  };
+}
+
+function makeTasksBinding({ failIndexUpsert = false } = {}) {
+  const instances = new Map();
+  let failNextIndex = failIndexUpsert;
+  return {
+    idFromName: (key) => key,
+    get(id) {
+      if (!instances.has(id)) instances.set(id, new TaskRecord({ storage: makeStorage() }, {}));
+      const record = instances.get(id);
+      return {
+        async fetch(input, init) {
+          const request = input instanceof Request ? input : new Request(input, init);
+          const path = new URL(request.url).pathname;
+          if (path.endsWith("/index/upsert") && failNextIndex) {
+            failNextIndex = false;
+            return Response.json({ error: "simulated_index_write_failure" }, { status: 503 });
+          }
+          return record.fetch(request);
+        },
+      };
+    },
+  };
+}
+
+function makeAuditBinding() {
+  const logs = new Map();
+  return {
+    idFromName: (key) => key,
+    get(key) {
+      return { async fetch(input, init) {
+        const request = input instanceof Request ? input : new Request(input, init);
+        const path = new URL(request.url).pathname;
+        const events = logs.get(key) || [];
+        if (path.endsWith("/append")) {
+          const body = await request.json();
+          events.push(body);
+          logs.set(key, events);
+          return Response.json({ ok: true, seq: events.length });
+        }
+        if (path.endsWith("/events")) return Response.json({ events });
+        return Response.json({ ok: true });
+      } };
+    },
+  };
+}
+
+function makeEnv(options = {}) {
+  const env = { ...githubAppTestBindings([REPO]), GROQ_KEYS: "k-groq", ...options };
+  env.TASKS = makeTasksBinding(options);
+  env.AUDIT = makeAuditBinding();
+  return env;
+}
+
+async function withFakeModel(run) {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input?.url || String(input);
+    if (url.includes("api.groq.com")) return Response.json({ choices: [{ message: { content: "继续在原对话中。" } }] });
+    return originalFetch(input, init);
+  };
+  try { return await run(); } finally { globalThis.fetch = originalFetch; }
+}
+
+function chatRecord(taskId, userId = USER.userId) {
+  const now = new Date().toISOString();
+  return {
+    taskId, userId, repo: REPO, ref: "main", threadType: "chat", rootThreadId: taskId,
+    status: "CHAT", version: 1, instruction: "existing conversation",
+    messages: [{ role: "user", content: "existing conversation", at: now }],
+    attachments: [], steps: [], diff: [], branch: null, pr: null, error: null,
+    createdAt: now, updatedAt: now,
+  };
+}
+
+test("repro: open an existing conversation, send a turn, and keep the same conversation_id after refresh", async () => {
+  const env = makeEnv();
+  await createTaskRecord(env, chatRecord(CHAT_ID));
+  await withFakeModel(async () => {
+    const response = await handleChatTurn(new Request("https://v2.example.com/api/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "continue this conversation", repo: REPO, conversationId: CHAT_ID, threadId: CHAT_ID }),
+    }), env, USER);
+    const payload = await response.json();
+    assert.equal(payload.threadId || payload.task?.taskId, CHAT_ID, "server must continue the opened conversation");
+    assert.ok(await getTaskRecord(env, USER.userId, REPO, CHAT_ID), "the original TaskRecord must remain authoritative");
+    assert.equal((await listTaskRecords(env, USER.userId, REPO)).filter((item) => item.taskId === CHAT_ID).length, 1);
+  });
+});
+
+test("repro: refresh the conversation list after an index write failure and recover every stored conversation", async () => {
+  const env = makeEnv({ failIndexUpsert: true });
+  await assert.rejects(() => createTaskRecord(env, chatRecord(CHAT_ID)), /task_index_upsert_http_503/);
+  assert.ok(await getTaskRecord(env, USER.userId, REPO, CHAT_ID), "the conversation record itself was persisted");
+  assert.deepEqual(await diagnoseTaskRecords(env, USER.userId, REPO), {
+    recordCount: 1, indexCount: 0, difference: 1, missingIndexCount: 1, staleIndexCount: 0,
+    recordCountComplete: false, recordCountScope: "已登记的 TaskRecord；Worker 无法枚举 Durable Object Namespace，注册目录建立前已丢失索引的孤立记录无法从此接口发现。",
+  });
+  const refreshedResponse = await listTasks(new URL("https://v2.example.com/api/tasks?repo=" + encodeURIComponent(REPO)), env, USER);
+  assert.equal(refreshedResponse.status, 200);
+  const refreshed = await refreshedResponse.json();
+  assert.ok(refreshed.tasks.some((item) => item.taskId === CHAT_ID), "GET /api/tasks refresh must reconcile the index from authoritative TaskRecords");
+  assert.deepEqual(await diagnoseTaskRecords(env, USER.userId, REPO), {
+    recordCount: 1, indexCount: 1, difference: 0, missingIndexCount: 0, staleIndexCount: 0,
+    recordCountComplete: false, recordCountScope: "已登记的 TaskRecord；Worker 无法枚举 Durable Object Namespace，注册目录建立前已丢失索引的孤立记录无法从此接口发现。",
+  });
+});
+
+test("read-only catalog migration lookup does not persist the legacy index seed", async () => {
+  const storage = makeStorage();
+  await storage.put("index", [{ taskId: CHAT_ID }]);
+  const object = new TaskRecord({ storage }, {});
+  const response = await object.fetch(new Request("https://task.internal/index/catalog?readOnly=1"));
+  assert.deepEqual(await response.json(), { taskIds: [CHAT_ID] });
+  assert.equal(await storage.get("catalog"), undefined);
+});
+
+test("diagnostics are read-only and available only to the authenticated user identity", async () => {
+  const env = makeEnv();
+  await createTaskRecord(env, chatRecord(CHAT_ID));
+  const url = new URL("https://v2.example.com/api/tasks/diagnostics?repo=" + encodeURIComponent(REPO));
+  const response = await diagnoseTaskIndex(url, env, USER);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    repo: REPO, readOnly: true, recordCount: 1, indexCount: 1, difference: 0,
+    missingIndexCount: 0, staleIndexCount: 0, recordCountComplete: false,
+    recordCountScope: "已登记的 TaskRecord；Worker 无法枚举 Durable Object Namespace，注册目录建立前已丢失索引的孤立记录无法从此接口发现。",
+  });
+  const denied = await diagnoseTaskIndex(url, env, { ...USER, actorType: "service" });
+  assert.equal(denied.status, 403);
+  assert.equal((await denied.json()).error, "user_identity_required");
+});
+
+test("repro: missing conversation_id must not silently create a new conversation", async () => {
+  const env = makeEnv();
+  const response = await handleChatTurn(new Request("https://v2.example.com/api/chat", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ message: "continue existing conversation", repo: REPO }),
+  }), env, USER);
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error, "conversation_id_required");
+  assert.deepEqual(await listTaskRecords(env, USER.userId, REPO), [], "missing identity must be rejected before creating a TaskRecord");
+});
+
+test("repro: malformed and conflicting conversation IDs are rejected before persistence", async () => {
+  for (const [conversationId, threadId, expected] of [
+    ["chat-not-a-uuid", "chat-not-a-uuid", "conversation_id_invalid"],
+    [CHAT_ID, "chat-00000000-0000-4000-8000-000000000322", "conversation_id_invalid"],
+  ]) {
+    const env = makeEnv();
+    const response = await handleChatTurn(new Request("https://v2.example.com/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "continue existing conversation", repo: REPO, conversationId, threadId }),
+    }), env, USER);
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error, expected);
+    assert.deepEqual(await listTaskRecords(env, USER.userId, REPO), [], "invalid or conflicting identity must not create a TaskRecord");
+  }
+});

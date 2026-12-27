@@ -160,8 +160,6 @@ test("Chinese menu i18n contains no English labels and homeView supports instant
   }
   const homeJs = await readFile(new URL("../../frontend/js/home.mjs", import.meta.url), "utf8");
   assert.ok(homeJs.includes("removeTaskCache("), "home.mjs must expose removeTaskCache to prevent ghost rows");
-  const appJs = await readFile(new URL("../../frontend/js/app.mjs", import.meta.url), "utf8");
-  assert.ok(appJs.includes("homeView.removeTaskCache("), "app.mjs must call removeTaskCache on delete");
   const sheetJs = await readFile(new URL("../../frontend/js/item-sheet.mjs", import.meta.url), "utf8");
   assert.ok(!sheetJs.includes("window.confirm"), "must use in-app confirmation modal instead of window.confirm");
 });

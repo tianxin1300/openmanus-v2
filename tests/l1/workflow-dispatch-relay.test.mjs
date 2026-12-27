@@ -144,6 +144,8 @@ test("V2 dispatch relay is limited to workflow_dispatch by repository owner and 
   assert.match(relay, /ci\.yml/);
   assert.match(relay, /relay_workspace_runner_input_schema_invalid/);
   assert.match(relay, /relay_workspace_branch_scope_denied/);
+  assert.match(relay, /relay_workspace_main_write_denied/);
+  assert.match(relay, /relay_workspace_main_patch_denied/);
   assert.match(relay, /relay_duplicate_request_id/);
 });
 

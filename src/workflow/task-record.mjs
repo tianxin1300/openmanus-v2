@@ -81,6 +81,9 @@ export class TaskRecord {
       if (url.searchParams.get("stream") === "1") return this.openStream(after);
       return Response.json(await readEvents(this.state.storage, after));
     }
+    if (request.method === "GET" && url.pathname.endsWith("/branch-lock/read")) {
+      return Response.json((await this.state.storage.get("branchOwnerLease")) ?? null);
+    }
     if (request.method === "GET" && url.pathname.endsWith("/claim/pointer")) {
       return Response.json((await this.state.storage.get("claimPointer")) ?? null);
     }
@@ -90,6 +93,34 @@ export class TaskRecord {
     }
     if (request.method === "GET" && url.pathname.endsWith("/index/list")) {
       return Response.json({ tasks: (await this.state.storage.get("index")) ?? [] });
+    }
+    if (request.method === "GET" && url.pathname.endsWith("/index/catalog")) {
+      let taskIds = (await this.state.storage.get("catalog")) ?? null;
+      if (!Array.isArray(taskIds)) {
+        taskIds = [...new Set(((await this.state.storage.get("index")) ?? []).map((item) => item?.taskId).filter(Boolean))];
+        if (url.searchParams.get("readOnly") !== "1") await this.state.storage.put("catalog", taskIds);
+      }
+      return Response.json({ taskIds });
+    }
+    if (url.pathname.endsWith("/index/catalog/register")) {
+      const body = await request.json();
+      if (typeof body?.taskId !== "string" || !body.taskId) return Response.json({ error: "invalid_catalog_entry" }, { status: 400 });
+      const taskIds = (await this.state.storage.get("catalog")) ?? [];
+      if (!taskIds.includes(body.taskId)) taskIds.push(body.taskId);
+      await this.state.storage.put("catalog", taskIds);
+      return Response.json({ ok: true, count: taskIds.length });
+    }
+    if (url.pathname.endsWith("/index/replace")) {
+      const body = await request.json();
+      if (!Array.isArray(body?.tasks) || body.tasks.some((item) => !item || typeof item.taskId !== "string" || !item.taskId)) {
+        return Response.json({ error: "invalid_index_rebuild" }, { status: 400 });
+      }
+      const tasks = [...body.tasks].sort((a, b) => {
+        const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+        return pinDiff !== 0 ? pinDiff : String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
+      });
+      await this.state.storage.put("index", tasks);
+      return Response.json({ ok: true, count: tasks.length });
     }
     if (request.method === "GET" && url.pathname.endsWith("/settings/read")) {
       return Response.json((await this.state.storage.get("settings")) ?? null);
@@ -110,6 +141,30 @@ export class TaskRecord {
       const body = await request.json().catch(() => ({}));
       const stored = await this.publish(Array.isArray(body?.events) ? body.events : []);
       return Response.json({ appended: stored.length, lastSeq: stored.at(-1)?.seq ?? null });
+    }
+    if (url.pathname.endsWith("/branch-lock/acquire") || url.pathname.endsWith("/branch-lock/heartbeat") || url.pathname.endsWith("/branch-lock/release")) {
+      const body = await request.json().catch(() => ({}));
+      const valid = typeof body.userId === "string" && body.userId && typeof body.repo === "string" && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(body.repo) && typeof body.taskId === "string" && body.taskId && typeof body.branch === "string" && /^code\/[A-Za-z0-9._/-]{1,160}$/.test(body.branch) && !body.branch.split("/").some((part) => !part || part === "." || part === "..") && typeof body.leaseId === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(body.leaseId);
+      if (!valid) return Response.json({ error: "branch_lock_identity_invalid" }, { status: 400 });
+      const now = Date.now(), current = await this.state.storage.get("branchOwnerLease");
+      const sameOwner = current && current.userId === body.userId && current.repo === body.repo && current.taskId === body.taskId && current.branch === body.branch && current.leaseId === body.leaseId;
+      if (url.pathname.endsWith("/branch-lock/release")) {
+        if (!sameOwner) return Response.json({ error: "branch_lock_owner_mismatch" }, { status: 409 });
+        await this.state.storage.delete("branchOwnerLease");
+        await this.state.storage.deleteAlarm?.();
+        return Response.json({ ok: true, released: true });
+      }
+      if (url.pathname.endsWith("/branch-lock/heartbeat")) {
+        if (!sameOwner || !Number.isFinite(current.expiresAt) || current.expiresAt <= now) return Response.json({ error: "branch_lock_lease_expired" }, { status: 409 });
+      } else if (current && current.expiresAt > now && !sameOwner) {
+        return Response.json({ error: "branch_lock_owned_by_another_task" }, { status: 409 });
+      }
+      const ttlMs = Number(body.ttlMs);
+      if (!Number.isSafeInteger(ttlMs) || ttlMs < 10000 || ttlMs > 120000) return Response.json({ error: "branch_lock_ttl_invalid" }, { status: 400 });
+      const lease = { userId: body.userId, repo: body.repo, taskId: body.taskId, branch: body.branch, leaseId: body.leaseId, expiresAt: now + ttlMs };
+      await this.state.storage.put("branchOwnerLease", lease);
+      await this.state.storage.setAlarm?.(lease.expiresAt);
+      return Response.json({ ok: true, ...lease });
     }
     if (url.pathname.endsWith("/claim/pointer")) {
       const body = await request.json().catch(() => ({}));
@@ -191,8 +246,10 @@ export class TaskRecord {
           const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
           if (pinDiff !== 0) return pinDiff;
           return String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
-        })
-        .slice(0, 200);
+        });
+      const catalog = ((await this.state.storage.get("catalog")) ?? []).filter((taskId) => !entry.upgradedFromThreadId || taskId !== entry.upgradedFromThreadId);
+      if (!catalog.includes(entry.taskId)) catalog.push(entry.taskId);
+      await this.state.storage.put("catalog", catalog);
       await this.state.storage.put("index", merged);
       return Response.json({ ok: true, count: merged.length });
     }
@@ -200,6 +257,8 @@ export class TaskRecord {
       const body = await request.json();
       const existing = (await this.state.storage.get("index")) ?? [];
       const next = existing.filter((item) => item && item.taskId !== body?.taskId);
+      const catalog = (await this.state.storage.get("catalog")) ?? [];
+      await this.state.storage.put("catalog", catalog.filter((taskId) => taskId !== body?.taskId));
       await this.state.storage.put("index", next);
       return Response.json({ ok: true, count: next.length });
     }
@@ -296,6 +355,11 @@ export class TaskRecord {
   }
 
   async alarm() {
+    const branchLease = await this.state.storage.get("branchOwnerLease");
+    if (branchLease) {
+      if (branchLease.expiresAt <= Date.now()) await this.state.storage.delete("branchOwnerLease");
+      else await this.state.storage.setAlarm?.(branchLease.expiresAt);
+    }
     let task = await this.state.storage.get("task");
     if (!task) return;
     if (task.status === "CANCELLED") {

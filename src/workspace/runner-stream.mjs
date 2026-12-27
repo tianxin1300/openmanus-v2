@@ -44,32 +44,34 @@ function post(stub, path, body) {
 }
 
 export async function registerRunnerClaim(env, task, toolCallId) {
+  let branchLeaseAcquired = task?.branch === "main";
   try {
     if (!env?.TASKS || !task?.userId || !REPO_RE.test(String(task.repo || "")) || !ID_RE.test(String(task.taskId || "")) || !ID_RE.test(String(toolCallId || "")) || !/^(?:main|code\/[A-Za-z0-9._/-]+)$/.test(String(task.branch || "")) || String(task.branch || "").split("/").some(part => !part || part === "." || part === "..")) {
       return { ok: false, reason: "invalid_claim_inputs", message: "Runner 认领参数缺失或不合法，实时输出未建立。" };
     }
     const ownerTaskId = ID_RE.test(String(task.rootThreadId || "")) ? String(task.rootThreadId) : String(task.taskId);
     if (task.branch !== "main") {
-      const owner = { userId: task.userId, tenantKey: "runner-branch-owner", claimId: "runner-branch-owner", repo: task.repo, taskId: ownerTaskId, branch: task.branch, toolCallId: "runner-branch-owner", claimDeadline: Number.MAX_SAFE_INTEGER };
-      const lock = await post(branchOwnerStub(env, task.repo, task.branch), "/claim/pointer", owner);
-      if (!lock.ok) return { ok: false, reason: lock.status === 409 ? "runner_branch_owned_by_another_task" : "runner_branch_owner_lock_http_" + lock.status, message: "该 code 分支已绑定其他任务线程，拒绝跨任务写入。" };
+      const owner = { userId: task.userId, repo: task.repo, taskId: ownerTaskId, branch: task.branch, leaseId: toolCallId, ttlMs: 60000 };
+      const lock = await post(branchOwnerStub(env, task.repo, task.branch), "/branch-lock/acquire", owner);
+      if (!lock.ok) return { ok: false, leaseAcquired: false, reason: lock.status === 409 ? "runner_branch_owned_by_another_task" : "runner_branch_owner_lock_http_" + lock.status, message: "该 code 分支已绑定其他任务线程，拒绝跨任务写入。" };
+      branchLeaseAcquired = true;
     }
     const claimId = generateClaimId();
     const tenantKey = await runnerTenantKey(task.userId);
-    const pointer = { userId: task.userId, tenantKey, claimId, repo: task.repo, taskId: task.taskId, branch: task.branch, toolCallId, claimDeadline: Date.now() + CLAIM_WINDOW_MS };
+    const pointer = { userId: task.userId, tenantKey, claimId, repo: task.repo, taskId: task.taskId, ownerTaskId, branch: task.branch, toolCallId, claimDeadline: Date.now() + CLAIM_WINDOW_MS };
     const ptrRes = await post(pointerStub(env, tenantKey, claimId), "/claim/pointer", pointer);
     if (!ptrRes.ok) {
-      return { ok: false, reason: "claim_pointer_http_" + ptrRes.status, message: "Runner 认领指针写入失败（HTTP " + ptrRes.status + "），实时输出不可用。" };
+      return { ok: false, leaseAcquired: branchLeaseAcquired, reason: "claim_pointer_http_" + ptrRes.status, message: "Runner 认领指针写入失败（HTTP " + ptrRes.status + "），实时输出不可用。" };
     }
     const reg = await post(taskRecordStub(env, task.userId, task.repo, task.taskId), "/claim/register", { toolCallId, claimId, userId: task.userId });
     if (!reg.ok) {
-      return { ok: false, reason: "claim_register_http_" + reg.status, message: "Runner 认领注册失败（HTTP " + reg.status + "），实时输出不可用。" };
+      return { ok: false, leaseAcquired: branchLeaseAcquired, reason: "claim_register_http_" + reg.status, message: "Runner 认领注册失败（HTTP " + reg.status + "），实时输出不可用。" };
     }
-    return { ok: true, claimId, tenantKey };
+    return { ok: true, leaseAcquired: branchLeaseAcquired, claimId, tenantKey };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     console.error("registerRunnerClaim_failed", task?.taskId || "", reason);
-    return { ok: false, reason: "claim_register_error:" + reason.slice(0, 120), message: "Runner 认领异常：" + reason.slice(0, 120) };
+    return { ok: false, leaseAcquired: branchLeaseAcquired, reason: "claim_register_error:" + reason.slice(0, 120), message: "Runner 认领异常：" + reason.slice(0, 120) };
   }
 }
 
@@ -78,6 +80,10 @@ export async function closeRunnerClaim(env, task, toolCallId) {
   try {
     if (!env?.TASKS || !ID_RE.test(String(toolCallId || ""))) return empty;
     const data = await (await post(taskRecordStub(env, task.userId, task.repo, task.taskId), "/claim/close", { toolCallId })).json();
+    if (task.branch && task.branch !== "main") {
+      const ownerTaskId = ID_RE.test(String(task.rootThreadId || "")) ? String(task.rootThreadId) : String(task.taskId);
+      await post(branchOwnerStub(env, task.repo, task.branch), "/branch-lock/release", { userId: task.userId, repo: task.repo, taskId: ownerTaskId, branch: task.branch, leaseId: toolCallId, ttlMs: 60000 }).catch(() => {});
+    }
     return {
       received: Number(data?.received) || 0,
       tokenExpired: Boolean(data?.tokenExpired),
@@ -172,5 +178,12 @@ export async function handleRunnerEvents(request, env, principal) {
     tokenHash: await sha256Hex(token), seq: body.seq, events: body.events,
     final: body.final === true, degraded: body.degraded === true,
   });
-  return json(await response.json().catch(() => ({})), response.status);
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) return json(result, response.status);
+  if (resolved.pointer.branch !== "main") {
+    const ownerTaskId = ID_RE.test(String(resolved.pointer.ownerTaskId || "")) ? resolved.pointer.ownerTaskId : resolved.pointer.taskId;
+    const lease = await post(branchOwnerStub(env, resolved.pointer.repo, resolved.pointer.branch), "/branch-lock/heartbeat", { userId: resolved.pointer.userId, repo: resolved.pointer.repo, taskId: ownerTaskId, branch: resolved.pointer.branch, leaseId: resolved.toolCallId, ttlMs: 60000 });
+    if (!lease.ok) return json({ error: "runner_branch_owner_lease_lost" }, 409);
+  }
+  return json(result, response.status);
 }

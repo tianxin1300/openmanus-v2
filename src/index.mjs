@@ -5,6 +5,7 @@ import { handleChatTurn } from "./orchestrator/chat-turn.mjs";
 import { aliasEndpoint, clearTurnCaches, scrubResponse } from "./shared/turn-budget.mjs";
 import {
   listTasks,
+  diagnoseTaskIndex,
   listRepoFiles,
   readRepoFile,
   listPlugins,
@@ -107,6 +108,7 @@ export default {
       if (request.method === "POST" && url.pathname === "/api/chat") return await handleChatTurn(request, env, principal);
 
       if (request.method === "GET" && url.pathname === "/api/evidence") return await queryEvidence(url, env, principal);
+      if (request.method === "GET" && url.pathname === "/api/tasks/diagnostics") return await scrubResponse(await diagnoseTaskIndex(url, env, principal));
 
       const parts = url.pathname.split("/").filter(Boolean);
       if (parts[0] === "api" && parts[1] === "tasks" && parts.length === 2 && request.method === "GET") {

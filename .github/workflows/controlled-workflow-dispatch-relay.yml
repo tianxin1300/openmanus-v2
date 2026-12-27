@@ -82,7 +82,14 @@ jobs:
                   raise SystemExit("relay_workspace_tenant_key_invalid")
               branch = str(inputs["branch"])
               branch_parts = branch.split("/")
-              if inputs["repo"] != repo or not re.fullmatch(r"code/[A-Za-z0-9._/-]{1,160}", branch) or any(part in {"", ".", ".."} for part in branch_parts):
+              if inputs["repo"] != repo or any(part in {"", ".", ".."} for part in branch_parts):
+                  raise SystemExit("relay_workspace_branch_scope_denied")
+              if branch == "main":
+                  if inputs["read_only"] != "true":
+                      raise SystemExit("relay_workspace_main_write_denied")
+                  if inputs.get("patch_blob_sha"):
+                      raise SystemExit("relay_workspace_main_patch_denied")
+              elif not re.fullmatch(r"code/[A-Za-z0-9._/-]{1,160}", branch):
                   raise SystemExit("relay_workspace_branch_scope_denied")
               if len(str(inputs["commands_json"])) > 8000:
                   raise SystemExit("relay_workspace_command_payload_too_large")

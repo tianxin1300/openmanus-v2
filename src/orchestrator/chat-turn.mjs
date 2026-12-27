@@ -34,6 +34,7 @@ async function ensureConversation(env, user, repo, id, message, turnId) {
         lastTurnId: turnId, lastTurnStatus: "pending", createdAt: now, updatedAt: now,
       });
     } catch (error) {
+      if (/^task_index_upsert_http_/.test(error instanceof Error ? error.message : String(error))) throw error;
       existing = await getTaskRecord(env, user.userId, repo, id);
       if (!existing || existing.userId !== user.userId || existing.repo !== repo || existing.taskId !== id) throw error;
     }
@@ -103,8 +104,25 @@ async function runChat(request, env, user, turn) {
   const message = body.message.trim(), repo = typeof body.repo === "string" ? body.repo : "";
   const taskId = typeof body.taskId === "string" ? body.taskId.trim() : "";
   const task = taskId && repo ? await getTaskRecord(env, user.userId, repo, taskId).catch(() => null) : null;
-  const suppliedId = body.conversationId || body.threadId || "";
-  const conversationId = CONVERSATION_ID.test(suppliedId) ? suppliedId : (!taskId && repo && env.TASKS ? "chat-" + crypto.randomUUID() : "");
+  const conversationInput = typeof body.conversationId === "string" ? body.conversationId.trim() : "";
+  const threadInput = typeof body.threadId === "string" ? body.threadId.trim() : "";
+  const suppliedId = conversationInput || threadInput;
+  const fieldsMatch = !conversationInput || !threadInput || conversationInput === threadInput;
+  const validConversationId = fieldsMatch && CONVERSATION_ID.test(suppliedId);
+  const idDecision = taskId ? "task_continuation" : validConversationId ? "reuse_existing" : suppliedId ? "reject_invalid" : "reject_missing";
+  console.info("conversation_id_decision", JSON.stringify({
+    outcome: idDecision,
+    provided: Boolean(suppliedId),
+    fieldsMatch,
+    formatValid: CONVERSATION_ID.test(suppliedId),
+  }));
+  if (!taskId && !validConversationId) {
+    return json({
+      error: suppliedId ? "conversation_id_invalid" : "conversation_id_required",
+      message: suppliedId ? "对话 ID 无效或两个 ID 字段不一致，请从对话列表重新打开后重试。" : "发送消息前必须先打开或新建一条对话。",
+    }, 400);
+  }
+  const conversationId = validConversationId ? suppliedId : "";
   const turnId = typeof body.turnId === "string" && /^[0-9a-f-]{36}$/i.test(body.turnId) ? body.turnId : crypto.randomUUID();
   body.turnId = turnId;
   if (!taskId && conversationId) {
