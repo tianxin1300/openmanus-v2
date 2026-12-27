@@ -358,9 +358,7 @@ async function submitPrompt(text, explicitRepo) {
   const sentAttachments = [...attachments]; attachments = []; renderAttachments();
   const mentions = sentAttachments.filter((a) => a.kind === "mention" && !text.includes(a.path || a.name))
     .map((a) => "@" + (a.path || a.name)).join(" ");
-  const conversationId = activeChatThreadId || activeChatThread?.taskId || currentTask?.conversationThreadId || currentTask?.rootThreadId || rootThreadId || currentTask?.taskId;
-  if (!conversationId) { showToast("当前没有已打开的有效对话，请先从对话列表打开或新建一条。"); return; }
-  const turnId = crypto.randomUUID(); addMessage("user", mentions ? text + "\n" + mentions : text, { turnId });
+  const conversationId = activeChatThreadId || activeChatThread?.taskId || currentTask?.conversationThreadId || currentTask?.rootThreadId || rootThreadId || currentTask?.taskId; if (!conversationId) { showToast("当前没有已打开的有效对话，请先从对话列表打开或新建一条。"); return; } const turnId = crypto.randomUUID(); addMessage("user", mentions ? text + "\n" + mentions : text, { turnId });
   sending = true; sendBtn.disabled = true; if (homeSendBtn) homeSendBtn.disabled = true;
   try {
     const result = await api.chat(text, targetRepo, activeTaskId, {
