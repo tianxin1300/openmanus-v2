@@ -39,7 +39,7 @@ export function createTaskState(summary = {}) {
     title: summary.customTitle || summary.instruction || "",
     status: summary.status || "", deployStatus: summary.deployStatus || null, lastTurnStatus: summary.lastTurnStatus || null,
     createdAt: summary.createdAt || null, finishedAt: null,
-    lastSeq: 0, execCommandCounts: {}, toolMountCount: null, steps: summary.phase ? [{ key: "phase:" + summary.phase, kind: "status", title: summary.phaseLabel || "思考中", status: "in_progress", durationMs: null, lines: [] }] : [], lines: [], streamWarning: null,
+    lastSeq: 0, execCommandCounts: {}, startedCommandKeys: {}, toolMountCount: null, steps: summary.phase ? [{ key: "phase:" + summary.phase, kind: "status", title: summary.phaseLabel || "思考中", status: "in_progress", durationMs: null, lines: [] }] : [], lines: [], streamWarning: null,
   };
   return summary.streamWarning ? applyTaskSummary(state, { streamWarning: summary.streamWarning }) : state;
 }
@@ -69,8 +69,9 @@ export function reduceTaskEvent(state, event) {
     const singleCommand = commands.length === 1;
     upsertStep(state, singleCommand ? "cmd:" + call + ":0" : "exec:" + call, { kind: singleCommand ? "command" : "exec", title: commands.join(" && "), status: "in_progress" });
   } else if (event.type === "command.started") {
-    upsertStep(state, "cmd:" + call + ":" + data.index, { kind: "command", title: data.command || "", status: "in_progress" });
-    pushLines(state.lines, ["$ " + (data.command || "")]);
+    const commandKey = "cmd:" + call + ":" + data.index;
+    upsertStep(state, commandKey, { kind: "command", title: data.command || "", status: "in_progress" });
+    if (!state.startedCommandKeys[commandKey]) { pushLines(state.lines, ["$ " + (data.command || "")]); state.startedCommandKeys[commandKey] = true; }
   } else if (event.type === "output") {
     const lines = Array.isArray(data.lines) ? data.lines : [];
     const step = state.steps.find((item) => item.key === "cmd:" + call + ":" + data.index) || state.steps.find((item) => item.key === "exec:" + call);

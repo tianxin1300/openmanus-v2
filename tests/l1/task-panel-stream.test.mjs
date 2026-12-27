@@ -142,9 +142,10 @@ test("chat completion, mounted tools, command steps, and terminal output stay un
     { seq: 2, type: "tool.mounted", data: { count: 78 } },
     { seq: 3, type: "exec.started", data: { toolCallId: "tc-branch", commands: ["git branch --show-current"] } },
     { seq: 4, type: "command.started", data: { toolCallId: "tc-branch", index: 0, command: "git branch --show-current" } },
-    { seq: 5, type: "output", data: { toolCallId: "tc-branch", index: 0, lines: ["\u001b[32mmain\u001b[0m"] } },
-    { seq: 6, type: "command.finished", data: { toolCallId: "tc-branch", index: 0, exitCode: 0 } },
-    { seq: 7, type: "exec.finished", data: { toolCallId: "tc-branch", status: "completed", durationMs: 18000 } },
+    { seq: 5, type: "command.started", data: { toolCallId: "tc-branch", index: 0, command: "git branch --show-current" } },
+    { seq: 6, type: "output", data: { toolCallId: "tc-branch", index: 0, lines: ["\u001b[32mmain\u001b[0m"] } },
+    { seq: 7, type: "command.finished", data: { toolCallId: "tc-branch", index: 0, exitCode: 0 } },
+    { seq: 8, type: "exec.finished", data: { toolCallId: "tc-branch", status: "completed", durationMs: 18000 } },
   ];
   for (const event of events) reduceTaskEvent(state, event);
   assert.equal(state.steps.filter((step) => step.key === "cmd:tc-branch:0").length, 1);
