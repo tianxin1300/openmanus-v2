@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
-import { createTaskRecord, getTaskRecord, listTaskRecords } from "../../src/workflow/task-store.mjs";
+import { createTaskRecord, diagnoseTaskRecords, getTaskRecord, listTaskRecords } from "../../src/workflow/task-store.mjs";
 import { handleChatTurn } from "../../src/orchestrator/chat-turn.mjs";
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 
@@ -75,7 +75,8 @@ function makeEnv(options = {}) {
 async function withFakeModel(run) {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
-    if (String(input).includes("api.groq.com")) return Response.json({ choices: [{ message: { content: "继续在原对话中。" } }] });
+    const url = typeof input === "string" ? input : input?.url || String(input);
+    if (url.includes("api.groq.com")) return Response.json({ choices: [{ message: { content: "继续在原对话中。" } }] });
     return originalFetch(input, init);
   };
   try { return await run(); } finally { globalThis.fetch = originalFetch; }
@@ -110,7 +111,7 @@ test("repro: open an existing conversation, send a turn, and keep the same conve
 
 test("repro: refresh the conversation list after an index write failure and recover every stored conversation", async () => {
   const env = makeEnv({ failIndexUpsert: true });
-  await createTaskRecord(env, chatRecord(CHAT_ID));
+  await assert.rejects(() => createTaskRecord(env, chatRecord(CHAT_ID)), /task_index_upsert_http_503/);
   assert.ok(await getTaskRecord(env, USER.userId, REPO, CHAT_ID), "the conversation record itself was persisted");
   const refreshed = await listTaskRecords(env, USER.userId, REPO);
   assert.ok(refreshed.some((item) => item.taskId === CHAT_ID), "refresh must reconcile the index from authoritative TaskRecords");
