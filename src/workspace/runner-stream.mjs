@@ -78,6 +78,10 @@ export async function closeRunnerClaim(env, task, toolCallId) {
   try {
     if (!env?.TASKS || !ID_RE.test(String(toolCallId || ""))) return empty;
     const data = await (await post(taskRecordStub(env, task.userId, task.repo, task.taskId), "/claim/close", { toolCallId })).json();
+    if (task.branch && task.branch !== "main") {
+      const ownerTaskId = ID_RE.test(String(task.rootThreadId || "")) ? String(task.rootThreadId) : String(task.taskId);
+      await post(branchOwnerStub(env, task.repo, task.branch), "/branch-lock/release", { userId: task.userId, repo: task.repo, taskId: ownerTaskId, branch: task.branch, leaseId: toolCallId, ttlMs: 60000 }).catch(() => {});
+    }
     return {
       received: Number(data?.received) || 0,
       tokenExpired: Boolean(data?.tokenExpired),
