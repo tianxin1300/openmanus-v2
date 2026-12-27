@@ -12,6 +12,11 @@ export async function consumeEventStream(url, init, { timeoutMs = 60000, signal,
   try {
     const response = await fetch(url, { ...init, signal: controller.signal });
     if (!response.ok) throw new ProviderHttpError(response.status, parseRetryAfterMs(response, 0));
+    if (!response.headers.get("content-type")?.includes("text/event-stream")) {
+      const payload = await response.json();
+      await onEvent?.(payload, "event: complete");
+      return;
+    }
     if (!response.body?.getReader) throw new Error("provider_stream_unavailable");
     reader = response.body.getReader();
     const decoder = new TextDecoder();

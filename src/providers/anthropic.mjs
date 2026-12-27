@@ -44,6 +44,7 @@ export class AnthropicProvider {
       signal: options.signal,
       onEvent: async (event, frame) => {
         const type = frame.split("\n").find(line => line.startsWith("event:"))?.slice(6).trim() || "";
+        if (type === "complete") { for (const [index, block] of (event.content || []).entries()) blocks.set(index, block); finishReason = event.stop_reason || finishReason; usage = event.usage || usage; }
         if (type === "message_start") usage = event.message?.usage || usage;
         if (type === "content_block_start") blocks.set(event.index, { ...(event.content_block || {}) });
         if (type === "content_block_delta") {

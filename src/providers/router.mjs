@@ -160,7 +160,7 @@ export class ResilientProvider {
             }
             statuses.push("empty");
           } catch (error) {
-            if (error?.message === "provider_aborted") throw error;
+            if (error?.message === "provider_aborted" || error?.partialStream) throw error;
             const status = Number.isInteger(error?.status) ? error.status : null;
             const code = status !== null ? String(status) : (error?.message === "provider_timeout" ? "timeout" : "network");
             statuses.push(code);

@@ -97,7 +97,7 @@ export class OpenAICompatibleProvider {
       onEvent: async (chunk) => {
         if (chunk.usage) usage = chunk.usage;
         for (const choice of chunk.choices || []) {
-          const delta = choice.delta || {};
+          const delta = choice.delta || choice.message || {};
           if (typeof delta.content === "string" && delta.content) {
             text += delta.content;
             await options.onToken?.(delta.content);
