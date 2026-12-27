@@ -32,16 +32,12 @@ import {
 } from "./tool-loop-helpers.mjs";
 import { getLatestEventSeq, enforceExecutionEvidence } from "./evidence-gate.mjs";
 import { raceWithCancel } from "./cancel-race.mjs";
-
 export { emitThreadEvents };
-
 const MAX_TOOL_ROUNDS = 6;
-
 // Single agent loop: mount all allowed tools on every turn and let the model decide.
 export function shouldMountChatTools() {
   return true;
 }
-
 export async function runChatToolLoop({
   env,
   user,
@@ -89,7 +85,6 @@ export async function runChatToolLoop({
       ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
     }, 503);
   }
-
   const toolCache = env.TURN_METRICS?.toolListCache || { status: "unknown" }, allTools = [...mounted.tools, buildTerminalToolSpec()];
   const toolMap = new Map(mounted.toolMap);
   toolMap.set("workspace_exec", allTools[allTools.length - 1]);
@@ -106,13 +101,11 @@ export async function runChatToolLoop({
     "5. 只有在请求确实存在歧义时才结合上下文问一句简短自然的话澄清，不得使用固定菜单话术。",
     continuityBlock ? "\n上下文：\n" + continuityBlock : "",
   ].filter(Boolean).join("\n");
-
   const messages = [
     { role: "system", content: sysPrompt },
     ...historyMsgs,
     { role: "user", content: message },
   ];
-
   const turnStartSeq = await getLatestEventSeq(env, targetTask);
   const executedCalls = [];
   let finalReply = "";
@@ -120,7 +113,6 @@ export async function runChatToolLoop({
   let lastPrResult = null;
   let evidenceMeta = null;
   let terminalFailure = null;
-
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
     if (await checkCancelled()) break; let detail;
     try {
