@@ -169,13 +169,32 @@ test("workspace_exec has one schema definition shared by OpenAI and Gemini route
   const oai = toOpenAIToolDefs([spec]);
   const gem = toGeminiToolDefs([spec]);
   assert.equal(oai[0].function.name, "workspace_exec");
-  assert.deepEqual(oai[0].function.parameters, spec.inputSchema);
+  // One shared definition, wire-slimmed per route: pattern/min/max hints are
+  // stripped for the model, but additionalProperties:false (closed argument
+  // object) is schema semantics and must survive on the OpenAI route.
+  assert.deepEqual(oai[0].function.parameters, {
+    type: "object",
+    properties: {
+      commands: {
+        type: "array",
+        items: { type: "string" },
+        minItems: 1,
+        maxItems: 20,
+        description: "Allowlisted commands to run sequentially (1-20, each at most 512 characters).",
+      },
+      patch_blob_sha: { type: "string", description: "Optional Git blob SHA-1 for a verified patch applied before the commands run. Requires approval." },
+      timeout_ms: { type: "integer", description: "Per-command timeout in milliseconds (1000-300000, default 120000)." },
+    },
+    required: ["commands"],
+    additionalProperties: false,
+  });
+  assert.equal(spec.inputSchema.properties.patch_blob_sha.pattern, "^[0-9a-f]{40}$", "original schema untouched for server validation");
   const gemParams = gem[0].functionDeclarations[0].parameters;
   assert.equal(gemParams.type, "OBJECT");
   assert.equal(gemParams.properties.commands.minItems, 1);
   assert.equal(gemParams.properties.commands.maxItems, 20);
-  assert.equal(gemParams.properties.commands.items.maxLength, 512);
-  assert.equal(gemParams.properties.timeout_ms.maximum, 300000);
+  assert.equal(gemParams.properties.commands.items.maxLength, undefined, "Gemini route strips min/max hints like the OpenAI route");
+  assert.equal(gemParams.properties.timeout_ms.maximum, undefined, "Gemini route strips min/max hints like the OpenAI route");
 });
 
 test("internal workspace tools are deleted; only workspace_exec is an entry point", async () => {

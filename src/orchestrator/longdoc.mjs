@@ -152,7 +152,7 @@ export async function generateChapterWithContinuation({
         ? await withHeartbeat({ step: chapterTitle, timeoutMs, run: (activeSignal) => invoke(activeSignal, switchModel) })
         : await invoke(signal, switchModel);
     } catch (error) {
-      if (error?.message === "task_cancelled" || !/timeout|provider_all_unavailable/i.test(String(error?.message || ""))) throw error;
+      if (error?.message === "task_cancelled" || !/timeout|provider_all_unavailable|provider_http_\d{3}|provider_network_error/i.test(String(error?.message || ""))) throw error;
       res = withHeartbeat
         ? await withHeartbeat({ step: chapterTitle, timeoutMs, run: (activeSignal) => invoke(activeSignal, true) })
         : await invoke(signal, true);
@@ -310,7 +310,7 @@ export async function executeLongDocWorkStep({
         : provider.complete(planMessages, { timeoutMs: 60000, switchProviderOrKey });
       try { rawPlan = await planRun(false); }
       catch (error) {
-        if (error?.message === "task_cancelled" || !/timeout|provider_all_unavailable/i.test(String(error?.message || ""))) throw error;
+        if (error?.message === "task_cancelled" || !/timeout|provider_all_unavailable|provider_http_\d{3}|provider_network_error/i.test(String(error?.message || ""))) throw error;
         rawPlan = await planRun(true);
       }
       await save(env, task, "EXECUTING", {
@@ -324,7 +324,7 @@ export async function executeLongDocWorkStep({
         targetChars: Math.max(LONGDOC_CHAPTER_MIN_CHARS, Math.min(LONGDOC_CHAPTER_MAX_CHARS, Number(c?.targetChars) || 2500)),
       }));
     } catch (error) {
-      if (/provider_all_unavailable|provider_timeout|timeout/i.test(String(error?.message || ""))) {
+      if (/provider_all_unavailable|provider_timeout|provider_http_\d{3}|provider_network_error|timeout/i.test(String(error?.message || ""))) {
         throw new Error("章节规划超时，未获得模型响应；任务停在章节规划，未开始写入正文。");
       }
       if (rawPlan && rawPlan.trim().length >= 80 && !rawPlan.trim().startsWith("{")) {

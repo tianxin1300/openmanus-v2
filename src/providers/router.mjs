@@ -140,8 +140,12 @@ export class ResilientProvider {
   // Candidate order: normally group/model/key order, but the candidate that
   // last succeeded on this instance goes first (stickiness), so a healthy
   // route is not re-probed from the head of the failover list every round.
-  // switchProviderOrKey inverts that: everything else first, last success
-  // only as the final fallback.
+  // switchProviderOrKey is an explicit caller demand to really switch
+  // (longdoc cross-model continuation, empty-patches retry, heartbeat
+  // retry): other providers go first, then other models/keys of the same
+  // provider, and the last success is only the final fallback. Putting
+  // same-provider models first would keep the retry on the provider the
+  // caller is switching away from and silently break those semantics.
   #candidates(switchAway) {
     const all = [];
     for (let gIdx = 0; gIdx < this.groups.length; gIdx++) {
@@ -156,7 +160,7 @@ export class ResilientProvider {
     if (!switchAway) return [...all.filter(isLast), ...all.filter((c) => !isLast(c))];
     const sameGroup = all.filter((c) => c.gIdx === last.gIdx && !isLast(c));
     const otherGroups = all.filter((c) => c.gIdx !== last.gIdx);
-    return [...sameGroup, ...otherGroups, ...all.filter(isLast)];
+    return [...otherGroups, ...sameGroup, ...all.filter(isLast)];
   }
 
   async completeDetailed(messages, options = {}) {
@@ -167,6 +171,10 @@ export class ResilientProvider {
     const blockedModels = new Set();
     const blockedKeys = new Set();
     let attemptCount = 0;
+    // Legacy single-attempt error code (provider_http_<status> /
+    // provider_network_error / provider_timeout), preserved when no
+    // failover actually happened; see the throw at the end.
+    let soleFailure = null;
     for (let idx = 0; idx < candidates.length; idx++) {
       if (attemptCount >= MAX_ATTEMPTS_PER_COMPLETE) break;
       const { gIdx, mIdx, kIdx } = candidates[idx];
@@ -174,7 +182,11 @@ export class ResilientProvider {
       const model = group.models[mIdx];
       const nowMs = this.nowFn();
       if (blockedProviders.has(gIdx) || blockedModels.has(gIdx + ":" + mIdx) || blockedKeys.has(gIdx + ":" + kIdx)) continue;
-      if (negativeHit(modelCacheId(group.provider, model), nowMs) || negativeHit(keyCacheId(group.provider, kIdx), nowMs)) {
+      // The negative cache is a heuristic for ordinary rounds. An explicit
+      // switchProviderOrKey demand must really switch, so it is not blocked
+      // by a stale negative entry for the provider being switched to; a
+      // genuinely dead candidate fails again here and failover continues.
+      if (!switchAway && (negativeHit(modelCacheId(group.provider, model), nowMs) || negativeHit(keyCacheId(group.provider, kIdx), nowMs))) {
         const statuses = statusByProvider.get(group.provider) || [];
         statuses.push("negative_cache");
         statusByProvider.set(group.provider, statuses);
@@ -203,6 +215,12 @@ export class ResilientProvider {
           : status !== null ? String(status)
             : (error?.message === "provider_timeout" ? "timeout" : "network");
         statuses.push(errorCode);
+        // Only fixed, credential-free codes are ever preserved; upstream
+        // bodies/messages never ride along on the thrown error.
+        const legacyCode = status !== null ? "provider_http_" + status
+          : ["provider_network_error", "provider_timeout", "provider_first_token_timeout"].includes(error?.message) ? error.message
+            : null;
+        soleFailure = attemptCount === 1 && legacyCode ? { code: legacyCode, status } : null;
         const upstreamCode = error?.upstreamCode ? sanitizeUpstreamText(error.upstreamCode).slice(0, 64) : null;
         const upstreamMessage = error?.upstreamMessage ? sanitizeUpstreamText(error.upstreamMessage) : null;
         this.attempts.push({ provider: group.provider, model, keyIdx: kIdx, ok: false, status, errorCode: upstreamCode || errorCode, ms, ttftMs: stats.ttftMs, ...(upstreamMessage ? { upstreamMessage } : {}) });
@@ -230,6 +248,16 @@ export class ResilientProvider {
           if (status === 400 || status === 404) negativePut(modelCacheId(group.provider, model), this.nowFn());
         }
       }
+    }
+    // Exactly one real attempt and it failed: no failover happened, so keep
+    // the pre-router error code callers already match on
+    // (provider_http_<status> etc.) instead of wrapping it in
+    // provider_all_unavailable. Multiple exhausted candidates keep the
+    // per-provider summary.
+    if (attemptCount === 1 && soleFailure) {
+      const error = new Error(soleFailure.code);
+      if (soleFailure.status !== null) error.status = soleFailure.status;
+      throw error;
     }
     const summary = this.groups.map((g) => g.provider + "=" + ((statusByProvider.get(g.provider) || []).join(",") || "skipped")).join(";");
     throw new Error("provider_all_unavailable:" + summary);

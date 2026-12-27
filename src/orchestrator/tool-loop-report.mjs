@@ -21,8 +21,13 @@ export function explicitNarration(commands = []) {
 // a follow-up tool call decision from the model. Non-explicit tasks keep the
 // full tool mount and history after read-only batches too, so multi-step
 // read-only investigation is never truncated into a summary-only round.
-export function isSlimReportRound({ explicitExec = null, executedCalls = [], lastRoundCompleted = false } = {}) {
-  if (!explicitExec || !executedCalls.length || !lastRoundCompleted) return false;
+// The loop only reaches a report round after the explicit batch finished
+// (approval returns early, terminal failure and cancellation break out), so
+// explicit + executed + not awaiting approval is the whole criterion; do
+// not gate it on a separate round-completed flag that can drift from the
+// executed-calls record and silently re-mount the full tool list.
+export function isSlimReportRound({ explicitExec = null, executedCalls = [] } = {}) {
+  if (!explicitExec || !executedCalls.length) return false;
   if (executedCalls.some((call) => call.awaitingApproval)) return false;
   return true;
 }

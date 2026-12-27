@@ -1,10 +1,11 @@
 // Wire-format schema slimming: constraint keywords the model does not need
-// (pattern/length/range/additionalProperties) are stripped recursively and
-// descriptions capped, shrinking every tool-mount request. This only shapes
-// what the model sees; argument validation still runs server-side in the
-// MCP/tool layer against the original schema, and the input spec objects
-// are never mutated.
-const STRIPPED_SCHEMA_KEYS = new Set(["pattern", "minLength", "maxLength", "minimum", "maximum", "additionalProperties"]);
+// (pattern/length/range) are stripped recursively and descriptions capped,
+// shrinking every tool-mount request. additionalProperties is kept: it is
+// schema semantics (closed argument objects), not a range hint, and costs
+// almost no tokens. This only shapes what the model sees; argument
+// validation still runs server-side in the MCP/tool layer against the
+// original schema, and the input spec objects are never mutated.
+const STRIPPED_SCHEMA_KEYS = new Set(["pattern", "minLength", "maxLength", "minimum", "maximum"]);
 export function slimToolSchema(schema) {
   if (!schema || typeof schema !== "object") return { type: "object", properties: {} };
   if (Array.isArray(schema)) return schema.map((item) => (item && typeof item === "object" ? slimToolSchema(item) : item));

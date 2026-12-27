@@ -182,6 +182,7 @@ export async function handleChat(request, env, user, options = {}) {
     return runChatToolLoop({
       env, user, repo, chatTask, canonicalThread, provider,
       message: userPrompt,
+      explicitMessage: message,
       historyMsgs,
       continuityBlock,
       boundBranch: liveBranch.branch,

@@ -104,6 +104,8 @@ test("explicit exec intent: only unambiguous execution requests force workspace_
     ["`git log -5`", ["git log -5"]],
     ["执行 git branch", ["git branch"]],
     ["帮我跑一下 `git status`", ["git status"]],
+    ["跑一下 git branch --show-current", ["git branch --show-current"]],
+    ["执行一下 git branch --show-current", ["git branch --show-current"]],
     ["run git log -5", ["git log -5"]],
     ["git status\ngit branch", ["git status", "git branch"]],
     ["```\ngit branch\n```", ["git branch"]],

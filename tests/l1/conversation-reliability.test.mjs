@@ -324,7 +324,12 @@ test("delta stream applies canonical round/offset strictly, ignores stale turnId
   assert.equal(stream.applyDelta({ turnId: "turn-2", round: 0, offset: 1, text: "好呀" }), true);
   assert.equal(stream.getText(), "你好呀");
   assert.equal(stream.applyDelta({ turnId: "turn-2", round: 1, offset: 0, text: "新轮结果" }), true);
-  assert.equal(stream.getText(), "新轮结果");
+  // A new round starts a new paragraph; earlier narration is never cleared.
+  assert.equal(stream.getText(), "你好呀\n\n新轮结果");
+  assert.equal(stream.applyDelta({ turnId: "turn-2", round: 1, offset: 0, text: "新轮结果" }), false, "duplicate offset in the new round still ignored");
+  assert.equal(stream.applyDelta({ turnId: "turn-2", round: 0, offset: 3, text: "旧轮" }), false, "stale round still ignored");
+  assert.equal(stream.applyDelta({ turnId: "turn-1", round: 2, offset: 0, text: "STALE" }), false, "stale turnId still ignored in later rounds");
+  assert.equal(stream.getText(), "你好呀\n\n新轮结果");
 });
 
 test("work summary timer never falls back to ancient chat createdAt (no 2238m bug)", async () => {

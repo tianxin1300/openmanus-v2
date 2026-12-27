@@ -47,17 +47,16 @@ test("slim report round only after explicit-command completed batches", () => {
   const read = [{ access: "read", ok: true }];
   // Non-explicit read-only batches keep tools mounted: multi-step read-only
   // investigation must not be truncated into a summary-only round.
-  assert.equal(isSlimReportRound({ executedCalls: read, lastRoundCompleted: true }), false);
-  assert.equal(isSlimReportRound({ executedCalls: [{ access: "read", readOnly: true, ok: true }], lastRoundCompleted: true }), false);
-  assert.equal(isSlimReportRound({ explicitExec: { commands: ["rm x"] }, executedCalls: [{ access: "workspace_exec" }], lastRoundCompleted: true }), true);
-  assert.equal(isSlimReportRound({ explicitExec: { commands: ["git branch"] }, executedCalls: read, lastRoundCompleted: true }), true);
-  assert.equal(isSlimReportRound({ executedCalls: [{ access: "write_gated", awaitingApproval: true }], lastRoundCompleted: true }), false);
-  assert.equal(isSlimReportRound({ explicitExec: { commands: ["rm x"] }, executedCalls: [{ access: "write_gated", awaitingApproval: true }], lastRoundCompleted: true }), false);
-  assert.equal(isSlimReportRound({ executedCalls: [{ access: "unknown" }], lastRoundCompleted: true }), false);
-  assert.equal(isSlimReportRound({ executedCalls: read, lastRoundCompleted: false }), false);
-  assert.equal(isSlimReportRound({ explicitExec: { commands: ["git branch"] }, executedCalls: read, lastRoundCompleted: false }), false);
-  assert.equal(isSlimReportRound({ executedCalls: [], lastRoundCompleted: true }), false);
-  assert.equal(isSlimReportRound({ explicitExec: { commands: ["git branch"] }, executedCalls: [], lastRoundCompleted: true }), false);
+  assert.equal(isSlimReportRound({ executedCalls: read }), false);
+  assert.equal(isSlimReportRound({ executedCalls: [{ access: "read", readOnly: true, ok: true }] }), false);
+  assert.equal(isSlimReportRound({ explicitExec: { commands: ["rm x"] }, executedCalls: [{ access: "workspace_exec" }] }), true);
+  assert.equal(isSlimReportRound({ explicitExec: { commands: ["git branch"] }, executedCalls: read }), true);
+  assert.equal(isSlimReportRound({ executedCalls: [{ access: "write_gated", awaitingApproval: true }] }), false);
+  assert.equal(isSlimReportRound({ explicitExec: { commands: ["rm x"] }, executedCalls: [{ access: "write_gated", awaitingApproval: true }] }), false);
+  assert.equal(isSlimReportRound({ executedCalls: [{ access: "unknown" }] }), false);
+  assert.equal(isSlimReportRound({ executedCalls: read }), false);
+  assert.equal(isSlimReportRound({ executedCalls: [] }), false);
+  assert.equal(isSlimReportRound({ explicitExec: { commands: ["git branch"] }, executedCalls: [] }), false);
   const messages = buildReportMessages([
     { role: "system", content: "sys" },
     { role: "user", content: "old" },
@@ -87,7 +86,7 @@ test("tool schema slimming strips constraints, caps descriptions, never mutates 
   };
   const [def] = toOpenAIToolDefs([spec]);
   assert.equal(def.function.description.length, 160);
-  assert.equal(def.function.parameters.additionalProperties, undefined);
+  assert.equal(def.function.parameters.additionalProperties, false, "additionalProperties is schema semantics and survives slimming");
   assert.deepEqual(Object.keys(def.function.parameters.properties.path).sort(), ["description", "type"]);
   assert.equal(def.function.parameters.properties.path.description.length, 160);
   assert.equal(def.function.parameters.properties.n.minimum, undefined);

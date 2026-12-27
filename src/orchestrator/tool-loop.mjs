@@ -45,6 +45,7 @@ export async function runChatToolLoop({
   canonicalThread,
   provider,
   message,
+  explicitMessage = null,
   historyMsgs = [],
   continuityBlock = "",
   boundBranch = null,
@@ -95,7 +96,7 @@ export async function runChatToolLoop({
   await safeAudit(env, targetTask, "mcp.tools.mounted", { count: allTools.length, cache: toolCache.status, diagnostics: mountDiagnostics });
   const sysPrompt = [
     "你是 OpenManus 工程助手，已挂载 my-github-mcp 工具与 workspace_exec。当前仓库：" + (repo || "未选择") + (boundBranch ? "；分支：" + boundBranch : "；默认分支：main") + "。",
-    "先说人话，再干活：动手前用一句话说清打算做什么（例如「我先看一下这个 PR 的状态。」），关键节点插一句进展，干完直接说结果和判断（例如「当前在 main 分支，工作区是干净的。」）。严禁「执行完成」「输出结果是」「命令已完成，输出：」这类模板复述句式，严禁把原始输出/大段日志/ANSI 贴进正文（完整日志收在折叠摘要行里）。生成文档/文件时只用自然语言概述，严禁把整篇文档正文贴进回复（文件以附件卡挂正文下方）。",
+    "先说人话，再干活：动手前用一句话说清打算做什么（例如「我先看一下这个 PR 的状态。」），关键节点插一句进展，干完直接说结果和判断（例如「当前在 main 分支，工作区是干净的。」）。严禁「执行完成」「输出结果是」或以「命令已完成」开头引出原始输出这类模板复述句式，严禁把原始输出/大段日志/ANSI 贴进正文（完整日志收在折叠摘要行里）。生成文档/文件时只用自然语言概述，严禁把整篇文档正文贴进回复（文件以附件卡挂正文下方）。",
     "规则：1.闲聊/通用问答直接答，不调工具。2.查 PR/分支/文件/Issue/CI 直接调工具取真实数据，勿编造。3.用户明确要求执行某条命令时（如直接发 git branch，或说执行/运行某命令），必须在本轮真实调用 workspace_exec 执行原命令，即使之前执行过、历史里有结果也必须重新执行，严禁凭记忆或历史结果作答；这条优先于 direct 工具偏好。4.非明确命令的只读查询优先用 direct 工具（list_branches/get_branch/list_commits/get_commit/compare_commits/list_directory/get_file_range 等）；direct 覆盖不了（如 git status、grep、测试）才用 workspace_exec 只读命令，无需批准。同一轮模型调用内不要重复发相同只读调用；跨轮重复请求必须重新真实执行。5.写操作/部署/变更命令、以及带 patch_blob_sha 的 workspace_exec，直接调工具触发批准卡片（卡面展示全部命令），未经批准与执行结果勿称已完成。6.仅存在真歧义时简短自然追问，不用菜单话术。",
     continuityBlock ? "\n上下文：\n" + continuityBlock : "",
   ].filter(Boolean).join("\n");
@@ -110,7 +111,10 @@ export async function runChatToolLoop({
   // round 0 never calls the model. The server streams a human narration
   // delta first, then synthesizes the workspace_exec call directly (write
   // batches still hit the approval gate below).
-  const explicitExec = parseExplicitExecIntent(message);
+  // Intent is parsed from the user's own words, not the prompt augmented
+  // with attachment summaries, so "跑一下 git branch --show-current" still
+  // hits the explicit path (and its slim report round) with attachments.
+  const explicitExec = parseExplicitExecIntent(explicitMessage || message);
   const deltaQueue = createDeltaQueue({ emit: (events) => emitThreadEvents(env, targetTask, events), turnId });
   const narration = explicitExec ? explicitNarration(explicitExec.commands) : "";
   let explicitCall = null;
@@ -151,7 +155,7 @@ export async function runChatToolLoop({
   let modelUsed = null;
   let lastPrResult = null;
   let evidenceMeta = null;
-  let terminalFailure = null, mountEventEmitted = false, lastRoundCompleted = false;
+  let terminalFailure = null, mountEventEmitted = false;
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
     if (await checkCancelled()) break; let detail;
     const modelStartedMs = Date.now();
@@ -159,7 +163,7 @@ export async function runChatToolLoop({
     // next call only writes the human summary — no tool schemas, capped
     // tokens, truncated history. Non-explicit tasks (read-only batches
     // included) keep tools mounted for multi-step follow-up.
-    const slimRound = round > 0 && isSlimReportRound({ explicitExec, executedCalls, lastRoundCompleted });
+    const slimRound = round > 0 && isSlimReportRound({ explicitExec, executedCalls });
     try {
       if (explicitExec && round === 0) {
         detail = { text: "", tool_calls: [explicitCall] };
@@ -397,7 +401,6 @@ export async function runChatToolLoop({
       }
     }
     timing.toolMs += Date.now() - toolStartedMs;
-    lastRoundCompleted = !cancelled && !terminalFailure;
     if (cancelled || finalReply) break; if (terminalFailure) {
       finalReply = narration ? narration + "\n\n" + terminalFailure : terminalFailure;
       break;

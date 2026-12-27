@@ -313,7 +313,7 @@ export async function executeCodeTask(env, task, provider) {
               if (rawGen && rawGen.trim().length >= 80 && !rawGen.trim().startsWith("{")) {
                 await preservePartialProseOnJsonError({ env, task, branch, rawText: rawGen, reason: "step_json_parse_failed", getBranch, patchFiles, audit, save }).catch(() => {});
               }
-              if (/provider_all_unavailable|provider_timeout|timeout/i.test(String(error?.message || ""))) {
+              if (/provider_all_unavailable|provider_timeout|provider_http_\d{3}|provider_network_error|timeout/i.test(String(error?.message || ""))) {
                 throw new Error("模型在当前步骤等待 60 秒后仍未返回。系统已自动尝试切换可用模型，但仍未获得有效结果；任务已停止在「" + (next.title || next.id) + "」。请稍后重试或切换模型供应商。");
               }
               output = {};

@@ -415,7 +415,12 @@ test("workspace-runner.yml securely collects sandbox results into the single RES
   assert.match(yml, /"RUNNER_TEMP=\$SANDBOX_RESULT_DIR"/);
   const collector = readFileSync(new URL("../../scripts/runner-collect-results.mjs", import.meta.url), "utf8");
   assert.match(collector, /mkdirSync\(resultDir, \{ recursive: true \}\)/);
-  assert.match(yml, /scripts\/runner-collect-results\.mjs "\$SANDBOX_RESULT_DIR" "\$RESULT_DIR" "\$COMMAND_COUNT" "\$EXEC_STATUS"/);
+  // P0-1 trusted checkout: the privileged collector runs the copy installed
+  // outside the workspace from main, never the task branch's scripts/.
+  assert.match(yml, /"(?:\$RUNNER_TEMP\/trusted-runner-scripts|\$TRUSTED_RUNNER_SCRIPTS|\$\{TRUSTED_RUNNER_SCRIPTS\}|\$TRUSTED_DIR)\/runner-collect-results\.mjs" "\$SANDBOX_RESULT_DIR" "\$RESULT_DIR" "\$COMMAND_COUNT" "\$EXEC_STATUS"/);
+  assert.doesNotMatch(yml, /(?:^|\s)(?:node|bash|exec node)\s+"?(?:\.\/)?scripts\/runner-[\w.-]+\.(?:mjs|sh)"/m, "privileged steps must not execute workspace scripts/runner-*");
+  assert.doesNotMatch(yml, /\$WORKSPACE_DIR\/scripts\/runner-/, "sandbox must not execute workspace scripts/runner-*");
+  assert.doesNotMatch(yml, /from\s+"\.\/scripts\/runner-/, "sanitize must not import workspace scripts/runner-*");
   assert.doesNotMatch(yml, /compgen -G "\$SANDBOX_RESULT_DIR\/command-\*\.log"/);
   assert.doesNotMatch(yml, /sudo cp "\$SANDBOX_RESULT_DIR"\/command-\*\.log/);
   assert.match(yml, /name: Privileged collect sandbox execution artifacts/);

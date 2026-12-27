@@ -80,7 +80,7 @@ export async function executeConfirmedCommand({ env, user, repo, task, commands,
   const output = (execution.logs || []).map((line) => redactAllSecrets(String(line), env)).join("\n").trim();
   const link = execution.run_url ? "\n\n执行记录：" + execution.run_url : "";
   const summarized = provider?.complete ? String(await provider.complete([
-    { role: "system", content: "用一两句自然中文向用户说明命令执行结果和判断。不要使用“命令已完成，输出：”等模板句式，不要贴原始终端输出或大段日志（完整日志已收进折叠摘要行）。" },
+    { role: "system", content: "用一两句自然中文向用户说明命令执行结果和判断。不要使用以“命令已完成”开头引出原始输出的模板句式，不要贴原始终端输出或大段日志（完整日志已收进折叠摘要行）。" },
     { role: "user", content: JSON.stringify({ repo, branch, commands: batch, patch_blob_sha: patchBlobSha, ok: Boolean(execution.ok), status: execution.status, error: execution.error || null, outputPreview: output.slice(0, 1200) }) },
   ], { timeoutMs: 20000 }).catch(() => "")).trim() : "";
   const fallback = execution.ok

@@ -86,7 +86,7 @@ export async function completeWithStepHeartbeat({
     return await run(firstSwitch);
   } catch (error) {
     if (error?.message === "task_cancelled" || error?.message === "step_heartbeat_failed") throw error;
-    if (!/timeout|provider_all_unavailable/i.test(String(error?.message || ""))) throw error;
+    if (!/timeout|provider_all_unavailable|provider_http_\d{3}|provider_network_error/i.test(String(error?.message || ""))) throw error;
     const shouldSwitch = options.allowSwitch !== false;
     if (!shouldSwitch) {
       throw new Error("模型在当前步骤连续 " + timeoutSec + " 秒无进展，尚未切换其他模型：" + String(error?.message || "模型无响应"));
