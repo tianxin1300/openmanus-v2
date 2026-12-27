@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, execFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
 import {
   MAX_LOG_FILE_BYTES,
@@ -29,6 +30,91 @@ test("workspace runner executes the shared log policy from the checked-out sourc
   assert.ok(source.includes("trap restore_workspace_parent_modes EXIT"));
   assert.match(source, /GIT_CONFIG_KEY_0=safe\.directory/);
   assert.match(source, /cd "\$WORKSPACE_DIR"/);
+});
+
+test("nobody can stat, read, patch, test and return a task branch for commit", (t) => {
+  if (process.env.CI !== "true") {
+    t.skip("requires the GitHub Actions sudo runner");
+    return;
+  }
+  const root = mkdtempSync(join(tmpdir(), "runner-nobody-integration-"));
+  const repo = join(root, "repo");
+  const scripts = join(repo, "scripts");
+  const resultDir = join(root, "result");
+  const patchPath = join(root, "patch.diff");
+  const home = join(root, "home");
+  const runnerUid = process.getuid();
+  const runnerGid = process.getgid();
+  let nobodyOwnsFiles = false;
+  try {
+    mkdirSync(repo);
+    mkdirSync(scripts);
+    mkdirSync(resultDir);
+    mkdirSync(home);
+    chmodSync(root, 0o755);
+    copyFileSync(new URL("../../scripts/runner-execute-sandbox.mjs", import.meta.url), join(scripts, "runner-execute-sandbox.mjs"));
+    copyFileSync(new URL("../../scripts/runner-log-policy.mjs", import.meta.url), join(scripts, "runner-log-policy.mjs"));
+    writeFileSync(join(repo, "README.md"), "before\n");
+    execFileSync("git", ["init", "-b", "code/runner-sandbox-test"], { cwd: repo });
+    execFileSync("git", ["config", "user.name", "runner-test"], { cwd: repo });
+    execFileSync("git", ["config", "user.email", "runner-test@example.invalid"], { cwd: repo });
+    execFileSync("git", ["add", "."], { cwd: repo });
+    execFileSync("git", ["commit", "-m", "runner sandbox fixture"], { cwd: repo });
+    writeFileSync(patchPath, [
+      "diff --git a/README.md b/README.md",
+      "--- a/README.md",
+      "+++ b/README.md",
+      "@@ -1 +1 @@",
+      "-before",
+      "+after",
+      ""
+    ].join("\n"));
+    execFileSync("sudo", ["chown", "-R", "nobody:nogroup", repo]);
+    execFileSync("sudo", ["chown", "nobody:nogroup", resultDir, home, patchPath]);
+    nobodyOwnsFiles = true;
+    const env = [
+      "PATH=/usr/bin:/bin",
+      "HOME=" + home,
+      "WORKSPACE_DIR=" + repo,
+      "RUNNER_TEMP=" + resultDir,
+      "TASK_ID=task-runner-nobody-test",
+      "TOOL_CALL_ID=tc-runner-nobody-test",
+      "TARGET_BRANCH=code/runner-sandbox-test",
+      "TIMEOUT_SEC=60",
+      "READ_ONLY=false",
+      "PATCH_FILE=" + patchPath,
+      "COMMANDS_JSON=" + JSON.stringify([
+        { command: "git branch --show-current", binary: "git", args: ["branch", "--show-current"] },
+        { command: "git diff --check", binary: "git", args: ["diff", "--check"] },
+        { command: "cat README.md", binary: "cat", args: ["README.md"] }
+      ]),
+      "GIT_CONFIG_COUNT=1",
+      "GIT_CONFIG_KEY_0=safe.directory",
+      "GIT_CONFIG_VALUE_0=" + repo,
+      "GIT_CONFIG_GLOBAL=/dev/null",
+      "GIT_CONFIG_NOSYSTEM=1"
+    ];
+    const stat = execFileSync("sudo", ["-u", "nobody", "--", "/usr/bin/env", "-i", ...env, "/usr/bin/stat", "-c", "%a %U:%G", repo], {
+      cwd: repo, encoding: "utf8"
+    });
+    assert.match(stat, /nobody:nogroup/);
+    const execution = spawnSync("sudo", ["-u", "nobody", "--", "/usr/bin/env", "-i", ...env, process.execPath, join(scripts, "runner-execute-sandbox.mjs")], {
+      cwd: repo, encoding: "utf8", timeout: 90000
+    });
+    assert.equal(execution.status, 0, execution.stderr || execution.stdout);
+    execFileSync("sudo", ["chown", "-R", runnerUid + ":" + runnerGid, root]);
+    nobodyOwnsFiles = false;
+    const result = JSON.parse(readFileSync(join(resultDir, "workspace-exec-result.json"), "utf8"));
+    assert.equal(result.ok, true);
+    assert.equal(result.results.find((item) => item.command === "git branch --show-current")?.stdout.trim(), "code/runner-sandbox-test");
+    assert.equal(result.results.find((item) => item.command === "cat README.md")?.stdout, "after\n");
+    execFileSync("git", ["add", "README.md"], { cwd: repo });
+    execFileSync("git", ["commit", "-m", "runner sandbox edit"], { cwd: repo });
+    assert.equal(execFileSync("git", ["show", "HEAD:README.md"], { cwd: repo, encoding: "utf8" }), "after\n");
+  } finally {
+    if (nobodyOwnsFiles) execFileSync("sudo", ["chown", "-R", runnerUid + ":" + runnerGid, root]);
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("Runner log policy redacts credentials before persisting text", () => {
