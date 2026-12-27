@@ -1,4 +1,5 @@
 import { callGithubMcpTool } from "../tools/github.mjs";
+import { clearTaskAlarm } from "../workflow/alarm-scheduler.mjs";
 
 function parseResult(result) {
   let value = result?.structuredContent || result?.content?.find((item) => item.type === "text")?.text || result;
@@ -44,17 +45,37 @@ async function save(storage, state) {
   await storage.put("workspaceExec", state);
 }
 
+export async function finalizeWorkspaceExec({ storage, state, status, error = null, now = Date.now() }) {
+  const terminal = { ...state, status, phase: status, error, completedAt: now, turnStatus: status === "completed" ? "completed" : "failed" };
+  await save(storage, terminal);
+  const claimKey = "claim:" + state.toolCallId;
+  const claim = await storage.get(claimKey);
+  if (claim && claim.toolCallId === state.toolCallId) {
+    await storage.put(claimKey, { ...claim, closed: true, tokenHash: null, closedAt: now });
+  }
+  const lease = await storage.get("branchOwnerLease");
+  if (lease && lease.taskId === state.taskId && lease.repo === state.repo && lease.branch === state.branch) {
+    await storage.delete("branchOwnerLease");
+    await clearTaskAlarm(storage, "branch-lease");
+  }
+  const pointer = await storage.get("claimPointer");
+  if (pointer && pointer.taskId === state.taskId && pointer.toolCallId === state.toolCallId) {
+    await storage.delete("claimPointer");
+  }
+  return terminal;
+}
+
 export async function advanceWorkspaceExecAlarm({ env, task, storage, setAlarm, callTool = callGithubMcpTool }) {
   let state = await storage.get("workspaceExec");
   if (!state || state.status !== "pending") return false;
   const taskSnapshot = await storage.get("task");
   if (taskSnapshot?.status === "CANCELLED") {
-    await save(storage, { ...state, status: "cancelled", phase: "cancelled", error: "task_cancelled", completedAt: Date.now() });
+    await finalizeWorkspaceExec({ storage, state, status: "cancelled", error: "task_cancelled" });
     return false;
   }
   const now = Date.now();
   if (now >= state.deadlineAt) {
-    await save(storage, { ...state, status: "timed_out", error: state.runId ? "workspace_runner_timeout" : "runner_claim_timeout", completedAt: now });
+    await finalizeWorkspaceExec({ storage, state, status: "timed_out", error: state.runId ? "workspace_runner_timeout" : "runner_claim_timeout", now });
     return true;
   }
   if (state.phase === "wait_claim") {
@@ -118,11 +139,8 @@ export async function advanceWorkspaceExecAlarm({ env, task, storage, setAlarm, 
       const raw = await callTool(env, "get_job_logs", { repo: state.repo, job_id: state.jobId }, { task });
       const parsed = parseLogs(logText(raw), state.snapshotSha);
       const success = state.runConclusion === "success" && state.jobConclusion === "success";
-      await save(storage, {
-        ...state, ...parsed, status: success ? "completed" : "failed",
-        error: success ? null : "workspace_runner_failed:" + state.runConclusion + ":" + state.jobConclusion,
-        completedAt: now, phase: "complete",
-      });
+      await finalizeWorkspaceExec({ storage, state: { ...state, ...parsed }, status: success ? "completed" : "failed", now,
+        error: success ? null : "workspace_runner_failed:" + state.runConclusion + ":" + state.jobConclusion });
       return true;
     }
   } catch (error) {
@@ -133,10 +151,7 @@ export async function advanceWorkspaceExecAlarm({ env, task, storage, setAlarm, 
       await setAlarm(now + nextDelay(attempts));
       return true;
     }
-    await save(storage, {
-      ...state, status: "failed", phase: "failed", completedAt: now,
-      error: subrequestLimit ? "worker_subrequest_limit_exceeded" : String(error?.code || error?.message || "workspace_alarm_error").slice(0, 200),
-    });
+    await finalizeWorkspaceExec({ storage, state, status: "failed", now, error: subrequestLimit ? "worker_subrequest_limit_exceeded" : String(error?.code || error?.message || "workspace_alarm_error").slice(0, 200) });
     return true;
   }
   await setAlarm(now + 1000);

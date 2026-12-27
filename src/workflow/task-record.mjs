@@ -1,4 +1,5 @@
 import { assertTransition } from "./state-machine.mjs";
+import { finalizeWorkspaceExec } from "../workspace/runner-alarm.mjs";
 import { assertImmutableTaskPatch, deriveCorrelationId } from "../contracts/v1/execution-context.mjs";
 import {
   appendEvents, readEvents, clearEvents, taskChangeEvents, streamFinished, sseFrame,
@@ -151,7 +152,7 @@ export class TaskRecord {
       if (url.pathname.endsWith("/branch-lock/release")) {
         if (!sameOwner) return Response.json({ error: "branch_lock_owner_mismatch" }, { status: 409 });
         await this.state.storage.delete("branchOwnerLease");
-        await this.state.storage.deleteAlarm?.();
+        await clearTaskAlarm(this.state.storage, "branch-lease");
         return Response.json({ ok: true, released: true });
       }
       if (url.pathname.endsWith("/branch-lock/heartbeat")) {
@@ -163,7 +164,7 @@ export class TaskRecord {
       if (!Number.isSafeInteger(ttlMs) || ttlMs < 10000 || ttlMs > 120000) return Response.json({ error: "branch_lock_ttl_invalid" }, { status: 400 });
       const lease = { userId: body.userId, repo: body.repo, taskId: body.taskId, branch: body.branch, leaseId: body.leaseId, expiresAt: now + ttlMs };
       await this.state.storage.put("branchOwnerLease", lease);
-      await this.state.storage.setAlarm?.(lease.expiresAt);
+      await scheduleTaskAlarm(this.state.storage, "branch-lease", lease.expiresAt);
       return Response.json({ ok: true, ...lease });
     }
     if (url.pathname.endsWith("/claim/pointer")) {
@@ -197,10 +198,10 @@ export class TaskRecord {
       const body = await request.json().catch(() => ({}));
       const current = await this.state.storage.get("workspaceExec");
       if (!current || current.toolCallId !== body.toolCallId) return Response.json({ error: "workspace_exec_not_found" }, { status: 404 });
-      if (current.status === "cancelled") return Response.json(current);
-      const next = { ...current, status: body.status === "completed" ? "completed" : "failed", phase: "finished", error: body.error || null, completedAt: Date.now() };
-      await this.state.storage.put("workspaceExec", next);
-      if (next.status !== "pending") await clearTaskAlarm(this.state.storage, "workspace");
+      if (current.status !== "pending") return Response.json(current);
+      const next = await finalizeWorkspaceExec({ storage: this.state.storage, state: current,
+        status: body.status === "completed" ? "completed" : "failed", error: body.error || null });
+      await clearTaskAlarm(this.state.storage, "workspace");
       return Response.json(next);
     }
     if (url.pathname.endsWith("/claim/accept")) {
@@ -356,9 +357,12 @@ export class TaskRecord {
 
   async alarm() {
     const branchLease = await this.state.storage.get("branchOwnerLease");
-    if (branchLease) {
-      if (branchLease.expiresAt <= Date.now()) await this.state.storage.delete("branchOwnerLease");
-      else await this.state.storage.setAlarm?.(branchLease.expiresAt);
+    if (branchLease && branchLease.expiresAt <= Date.now()) {
+      await this.state.storage.delete("branchOwnerLease");
+      await clearTaskAlarm(this.state.storage, "branch-lease");
+    } else if (branchLease) {
+      const schedule = await this.state.storage.get("alarmSchedule") || {};
+      if (!Number.isFinite(schedule["branch-lease"])) await scheduleTaskAlarm(this.state.storage, "branch-lease", branchLease.expiresAt);
     }
     let task = await this.state.storage.get("task");
     if (!task) return;
@@ -380,6 +384,12 @@ export class TaskRecord {
       due = await takeDueTaskAlarm(this.state.storage, now + 2);
     }
     if (!due) return;
+    if (due.lane === "branch-lease") {
+      const lease = await this.state.storage.get("branchOwnerLease");
+      if (lease && lease.expiresAt <= Date.now()) await this.state.storage.delete("branchOwnerLease");
+      else if (lease) await scheduleTaskAlarm(this.state.storage, "branch-lease", lease.expiresAt);
+      return;
+    }
     if (due.lane === "workspace") {
       const exec = await this.state.storage.get("workspaceExec");
       if (exec?.status === "pending") {

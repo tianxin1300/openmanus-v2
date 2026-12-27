@@ -186,3 +186,34 @@ test("TaskRecord cancellation persists workspace cancelled and clears all alarm 
   await record.alarm();
   assert.equal((await storage.get("workspaceExec")).status, "cancelled");
 });
+
+test("workspace timeout finalizes execution, closes claim, releases its branch lease and allows a new execution", async () => {
+  const taskId = "task-timeout-cleanup";
+  const toolCallId = "tc-timeout-cleanup";
+  const state = pendingState({ taskId, toolCallId, repo: "acme/repo", branch: "code/" + taskId, deadlineAt: Date.now() - 1 });
+  const lease = { userId: "user-1", repo: "acme/repo", taskId, branch: state.branch, leaseId: "lease-1", expiresAt: Date.now() + 60000 };
+  const storage = makeStorage({
+    task: { taskId, repo: "acme/repo", status: "EXECUTING" },
+    workspaceExec: state,
+    ["claim:" + toolCallId]: { toolCallId, claimed: true, tokenHash: "secret-hash", closed: false },
+    branchOwnerLease: lease,
+    claimPointer: { taskId, toolCallId, claimId: "claim-1" },
+  });
+  let alarm = 0;
+  await advanceWorkspaceExecAlarm({ env: {}, task: {}, storage, callTool: async () => { throw new Error("must_not_call_runner"); }, setAlarm: async when => { alarm = when; } });
+  const terminal = await storage.get("workspaceExec");
+  assert.equal(terminal.status, "timed_out");
+  assert.equal(terminal.turnStatus, "failed");
+  assert.equal((await storage.get("claim:" + toolCallId)).closed, true);
+  assert.equal((await storage.get("claim:" + toolCallId)).tokenHash, null);
+  assert.equal(await storage.get("branchOwnerLease"), undefined);
+  assert.equal(await storage.get("claimPointer"), undefined);
+
+  const record = new TaskRecord({ storage }, {});
+  const response = await record.fetch(new Request("https://task.internal/workspace-exec/start", {
+    method: "POST",
+    body: JSON.stringify({ taskId, repo: "acme/repo", toolCallId: "tc-next", requestId: "mcp-" + "b".repeat(48), branch: "code/" + taskId, snapshotSha: "2".repeat(40), timeoutMs: 120000, readOnly: false }),
+  }));
+  assert.equal(response.status, 200);
+  assert.equal((await storage.get("workspaceExec")).toolCallId, "tc-next");
+});
