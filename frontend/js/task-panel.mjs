@@ -129,6 +129,12 @@ export function reduceTaskEvent(state, event) {
   return state;
 }
 
+export function acceptTaskEvent(state, event) {
+  if (!state || !event || !Number.isSafeInteger(event.seq) || event.seq <= state.lastSeq) return false;
+  reduceTaskEvent(state, event);
+  return true;
+}
+
 export function applyTaskSummary(state, summary = {}) {
   if (!state || !summary) return state;
   if (summary.status) state.status = summary.status;

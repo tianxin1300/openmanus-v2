@@ -368,7 +368,7 @@ jobs:
             test -r "$WORKSPACE_DIR" && test -x "$WORKSPACE_DIR"
             test -r "$WORKSPACE_DIR/.git/HEAD" && test -r "$WORKSPACE_DIR/.git/config"
             emit_status() {
-              printf "{\"type\":\"output\",\"data\":{\"index\":0,\"stream\":\"stdout\",\"lines\":[\"%s\"]}}\\n" "$1"
+              printf "{\"type\":\"output\",\"data\":{\"index\":0,\"stream\":\"stdout\",\"lines\":[\"%s\"]}}\n" "$1"
             }
             WORKSPACE_STAT="$(stat -c "workspace_access_ok mode=%a owner=%U:%G" "$WORKSPACE_DIR")"
             emit_status "$WORKSPACE_STAT"

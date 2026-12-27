@@ -223,3 +223,4 @@ For each intended release, retain evidence for all four independent checks:
 A configured trigger or a successful Gateway deployment alone is not sufficient
 to claim that this Worker was automatically deployed. Do not manually upload or
 deploy this Worker to manufacture build evidence.
+The Runner writes `STREAM_BATCHES_SENT` only for successfully delivered non-empty event batches; heartbeat/empty flushes do not count as evidence of live output.
