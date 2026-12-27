@@ -113,8 +113,14 @@ test("repro: refresh the conversation list after an index write failure and reco
   const env = makeEnv({ failIndexUpsert: true });
   await assert.rejects(() => createTaskRecord(env, chatRecord(CHAT_ID)), /task_index_upsert_http_503/);
   assert.ok(await getTaskRecord(env, USER.userId, REPO, CHAT_ID), "the conversation record itself was persisted");
+  assert.deepEqual(await diagnoseTaskRecords(env, USER.userId, REPO), {
+    recordCount: 1, indexCount: 0, difference: 1, missingIndexCount: 1, staleIndexCount: 0,
+  });
   const refreshed = await listTaskRecords(env, USER.userId, REPO);
   assert.ok(refreshed.some((item) => item.taskId === CHAT_ID), "refresh must reconcile the index from authoritative TaskRecords");
+  assert.deepEqual(await diagnoseTaskRecords(env, USER.userId, REPO), {
+    recordCount: 1, indexCount: 1, difference: 0, missingIndexCount: 0, staleIndexCount: 0,
+  });
 });
 
 test("repro: missing or invalid conversation_id must not silently create a new conversation", async () => {
