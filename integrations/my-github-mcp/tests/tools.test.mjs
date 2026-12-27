@@ -621,7 +621,13 @@ test("Workspace Runner dispatch contract matches the real executor cwd and git s
   const executor = readFileSync(new URL("../../../scripts/runner-execute-sandbox.mjs", import.meta.url), "utf8");
   const logPolicy = readFileSync(new URL("../../../scripts/runner-log-policy.mjs", import.meta.url), "utf8");
   const collector = readFileSync(new URL("../../../scripts/runner-collect-results.mjs", import.meta.url), "utf8");
-  assert.equal(workspaceRunnerSourceContractValid(workflow, executor, logPolicy, collector), true);
-  assert.equal(workspaceRunnerSourceContractValid(workflow.replace('cd "$WORKSPACE_DIR"', 'cd "$RUNNER_TEMP"'), executor, logPolicy, collector), false);
-  assert.equal(workspaceRunnerSourceContractValid(workflow, executor.replace('spawnSync("git", args, {\n    cwd: workspaceDir', 'spawnSync("git", args, {\n    cwd: "/tmp"'), logPolicy, collector), false);
+  const stage = readFileSync(new URL("../../../scripts/runner-stage-workspace.sh", import.meta.url), "utf8");
+  const patchVerifier = readFileSync(new URL("../../../scripts/runner-verify-patch-blob.sh", import.meta.url), "utf8");
+  assert.equal(workspaceRunnerSourceContractValid(workflow, executor, logPolicy, collector, stage, patchVerifier), true);
+  assert.equal(workspaceRunnerSourceContractValid(workflow.replace('cd "$WORKSPACE_DIR"', 'cd "$RUNNER_TEMP"'), executor, logPolicy, collector, stage, patchVerifier), false);
+  assert.equal(workspaceRunnerSourceContractValid(workflow, executor.replace('spawnSync("git", args, {\n    cwd: workspaceDir', 'spawnSync("git", args, {\n    cwd: "/tmp"'), logPolicy, collector, stage, patchVerifier), false);
+  // Privileged steps must not fall back to task-branch scripts.
+  assert.equal(workspaceRunnerSourceContractValid(workflow.replace("$RUNNER_TEMP/trusted-runner-scripts/runner-collect-results.mjs", "scripts/runner-collect-results.mjs"), executor, logPolicy, collector, stage, patchVerifier), false);
+  assert.equal(workspaceRunnerSourceContractValid(workflow.replace('bash "$RUNNER_TEMP/trusted-runner-scripts/runner-stage-workspace.sh"', "bash scripts/runner-stage-workspace.sh"), executor, logPolicy, collector, stage, patchVerifier), false);
+  assert.equal(workspaceRunnerSourceContractValid(workflow.replace("$TRUSTED_RUNNER_SCRIPTS/runner-execute-sandbox.mjs", "$WORKSPACE_DIR/scripts/runner-execute-sandbox.mjs"), executor, logPolicy, collector, stage, patchVerifier), false);
 });

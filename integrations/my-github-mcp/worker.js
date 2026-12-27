@@ -120,10 +120,12 @@ async function gh(path, token, options = {}) {
 
 const TRUSTED_WORKFLOW_BLOB_SHA = Object.freeze({
   ".github/workflows/controlled-workflow-dispatch-relay.yml": "94c891633e3f653d4e586e5059e7da18e1d6a67a",
-  ".github/workflows/workspace-runner.yml": "a969680c5d6f06820c974c7bfc12759c094d1144",
+  ".github/workflows/workspace-runner.yml": "67ccc5cbca73b0462255d7a1d7c31b8f9e792085",
   "scripts/runner-execute-sandbox.mjs": "91e99421566180885e77a62dbbe4eaae19191b35",
   "scripts/runner-log-policy.mjs": "000c82dceeca21a891d65dc623b0af4f330f394e",
   "scripts/runner-collect-results.mjs": "d2f92d7f4e2dc372eaa2c87fafb77a77c1165707",
+  "scripts/runner-stage-workspace.sh": "030b1b9139776dd7837468b268ce4b95f16e58d1",
+  "scripts/runner-verify-patch-blob.sh": "ac82a002800ce20db81b943217bb895fd37b0726",
 });
 function decodeWorkflowContent(encoded) {
   const binary = atob(String(encoded || "").replace(/\s/g, ""));
@@ -285,11 +287,13 @@ function gitOpsRunnerContractValid(workflow, runnerScript, evidenceSource) {
     evidenceChecks.every(value => evidence.includes(value)) &&
     !/shell_command|commands_json|arbitrary_shell/i.test(source + script + evidence);
 }
-export function workspaceRunnerSourceContractValid(workflow, executor, logPolicy, collector) {
+export function workspaceRunnerSourceContractValid(workflow, executor, logPolicy, collector, stage, patchVerifier) {
   const source = String(workflow || "");
   const run = String(executor || "");
   const policy = String(logPolicy || "");
   const collect = String(collector || "");
+  const stageScript = String(stage || "");
+  const verifyScript = String(patchVerifier || "");
   const workflowChecks = [
     /^name:\s*Workspace Runner\s*$/m,
     /run-name:.*inputs\.tool_call_id/,
@@ -298,8 +302,18 @@ export function workspaceRunnerSourceContractValid(workflow, executor, logPolicy
     /test -r "\$WORKSPACE_DIR" && test -x "\$WORKSPACE_DIR"/,
     /GIT_CONFIG_KEY_0=safe\.directory/,
     /git -c safe\.directory=/,
-    /node "\$WORKSPACE_DIR\/scripts\/runner-execute-sandbox\.mjs"/,
-    /scripts\/runner-collect-results\.mjs/,
+    /Checkout trusted runner scripts from main/,
+    /ref: main/,
+    /path: \.trusted-runner-main/,
+    /Install trusted runner scripts outside the workspace/,
+    /TRUSTED_DIR="\$RUNNER_TEMP\/trusted-runner-scripts"/,
+    /install -m 0444 "\.trusted-runner-main\/scripts\/\$script" "\$TRUSTED_DIR\/\$script"/,
+    /bash "\$RUNNER_TEMP\/trusted-runner-scripts\/runner-verify-patch-blob\.sh"/,
+    /"TRUSTED_RUNNER_SCRIPTS=\$RUNNER_TEMP\/trusted-runner-scripts"/,
+    /node "\$TRUSTED_RUNNER_SCRIPTS\/runner-execute-sandbox\.mjs"/,
+    /"\$RUNNER_TEMP\/trusted-runner-scripts\/runner-collect-results\.mjs"/,
+    /TRUSTED_RUNNER_SCRIPTS \+ "\/runner-log-policy\.mjs"/,
+    /bash "\$RUNNER_TEMP\/trusted-runner-scripts\/runner-stage-workspace\.sh"/,
     /workspace-exec-sandbox\.stderr/,
     /EXEC_STATUS=\$\{PIPESTATUS\[0\]\}/,
     /if: always\(\)/
@@ -327,10 +341,27 @@ export function workspaceRunnerSourceContractValid(workflow, executor, logPolicy
     /workspace-exec-result\.json/,
     /collectorError/
   ];
+  const stageChecks = [
+    /git add -A/,
+    /:\(glob,icase\)\*\*\/.env/,
+    /:\(glob,icase\)\*\*\/.ssh\/\*\*/,
+    /:\(glob,icase\)\*\*\/\*\.pem/,
+    /runner_secret_path_must_not_be_committed/,
+    /runner_input_must_not_be_committed/
+  ];
+  const verifyChecks = [/git hash-object/, /patch_blob_sha_mismatch/, /patch_blob_size_out_of_range/];
+  // Privileged steps must never execute task-branch scripts: reject any
+  // workspace-relative or WORKSPACE_DIR-relative runner script reference.
+  // The sparse-checkout list and the .trusted-runner-main install source
+  // are the only legitimate "scripts/runner-*" mentions.
+  const workspaceScriptRef = /(?:bash|node|import)[^\n]*(?:\$WORKSPACE_DIR|\$GITHUB_WORKSPACE|(?<![\w./-])\.?\/?scripts)\/runner-|from\s+"\.\/scripts\/runner-/;
   return workflowChecks.every((pattern) => pattern.test(source)) &&
     executorChecks.every((pattern) => pattern.test(run)) &&
     policyChecks.every((pattern) => pattern.test(policy)) &&
     collectorChecks.every((pattern) => pattern.test(collect)) &&
+    stageChecks.every((pattern) => pattern.test(stageScript)) &&
+    verifyChecks.every((pattern) => pattern.test(verifyScript)) &&
+    !workspaceScriptRef.test(source) &&
     !/arbitrary_shell|shell_command/i.test(source + run);
 }
 async function assertDispatchContracts(token, repo, targetWorkflow) {
@@ -349,7 +380,9 @@ async function assertDispatchContracts(token, repo, targetWorkflow) {
     const executor = await repositoryFileSource(token, repo, "scripts/runner-execute-sandbox.mjs");
     const logPolicy = await repositoryFileSource(token, repo, "scripts/runner-log-policy.mjs");
     const collector = await repositoryFileSource(token, repo, "scripts/runner-collect-results.mjs");
-    if (!workspaceRunnerSourceContractValid(target, executor, logPolicy, collector)) throw new Error("workspace_runner_source_contract_invalid");
+    const stage = await repositoryFileSource(token, repo, "scripts/runner-stage-workspace.sh");
+    const patchVerifier = await repositoryFileSource(token, repo, "scripts/runner-verify-patch-blob.sh");
+    if (!workspaceRunnerSourceContractValid(target, executor, logPolicy, collector, stage, patchVerifier)) throw new Error("workspace_runner_source_contract_invalid");
   } else if (!workflowRunCorrelationValid(target)) {
     throw new Error("target_workflow_missing_request_id_correlation_contract");
   }

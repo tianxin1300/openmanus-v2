@@ -408,7 +408,7 @@ test("workspace-runner.yml securely collects sandbox results into the single RES
   assert.match(yml, /"RUNNER_TEMP=\$SANDBOX_RESULT_DIR"/);
   const collector = readFileSync(new URL("../../scripts/runner-collect-results.mjs", import.meta.url), "utf8");
   assert.match(collector, /mkdirSync\(resultDir, \{ recursive: true \}\)/);
-  assert.match(yml, /scripts\/runner-collect-results\.mjs "\$SANDBOX_RESULT_DIR" "\$RESULT_DIR" "\$COMMAND_COUNT" "\$EXEC_STATUS"/);
+  assert.match(yml, /"\$RUNNER_TEMP\/trusted-runner-scripts\/runner-collect-results\.mjs" "\$SANDBOX_RESULT_DIR" "\$RESULT_DIR" "\$COMMAND_COUNT" "\$EXEC_STATUS"/);
   assert.doesNotMatch(yml, /compgen -G "\$SANDBOX_RESULT_DIR\/command-\*\.log"/);
   assert.doesNotMatch(yml, /sudo cp "\$SANDBOX_RESULT_DIR"\/command-\*\.log/);
   assert.match(yml, /name: Privileged collect sandbox execution artifacts/);

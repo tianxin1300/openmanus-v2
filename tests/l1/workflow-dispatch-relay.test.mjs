@@ -325,7 +325,7 @@ test("Workspace Runner accepts bounded Git blob patches and retains complete com
   assert.match(runner, /cd "\$WORKSPACE_DIR"/);
   assert.match(runner, /GIT_CONFIG_KEY_0=safe\.directory/);
   assert.match(runner, /WORKSPACE_DIR=\$GITHUB_WORKSPACE/);
-  assert.match(runner, /PATCH_FILE="\$PATCH_FILE" PATCH_EXPECTED_SIZE="\$SIZE" bash scripts\/runner-verify-patch-blob\.sh/);
+  assert.match(runner, /PATCH_FILE="\$PATCH_FILE" PATCH_EXPECTED_SIZE="\$SIZE" bash "\$RUNNER_TEMP\/trusted-runner-scripts\/runner-verify-patch-blob\.sh"/);
   const logPolicy = await read("../../scripts/runner-log-policy.mjs");
   assert.match(logPolicy, /MAX_LOG_FILE_BYTES/);
   assert.match(logPolicy, /MAX_TOTAL_LOG_BYTES/);

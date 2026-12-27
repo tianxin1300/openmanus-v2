@@ -100,6 +100,50 @@ jobs:
             exit 1
           fi
 
+      # Privileged runner steps (patch verification, sandbox policy,
+      # collect, sanitize, stage) must never execute scripts from the
+      # task branch: sandbox commands run with write access to the
+      # workspace and could rewrite scripts/runner-* before the
+      # privileged collect/sanitize/stage steps run them as the runner
+      # user. Take the scripts from main instead, install them outside
+      # the workspace, and reference only that copy below.
+      - name: Checkout trusted runner scripts from main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: .trusted-runner-main
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            scripts/runner-collect-results.mjs
+            scripts/runner-execute-sandbox.mjs
+            scripts/runner-log-policy.mjs
+            scripts/runner-stage-workspace.sh
+            scripts/runner-verify-patch-blob.sh
+
+      - name: Install trusted runner scripts outside the workspace
+        run: |
+          set -euo pipefail
+          TRUSTED_DIR="$RUNNER_TEMP/trusted-runner-scripts"
+          case "$TRUSTED_DIR" in
+            "$GITHUB_WORKSPACE"|"$GITHUB_WORKSPACE"/*)
+              echo "::error::trusted_runner_scripts_inside_workspace"
+              exit 1
+              ;;
+          esac
+          rm -rf "$TRUSTED_DIR"
+          mkdir -p "$TRUSTED_DIR"
+          for script in runner-collect-results.mjs runner-execute-sandbox.mjs runner-log-policy.mjs runner-stage-workspace.sh runner-verify-patch-blob.sh; do
+            install -m 0444 ".trusted-runner-main/scripts/$script" "$TRUSTED_DIR/$script"
+          done
+          chmod 0755 "$TRUSTED_DIR"
+          # The unprivileged sandbox user must traverse RUNNER_TEMP to
+          # reach the read-only trusted scripts, but not list it.
+          chmod 0711 "$RUNNER_TEMP"
+          rm -rf .trusted-runner-main
+          ls -l "$TRUSTED_DIR"
+
       - name: Claim task stream token
         id: claim_stream
         env:
@@ -179,7 +223,7 @@ jobs:
           if [ "$(jq -r '.encoding // ""' "$RESPONSE")" != "base64" ]; then echo "::error::patch_blob_encoding_invalid"; exit 1; fi
           PATCH_FILE="$RUNNER_TEMP/patch.diff"
           jq -r '.content' "$RESPONSE" | tr -d '\n' | base64 -d > "$PATCH_FILE"
-          PATCH_FILE="$PATCH_FILE" PATCH_EXPECTED_SIZE="$SIZE" bash scripts/runner-verify-patch-blob.sh
+          PATCH_FILE="$PATCH_FILE" PATCH_EXPECTED_SIZE="$SIZE" bash "$RUNNER_TEMP/trusted-runner-scripts/runner-verify-patch-blob.sh"
 
       - name: Verify snapshot SHA
         if: inputs.snapshot_sha != ''
@@ -355,6 +399,7 @@ jobs:
              "PATCH_FILE=$PATCH_FILE" \
              "RUNNER_TEMP=$SANDBOX_RESULT_DIR" \
             "WORKSPACE_DIR=$GITHUB_WORKSPACE" \
+            "TRUSTED_RUNNER_SCRIPTS=$RUNNER_TEMP/trusted-runner-scripts" \
             "GIT_CONFIG_COUNT=1" \
             "GIT_CONFIG_KEY_0=safe.directory" \
             "GIT_CONFIG_VALUE_0=$GITHUB_WORKSPACE" \
@@ -378,7 +423,7 @@ jobs:
               echo "runner_task_branch_mismatch expected=$TARGET_BRANCH actual=$ACTUAL_BRANCH" >&2
               exit 128
             fi
-            exec node "$WORKSPACE_DIR/scripts/runner-execute-sandbox.mjs"
+            exec node "$TRUSTED_RUNNER_SCRIPTS/runner-execute-sandbox.mjs"
           ' 2>"$RUNNER_TEMP/workspace-exec-sandbox.stderr" | STREAM_DIR="$STREAM_DIR" node "$STREAM_DIR/streamer.mjs"
           EXEC_STATUS=${PIPESTATUS[0]}
           set -e
@@ -420,7 +465,7 @@ jobs:
           if ! [[ "$SANDBOX_RESULT_DIR" =~ ^/tmp/workspace-exec-result\.[A-Za-z0-9]+$ ]]; then echo "::error::runner_result_source_path_invalid"; exit 1; fi
           if ! [[ "$COMMAND_COUNT" =~ ^[0-9]+$ ]]; then echo "::error::runner_result_command_count_invalid"; exit 1; fi
           COLLECT_STATUS=0
-          sudo env RUNNER_UID="$(id -u)" RUNNER_GID="$(id -g)" "$(command -v node)" scripts/runner-collect-results.mjs "$SANDBOX_RESULT_DIR" "$RESULT_DIR" "$COMMAND_COUNT" "$EXEC_STATUS" "$RUNNER_TEMP/workspace-exec-sandbox.stderr" || COLLECT_STATUS=$?
+          sudo env RUNNER_UID="$(id -u)" RUNNER_GID="$(id -g)" "$(command -v node)" "$RUNNER_TEMP/trusted-runner-scripts/runner-collect-results.mjs" "$SANDBOX_RESULT_DIR" "$RESULT_DIR" "$COMMAND_COUNT" "$EXEC_STATUS" "$RUNNER_TEMP/workspace-exec-sandbox.stderr" || COLLECT_STATUS=$?
           sudo rm -rf -- "$SANDBOX_RESULT_DIR"
           rm -f "$SOURCE_FILE" "$COUNT_FILE"
           if [ "$COLLECT_STATUS" -ne 0 ]; then exit "$COLLECT_STATUS"; fi
@@ -431,7 +476,8 @@ jobs:
         if: always()
         env:
           RESULT_DIR: ${{ runner.temp }}/workspace-exec-result
-        run: node --input-type=module -e 'import { sanitizeRunnerArtifacts } from "./scripts/runner-log-policy.mjs"; sanitizeRunnerArtifacts(process.env.RESULT_DIR);'
+          TRUSTED_RUNNER_SCRIPTS: ${{ runner.temp }}/trusted-runner-scripts
+        run: node --input-type=module -e 'import { pathToFileURL } from "node:url"; const { sanitizeRunnerArtifacts } = await import(pathToFileURL(process.env.TRUSTED_RUNNER_SCRIPTS + "/runner-log-policy.mjs")); sanitizeRunnerArtifacts(process.env.RESULT_DIR);'
 
       - name: Remove patch input before staging task changes
         if: always()
@@ -479,8 +525,7 @@ jobs:
           CHANGED_PATHS=""
           git reset --mixed HEAD
           if [ -n "$(git status --porcelain)" ]; then
-             bash scripts/runner-stage-workspace.sh
-            git reset -- .env .env.* .git-credentials .npmrc .ssh .aws id_rsa id_ed25519 secrets.json '*.pem' '*.key' '*.p12' '*.pfx' 2>/dev/null || true
+             bash "$RUNNER_TEMP/trusted-runner-scripts/runner-stage-workspace.sh"
             if [ -n "$(git diff --cached --name-only)" ]; then
               CHANGED_PATHS="$(git diff --cached --name-only | paste -sd, -)"
               git -c core.hooksPath=/dev/null -c user.name="workspace-runner" -c user.email="workspace-runner@users.noreply.github.com" commit -m "chore(workspace): task ${TASK_ID} tool ${TOOL_CALL_ID}"
@@ -593,4 +638,6 @@ jobs:
         if: always()
         env:
           RESULT_DIR: ${{ runner.temp }}/workspace-exec-result
-        run: rm -rf "$RESULT_DIR"
+        run: |
+          rm -rf "$RESULT_DIR"
+          rm -rf "$RUNNER_TEMP/trusted-runner-scripts"
