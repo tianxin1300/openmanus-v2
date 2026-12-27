@@ -55,19 +55,19 @@ test("endpoint ids are hidden and successful retries do not expose transient 413
 });
 
 test("a failed send keeps the conversation id for the retry", async () => {
-  const sent = [];
-  const fail = async (options) => { sent.push(options.threadId); throw new Error("Load failed"); };
-  await assert.rejects(withConversation("o/retry", null, {}, fail));
-  await assert.rejects(withConversation("o/retry", null, {}, fail));
+  const sent = [], id = startNewConversation("o/retry"), options = { threadId: id, conversationId: id };
+  const fail = async (payload) => { sent.push(payload.threadId); throw new Error("Load failed"); };
+  await assert.rejects(withConversation("o/retry", null, options, fail));
+  await assert.rejects(withConversation("o/retry", null, options, fail));
   assert.equal(sent[0], sent[1]);
 });
 
 test("three consecutive sends remain in one conversation", async () => {
-  const sent = [];
-  const send = async (options) => { sent.push(options.conversationId); return { threadId: options.threadId }; };
-  await withConversation("o/three", null, {}, send);
-  await withConversation("o/three", null, {}, send);
-  await withConversation("o/three", null, {}, send);
+  const sent = [], id = startNewConversation("o/three"), options = { threadId: id, conversationId: id };
+  const send = async (payload) => { sent.push(payload.conversationId); return { threadId: payload.threadId }; };
+  await withConversation("o/three", null, options, send);
+  await withConversation("o/three", null, options, send);
+  await withConversation("o/three", null, options, send);
   assert.equal(new Set(sent).size, 1);
 });
 
