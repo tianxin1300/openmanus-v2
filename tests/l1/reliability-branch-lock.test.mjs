@@ -132,6 +132,24 @@ test("branch owner lease has a bounded TTL, heartbeat extends it, and an expired
   }
 });
 
+test("empty Runner event batches renew an active claim without appending fake output", async () => {
+  const storage = makeStorage();
+  const record = new TaskRecord({ storage }, {});
+  const post = (path, body) => record.fetch(new Request("https://task.internal" + path, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  }));
+  const identity = { toolCallId: "tc-heartbeat-1", claimId: "claim-heartbeat-1", userId: "user-1" };
+  assert.equal((await post("/claim/register", identity)).status, 200);
+  const tokenHash = "a".repeat(64);
+  assert.equal((await post("/claim/accept", { ...identity, runId: 77, runCreatedAt: new Date().toISOString(), tokenHash })).status, 200);
+  const heartbeat = await post("/claim/ingest", { ...identity, tokenHash, seq: 1, events: [] });
+  assert.equal(heartbeat.status, 200);
+  assert.deepEqual(await heartbeat.json(), { ok: true, appended: 0 });
+  const claim = await storage.get("claim:" + identity.toolCallId);
+  assert.equal(claim.lastBatch, 1);
+  assert.equal(claim.received, 0);
+});
+
 test("Relay and Runner share main branch semantics: read-only main is allowed and main writes are denied", async () => {
   const relay = await readFile(new URL("../../.github/workflows/controlled-workflow-dispatch-relay.yml", import.meta.url), "utf8");
   const readOnlyMain = relayValidator(relay, workspaceInputs({ branch: "main", read_only: "true" }));
