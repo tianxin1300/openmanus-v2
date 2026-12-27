@@ -244,7 +244,7 @@ P1 在 P0 阶段仅允许维护现有问题描述、证据和排队记录；不�
 - **跟踪状态：** OPEN
 - **负责人/PR：** PR #117
 - **状态更新记录：**
-  - 2026-12-27，PR #117（基线 `4b9aec8266c593dc475b103ad34c600e074441c8`）：Relay 已调整为 `main + read_only=true` 放行、`main + read_only=false` 拒绝，并拒绝 main patch；Runner 保留 main 只读命令白名单并在 patch 下载前拒绝 main patch。代码：`.github/workflows/controlled-workflow-dispatch-relay.yml`、`.github/workflows/workspace-runner.yml`、`src/workspace/executor.mjs`、`src/workspace/runner-stream.mjs`。对应负向/正向测试已补充；同一最终 Head 的 CI 尚待验收，不将代码提交或 SKIPPED 视为 PASS。
+  - 2026-12-27，PR #117（基线 `4b9aec8266c593dc475b103ad34c600e074441c8`）：Relay 已调整为 `main + read_only=true` 放行、`main + read_only=false` 拒绝，并拒绝 main patch；Runner 保留 main 只读命令白名单并在 patch 下载前拒绝 main patch。代码：`.github/workflows/controlled-workflow-dispatch-relay.yml`、`.github/workflows/workspace-runner.yml`、`src/workspace/executor.mjs`、`src/workspace/runner-stream.mjs`。对应负向/正向测试已补充。代码 Head `dceea534cc246ce83f108f2ea74eef9fa0fa0d10` 的 CI Run [52041660026](https://github.com/tianxin1300/openmanus-v2/actions/runs/52041660026) 已完成：L1 429/429 PASS、MCP 94/94 PASS、source line gate PASS、secret scan PASS、UI screenshots PASS；独立 workflow validate Run [52041660103](https://github.com/tianxin1300/openmanus-v2/actions/runs/52041660103) PASS。Production credential preflight、production smoke、deploy、rollback 为 SKIPPED，不计 PASS。紧随本记录的文档状态提交会产生新 PR Head，因此必须在新 Head 重跑必要 CI；不得移用上述旧 SHA 结果。
 
 ---
 
