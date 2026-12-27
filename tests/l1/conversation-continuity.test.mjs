@@ -407,7 +407,8 @@ test("frontend renders #thread-binding-bar and forwards rootThreadId", () => {
   assert.ok(app.includes("params.get(\"thread\")"));
   assert.ok(app.includes("syncThreadBindingBar") && app.includes("rootThreadId"));
   assert.ok(app.includes("conversationThreadId = task.conversationThreadId || task.taskId"));
-  assert.ok(app.includes("onNewChat: () => { startNewConversation(repo()); clearConversation();"));
+  assert.ok(app.includes("onNewChat: () => { clearConversation(); activeChatThreadId = startNewConversation(repo());"));
+  assert.ok(app.includes("clearConversation(); activeChatThreadId = startNewConversation(target); rootThreadId = activeChatThreadId;"), "explicit home composer creation must bind the generated ID before sending");
   assert.ok(app.includes("function enterRepoThread(text, target) { if (currentTask || activeChatThreadId || activeChatThread)"));
   assert.ok(app.includes("mergeConversationMessages(rootThread.messages, latest.messages)"));
   assert.ok(app.includes("result.toolCache?.status === \"hit\""));

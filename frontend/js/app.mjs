@@ -322,7 +322,7 @@ const homeView = createHomeView({
   api,
   getAllowedRepos: () => allowedRepos,
   getShowArchived: () => Boolean(userSettings.showArchived),
-  onNewChat: () => { startNewConversation(repo()); clearConversation(); showChatView(); input.focus(); },
+  onNewChat: () => { clearConversation(); activeChatThreadId = startNewConversation(repo()); rootThreadId = activeChatThreadId; showChatView(); input.focus(); },
   onEnterRepo: (nextRepo) => { setRepo(nextRepo); renderTopbarRepositories(); },
   onOpenTask: (item) => loadTaskById(item.taskId, item.repo, { markRead: true }),
   onOpenItemMenu: (item) => itemSheet.open(item),
@@ -409,7 +409,7 @@ async function submitPrompt(text, explicitRepo) {
   } finally { sending = false; sendBtn.disabled = false; if (homeSendBtn) homeSendBtn.disabled = false; syncComposerMode(); }
 }
 bindComposerInputs({ form: $("#composer"), textarea: input, openContextBtn: $("#open-context"), onOpenContext: (t) => contextSheet.open(t), onSubmitText: (t) => submitPrompt(t) });
-function enterRepoThread(text, target) { if (currentTask || activeChatThreadId || activeChatThread) { showChatView(); submitPrompt(text, target); return; } clearConversation(); startNewConversation(target); setRepo(target); showChatView(); submitPrompt(text, target); }
+function enterRepoThread(text, target) { if (currentTask || activeChatThreadId || activeChatThread) { showChatView(); submitPrompt(text, target); return; } clearConversation(); activeChatThreadId = startNewConversation(target); rootThreadId = activeChatThreadId; setRepo(target); showChatView(); submitPrompt(text, target); }
 bindComposerInputs({
   form: $("#home-composer"),
   textarea: homeInput,
