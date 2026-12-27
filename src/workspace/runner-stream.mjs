@@ -134,7 +134,7 @@ export function runMatchesClaim(run, { runId, repo, toolCallId }) {
 export async function handleRunnerClaim(request, env, principal) {
   if (!isRunnerPrincipal(principal, env)) {
     const expectedName = String(env?.RUNNER_ACCESS_SERVICE_NAME || "");
-    const diagnostic = { principalType: String(principal?.actorType || "unknown"), serviceNameMatchesExpected: Boolean(expectedName && principal?.serviceTokenName === expectedName), serviceNameIsE2eRuntime: principal?.serviceTokenName === "openmanus-v2-e2e-runtime", expectedServiceTokenName: expectedName };
+    const diagnostic = { principalType: String(principal?.actorType || "unknown"), serviceNameMatchesExpected: Boolean(expectedName && principal?.serviceTokenName === expectedName), expectedServiceTokenName: expectedName };
     console.warn("runner_principal_rejected", diagnostic);
     return json({ error: "runner_principal_required", ...diagnostic }, 403);
   }
