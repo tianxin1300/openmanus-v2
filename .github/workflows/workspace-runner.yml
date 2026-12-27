@@ -240,6 +240,10 @@ jobs:
           SAFE_PATH="$PATH"
           sudo chown -R -h nobody:nogroup "$GITHUB_WORKSPACE"
           sudo chmod -R u+rwX "$GITHUB_WORKSPACE"
+          WORKSPACE_PARENT="$(dirname "$GITHUB_WORKSPACE")"
+          WORKSPACE_PARENT_MODE="$(stat -c '%a' "$WORKSPACE_PARENT")"
+          sudo chmod o+x "$WORKSPACE_PARENT"
+          trap 'sudo chmod "$WORKSPACE_PARENT_MODE" "$WORKSPACE_PARENT" || true' EXIT
           sudo chown nobody:nogroup "$SANDBOX_HOME"
           STREAM_DIR="$RUNNER_TEMP/task-stream"
           mkdir -p "$STREAM_DIR"

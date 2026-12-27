@@ -18,6 +18,9 @@ test("workspace runner copies its log policy into the nobody-readable sandbox be
   assert.match(source, /RUNNER_LOG_POLICY_PATH=\$SANDBOX_HOME\/runner-log-policy\.mjs/);
   assert.match(source, /await import\("file:\/\/" \+ process\.env\.RUNNER_LOG_POLICY_PATH\)/);
   assert.match(source, /runner_task_branch_mismatch:/);
+  assert.match(source, /WORKSPACE_PARENT_MODE=.*stat -c/);
+  assert.match(source, /sudo chmod o\\+x "\\$WORKSPACE_PARENT"/);
+  assert.match(source, /trap .*WORKSPACE_PARENT_MODE.*EXIT/);
 });
 
 test("Runner log policy redacts credentials before persisting text", () => {
