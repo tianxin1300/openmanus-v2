@@ -76,6 +76,17 @@ test("authenticate maps verified Access Service Token common_name to service pri
   });
 });
 
+test("Access service-token common_name takes precedence over its UUID sub claim", async () => {
+  const { privateKey, publicJwk } = await makeKeyPair();
+  const now = Math.floor(Date.now() / 1000);
+  const jwt = await signJwt(privateKey, { iss: ISSUER, aud: [AUD], sub: "9b3a7218-cc26-4f74-843a-35241456665b", common_name: "openmanus-runner", exp: now + 300 });
+  await withJwks(publicJwk, async () => {
+    const principal = await authenticate(reqWith(jwt), env);
+    assert.equal(principal.actorType, "service");
+    assert.equal(principal.serviceTokenName, "openmanus-runner");
+  });
+});
+
 test("authenticate rejects invalid signature, wrong aud/iss, expired token, and missing sub/common_name", async () => {
   const good = await makeKeyPair();
   const other = await makeKeyPair();

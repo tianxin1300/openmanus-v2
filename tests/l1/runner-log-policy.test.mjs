@@ -12,6 +12,13 @@ import {
   sanitizeRunnerArtifacts,
 } from "../../scripts/runner-log-policy.mjs";
 
+test("workspace runner copies its log policy into the nobody-readable sandbox before importing", () => {
+  const source = readFileSync(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
+  assert.match(source, /cp scripts\/runner-log-policy\.mjs "\$SANDBOX_HOME\/runner-log-policy\.mjs"/);
+  assert.match(source, /RUNNER_LOG_POLICY_PATH=\$SANDBOX_HOME\/runner-log-policy\.mjs/);
+  assert.match(source, /await import\("file:\/\/" \+ process\.env\.RUNNER_LOG_POLICY_PATH\)/);
+});
+
 test("Runner log policy redacts credentials before persisting text", () => {
   const root = mkdtempSync(join(tmpdir(), "runner-log-redact-"));
   try {

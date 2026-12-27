@@ -226,6 +226,9 @@ jobs:
           RUNNER_USER="$(id -un)"
           RUNNER_GROUP="$(id -gn)"
           SANDBOX_HOME="$(mktemp -d /tmp/workspace-exec.XXXXXX)"
+          cp scripts/runner-log-policy.mjs "$SANDBOX_HOME/runner-log-policy.mjs"
+          chmod 644 "$SANDBOX_HOME/runner-log-policy.mjs"
+          sudo chown nobody:nogroup "$SANDBOX_HOME/runner-log-policy.mjs"
           SANDBOX_RESULT_DIR="$(mktemp -d /tmp/workspace-exec-result.XXXXXX)"
           RESULT_DIR="$RUNNER_TEMP/workspace-exec-result"
           mkdir -p "$RESULT_DIR"
@@ -336,13 +339,14 @@ jobs:
              "READ_ONLY=$READ_ONLY" \
              "TARGET_BRANCH=$TARGET_BRANCH" \
              "PATCH_FILE=$PATCH_FILE" \
+             "RUNNER_LOG_POLICY_PATH=$SANDBOX_HOME/runner-log-policy.mjs" \
             "RUNNER_TEMP=$SANDBOX_RESULT_DIR"
           set +e
           sudo -u nobody -- /usr/bin/env -i "${SANDBOX_ENV_ARGS[@]}" node --input-type=module -e '
             import { spawn, spawnSync } from "node:child_process";
             import { existsSync, mkdirSync, writeFileSync } from "node:fs";
             import { join } from "node:path";
-            import { appendBoundedLog, createLogBudget, redactLogText } from "./scripts/runner-log-policy.mjs";
+            const { appendBoundedLog, createLogBudget, redactLogText } = await import("file://" + process.env.RUNNER_LOG_POLICY_PATH);
             const commands = JSON.parse(process.env.COMMANDS_JSON || "[]");
              const beforeSha = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
              const expectedBranch = process.env.TARGET_BRANCH;

@@ -25,12 +25,12 @@ export async function authenticate(request, env) {
     const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
     const valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, decodePart(parts[2]), new TextEncoder().encode(parts[0] + "." + parts[1]));
     if (!valid) return null;
-    if (validPrincipalId(claims.sub)) {
-      return { userId: claims.sub, email: claims.email ?? null, actorId: claims.sub, actorType: "user", authnMethod: "cloudflare-access" };
-    }
     if (validPrincipalId(claims.common_name)) {
       const serviceId = "service:" + claims.common_name;
       return { userId: serviceId, email: null, actorId: serviceId, actorType: "service", serviceTokenName: claims.common_name, authnMethod: "cloudflare-access-service-token" };
+    }
+    if (validPrincipalId(claims.sub)) {
+      return { userId: claims.sub, email: claims.email ?? null, actorId: claims.sub, actorType: "user", authnMethod: "cloudflare-access" };
     }
     return null;
   } catch { return null; }
