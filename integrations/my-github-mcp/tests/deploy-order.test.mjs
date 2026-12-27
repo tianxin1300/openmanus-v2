@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { verifyProductionTools, declaredToolNames } from "../verify-production-tools.mjs";
+import { verifyProductionTools, declaredToolNames, compareToolInventory } from "../verify-production-tools.mjs";
 import { TOOLS } from "../worker.js";
 import { inspectVerificationSecret } from "../manage-verify-secret.mjs";
 
@@ -105,4 +105,29 @@ test("tools/list verifier fails closed after propagation retry budget is exhaust
     }
   }), /production_tools_list_http_401/);
   assert.equal(attempts, 2);
+});
+test("tools/list schema parity rejects nested required, enum, and additionalProperties drift", () => {
+  const cases = [
+    (tools) => {
+      const target = tools.find((tool) => Array.isArray(tool.inputSchema?.required) && tool.inputSchema.required.length > 0);
+      assert.ok(target, "a tool with required inputs must exist");
+      target.inputSchema.required[0] = "__schema_drift__";
+    },
+    (tools) => {
+      const target = tools.find((tool) => Object.values(tool.inputSchema?.properties || {}).some((schema) => Array.isArray(schema.enum) && schema.enum.length > 0));
+      assert.ok(target, "an enum-bearing input property must exist");
+      const property = Object.values(target.inputSchema.properties).find((schema) => Array.isArray(schema.enum) && schema.enum.length > 0);
+      property.enum[0] = "__schema_drift__";
+    },
+    (tools) => {
+      const target = tools.find((tool) => tool.inputSchema && typeof tool.inputSchema === "object");
+      assert.ok(target);
+      target.inputSchema.additionalProperties = !target.inputSchema.additionalProperties;
+    }
+  ];
+  for (const mutate of cases) {
+    const production = structuredClone(TOOLS);
+    mutate(production);
+    assert.throws(() => compareToolInventory(fullSource, production, TOOLS), /production_tool_schema_mismatch/);
+  }
 });
