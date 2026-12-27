@@ -304,7 +304,7 @@ function workspaceRunnerSourceContractValid(workflow, executor, logPolicy, colle
     /if: always\(\)/
   ];
   const executorChecks = [
-    /process\.chdir\(workspaceDir\)/,
+    /\["-C", workspaceDir/,
     /spawn\(binary, args, \{ cwd: workspaceDir/,
     /safe\.directory/,
     /runner_task_branch_mismatch/,
