@@ -1,5 +1,7 @@
 # OpenManus V2
 
+<!-- source_sha alignment: probe ranking batch -->
+
 ## Rollback Instructions
 
 To rollback the production worker to a previous version, use the Cloudflare Wrangler command:
