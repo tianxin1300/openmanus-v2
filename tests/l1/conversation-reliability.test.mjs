@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
-import { createTaskRecord, diagnoseTaskRecords, getTaskRecord, listTaskRecords } from "../../src/workflow/task-store.mjs";
+import { createTaskRecord, diagnoseTaskRecords, getTaskRecord, listTaskRecords, taskObjectKey } from "../../src/workflow/task-store.mjs";
 import { handleChatTurn } from "../../src/orchestrator/chat-turn.mjs";
 import { diagnoseTaskIndex, listTasks } from "../../src/orchestrator/tasks.mjs";
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
@@ -126,6 +126,30 @@ test("repro: refresh the conversation list after an index write failure and reco
     recordCount: 1, indexCount: 1, difference: 0, missingIndexCount: 0, staleIndexCount: 0,
     recordCountComplete: false, recordCountScope: "已登记的 TaskRecord；Worker 无法枚举 Durable Object Namespace，注册目录建立前已丢失索引的孤立记录无法从此接口发现。",
   });
+});
+
+test("catalog pointer survives a list refresh racing ahead of first TaskRecord persistence", async () => {
+  const env = makeEnv();
+  const catalogStub = env.TASKS.get(env.TASKS.idFromName(USER.userId + "\\u0000" + REPO + "\\u0000__index__"));
+  const registered = await catalogStub.fetch("https://task.internal/index/catalog/register", {
+    method: "POST", body: JSON.stringify({ taskId: CHAT_ID }),
+  });
+  assert.equal(registered.status, 200);
+
+  assert.deepEqual(await listTaskRecords(env, USER.userId, REPO), [],
+    "a catalog pointer may become visible just before its TaskRecord is committed");
+  const catalog = await (await catalogStub.fetch("https://task.internal/index/catalog?readOnly=1")).json();
+  assert.deepEqual(catalog.taskIds, [CHAT_ID],
+    "list refresh must not destroy a catalog pointer merely because its record is not visible yet");
+
+  const recordStub = env.TASKS.get(env.TASKS.idFromName(taskObjectKey(USER.userId, REPO, CHAT_ID)));
+  const created = await recordStub.fetch("https://task.internal/create", {
+    method: "POST", body: JSON.stringify(chatRecord(CHAT_ID)),
+  });
+  assert.equal(created.status, 201);
+  const refreshed = await listTaskRecords(env, USER.userId, REPO);
+  assert.deepEqual(refreshed.map((item) => item.taskId), [CHAT_ID],
+    "the next refresh must discover the newly persisted conversation through the retained catalog pointer");
 });
 
 test("read-only catalog migration lookup does not persist the legacy index seed", async () => {

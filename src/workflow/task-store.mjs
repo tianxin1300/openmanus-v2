@@ -146,10 +146,10 @@ export async function listTaskRecords(env, userId, repo) {
   const summaries = [];
   for (let i = 0; i < taskIds.length; i++) {
     const record = records[i];
-    if (!record || record.userId !== userId || record.repo !== repo || record.taskId !== taskIds[i]) {
-      await removeTaskIndexEntry(env, userId, repo, taskIds[i]);
-      continue;
-    }
+    // Catalog entries are durable discovery pointers. A missing TaskRecord can
+    // be a concurrent create/read race or a transient DO read failure; deleting
+    // the pointer here would make a subsequently persisted conversation invisible.
+    if (!record || record.userId !== userId || record.repo !== repo || record.taskId !== taskIds[i]) continue;
     if (record.status !== "EXPIRED") summaries.push(summarizeTask(record));
     else await removeTaskIndexEntry(env, userId, repo, taskIds[i]);
   }
