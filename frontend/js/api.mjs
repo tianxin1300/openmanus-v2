@@ -128,6 +128,7 @@ export const api = {
     const conversationId = requestOptions.conversationId || requestOptions.threadId;
     const pending = request("/api/chat", {
       method: "POST",
+      signal: AbortSignal.timeout(360000),
       body: JSON.stringify({
         message, repo, ...(taskId ? { taskId } : {}),
         ...(requestOptions.threadId ? { threadId: requestOptions.threadId } : {}),

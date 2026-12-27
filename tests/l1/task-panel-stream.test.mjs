@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTaskStreams } from "../../frontend/js/task-stream.mjs";
-import { createTaskState, reduceTaskEvent, runtimeLabel, applyTaskSummary } from "../../frontend/js/task-panel.mjs";
+import { createTaskState, reduceTaskEvent, acceptTaskEvent, runtimeLabel, applyTaskSummary } from "../../frontend/js/task-panel.mjs";
 import { runTaskApprove, runTaskDeploy } from "../../frontend/js/task-actions.mjs";
 
 class FakeEventSource {
@@ -337,4 +337,13 @@ test("Runner branch preflight failure still emits exit code and stdout/stderr ar
     assert.ok(readFileSync(join(dir, "command-0-stdout.log"), "utf8") !== undefined);
     assert.match(readFileSync(join(dir, "command-0-stderr.log"), "utf8"), /runner_task_branch_mismatch/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+test("chat and panel stream replays deliver each assistant.delta only once", () => {
+  const state = createTaskState({ taskId: "chat-dedupe", repo: "o/r", status: "RUNNING", phase: "thinking" });
+  const delivered = [];
+  const event = { seq: 1, type: "assistant.delta", data: { text: "你好" } };
+  if (acceptTaskEvent(state, event)) delivered.push(event.data.text);
+  if (acceptTaskEvent(state, event)) delivered.push(event.data.text);
+  assert.equal(state.streamingText, "你好");
+  assert.deepEqual(delivered, ["你好"]);
 });

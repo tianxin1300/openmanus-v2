@@ -29,6 +29,7 @@ function parseLogs(text, snapshotSha) {
     logs: text ? [text.slice(-16000)] : [],
     claimReason: text.match(/STREAM_CLAIM_REASON=([^\r\n]+)/)?.[1]?.trim() || null,
     streamWarning: text.match(/STREAM_WARNING=([^\r\n]+)/)?.[1]?.trim() || null,
+    streamBatches: Number(text.match(/STREAM_BATCHES_SENT=(\d+)/)?.[1] || 0),
   };
 }
 

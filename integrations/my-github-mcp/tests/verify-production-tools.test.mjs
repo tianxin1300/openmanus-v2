@@ -67,3 +67,13 @@ test("production schema drift in required, enum, additionalProperties, or output
   output.find((tool) => tool.name === "get_file_range").outputSchema.properties.total_lines.type = "string";
   assert.throws(() => compareToolInventory(source, output), /production_tool_schema_mismatch/);
 });
+test("production schema comparison rejects enum drift and missing outputSchema properties", () => {
+  const enumDrift = structuredClone(TOOLS);
+  enumDrift.find((tool) => tool.name === "blob_upload_start").inputSchema.properties.encoding.enum = ["utf-8"];
+  assert.throws(() => compareToolInventory(source, enumDrift), /production_tool_schema_mismatch/);
+  const missingOutput = structuredClone(TOOLS);
+  const outputTool = missingOutput.find((tool) => Object.hasOwn(tool, "outputSchema"));
+  assert.ok(outputTool, "fixture must include an outputSchema");
+  delete outputTool.outputSchema;
+  assert.throws(() => compareToolInventory(source, missingOutput), /production_tool_schema_mismatch/);
+});

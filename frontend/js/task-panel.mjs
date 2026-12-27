@@ -200,8 +200,7 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
   const notifyList = debounce(() => onListChanged?.(), 800);
   function receiveEvent(taskId, event) {
     const state = states.get(taskId);
-    if (!state) return;
-    reduceTaskEvent(state, event);
+    if (!acceptTaskEvent(state, event)) return;
     if (REFRESH_TYPES.has(event.type)) { onTaskEvent?.(taskId, state.repo, event); notifyList(); }
     scheduleRender();
   }

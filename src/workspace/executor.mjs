@@ -371,6 +371,7 @@ export async function executeWorkspaceTool({
           logs: Array.isArray(state.logs) ? state.logs : [],
           runId: state.runId || null, runUrl: state.runUrl || null,
           claimReason: state.claimReason || null, streamWarning: state.streamWarning || null,
+          streamBatches: Number(state.streamBatches) || 0,
           error: state.error || null,
         };
       }
@@ -468,7 +469,7 @@ export async function executeWorkspaceTool({
   const endPersist = await appendTaskEvents(env, task, [
     ...warnings.map((w) => ({ type: "stream.warning", data: { toolCallId: callId, code: w.code, message: w.message } })),
     ...(fallbackLines.length ? [{ type: "output", data: { toolCallId: callId, stream: "log", tail: true, partialRecovery: streamed.received > 0, lines: fallbackLines } }] : []),
-    { type: "exec.finished", data: { toolCallId: callId, requestId, status: execStatus, durationMs: Date.now() - execStartedMs, afterSha, changedPaths, runId: execResult?.runId || null, runUrl: execResult?.runUrl || null } },
+    { type: "exec.finished", data: { toolCallId: callId, requestId, status: execStatus, durationMs: Date.now() - execStartedMs, afterSha, changedPaths, streamBatches: Number(execResult?.streamBatches) || 0, runId: execResult?.runId || null, runUrl: execResult?.runUrl || null } },
   ]);
   if (endPersist && endPersist.ok === false) warnings.push({ code: endPersist.error || "event_persist_failed", message: endPersist.message || "事件日志持久化失败。" });
   const streamWarningText = warnings.length ? [...new Set(warnings.map((w) => w.message))].join("；") : null;
@@ -492,6 +493,7 @@ export async function executeWorkspaceTool({
     request_id: requestId, ...(execResult?.runId ? { run_id: execResult.runId } : {}),
     ...(cancelled ? { cancelled: true } : {}),
     run_url: execResult?.runUrl || null,
+    stream_batches: Number(execResult?.streamBatches) || 0,
     error: execResult?.error || null,
     logs: Array.isArray(execResult?.logs) ? execResult.logs : [],
     ...(streamWarningText ? { stream_warning: streamWarningText, stream_warnings: warnings } : {}),

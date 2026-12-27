@@ -81,7 +81,14 @@ export function compareToolInventory(source, productionTools, declaredTools = TO
     const expected = sourceByName.get(name);
     const actual = productionByName.get(name);
     for (const field of ["inputSchema", "outputSchema"]) {
-      const paths = schemaDiff(expected[field] ?? null, actual[field] ?? null, "$." + field);
+      const expectedHasField = Object.hasOwn(expected, field);
+      const actualHasField = Object.hasOwn(actual, field);
+      if (expectedHasField !== actualHasField) {
+        schemaMismatches.push({ tool: name, field_path: "$." + field + ":property_presence" });
+        continue;
+      }
+      if (!expectedHasField) continue;
+      const paths = schemaDiff(expected[field], actual[field], "$." + field);
       for (const path of paths) schemaMismatches.push({ tool: name, field_path: path });
     }
   }

@@ -263,17 +263,17 @@ jobs:
           const endpoint = process.env.WORKER_URL + "/api/runner/events";
           const identity = { repo: process.env.INPUT_REPO, task_id: process.env.TASK_ID, branch: process.env.TARGET_BRANCH, tool_call_id: process.env.TOOL_CALL_ID, claim_id: process.env.CLAIM_ID, tenant_key: process.env.TENANT_KEY };
           const headers = { "content-type": "application/json", authorization: "Bearer " + token, "CF-Access-Client-Id": process.env.CF_ACCESS_CLIENT_ID || "", "CF-Access-Client-Secret": process.env.CF_ACCESS_CLIENT_SECRET || "" };
-          let queue = [], seq = 0, failures = 0, sending = Promise.resolve(), lastHeartbeat = Date.now();
+          let queue = [], seq = 0, eventBatches = 0, failures = 0, sending = Promise.resolve(), lastHeartbeat = Date.now();
           const flush = () => {
             if (!token || failures >= 5) { queue = []; return sending; }
             if (!queue.length && Date.now() - lastHeartbeat < 15000) return sending;
-            const events = queue.splice(0, 100), batchSeq = ++seq;
+            const events = queue.splice(0, 100), batchSeq = ++seq, carriesEvents = events.length > 0;
             lastHeartbeat = Date.now();
             sending = sending.then(async () => {
               for (let attempt = 0; attempt < 3; attempt++) {
                 try {
                   const res = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify({ ...identity, seq: batchSeq, events }), signal: AbortSignal.timeout(10000) });
-                  if (res.ok) return;
+                  if (res.ok) { if (carriesEvents) eventBatches += 1; return; }
                   if (res.status < 500) { failures = 5; return; }
                 } catch {}
               }
@@ -302,7 +302,8 @@ jobs:
             } else if (failures > 0) {
               console.warn("STREAM_WARNING=实时推送部分失败或降级（失败计数 " + failures + "），已保留最终日志尾部兜底。");
             }
-            console.log("Task stream batches sent: " + seq + (failures ? " (delivery degraded)" : (!token ? " (token missing)" : "")));
+            console.log("STREAM_BATCHES_SENT=" + eventBatches);
+            console.log("Task stream batches sent: " + eventBatches + " (sequence " + seq + ")" + (failures ? " (delivery degraded)" : (!token ? " (token missing)" : "")));
           });
           STREAMER
           # SANDBOX_ENV_BUILDER_START
@@ -366,8 +367,17 @@ jobs:
             test "$(pwd -P)" = "$(realpath "$WORKSPACE_DIR")"
             test -r "$WORKSPACE_DIR" && test -x "$WORKSPACE_DIR"
             test -r "$WORKSPACE_DIR/.git/HEAD" && test -r "$WORKSPACE_DIR/.git/config"
-            stat -c "workspace_access_ok mode=%a owner=%U:%G" "$WORKSPACE_DIR"
-            git -c safe.directory="$WORKSPACE_DIR" branch --show-current
+            emit_status() {
+              printf "{\"type\":\"output\",\"data\":{\"index\":0,\"stream\":\"stdout\",\"lines\":[\"%s\"]}}\\n" "$1"
+            }
+            WORKSPACE_STAT="$(stat -c "workspace_access_ok mode=%a owner=%U:%G" "$WORKSPACE_DIR")"
+            emit_status "$WORKSPACE_STAT"
+            ACTUAL_BRANCH="$(git -c safe.directory="$WORKSPACE_DIR" branch --show-current)"
+            emit_status "git branch --show-current=$ACTUAL_BRANCH"
+            if [ "$ACTUAL_BRANCH" != "$TARGET_BRANCH" ]; then
+              echo "runner_task_branch_mismatch expected=$TARGET_BRANCH actual=$ACTUAL_BRANCH" >&2
+              exit 128
+            fi
             exec node "$WORKSPACE_DIR/scripts/runner-execute-sandbox.mjs"
           ' 2>"$RUNNER_TEMP/workspace-exec-sandbox.stderr" | STREAM_DIR="$STREAM_DIR" node "$STREAM_DIR/streamer.mjs"
           EXEC_STATUS=${PIPESTATUS[0]}
