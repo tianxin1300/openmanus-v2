@@ -67,7 +67,7 @@ function makeAuditBinding() {
 }
 
 function makeEnv(options = {}) {
-  const env = { ...githubAppTestBindings([REPO]), GROQ_API_KEY: "fixture-groq-key", ...options };
+  const env = { ...githubAppTestBindings([REPO]), GROQ_KEYS: "k-groq", ...options };
   env.TASKS = makeTasksBinding(options);
   env.AUDIT = makeAuditBinding();
   return env;
