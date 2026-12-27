@@ -169,7 +169,12 @@ export function rotationFor(attempts, preferredModel = "") {
   const toLabel = displayModel(last.model);
   const fromLabel = displayModel(first.model);
   if (first.outcome !== "ok" && fromLabel && toLabel && fromLabel !== toLabel) return { from: fromLabel, to: toLabel, reason: "已切换至可用模型" };
-  const prefLabel = preferredModel ? displayModel(preferredModel) : "";
-  if (prefLabel && toLabel && prefLabel !== toLabel) return { from: prefLabel, to: toLabel, reason: "所选模型未配置可用密钥" };
-  return null;
+  if (!fromLabel || !toLabel || fromLabel === toLabel) return null;
+  const reason = first.outcome === "401" || first.outcome === "403" ? "所选模型鉴权失败"
+    : first.outcome === "429" ? "所选模型触发限流"
+      : first.outcome === "timeout" ? "所选模型请求超时"
+        : first.outcome === "network" ? "所选模型连接失败"
+          : /^5\d\d$/.test(String(first.outcome || "")) ? "所选模型上游错误"
+            : "所选模型不可用";
+  return { from: fromLabel, to: toLabel, reason };
 }

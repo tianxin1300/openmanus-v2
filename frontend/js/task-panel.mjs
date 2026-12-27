@@ -251,7 +251,7 @@ export function reduceTaskEvent(state, event) {
   } else if (event.type === "thought") {
     upsertStep(state, `thought:${call || event.seq}`, { toolCallId: call, kind: "thought", title: stripAnsi(data.text || ""), status: "completed", durationMs: data.durationMs ?? 1000, startedAt: atMs, finishedAt: atMs });
   } else if (event.type === "assistant.delta") {
-    state.streamingText = (state.streamingText || "") + String(data.text || "");
+    state.streamingText = (state.streamingText || "") + String(data.delta || "");
   } else if (event.type === "task.spawned") {
     upsertStep(state, `spawn:${event.seq}`, { toolCallId: call, title: `子任务 ${String(data.spawnedTaskId || "").slice(0, 12)}`, status: "completed", finishedAt: atMs });
   }
@@ -387,11 +387,15 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     if (state.steps.some((s) => s.status === "in_progress")) ensureTimer(); else stopTimerIfIdle();
   }
   function resetTurn(taskId) {
+    streams.close?.(taskId);
     const state = states.get(taskId);
     if (state) {
+      const now = new Date().toISOString();
       state.steps = []; state.lines = []; state.systemLogs = []; state.streamWarning = null;
       state.execCommandCounts = {}; state.startedCommandKeys = {}; state.seenLogBatches = new Set();
-      state.turnStartedAt = null; state.turnFinishedAt = null; state.finishedAt = null;
+      state.createdAt = now; state.turnStartedAt = Date.parse(now); state.turnFinishedAt = null;
+      state.finishedAt = null; state.status = "RUNNING"; state.lastTurnStatus = "running";
+      state.lastSeq = 0; state.streamingText = "";
     }
     openState.delete(taskId); openStepsByTask.delete(taskId); hosts.delete(taskId); stopTimerIfIdle();
   }

@@ -268,7 +268,7 @@ function mergeAppendOnlyMessages(baseMessages, incomingMessages, currentMessages
 
 export async function updateTaskRecord(env, task, status = null, patch = {}) {
   const stub = stubFor(env, task.userId, task.repo, task.taskId);
-  for (let attempt = 0; attempt < 5; attempt++) {
+  for (let attempt = 0; attempt < 12; attempt++) {
     const current = await (await stub.fetch("https://task.internal/read")).json();
     if (!current) throw new Error("task_not_found");
     if (current.status === "CANCELLED" && status !== "CANCELLED" && status !== null) throw new Error("task_cancelled");
@@ -292,6 +292,8 @@ export async function updateTaskRecord(env, task, status = null, patch = {}) {
     if (errBody?.error === "immutable_context_field") {
       throw new Error(errBody.reason || "immutable_context_field");
     }
+    if (errBody?.error === "task_cancelled") throw new Error("task_cancelled");
+    await new Promise((resolve) => setTimeout(resolve, Math.min(120, 10 * (attempt + 1))));
   }
   throw new Error("task_update_conflict");
 }

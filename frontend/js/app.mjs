@@ -323,7 +323,7 @@ const settingsSheet = createSettingsSheet({
   onRefreshHome: () => homeView.renderGroups(),
 });
 const assistantStream = createAssistantStream({ container: $("#conversation"), createElement: createMessageElement });
-const workSummary = createWorkSummary({ api, getRepo: repo, onListChanged: () => homeView.refresh(), onTaskEvent: (taskId, taskRepo, event) => { const isActive = taskId === activeChatThreadId || taskId === activeChatThread?.taskId || taskId === currentTask?.conversationThreadId; if (isActive && event?.type === "assistant.delta") assistantStream.append(event.data?.text || ""); if (isActive && workSummary.hasWork(taskId)) assistantStream.attachSummary(assistantStream.getSummaryHost() || workSummary.createHost(taskId)); if (currentTask?.taskId === taskId) api.task(taskId, taskRepo).then((task) => { if (currentTask?.taskId === taskId) paint(task, { notify: true }); }).catch(() => {}); } });
+const workSummary = createWorkSummary({ api, getRepo: repo, onListChanged: () => homeView.refresh(), onTaskEvent: (taskId, taskRepo, event) => { const isActive = taskId === activeChatThreadId || taskId === activeChatThread?.taskId || taskId === currentTask?.conversationThreadId; if (isActive && workSummary.hasWork(taskId)) assistantStream.attachSummary(assistantStream.getSummaryHost() || workSummary.createHost(taskId)); if (currentTask?.taskId === taskId) api.task(taskId, taskRepo).then((task) => { if (currentTask?.taskId === taskId) paint(task, { notify: true }); }).catch(() => {}); } });
 $("#chat-more-btn")?.addEventListener("click", () => {
   const thread = getActiveThread();
   if (thread) itemSheet.open(thread);
@@ -342,7 +342,7 @@ async function submitPrompt(text, explicitRepo) {
   const sentAttachments = [...attachments]; attachments = []; renderAttachments();
   const mentions = sentAttachments.filter((a) => a.kind === "mention" && !text.includes(a.path || a.name))
     .map((a) => "@" + (a.path || a.name)).join(" ");
-  const conversationId = activeChatThreadId || activeChatThread?.taskId || currentTask?.conversationThreadId || currentTask?.rootThreadId || rootThreadId || currentTask?.taskId; if (!conversationId) { showToast("当前没有已打开的有效对话，请先从对话列表打开或新建一条。"); return; } const turnId = crypto.randomUUID(); addMessage("user", mentions ? text + "\n" + mentions : text, { turnId });
+  const conversationId = activeChatThreadId || activeChatThread?.taskId || currentTask?.conversationThreadId || currentTask?.rootThreadId || rootThreadId; if (!conversationId) { showToast("当前没有已打开的有效对话，请先从对话列表打开或新建一条。"); return; } const turnId = crypto.randomUUID(); addMessage("user", mentions ? text + "\n" + mentions : text, { turnId });
   sending = true; sendBtn.disabled = true; if (homeSendBtn) homeSendBtn.disabled = true;
   try {
     assistantStream.begin();
@@ -351,12 +351,12 @@ async function submitPrompt(text, explicitRepo) {
       threadId: conversationId,
       conversationId,
       rootThreadId: rootThreadId || conversationId,
-      parentTaskId: currentTask?.taskId || lastWorkTaskId || conversationId,
+      parentTaskId: activeTaskId || lastWorkTaskId || undefined,
       ref: boundBranch || currentTask?.branch || undefined,
       preferredProvider: selectedModel.provider || undefined, preferredModel: selectedModel.model || undefined,
       approvalMode: userSettings.approvalMode, attachments: sentAttachments,
-      onRequestStart: () => { workSummary.resetTurn(conversationId); workSummary.track({ taskId: conversationId, repo: targetRepo, status: "RUNNING", instruction: text }, { subscribe: false }); },
-      onStreamEvent: (event) => { if (event?.type === "assistant.delta" && event?.data?.text) assistantStream.append(event.data.text); workSummary.event(conversationId, event); if (workSummary.hasWork(conversationId)) assistantStream.attachSummary(assistantStream.getSummaryHost() || workSummary.createHost(conversationId)); },
+      onRequestStart: () => { workSummary.resetTurn(conversationId); workSummary.track({ taskId: conversationId, repo: targetRepo, status: "RUNNING", lastTurnStatus: "running", createdAt: new Date().toISOString(), instruction: text }, { subscribe: false }); },
+      onStreamEvent: (event) => { if (event?.type === "assistant.delta" && event?.data?.turnId === turnId && typeof event?.data?.delta === "string") assistantStream.append(event.data.delta); workSummary.event(conversationId, event); if (workSummary.hasWork(conversationId)) assistantStream.attachSummary(assistantStream.getSummaryHost() || workSummary.createHost(conversationId)); },
     });
     const result = await chatRequest;
     const liveSummaryHost = assistantStream.finish({ keepSummary: false });
@@ -376,7 +376,7 @@ async function submitPrompt(text, explicitRepo) {
       if (result.boundBranch) boundBranch = result.boundBranch;
       if (result.boundPrCleared || result.boundPr?.state === "closed") { boundPr = null; if (currentTask?.pr) currentTask.pr = null; } else if (result.boundPr) boundPr = result.boundPr;
       if (result.branchState) boundBranchState = result.branchState;
-      if (result.threadId) { activeChatThreadId = result.threadId; activeChatThread = result.task || { taskId: result.threadId, repo: targetRepo, status: "CHAT", threadType: "chat", instruction: text, messages: [{ role: "user", content: text }, { role: "assistant", content: result.reply || "" }], updatedAt: new Date().toISOString() }; syncThreadUrl(targetRepo, result.threadId); }
+      if (result.threadId) { if (result.threadId !== conversationId) throw Object.assign(new Error("服务器返回了不同的对话标识，原对话已保留。"), { code: "conversation_id_conflict", status: 409 }); activeChatThreadId = conversationId; activeChatThread = result.task || { taskId: conversationId, repo: targetRepo, status: "CHAT", threadType: "chat", instruction: text, messages: [{ role: "user", content: text }, { role: "assistant", content: result.reply || "" }], updatedAt: new Date().toISOString() }; syncThreadUrl(targetRepo, conversationId); }
       const isTaskTurn = Boolean(result.routeLane === "task" || result.hasToolCalls || result.commandExecution || result.toolCalls?.length || workSummary.hasWork(conversationId));
       if (isTaskTurn && result.task) workSummary.refresh({ ...result.task, lastTurnStatus: "complete" });
       syncThreadBindingBar();

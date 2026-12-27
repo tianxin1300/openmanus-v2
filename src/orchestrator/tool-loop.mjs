@@ -55,6 +55,7 @@ export async function runChatToolLoop({
   callTool = callGithubMcpTool,
   executeWorkspace = executeWorkspaceTool,
   runnerDispatch = null,
+  turnId = null,
 }) {
   const targetTask = canonicalThread || chatTask;
   const abortController = new AbortController(); let cancelled = false;
@@ -114,7 +115,7 @@ export async function runChatToolLoop({
       if (typeof provider?.completeDetailed === "function") {
         const onToken = async (delta) => {
           const text = String(delta || "");
-          if (text) await emitThreadEvents(env, targetTask, [{ type: "assistant.delta", data: { text } }]);
+          if (text) await emitThreadEvents(env, targetTask, [{ type: "assistant.delta", data: { delta: text, turnId } }]);
         };
         detail = await raceCancel(provider.completeDetailed(messages, { tools: allTools, timeoutMs: 30000, jsonMode: false, signal: abortController.signal, onToken }));
       } else {

@@ -187,6 +187,7 @@ export async function handleChat(request, env, user, options = {}) {
       callTool: options.callTool,
       executeWorkspace: options.executeWorkspace,
       runnerDispatch: options.runnerDispatch,
+       turnId: body.turnId,
     });
   }
 
@@ -196,7 +197,7 @@ export async function handleChat(request, env, user, options = {}) {
     { role: "user", content: userPrompt },
   ];
   const reply = typeof provider.completeDetailed === "function"
-    ? (await provider.completeDetailed(plainMsgs, { timeoutMs: 30000, jsonMode: false, onToken: async (delta) => { const t = String(delta || ""); if (t) await auditFor(env, chatTask).write(buildEventEnvelope(chatTask, "assistant.delta", { text: t })).catch(() => {}); } })).text
+    ? (await provider.completeDetailed(plainMsgs, { timeoutMs: 30000, jsonMode: false, onToken: async (delta) => { const t = String(delta || ""); if (t) await auditFor(env, chatTask).write(buildEventEnvelope(chatTask, "assistant.delta", { delta: t, turnId: body.turnId || null })).catch(() => {}); } })).text
     : await provider.complete(plainMsgs);
   const modelUsed = provider.lastUsed || { provider: provider.provider, model: provider.model };
   const saved = await persistChatTurn({

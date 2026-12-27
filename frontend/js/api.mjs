@@ -46,8 +46,12 @@ export async function withConversation(repo, taskId, options, send) {
   }
   const conversation = { threadId: id, conversationId: id };
   const result = await send({ ...options, ...conversation, turnId: options.turnId || crypto.randomUUID() });
-  if (result?.threadId && Array.isArray(result.task?.messages)) syncConversationCache({ id: result.threadId, repo, messages: result.task.messages });
-  saveConversations({ ...loadConversations(), [conversationStorageKey(repo)]: result.threadId || id });
+  if (result?.threadId && result.threadId !== id) {
+    const error = new Error("服务器返回的对话标识与当前对话不一致，已保留原对话并停止本次切换。");
+    error.code = "conversation_id_conflict"; error.status = 409; throw error;
+  }
+  if (Array.isArray(result?.task?.messages)) syncConversationCache({ id, repo, messages: result.task.messages });
+  saveConversations({ ...loadConversations(), [conversationStorageKey(repo)]: id });
   return result;
 }
 const ERROR_COPY = {
