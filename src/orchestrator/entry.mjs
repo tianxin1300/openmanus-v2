@@ -1,4 +1,4 @@
-import { PROVIDERS, getProvider } from "../providers/index.mjs";
+import { PROVIDERS, getProvider, isTaskLikeMessage } from "../providers/index.mjs";
 import { parseModelJson } from "../providers/keys.mjs";
 import { assertPolicyBinding } from "../policy/index.mjs";
 import { actor, authorize } from "./principal.mjs";
@@ -130,6 +130,7 @@ export async function handleChat(request, env, user, options = {}) {
         ...(preferredModel ? { preferredModel } : {}),
         ...(providerOrder ? { providerOrder } : {}),
         rotateKeysOn429,
+        taskMode: isTaskLikeMessage(message),
       });
     } catch (error) {
       // Explicit commands/write batches synthesize server-side with zero

@@ -114,7 +114,7 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
     ...(cardBatch.ok ? {} : { error: cardBatch.reason || "card_generation_failed" }),
   });
   try {
-    const provider = options.providerImpl || getProvider(env, {});
+    const provider = options.providerImpl || getProvider(env, { taskMode: true });
     const detail = await provider.completeDetailed([
       { role: "system", content: "你是工程助手。写批必须一次 workspace_exec 调用把全部命令放进 commands 数组。" },
       { role: "user", content: trigger },

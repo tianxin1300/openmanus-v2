@@ -10,6 +10,21 @@ import {
   readUpstreamError,
 } from "./keys.mjs";
 
+// OpenRouter reasoning models: effort is always set explicitly so GLM
+// never falls back to its upstream default "max". Reasoning output is
+// excluded from the response and never rendered as body text.
+const OPENROUTER_REASONING_MODELS = new Set(["z-ai/glm-5.3:free", "particle-ai/particle-1:free"]);
+function applyReasoning(body, provider, model, options = {}) {
+  if (provider === "groq" && /gpt-oss/i.test(model)) {
+    body.reasoning_effort = "low";
+    return;
+  }
+  if (provider === "openrouter" && OPENROUTER_REASONING_MODELS.has(model)) {
+    const effort = ["low", "high"].includes(options.reasoningEffort) ? options.reasoningEffort : "low";
+    body.reasoning = { effort, exclude: true };
+  }
+}
+
 const ENDPOINTS = {
   openai: "https://api.openai.com/v1",
   deepseek: "https://api.deepseek.com/v1",
@@ -50,9 +65,7 @@ export class OpenAICompatibleProvider {
     if (maxTokens) body.max_tokens = maxTokens;
     if (hasTools) { body.tools = toOpenAIToolDefs(options.tools); body.tool_choice = toOpenAIToolChoice(options.toolChoice); }
     else if (withResponseFormat) body.response_format = { type: "json_object" };
-    if (this.provider === "groq" && /gpt-oss/i.test(this.model)) {
-      body.reasoning_effort = "low";
-    }
+    applyReasoning(body, this.provider, this.model, options);
     return fetchWithTimeout(this.endpoint + "/chat/completions", {
       method: "POST",
       headers: {
@@ -75,7 +88,7 @@ export class OpenAICompatibleProvider {
     if (maxTokens) body.max_tokens = maxTokens;
     if (hasTools) { body.tools = toOpenAIToolDefs(options.tools); body.tool_choice = toOpenAIToolChoice(options.toolChoice); }
     else if (options.jsonMode === true) body.response_format = { type: "json_object" };
-    if (this.provider === "groq" && /gpt-oss/i.test(this.model)) body.reasoning_effort = "low";
+    applyReasoning(body, this.provider, this.model, options);
     let text = "", finishReason = "stop", usage = null;
     const calls = new Map();
     await consumeEventStream(this.endpoint + "/chat/completions", {

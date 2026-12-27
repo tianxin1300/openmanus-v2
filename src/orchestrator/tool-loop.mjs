@@ -160,7 +160,7 @@ export async function runChatToolLoop({
         detail = await raceCancel(provider.completeDetailed(
           slimRound ? buildReportMessages(messages) : messages,
           slimRound
-            ? { maxTokens: 384, timeoutMs: 30000, jsonMode: false, signal: abortController.signal, onToken: deltaQueue.onToken(round) }
+            ? { maxTokens: 384, timeoutMs: 30000, jsonMode: false, reasoningEffort: "low", signal: abortController.signal, onToken: deltaQueue.onToken(round) }
             : { tools: allTools, timeoutMs: 30000, jsonMode: false, signal: abortController.signal, onToken: deltaQueue.onToken(round) },
         ));
       } else {

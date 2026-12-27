@@ -2,7 +2,7 @@
 import { handleChat } from "./entry.mjs";
 import { readUserSettings } from "./settings.mjs";
 import { authorize } from "./principal.mjs";
-import { getProvider } from "../providers/index.mjs";
+import { getProvider, isTaskLikeMessage } from "../providers/index.mjs";
 import { callGithubMcpTool } from "../tools/github.mjs";
 import { createTaskRecord, getTaskRecord, updateTaskRecord, hasTaskCatalogEntry } from "../workflow/task-store.mjs";
 import { json } from "../shared/http.mjs";
@@ -123,6 +123,9 @@ async function providerOptions(env, user, body, task = null) {
     preferredProvider, preferredModel,
     ...(Array.isArray(task?.providerOrder) ? { providerOrder: task.providerOrder } : Array.isArray(settings.providerOrder) ? { providerOrder: settings.providerOrder } : {}),
     rotateKeysOn429: (task?.rotateKeysOn429 ?? settings.rotateKeysOn429) !== false,
+    // Task/coding turns rank GLM 5.3 > Particle-1 > existing pool;
+    // ordinary chat keeps the existing order and low reasoning effort.
+    taskMode: Boolean(task && task.threadType !== "chat") || isTaskLikeMessage(body.message),
   };
 }
 

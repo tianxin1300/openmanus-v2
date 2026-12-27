@@ -84,6 +84,7 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
         preferredProvider: task.preferredProvider || undefined,
         preferredModel: task.preferredModel || undefined,
         providerOrder: Array.isArray(task.providerOrder) ? task.providerOrder : undefined,
+        taskMode: true,
       });
     } catch { provider = null; }
   }

@@ -61,18 +61,25 @@ const keyModelCacheId = (provider, model, key) => "keymodel|" + provider + "|" +
 // production logs) get a longer budget; the negative cache below keeps a
 // timed-out model from being re-probed first every round.
 export const FIRST_TOKEN_BUDGET_MS = Object.freeze({ zhipu: 12000, volcano: 12000, nvidia: 10000 });
+// Mandatory-reasoning OpenRouter models spend time thinking before the
+// first content token; reasoning deltas are discarded, so they need the
+// slow-provider budget instead of the 4s default.
+export const FIRST_TOKEN_MODEL_BUDGET_MS = Object.freeze({
+  "z-ai/glm-5.3:free": 12000,
+  "particle-ai/particle-1:free": 12000,
+});
 
 // One attempt. Streaming attempts get a first-token deadline: no delta
 // within the budget aborts the attempt (before anything was shown, so
 // failover cannot duplicate text) and the caller moves to the next
 // candidate. Once a token has been emitted, failures are partialStream
 // and never fail over.
-async function callClientDetailed(client, messages, options, stats, providerName = "") {
+async function callClientDetailed(client, messages, options, stats, providerName = "", modelName = "") {
   if (typeof options?.onToken === "function" && typeof client.completeStreamDetailed === "function") {
     const startedMs = Date.now();
     const budgetMs = Number.isFinite(options.firstTokenTimeoutMs)
       ? Math.max(0, options.firstTokenTimeoutMs)
-      : (FIRST_TOKEN_BUDGET_MS[providerName] || FIRST_TOKEN_TIMEOUT_MS);
+      : (FIRST_TOKEN_MODEL_BUDGET_MS[modelName] || FIRST_TOKEN_BUDGET_MS[providerName] || FIRST_TOKEN_TIMEOUT_MS);
     const controller = new AbortController();
     let emitted = false;
     let abandoned = false;
@@ -150,6 +157,9 @@ export class ResilientProvider {
       ? Math.max(0, options.maxRetryWaitMs)
       : 4000;
     this.rotateKeysOn429 = options.rotateKeysOn429 !== false;
+    this.taskMode = options.taskMode === true;
+    this.reasoningEffort = options.reasoningEffort || (this.taskMode ? "high" : "low");
+    this.priorityCandidates = Array.isArray(options.priorityCandidates) ? options.priorityCandidates : [];
     this.nowFn = typeof options.now === "function" ? options.now : () => Date.now();
     this.lastUsed = null;
     this.lastResult = null;
@@ -196,7 +206,19 @@ export class ResilientProvider {
       for (const list of perGroup) if (pass < list.length) all.push(list[pass]);
     }
     const last = this.lastAttempt;
-    if (!last) return all;
+    if (!last) {
+      // Task ranking: GLM 5.3 then Particle-1 are attempts 1 and 2, not
+      // round-robin pass 2/3 where the 8-attempt budget may never reach
+      // them. Health/negative-cache skipping still applies per attempt.
+      const priority = [];
+      for (const wanted of this.priorityCandidates) {
+        const hit = all.find((c) => this.groups[c.gIdx]?.provider === wanted.provider
+          && this.groups[c.gIdx]?.models[c.mIdx] === wanted.model
+          && !priority.includes(c));
+        if (hit) priority.push(hit);
+      }
+      return priority.length ? [...priority, ...all.filter((c) => !priority.includes(c))] : all;
+    }
     const isLast = (c) => c.gIdx === last.gIdx && c.mIdx === last.mIdx && c.kIdx === last.kIdx;
     if (!switchAway) return [...all.filter(isLast), ...all.filter((c) => !isLast(c))];
     const sameGroup = all.filter((c) => c.gIdx === last.gIdx && !isLast(c));
@@ -240,7 +262,7 @@ export class ResilientProvider {
       const stats = { ttftMs: null };
       const attemptStartedMs = Date.now();
       try {
-        const detail = await callClientDetailed(group.createClient(group.keys[kIdx], model), messages, options, stats, group.provider);
+        const detail = await callClientDetailed(group.createClient(group.keys[kIdx], model), messages, { reasoningEffort: this.reasoningEffort, ...options }, stats, group.provider, model);
         const ms = Date.now() - attemptStartedMs;
         if ((typeof detail?.text === "string" && detail.text.trim()) || (Array.isArray(detail?.tool_calls) && detail.tool_calls.length > 0)) {
           negativeCache.delete(modelCacheId(group.provider, model));
@@ -295,7 +317,9 @@ export class ResilientProvider {
             // next key burns the attempt budget (production: 8 attempts
             // eaten by one :free model). Skip the model this round and
             // negative-cache key+model briefly.
-            blockedKeys.add(gIdx + ":" + kIdx);
+            // Do not block the key itself: a model-level 429 (e.g. a
+            // :free upstream pool) must not starve the next ranked model
+            // on the same key (GLM 5.3 -> Particle-1).
             // Two 429s on one model is enough evidence; further keys
             // replaying it only burn the attempt budget.
             const seen429 = (rateLimitedModelCount.get(gIdx + ":" + mIdx) || 0) + 1;

@@ -191,6 +191,7 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
         preferredProvider: task.preferredProvider || undefined,
         preferredModel: task.preferredModel || undefined,
         providerOrder: Array.isArray(task.providerOrder) ? task.providerOrder : undefined,
+        taskMode: true,
         rotateKeysOn429: typeof task.rotateKeysOn429 === "boolean" ? task.rotateKeysOn429 : true,
       });
     } catch (error) {

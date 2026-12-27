@@ -261,7 +261,9 @@ test("regression: empty patches triggers one provider/key switch retry and succe
       if (sys.includes("readPaths")) {
         return Response.json({ choices: [{ message: { content: JSON.stringify({ readPaths: ["README.md"] }) } }] });
       }
-      if (isGroq) {
+      // Task ranking puts OpenRouter GLM first; it returns empty patches,
+      // the switch retry must land on the Groq backup with real patches.
+      if (isOpenRouter) {
         return Response.json({ choices: [{ message: { content: JSON.stringify({ patches: [], summary: "no changes generated" }) } }] });
       }
       return Response.json({
@@ -319,8 +321,9 @@ test("regression: empty patches triggers one provider/key switch retry and succe
     }), env);
     const finalTask = await getRes.json();
     assert.equal(finalTask.status, "AWAITING_APPROVAL");
-    assert.equal(finalTask.modelUsed.provider, "openrouter");
+    assert.equal(finalTask.modelUsed.provider, "groq");
     assert.equal(providerCalls.includes("openrouter"), true);
+    assert.equal(providerCalls.includes("groq"), true);
     assert.equal(auditEvents.some((e) => e.type === "task.step.empty_patches_retry"), true);
   } finally {
     globalThis.fetch = origFetch;

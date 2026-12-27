@@ -46,11 +46,30 @@ export const LONGDOC_FAILOVER_ORDER = Object.freeze([
   "anthropic",
 ]);
 
+export const TASK_PRIORITY_MODELS = Object.freeze([
+  Object.freeze({ provider: "openrouter", model: "z-ai/glm-5.3:free" }),
+  Object.freeze({ provider: "openrouter", model: "particle-ai/particle-1:free" }),
+]);
+
+export const TASK_FAILOVER_ORDER = Object.freeze([
+  "openrouter",
+  ...FAILOVER_ORDER.filter((name) => name !== "openrouter"),
+]);
+
+// Coding / terminal / task turns route to the task model ranking;
+// ordinary chat keeps the existing order. Conservative keyword gate:
+// greetings and general questions never match.
+const TASK_MESSAGE_RE = /(workspace_exec|git\s+(status|branch|commit|push|pull|diff|log|checkout|merge|rebase)|mkdir|npm\s+(test|run|install)|pnpm|yarn|node\s+\S+\.mjs|python3?\s|执行|运行|跑一下|跑一遍|命令|终端|代码|编程|写文件|创建文件|新建文件|修改文件|改代码|修(复|bug|好)|bug|报错|测试|部署|提交|分支|仓库|repo|pull request|\bPR\b|commit|push|合并|审批卡|任务分支|exec loop|probe)/i;
+export function isTaskLikeMessage(message) {
+  return TASK_MESSAGE_RE.test(String(message || ""));
+}
+
 const MODEL_CANDIDATES = Object.freeze({
   groq: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
-  // Paid/stable first: :free models 429 on upstream congestion and daily
-  // caps, so they are a last resort, not the front door.
-  openrouter: ["openai/gpt-4o-mini", "z-ai/glm-5.3:free"],
+  // Ordinary chat keeps the paid/stable model first; task mode reorders
+  // this same pool (GLM 5.3, Particle-1, then the rest) in
+  // modelsForProvider below. No model is removed in either mode.
+  openrouter: ["openai/gpt-4o-mini", "z-ai/glm-5.3:free", "particle-ai/particle-1:free"],
   // gemini-2.5-flash / 2.0-flash are shut down upstream (404).
   gemini: ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
   zhipu: ["glm-4.7-flash", "glm-5.4", "glm-4.5"],
@@ -67,7 +86,7 @@ const MODEL_CANDIDATES = Object.freeze({
 });
 
 const LONGDOC_MODEL_CANDIDATES = Object.freeze({
-  openrouter: ["openai/gpt-4o-mini", "z-ai/glm-5.3:free"],
+  openrouter: ["openai/gpt-4o-mini", "z-ai/glm-5.3:free", "particle-ai/particle-1:free"],
   groq: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
   gemini: ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
   nvidia: ["nvidia/nemotron-3.5-lightning-30b-a3b", "openai/gpt-oss-120b", "moonshotai/kimi-k3.1-pro"],
@@ -114,7 +133,7 @@ function keysForProvider(env, provider, primaryProvider) {
   return unique(pool);
 }
 
-function modelsForProvider(env, provider, primaryProvider, longDoc = false) {
+function modelsForProvider(env, provider, primaryProvider, longDoc = false, taskMode = false) {
   const pool = [];
   if (longDoc && LONGDOC_MODEL_CANDIDATES[provider]) {
     pool.push(...LONGDOC_MODEL_CANDIDATES[provider]);
@@ -126,7 +145,12 @@ function modelsForProvider(env, provider, primaryProvider, longDoc = false) {
     pool.push(...parseKeys(env.VOLCANO_MODEL));
   }
   pool.push(...(MODEL_CANDIDATES[provider] || []));
-  return unique(pool);
+  const models = unique(pool);
+  if (taskMode && provider === "openrouter") {
+    const priority = TASK_PRIORITY_MODELS.map((entry) => entry.model).filter((model) => models.includes(model));
+    return unique([...priority, ...models]);
+  }
+  return models;
 }
 
 export function buildProviderGroups(env = {}, options = {}) {
@@ -147,18 +171,24 @@ export function buildProviderGroups(env = {}, options = {}) {
       : "";
 
   const longDoc = options.longDoc === true;
+  const taskMode = options.taskMode === true && !longDoc;
   const customOrder = Array.isArray(options.providerOrder)
     ? options.providerOrder.map((p) => String(p || "").trim().toLowerCase()).filter((p) => Object.hasOwn(PROVIDERS, p))
     : [];
-  const baseOrder = longDoc ? LONGDOC_FAILOVER_ORDER : FAILOVER_ORDER;
+  const baseOrder = longDoc ? LONGDOC_FAILOVER_ORDER : taskMode ? TASK_FAILOVER_ORDER : FAILOVER_ORDER;
+  // Task ranking is a product rule, not a user-order preference: the
+  // stored default providerOrder must not push GLM/Particle back behind
+  // the ordinary-chat head. An explicit preferredProvider still wins.
   const order = longDoc
     ? unique([...customOrder, ...baseOrder, preferredProvider, primary].filter(Boolean))
-    : unique([preferredProvider, ...customOrder, primary, ...baseOrder].filter(Boolean));
+    : taskMode
+      ? unique([preferredProvider, ...baseOrder, primary].filter(Boolean))
+      : unique([preferredProvider, ...customOrder, primary, ...baseOrder].filter(Boolean));
   const groups = [];
   for (const name of order) {
     const keys = keysForProvider(env, name, primary);
     if (!keys.length) continue;
-    let models = modelsForProvider(env, name, primary, longDoc);
+    let models = modelsForProvider(env, name, primary, longDoc, taskMode);
     if (preferredModel && (name === preferredProvider || (!preferredProvider && models.includes(preferredModel)))) {
       models = unique([preferredModel, ...models]);
     }
@@ -192,6 +222,7 @@ export function listConfiguredProviders(env = {}, options = {}) {
 
 export function getProvider(env = {}, options = {}) {
   const { primary, groups } = buildProviderGroups(env, options);
+  const preferredProvider = typeof options.preferredProvider === "string" ? options.preferredProvider.trim() : "";
   if (!groups.length) {
     throw new Error("provider_key_missing:" + primary + ":AI_API_KEY_required");
   }
@@ -199,7 +230,12 @@ export function getProvider(env = {}, options = {}) {
   // completeDetailed drives completeStreamDetailed + onToken, while a bare
   // client short-circuited streaming (onToken never fired) and skipped
   // stickiness / negative-cache / first-token failover.
-  return new ResilientProvider(groups, options);
+  return new ResilientProvider(groups, {
+    ...options,
+    taskMode: options.taskMode === true,
+    reasoningEffort: options.reasoningEffort || (options.taskMode === true || options.longDoc === true ? "high" : "low"),
+    priorityCandidates: options.taskMode === true && !preferredProvider ? TASK_PRIORITY_MODELS : [],
+  });
 }
 
 export { DEFAULT_PROVIDER, FAILOVER_ORDER, MODEL_CANDIDATES, ResilientProvider };
