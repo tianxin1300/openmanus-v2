@@ -19,6 +19,8 @@ keep_vars = true
 # V2 server calls additionally enforce the requesting user's GitHub App scope.
 [vars]
 MCP_ALLOWED_REPOSITORIES = '["tianxin1300/*"]'
+# Explicit failure injection is available only behind the scoped approval credential.
+DIRECT_MAIN_WRITE_SMOKE_TEST_ENABLED = "true"
 
 [[services]]
 binding = "GATEWAY"
