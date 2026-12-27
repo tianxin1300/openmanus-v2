@@ -356,7 +356,7 @@ async function submitPrompt(text, explicitRepo) {
       preferredProvider: selectedModel.provider || undefined, preferredModel: selectedModel.model || undefined,
       approvalMode: userSettings.approvalMode, attachments: sentAttachments,
       onRequestStart: () => { workSummary.resetTurn(conversationId); workSummary.track({ taskId: conversationId, repo: targetRepo, status: "RUNNING", lastTurnStatus: "running", createdAt: new Date().toISOString(), instruction: text }, { subscribe: false }); },
-      onStreamEvent: (event) => { if (event?.type === "assistant.delta" && event?.data?.turnId === turnId && typeof event?.data?.delta === "string") assistantStream.append(event.data.delta); workSummary.event(conversationId, event); if (workSummary.hasWork(conversationId)) assistantStream.attachSummary(assistantStream.getSummaryHost() || workSummary.createHost(conversationId)); },
+      onStreamEvent: (event) => { if (event?.type === "assistant.delta" && event?.data?.turnId === turnId && typeof event?.data?.text === "string") assistantStream.append(event.data.text); workSummary.event(conversationId, event); if (workSummary.hasWork(conversationId)) assistantStream.attachSummary(assistantStream.getSummaryHost() || workSummary.createHost(conversationId)); },
     });
     const result = await chatRequest;
     const liveSummaryHost = assistantStream.finish({ keepSummary: false });

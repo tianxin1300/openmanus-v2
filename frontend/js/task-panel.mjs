@@ -251,7 +251,7 @@ export function reduceTaskEvent(state, event) {
   } else if (event.type === "thought") {
     upsertStep(state, `thought:${call || event.seq}`, { toolCallId: call, kind: "thought", title: stripAnsi(data.text || ""), status: "completed", durationMs: data.durationMs ?? 1000, startedAt: atMs, finishedAt: atMs });
   } else if (event.type === "assistant.delta") {
-    state.streamingText = (state.streamingText || "") + String(data.delta || "");
+    state.streamingText = (state.streamingText || "") + String(data.text || "");
   } else if (event.type === "task.spawned") {
     upsertStep(state, `spawn:${event.seq}`, { toolCallId: call, title: `子任务 ${String(data.spawnedTaskId || "").slice(0, 12)}`, status: "completed", finishedAt: atMs });
   }
@@ -395,7 +395,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
       state.execCommandCounts = {}; state.startedCommandKeys = {}; state.seenLogBatches = new Set();
       state.createdAt = now; state.turnStartedAt = Date.parse(now); state.turnFinishedAt = null;
       state.finishedAt = null; state.status = "RUNNING"; state.lastTurnStatus = "running";
-      state.lastSeq = 0; state.streamingText = "";
+      state.streamingText = "";
     }
     openState.delete(taskId); openStepsByTask.delete(taskId); hosts.delete(taskId); stopTimerIfIdle();
   }
