@@ -173,7 +173,7 @@ function addMessage(role, text, meta = {}) {
     repo: repo(),
     prStatuses: currentTask?.pr?.number ? { [currentTask.pr.number]: (currentTask.pr.state === "closed" && !currentTask.pr.merged) ? "closed" : (currentTask.pr.state === "open" || currentTask.pr.merged === false || currentTask.status === "AWAITING_APPROVAL") ? "awaiting" : (currentTask.status === "DELIVERED" && (currentTask.mergeSha || currentTask.pr.merged)) ? "merged" : currentTask.status === "CANCELLED" ? "closed" : "awaiting" } : {},
   });
-  conv.append(el); cacheConversationMessage({ id: activeChatThreadId || activeChatThread?.taskId || currentTask?.conversationThreadId || currentTask?.taskId || storedConversationId(repo()), repo: repo(), message: { role, content: String(text ?? ""), at: meta.at || new Date().toISOString(), meta } });
+  conv.append(el); cacheConversationMessage({ id: activeChatThreadId || activeChatThread?.taskId || currentTask?.conversationThreadId || currentTask?.taskId || storedConversationId(repo()), repo: repo(), message: { role, content: String(text ?? ""), at: meta.at || new Date().toISOString(), turnId: meta.turnId, meta } });
   conv.scrollTop = conv.scrollHeight;
   return el;
 }
@@ -358,10 +358,11 @@ async function submitPrompt(text, explicitRepo) {
   const sentAttachments = [...attachments]; attachments = []; renderAttachments();
   const mentions = sentAttachments.filter((a) => a.kind === "mention" && !text.includes(a.path || a.name))
     .map((a) => "@" + (a.path || a.name)).join(" ");
-  if (!activeTaskId && !activeChatThreadId) activeChatThreadId = storedConversationId(targetRepo) || startNewConversation(targetRepo); addMessage("user", mentions ? text + "\n" + mentions : text);
+  const turnId = crypto.randomUUID(); if (!activeTaskId && !activeChatThreadId) activeChatThreadId = storedConversationId(targetRepo) || startNewConversation(targetRepo); addMessage("user", mentions ? text + "\n" + mentions : text, { turnId });
   sending = true; sendBtn.disabled = true; if (homeSendBtn) homeSendBtn.disabled = true;
   try {
     const result = await api.chat(text, targetRepo, activeTaskId, {
+      turnId,
       threadId: !activeTaskId ? (activeChatThreadId || currentTask?.taskId || undefined) : undefined,
       rootThreadId: !activeTaskId ? (rootThreadId || activeChatThreadId || currentTask?.taskId || undefined) : undefined,
       parentTaskId: !activeTaskId ? (currentTask?.taskId || lastWorkTaskId || activeChatThreadId || undefined) : undefined,
@@ -389,7 +390,7 @@ async function submitPrompt(text, explicitRepo) {
       syncThreadBindingBar();
       renderIdleProgress(panel);
       if (!selectedModel.provider && result.modelUsed?.model) menus.renderModelLabel(result.modelUsed);
-      addMessage("assistant", result.reply || result.question || "", { modelUsed: result.modelUsed, retryText: text });
+      addMessage("assistant", result.reply || result.question || "", { modelUsed: result.modelUsed, retryText: text, turnId });
       if (result.approvalCard?.status === "pending") renderApprovalCard(result.approvalCard, targetRepo, result.threadId || result.task?.taskId);
     } else if (!activeTaskId) {
       activeChatThreadId = result.threadId || result.rootThreadId || result.taskId; if (result.rootThreadId) rootThreadId = result.rootThreadId; lastWorkTaskId = result.taskId; if (result.boundBranch) boundBranch = result.boundBranch; if (result.boundPr) boundPr = result.boundPr; if (result.branchState) boundBranchState = result.branchState; expanded = false;
@@ -403,7 +404,7 @@ async function submitPrompt(text, explicitRepo) {
       }
     }
   } catch (error) {
-    addMessage("assistant", "请求失败：" + error.message, { retryText: text });
+    addMessage("assistant", "请求失败：" + error.message, { retryText: text, turnId });
   } finally { sending = false; sendBtn.disabled = false; if (homeSendBtn) homeSendBtn.disabled = false; syncComposerMode(); }
 }
 bindComposerInputs({ form: $("#composer"), textarea: input, openContextBtn: $("#open-context"), onOpenContext: (t) => contextSheet.open(t), onSubmitText: (t) => submitPrompt(t) });

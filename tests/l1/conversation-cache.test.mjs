@@ -29,3 +29,13 @@ test("server sync replaces synced history while retaining only unsynced local me
   assert.equal(messages[0].syncState, "synced");
   assert.notEqual(messages[2].syncState, "synced");
 }));
+
+test("server sync reconciles optimistic messages by turn ID even when server timestamps differ", () => withStorage(() => {
+  const id = "chat-789", repo = "owner/repo", turnId = "12345678-1234-4123-8123-123456789abc";
+  cacheConversationMessage({ id, repo, message: { role: "user", content: "same turn", turnId, at: "2026-12-27T00:00:00.000Z" } });
+  syncConversationCache({ id, repo, messages: [{ role: "user", content: "same turn", turnId, at: "2026-12-27T00:00:04.000Z" }] });
+  const messages = readConversationCache(id, repo).msgs;
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].syncState, "synced");
+  assert.equal(messages[0].at, "2026-12-27T00:00:04.000Z");
+}));

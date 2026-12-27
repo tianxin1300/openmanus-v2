@@ -15,7 +15,8 @@ function writeAll(items) {
 }
 
 function messageKey(message) {
-  return [message?.turnId || "", message?.role || "", message?.content ?? message?.text ?? "", message?.at || ""].join("\u0000");
+  if (message?.turnId) return [message.turnId, message.role || ""].join("\u0000");
+  return [message?.role || "", message?.content ?? message?.text ?? "", message?.at || ""].join("\u0000");
 }
 
 function normalizeMessage(message, syncState = "pending") {
