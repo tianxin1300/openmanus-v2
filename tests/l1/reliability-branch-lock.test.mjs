@@ -94,6 +94,8 @@ test("branch owner lease has a bounded TTL, heartbeat extends it, and an expired
     branch: "code/task-owner-1", leaseId: "lease-owner-1", ttlMs: 30000,
   };
 
+  assert.equal((await post("/branch-lock/acquire", { ...owner, ttlMs: 9999 })).status, 400);
+  assert.equal((await post("/branch-lock/acquire", { ...owner, ttlMs: 120001 })).status, 400);
   const acquired = await post("/branch-lock/acquire", owner);
   assert.equal(acquired.status, 200);
   const lease = await acquired.json();
