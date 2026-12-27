@@ -50,8 +50,8 @@ export async function registerRunnerClaim(env, task, toolCallId) {
     }
     const ownerTaskId = ID_RE.test(String(task.rootThreadId || "")) ? String(task.rootThreadId) : String(task.taskId);
     if (task.branch !== "main") {
-      const owner = { userId: task.userId, tenantKey: "runner-branch-owner", claimId: "runner-branch-owner", repo: task.repo, taskId: ownerTaskId, branch: task.branch, toolCallId: "runner-branch-owner", claimDeadline: Number.MAX_SAFE_INTEGER };
-      const lock = await post(branchOwnerStub(env, task.repo, task.branch), "/claim/pointer", owner);
+      const owner = { userId: task.userId, repo: task.repo, taskId: ownerTaskId, branch: task.branch, leaseId: toolCallId, ttlMs: 60000 };
+      const lock = await post(branchOwnerStub(env, task.repo, task.branch), "/branch-lock/acquire", owner);
       if (!lock.ok) return { ok: false, reason: lock.status === 409 ? "runner_branch_owned_by_another_task" : "runner_branch_owner_lock_http_" + lock.status, message: "该 code 分支已绑定其他任务线程，拒绝跨任务写入。" };
     }
     const claimId = generateClaimId();
