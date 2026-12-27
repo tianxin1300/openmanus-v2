@@ -91,6 +91,34 @@ export class TaskRecord {
     if (request.method === "GET" && url.pathname.endsWith("/index/list")) {
       return Response.json({ tasks: (await this.state.storage.get("index")) ?? [] });
     }
+    if (request.method === "GET" && url.pathname.endsWith("/index/catalog")) {
+      let taskIds = (await this.state.storage.get("catalog")) ?? null;
+      if (!Array.isArray(taskIds)) {
+        taskIds = [...new Set(((await this.state.storage.get("index")) ?? []).map((item) => item?.taskId).filter(Boolean))];
+        await this.state.storage.put("catalog", taskIds);
+      }
+      return Response.json({ taskIds });
+    }
+    if (url.pathname.endsWith("/index/catalog/register")) {
+      const body = await request.json();
+      if (typeof body?.taskId !== "string" || !body.taskId) return Response.json({ error: "invalid_catalog_entry" }, { status: 400 });
+      const taskIds = (await this.state.storage.get("catalog")) ?? [];
+      if (!taskIds.includes(body.taskId)) taskIds.push(body.taskId);
+      await this.state.storage.put("catalog", taskIds);
+      return Response.json({ ok: true, count: taskIds.length });
+    }
+    if (url.pathname.endsWith("/index/replace")) {
+      const body = await request.json();
+      if (!Array.isArray(body?.tasks) || body.tasks.some((item) => !item || typeof item.taskId !== "string" || !item.taskId)) {
+        return Response.json({ error: "invalid_index_rebuild" }, { status: 400 });
+      }
+      const tasks = [...body.tasks].sort((a, b) => {
+        const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+        return pinDiff !== 0 ? pinDiff : String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
+      });
+      await this.state.storage.put("index", tasks);
+      return Response.json({ ok: true, count: tasks.length });
+    }
     if (request.method === "GET" && url.pathname.endsWith("/settings/read")) {
       return Response.json((await this.state.storage.get("settings")) ?? null);
     }
@@ -191,8 +219,10 @@ export class TaskRecord {
           const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
           if (pinDiff !== 0) return pinDiff;
           return String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
-        })
-        .slice(0, 200);
+        });
+      const catalog = (await this.state.storage.get("catalog")) ?? [];
+      if (!catalog.includes(entry.taskId)) catalog.push(entry.taskId);
+      await this.state.storage.put("catalog", catalog);
       await this.state.storage.put("index", merged);
       return Response.json({ ok: true, count: merged.length });
     }
@@ -200,6 +230,8 @@ export class TaskRecord {
       const body = await request.json();
       const existing = (await this.state.storage.get("index")) ?? [];
       const next = existing.filter((item) => item && item.taskId !== body?.taskId);
+      const catalog = (await this.state.storage.get("catalog")) ?? [];
+      await this.state.storage.put("catalog", catalog.filter((taskId) => taskId !== body?.taskId));
       await this.state.storage.put("index", next);
       return Response.json({ ok: true, count: next.length });
     }
