@@ -118,6 +118,11 @@ async function invoke(request, env) {
   return (await mcpWorker.fetch(request, env)).json();
 }
 
+test("direct main write remains high-impact and approval-gated in the chat tool catalog", () => {
+  assert.equal(classifyMcpTool("direct_main_write"), "write_gated");
+  assert.equal(HIGH_IMPACT_WRITE_TOOLS.has("direct_main_write"), true);
+});
+
 test("direct-main signer creates operation-bound signed context from server task and installation", async () => {
   const headers = await signAuthorizedMcpContext(
     { MCP_DISPATCH_TOKEN: KEY }, TASK, REPO,
