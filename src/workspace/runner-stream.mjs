@@ -171,6 +171,11 @@ export async function handleRunnerEvents(request, env, principal) {
   const body = await readJson(request);
   const resolved = await resolveClaim(env, body);
   if (!resolved) return json({ error: "claim_not_found" }, 404);
+  if (resolved.pointer.branch !== "main") {
+    const ownerTaskId = ID_RE.test(String(resolved.pointer.ownerTaskId || "")) ? resolved.pointer.ownerTaskId : resolved.pointer.taskId;
+    const lease = await post(branchOwnerStub(env, resolved.pointer.repo, resolved.pointer.branch), "/branch-lock/heartbeat", { userId: resolved.pointer.userId, repo: resolved.pointer.repo, taskId: ownerTaskId, branch: resolved.pointer.branch, leaseId: resolved.toolCallId, ttlMs: 60000 });
+    if (!lease.ok) return json({ error: "runner_branch_owner_lease_lost" }, 409);
+  }
   const response = await post(resolved.stub, "/claim/ingest", {
     toolCallId: resolved.toolCallId, claimId: resolved.claimId, userId: resolved.pointer.userId,
     tokenHash: await sha256Hex(token), seq: body.seq, events: body.events,
