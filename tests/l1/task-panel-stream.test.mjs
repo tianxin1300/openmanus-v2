@@ -34,6 +34,16 @@ test("task streams deduplicate replayed events, close on end and cap open connec
   assert.equal(streams.has("c"), false);
 });
 
+test("assistant stream replaces its placeholder with incremental text and can be cleared", async () => {
+  const { createAssistantStream } = await import("../../frontend/js/task-panel.mjs");
+  const body = { textContent: "" }, element = { dataset: {}, querySelector: () => body, removed: false, remove() { this.removed = true; } };
+  const container = { scrollHeight: 1, append(node) { this.node = node; } };
+  const stream = createAssistantStream({ container, createElement: () => element });
+  stream.begin(); stream.append("main"); stream.append(" branch");
+  assert.equal(body.textContent, "main branch");
+  stream.finish(); assert.equal(element.removed, true);
+});
+
 test("chat panel shows the thinking phase immediately and records streamed assistant deltas", () => {
   const state = createTaskState({ taskId: "chat-1", repo: "o/r", status: "RUNNING", phase: "thinking" });
   assert.equal(state.steps[0].title, "思考中");

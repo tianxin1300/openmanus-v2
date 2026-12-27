@@ -5,6 +5,7 @@ import { safeErrorMessage } from "../../src/index.mjs";
 import { OpenAICompatibleProvider } from "../../src/providers/openai-compatible.mjs";
 import { GeminiProvider } from "../../src/providers/gemini.mjs";
 import { AnthropicProvider } from "../../src/providers/anthropic.mjs";
+import { ResilientProvider } from "../../src/providers/router.mjs";
 test("provider registry routes supported brands to shared protocol adapters", () => {
   for (const name of ["openai", "deepseek", "qwen", "openrouter", "groq", "nvidia", "volcano", "zhipu", "huggingface"]) {
     assert.equal(PROVIDERS[name], "openai-compatible");
@@ -53,4 +54,65 @@ test("provider HTTP and network errors never include credential or upstream resp
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+function sseResponse(frames) {
+  const encoder = new TextEncoder();
+  return new Response(new ReadableStream({
+    start(controller) { for (const frame of frames) controller.enqueue(encoder.encode(frame)); controller.close(); },
+  }), { headers: { "content-type": "text/event-stream" } });
+}
+
+test("OpenAI-compatible streaming emits text deltas and assembles tool-call arguments", async () => {
+  const originalFetch = globalThis.fetch, seen = [];
+  try {
+    globalThis.fetch = async () => sseResponse([
+      'data: {"choices":[{"delta":{"content":"分支 "},"finish_reason":null}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"main"},"finish_reason":null}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"workspace_exec","arguments":"{\\"commands\\":["}}]},"finish_reason":null}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"git status\\"]}"}}]},"finish_reason":"tool_calls"}]}\n\n',
+      'data: [DONE]\n\n',
+    ]);
+    const provider = new OpenAICompatibleProvider("groq", "test-key", "test-model");
+    const detail = await provider.completeStreamDetailed([{ role: "user", content: "检查分支" }], { tools: [{ name: "workspace_exec", inputSchema: { type: "object" } }], onToken: (part) => seen.push(part) });
+    assert.equal(detail.text, "分支 main");
+    assert.deepEqual(seen, ["分支 ", "main"]);
+    assert.equal(detail.tool_calls[0].name, "workspace_exec");
+    assert.deepEqual(detail.tool_calls[0].arguments, { commands: ["git status"] });
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("Anthropic and Gemini streaming adapters forward incremental text", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    const seenAnthropic = [];
+    globalThis.fetch = async () => sseResponse([
+      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello"}}\n\n',
+      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n',
+      'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+    ]);
+    const anthropic = await new AnthropicProvider("test-key").completeStreamDetailed([{ role: "user", content: "hi" }], { onToken: (part) => seenAnthropic.push(part) });
+    assert.equal(anthropic.text, "Hello");
+    assert.deepEqual(seenAnthropic, ["Hello"]);
+
+    const seenGemini = [];
+    globalThis.fetch = async () => sseResponse([
+      'data: {"candidates":[{"content":{"parts":[{"text":"Bonjour"}]},"finishReason":null}]}\n\n',
+      'data: {"candidates":[{"content":{"parts":[{"text":" !"}]},"finishReason":"STOP"}]}\n\n',
+    ]);
+    const gemini = await new GeminiProvider("test-key").completeStreamDetailed([{ role: "user", content: "hi" }], { onToken: (part) => seenGemini.push(part) });
+    assert.equal(gemini.text, "Bonjour !");
+    assert.deepEqual(seenGemini, ["Bonjour", " !"]);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("stream interruption after visible output stops provider failover to prevent duplicated text", async () => {
+  let fallbackCalled = false;
+  const provider = new ResilientProvider([
+    { provider: "first", models: ["one"], keys: ["k1"], createClient: () => ({ completeStreamDetailed: async (_messages, options) => { await options.onToken("partial"); throw new Error("provider_network_error"); } }) },
+    { provider: "second", models: ["two"], keys: ["k2"], createClient: () => ({ completeStreamDetailed: async () => { fallbackCalled = true; return { text: "duplicate" }; } }) },
+  ]);
+  await assert.rejects(provider.completeDetailed([{ role: "user", content: "hi" }], { onToken: async () => {} }), (error) => error.partialStream === true);
+  assert.equal(fallbackCalled, false);
 });
