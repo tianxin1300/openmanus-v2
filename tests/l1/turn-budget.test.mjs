@@ -83,6 +83,10 @@ test("conflicting conversationId and threadId are rejected before invoking the r
     withConversation("o/conflict", null, { conversationId: first, threadId: second }, async () => { invoked = true; }),
     (error) => error.code === "conversation_id_invalid"
   );
+  await assert.rejects(
+    withConversation("o/conflict", null, { conversationId: first, threadId: "chat-invalid" }, async () => { invoked = true; }),
+    (error) => error.code === "conversation_id_invalid"
+  );
   assert.equal(invoked, false);
 });
 
