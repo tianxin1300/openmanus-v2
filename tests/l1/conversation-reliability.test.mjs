@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { createTaskRecord, diagnoseTaskRecords, getTaskRecord, listTaskRecords, taskObjectKey, taskIndexObjectKey } from "../../src/workflow/task-store.mjs";
 import { handleChatTurn } from "../../src/orchestrator/chat-turn.mjs";
@@ -248,20 +249,22 @@ test("a missing TaskRecord with a durable catalog pointer is not silently recrea
 });
 
 test("conversation switch clears stale view synchronously, gates late replies, and scopes subscriptions and cache by chatId", () => {
-  const app = readFileSync(join(REPO_ROOT, "frontend/js/app.mjs"), "utf8");
-  const api = readFileSync(join(REPO_ROOT, "frontend/js/api.mjs"), "utf8");
-  const panel = readFileSync(join(REPO_ROOT, "frontend/js/task-panel.mjs"), "utf8");
-  const cache = readFileSync(join(REPO_ROOT, "frontend/js/conversation-cache.mjs"), "utf8");
-  assert.match(app, /activeChatThreadId = id;[\\s\\S]*?conversationLoading = true;[\\s\\S]*?conv\\.replaceChildren\\(\\);/);
-  assert.match(app, /cachedAtOpen\\?\\.msgs\\?\\.length/);
-  assert.match(app, /seq !== loadSeq \\|\\| activeChatThreadId !== id/);
+  const root = new URL("../../", import.meta.url);
+  const app = readFileSync(new URL("frontend/js/app.mjs", root), "utf8");
+  const api = readFileSync(new URL("frontend/js/api.mjs", root), "utf8");
+  const panel = readFileSync(new URL("frontend/js/task-panel.mjs", root), "utf8");
+  const cache = readFileSync(new URL("frontend/js/conversation-cache.mjs", root), "utf8");
+  assert.match(app, /activeChatThreadId = id;[\s\S]*?conversationLoading = true;[\s\S]*?conv\.replaceChildren\(\);/);
+  assert.match(app, /cachedAtOpen\?\.msgs\?\.length/);
+  assert.match(app, /seq !== loadSeq \|\| activeChatThreadId !== id/);
   assert.match(app, /activeChatThreadId !== conversationId\) return/);
-  assert.match(app, /workSummary\\.closeAll\\(\\)/);
-  assert.match(panel, /closeAll: \\(\\) => streams\\.closeAll/);
+  assert.match(app, /closeAllConversationStreams\(\)/);
+  assert.match(app, /workSummary\.closeAll\(\)/);
+  assert.match(panel, /closeAll: \(\) => \{ streams\.closeAll\?\.\(\)/);
   assert.match(api, /conversationStreams = new Map/);
-  assert.match(api, /closeConversationStream\\(conversationId\\)/);
-  assert.match(api, /conversationStreams\\.set\\(conversationId, source\\)/);
-  assert.match(cache, /item\\.id === id && \\(item\\.repo \\|\\| ""\\) === \\(repo \\|\\| ""\\)/);
+  assert.match(api, /closeConversationStream\(conversationId\)/);
+  assert.match(api, /conversationStreams\.set\(conversationId, source\)/);
+  assert.match(cache, /item\.id === id && \(item\.repo \|\| ""\) === \(repo \|\| ""\)/);
 });
 
 test("delta stream applies canonical round/offset strictly, ignores stale turnId and duplicate offsets", async () => {
