@@ -24,6 +24,7 @@ import {
 } from "./orchestrator/tasks.mjs";
 import { decideTaskApproval } from "./orchestrator/approval-decision.mjs";
 import { handleMcpTaskStatus } from "./orchestrator/mcp-task-status.mjs";
+import { handleWriteLoopSelfCheck, SELF_CHECK_PATH } from "./orchestrator/self-check.mjs";
 import { expireTaskManually } from "./orchestrator/approval-expiry.mjs";
 import { getRuntimeStatus, deployRuntimeManual } from "./orchestrator/deploy.mjs";
 import { readTaskEvidence, queryEvidence, recoverAudit } from "./orchestrator/evidence.mjs";
@@ -57,6 +58,7 @@ export default {
     // Service-to-service only: HMAC service context from my-github-mcp,
     // verified inside the handler; no user session is involved.
     if (request.method === "POST" && url.pathname === "/api/internal/mcp/task-status") return await handleMcpTaskStatus(request, env);
+    if (request.method === "POST" && url.pathname === SELF_CHECK_PATH) return await handleWriteLoopSelfCheck(request, env);
     try {
       const principal = await authenticate(request, env);
       if (!principal) return json({ error: "unauthorized" }, 401);

@@ -43,6 +43,15 @@ function resultText(result) {
 async function validRepo(env, repo, scope = null) {
   if (!isValidRepoFormat(repo)) fail("invalid_repository");
   if (!scope || typeof scope !== "object") fail("repository_authorization_scope_required");
+  // Internal write-loop self-check: the task object is minted server-side
+  // only after service-token auth (self-check.mjs) and may touch solely
+  // the operator-allowlisted repositories. User task records can never
+  // carry this flag (task meta updates are field-whitelisted).
+  if (scope.task?.selfCheck === true) {
+    const allowed = String(env?.AUTH_ALLOWED_REPOS || "").split(",").map((r) => r.trim().toLowerCase()).filter(Boolean);
+    if (!allowed.includes(repo.toLowerCase())) fail("repository_not_authorized");
+    return;
+  }
   if (scope.task) {
     const access = await githubAppAccessForTask(env, scope.task, repo);
     if (!access?.ok) fail(access?.reason || "repository_not_authorized");

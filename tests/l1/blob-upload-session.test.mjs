@@ -404,10 +404,15 @@ test("worker hides existence, rolls back on GitHub failure, blocks in-flight app
       assert.deepEqual(await callRaw(name, argsFor(id1, repo), { user: "user-2" }), missing);
       assert.deepEqual(await callRaw(name, argsFor(id1, otherRepo), { contextRepo: otherRepo }), missing);
     }
-    globalThis.fetch = async () => Response.json({ message: "boom" }, { status: 500 });
-    assert.match((await fin(id1)).error, /github_blob_create_failed_http_500/);
-    globalThis.fetch = async () => Response.json({ sha: shaOf("ab") });
+    globalThis.fetch = async () => Response.json({ message: "Resource not accessible by integration" }, { status: 403 });
+    assert.match((await fin(id1)).error, /github_blob_create_failed_http_403:Resource not accessible by integration/);
+    // Blob creation must use the server gateway token, not the signed
+    // context's installation token (contents:read-only in production).
+    let blobAuth = "";
+    globalThis.fetch = async (url, init) => { blobAuth = init?.headers?.Authorization || ""; return Response.json({ sha: shaOf("ab") }); };
     assert.deepEqual(await fin(id1), { upload_id: id1, sha: shaOf("ab"), size_bytes: 2, idempotent: false });
+    assert.equal(blobAuth, "Bearer " + env.GATEWAY_GITHUB_TOKEN);
+    assert.notEqual(blobAuth, "Bearer installation-token-fixture");
     const id2 = await start2("zz");
     let releaseGithub, githubCalls = 0;
     globalThis.fetch = async () => { githubCalls += 1; await new Promise(r => { releaseGithub = r; }); return Response.json({ sha: shaOf("zz") }); };

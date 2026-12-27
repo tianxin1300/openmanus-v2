@@ -30,7 +30,14 @@ export async function signedMcpHeaders(env, name, args, scope) {
   if (!task || typeof task !== "object" || typeof task.userId !== "string" || !task.userId ||
       task.userId !== scope?.user?.userId || typeof task.taskId !== "string" || !task.taskId ||
       task.repo !== repo || scope.repo !== repo) fail(name === "direct_main_write" ? "direct_main_write_task_scope_required" : name === "get_task_status" ? "task_status_task_scope_required" : "blob_upload_task_scope_required");
-  const access = await githubAppAccessForTask(env, task, repo);
+  // Self-check tasks are minted server-side after service-token auth and
+  // restricted to AUTH_ALLOWED_REPOS (enforced in validRepo); there is no
+  // user GitHub App connection to resolve. The placeholder installation
+  // token is never used against GitHub: blob creation uses the MCP
+  // server's gateway token, and start/append are DO-local.
+  const access = task.selfCheck === true
+    ? { ok: true, token: "self-check", installationId: "self-check" }
+    : await githubAppAccessForTask(env, task, repo);
   return signAuthorizedMcpContext(env, task, repo, access, name, args, scope);
 }
 export async function signAuthorizedMcpContext(env, task, repo, access, name = "blob_upload_start", args = { repo }, scope = {}) {

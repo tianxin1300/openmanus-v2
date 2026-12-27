@@ -1465,8 +1465,18 @@ async function callTool(name, args, context, env) {
     // with that token so the upload can be appended to / finalized again;
     // if this worker dies first, the token lease expiry reclaims it.
     try {
-      const blobResponse = await gh("/repos/" + repo + "/git/blobs", token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: prepared.content_b64, encoding: "base64" }) });
-      if (!blobResponse.response.ok || !/^[0-9a-f]{40}$/.test(String(blobResponse.data?.sha || ""))) throw new Error("github_blob_create_failed_http_" + blobResponse.response.status);
+      // The signed context already binds {user, task, repo} and the main
+      // Worker validated the user's GitHub App installation before signing.
+      // Creating the blob object itself uses this server's gateway token —
+      // the same credential branch creation / dispatch already use — because
+      // the installation token may be contents:read-only (production
+      // 2026-12-28: finalize create-blob 403 while branch creation worked).
+      const blobToken = typeof env?.GATEWAY_GITHUB_TOKEN === "string" && env.GATEWAY_GITHUB_TOKEN.trim() ? env.GATEWAY_GITHUB_TOKEN : token;
+      const blobResponse = await gh("/repos/" + repo + "/git/blobs", blobToken, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: prepared.content_b64, encoding: "base64" }) });
+      if (!blobResponse.response.ok || !/^[0-9a-f]{40}$/.test(String(blobResponse.data?.sha || ""))) {
+        const detail = String(blobResponse.data?.message || "").replace(/[^A-Za-z0-9._ -]/g, "").trim().slice(0, 80);
+        throw new Error("github_blob_create_failed_http_" + blobResponse.response.status + (detail ? ":" + detail : ""));
+      }
       const sha = String(blobResponse.data.sha);
       if (prepared.expected_sha && sha !== prepared.expected_sha) throw new Error("upload_blob_sha_mismatch");
       const finalized = await blobUploadSessionCall(env, uploadId, { action: "finalize", owner, sha, finalize_token: prepared.finalize_token });
@@ -1683,9 +1693,47 @@ export const TOOLS = [
 {name:"codespaces_list",description:"Read the authenticated user Codespaces using the fixed GET /user/codespaces endpoint; returns only status, count, name, state and repository.",inputSchema:{type:"object",properties:{},required:[],additionalProperties:false}}
 ];;
 export { BlobUploadSession };
+// Internal write-loop self-check relay: the main Worker sits behind
+// Cloudflare Access, so operators reach its self-check endpoint through
+// this Worker's dispatch-token auth + GATEWAY service binding, minting
+// the same short-lived HMAC service context as get_task_status.
+async function forwardWriteLoopSelfCheck(request, env) {
+  const authorization = request.headers.get("Authorization") || "";
+  const supplied = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+  const primary = typeof env?.MCP_DISPATCH_TOKEN === "string" ? env.MCP_DISPATCH_TOKEN : "";
+  const secondary = typeof env?.MCP_DISPATCH_TOKEN_SECONDARY === "string" ? env.MCP_DISPATCH_TOKEN_SECONDARY : "";
+  const matched = [primary, secondary].filter((token) => token && eq(supplied, token));
+  if (!matched.length) return new Response("Unauthorized", { status: 401, headers: { "Cache-Control": "no-store" } });
+  if (!env?.GATEWAY || typeof env.GATEWAY.fetch !== "function") {
+    return new Response(JSON.stringify({ ok: false, code: "self_check_gateway_binding_unavailable" }), { status: 503, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const payload = encodeB64url(enc.encode(JSON.stringify({
+    iss: "my-github-mcp", aud: "self-check", scope: "write_loop.selfcheck",
+    method: "POST", path: "/api/internal/self-check/write-loop",
+    iat: now, exp: now + 60, nonce: crypto.randomUUID(),
+  })));
+  const key = await crypto.subtle.importKey("raw", enc.encode(matched[0]), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const signature = encodeB64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(payload))));
+  return env.GATEWAY.fetch(new Request("https://gateway.internal/api/internal/self-check/write-loop", {
+    method: "POST", redirect: "error", cache: "no-store",
+    headers: {
+      Authorization: "Bearer " + matched[0],
+      "X-Openmanus-Context": payload,
+      "X-Openmanus-Signature": signature,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: "{}",
+  }));
+}
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === "/internal/self-check/write-loop") {
+      if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { "Cache-Control": "no-store" } });
+      return forwardWriteLoopSelfCheck(request, env);
+    }
     if (url.pathname !== "/mcp") return new Response("Not found", { status: 404 });
     if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
     const hasPrimary = typeof env.MCP_DISPATCH_TOKEN === "string" && env.MCP_DISPATCH_TOKEN.length > 0;
