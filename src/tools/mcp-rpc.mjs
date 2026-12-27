@@ -4,17 +4,28 @@ async function rpcMcp(env, method, params = {}, extraHeaders = {}) {
   if (!env?.MY_GITHUB_MCP || typeof env.MY_GITHUB_MCP.fetch !== "function") fail("github_mcp_service_binding_missing");
   if (typeof env.MCP_DISPATCH_TOKEN !== "string" || !env.MCP_DISPATCH_TOKEN) fail("github_mcp_service_token_missing");
   const id = crypto.randomUUID();
-  const response = await env.MY_GITHUB_MCP.fetch(new Request("https://my-github-mcp.internal/mcp", {
-    method: "POST",
-    redirect: "manual",
-    headers: {
-      Authorization: "Bearer " + env.MCP_DISPATCH_TOKEN,
-      "Content-Type": "application/json",
-      Accept: "application/json",
-      ...extraHeaders,
-    },
-    body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
-  }));
+  let response;
+  try {
+    response = await env.MY_GITHUB_MCP.fetch(new Request("https://my-github-mcp.internal/mcp", {
+      method: "POST",
+      redirect: "manual",
+      headers: {
+        Authorization: "Bearer " + env.MCP_DISPATCH_TOKEN,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...extraHeaders,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+    }));
+  } catch (error) {
+    const detail = String(error?.message || error || "");
+    if (/worker_subrequest_limit_exceeded|too many subrequests|subrequest limit exceeded/i.test(detail)) {
+      const classified = new Error("worker_subrequest_limit_exceeded");
+      classified.code = "worker_subrequest_limit_exceeded";
+      throw classified;
+    }
+    throw error;
+  }
   if (response.status >= 300 && response.status < 400) fail("github_mcp_redirect_rejected_http_" + response.status);
   if (!response.ok) fail("github_mcp_http_" + response.status);
   let payload;

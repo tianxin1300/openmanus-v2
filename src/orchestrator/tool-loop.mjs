@@ -93,8 +93,8 @@ export async function runChatToolLoop({
   const toolCache = env.TURN_METRICS?.toolListCache || { status: "unknown" }, allTools = [...mounted.tools, buildTerminalToolSpec()];
   const toolMap = new Map(mounted.toolMap);
   toolMap.set("workspace_exec", allTools[allTools.length - 1]);
-  if (toolCache.status !== "hit") { await emitThreadEvents(env, targetTask, [{ type: "tool.mounted", data: { count: allTools.length, tools: allTools.slice(0, 40).map((t) => t.name), cache: toolCache.status } }]); await safeAudit(env, targetTask, "mcp.tools.mounted", { count: allTools.length, cache: toolCache.status }); }
-
+  const mountDiagnostics = mounted.diagnostics || { advertisedCount: mounted.tools.length, mountedCount: mounted.tools.length, duplicateTools: [], filteredTools: [], missingRequired: [] };
+  if (toolCache.status !== "hit") { await emitThreadEvents(env, targetTask, [{ type: "tool.mounted", data: { count: allTools.length, tools: allTools.slice(0, 40).map((t) => t.name), cache: toolCache.status, advertisedCount: mountDiagnostics.advertisedCount, mountedCount: mountDiagnostics.mountedCount, duplicateTools: mountDiagnostics.duplicateTools, filteredTools: mountDiagnostics.filteredTools, missingRequired: mountDiagnostics.missingRequired } }]); await safeAudit(env, targetTask, "mcp.tools.mounted", { count: allTools.length, cache: toolCache.status, diagnostics: mountDiagnostics }); }
   const sysPrompt = [
     "你是 OpenManus 工程助手，从第一轮起已挂载全部 my-github-mcp 工具与 workspace_exec 终端工具。",
     "当前仓库：" + (repo || "未选择") + (boundBranch ? "；当前绑定分支：" + boundBranch : "；默认分支：main") + "。",
@@ -226,8 +226,7 @@ export async function runChatToolLoop({
           pendingAction,
           awaitingToolApproval: true,
           toolsMounted: true,
-          toolCount: allTools.length,
-          toolCache,
+          toolCount: allTools.length, toolCache,
           toolCalls: executedCalls,
           modelUsed,
           ...boundPayload,
@@ -259,8 +258,7 @@ export async function runChatToolLoop({
           pendingAction,
           awaitingToolApproval: true,
           toolsMounted: true,
-          toolCount: allTools.length,
-          toolCache,
+          toolCount: allTools.length, toolCache,
           toolCalls: executedCalls,
           modelUsed,
           ...boundPayload,
@@ -347,14 +345,13 @@ export async function runChatToolLoop({
     kind: "chat",
     reply: finalReply,
     toolsMounted: true,
-    toolCount: allTools.length,
-    toolCache,
+    toolCount: allTools.length, toolCache,
     toolCalls: executedCalls,
     ...(evidenceMeta?.blocked ? { evidenceBlocked: true, evidenceReason: evidenceMeta.reason } : {}),
     modelUsed,
     ...boundPayload,
     ...(nextBoundPr ? { boundPr: nextBoundPr } : {}),
-    ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, ...(executedCalls.length || toolCache.status !== "hit" ? { hasEvents: true } : {}) } : {}),
+    ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: Boolean(executedCalls.length || toolCache.status !== "hit") } : {}),
   });
 }
 

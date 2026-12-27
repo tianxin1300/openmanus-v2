@@ -18,6 +18,15 @@ export async function runnerTenantKey(userId) {
   return sha256Hex("runner-tenant\u0000" + String(userId || ""));
 }
 
+async function deriveClaimToken(env, { toolCallId, claimId, runId, userId }) {
+  const secret = String(env?.MCP_DISPATCH_TOKEN || env?.GIT_OPS_RELAY_HMAC_SECRET || "");
+  if (!secret) throw new Error("runner_claim_token_secret_unavailable");
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const message = ["workspace-runner-claim", userId, claimId, toolCallId, String(runId)].join("\\u0000");
+  const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message));
+  return base64url(new Uint8Array(signature));
+}
+
 function generateClaimId() {
   return base64url(crypto.getRandomValues(new Uint8Array(24)));
 }
@@ -121,11 +130,19 @@ export async function handleRunnerClaim(request, env, principal) {
   const body = await readJson(request);
   const resolved = await resolveClaim(env, body);
   if (!resolved) return json({ error: "claim_not_found" }, 404);
-  if (Date.now() > resolved.pointer.claimDeadline) return json({ error: "claim_window_expired" }, 410);
   const runId = Number(body.run_id);
   if (!Number.isSafeInteger(runId) || runId < 1 || Number(body.run_attempt) !== 1) return json({ error: "invalid_run_identity" }, 400);
   const task = await (await resolved.stub.fetch(TASK_URL + "/read")).json().catch(() => null);
   if (!task || task.taskId !== resolved.pointer.taskId || task.userId !== resolved.pointer.userId) return json({ error: "task_not_found" }, 404);
+  const prior = await (await resolved.stub.fetch(TASK_URL + "/claim/read?tool_call_id=" + encodeURIComponent(resolved.toolCallId))).json().catch(() => null);
+  if (prior?.claimed) {
+    if (Number(prior.runId) !== runId) return json({ error: "claim_already_used" }, 409);
+    if (Date.now() > Number(prior.tokenExpiresAt || 0)) return json({ error: "stream_token_expired" }, 410);
+    const token = await deriveClaimToken(env, { toolCallId: resolved.toolCallId, claimId: resolved.claimId, runId, userId: resolved.pointer.userId });
+    if (await sha256Hex(token) !== prior.tokenHash) return json({ error: "claim_replay_verification_failed" }, 409);
+    return json({ token, expiresAt: new Date(prior.tokenExpiresAt).toISOString(), runId, runUrl: prior.runUrl || null, idempotent: true });
+  }
+  if (Date.now() > resolved.pointer.claimDeadline) return json({ error: "claim_window_expired" }, 410);
   let run;
   try {
     run = runObject(await callGithubMcpTool(env, "get_run", { repo: resolved.pointer.repo, run_id: runId }, { task }));
@@ -133,14 +150,14 @@ export async function handleRunnerClaim(request, env, principal) {
     return json({ error: "run_verification_unavailable" }, 502);
   }
   if (!runMatchesClaim(run, { runId, repo: resolved.pointer.repo, toolCallId: resolved.toolCallId })) return json({ error: "run_not_verified" }, 403);
-  const token = base64url(crypto.getRandomValues(new Uint8Array(32)));
+  const token = await deriveClaimToken(env, { toolCallId: resolved.toolCallId, claimId: resolved.claimId, runId, userId: resolved.pointer.userId });
   const response = await post(resolved.stub, "/claim/accept", {
     toolCallId: resolved.toolCallId, claimId: resolved.claimId, userId: resolved.pointer.userId,
-    runId, runCreatedAt: run.created_at, tokenHash: await sha256Hex(token),
+    runId, runCreatedAt: run.created_at, runUrl: run.html_url || null, tokenHash: await sha256Hex(token),
   });
   const accepted = await response.json().catch(() => ({}));
   if (!response.ok) return json({ error: accepted.error || "claim_rejected" }, response.status);
-  return json({ token, expiresAt: accepted.expiresAt });
+  return json({ token, expiresAt: accepted.expiresAt, runId: accepted.runId || runId, runUrl: run.html_url || null, idempotent: Boolean(accepted.alreadyClaimed) });
 }
 
 export async function handleRunnerEvents(request, env, principal) {

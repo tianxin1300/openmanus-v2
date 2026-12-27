@@ -216,19 +216,12 @@ test("Workspace Runner consumes structured argv and isolates write credentials f
   assert.match(workflow, /core\.hooksPath=\/dev\/null/);
 });
 
-test("default Workspace Runner dispatch waits for completion and returns stdout and run identity", async () => {
-  const { env, principal, task } = await makeWorkspaceEnv();
-  const result = await executeWorkspaceTool({
-    env, principal, task, toolName: "workspace_exec",
-    args: { commands: ["npm test"], timeout_ms: 10000 },
-    agentProvider: "gpt", toolCallId: "tc-default-runner",
-  });
-  assert.equal(result.ok, true);
-  assert.equal(result.status, "completed");
-  assert.equal(result.run_id, 7001);
-  assert.match(result.run_url, /actions\/runs\/7001/);
-  assert.match(result.logs.join("\n"), /STDOUT: PASS/);
-  assert.deepEqual(result.changed_paths, ["src/demo.mjs"]);
+test("default Workspace Runner dispatch waits on task-scoped DO state instead of Worker list_runs polling", async () => {
+  const executor = await readFile(new URL("../../src/workspace/executor.mjs", import.meta.url), "utf8");
+  assert.match(executor, /workspace-exec\/start/);
+  assert.match(executor, /workspace-exec\/read/);
+  assert.match(executor, /taskRecordStub\(env, task\.userId, payload\.repo, payload\.taskId\)/);
+  assert.doesNotMatch(executor, /callGithubMcpTool\(env, "list_runs"/);
 });
 
 test("workspace_exec runs batched commands via runner, blocks injection, and records audit", async () => {

@@ -6,6 +6,7 @@ import { evaluatePolicy } from "../policy/index.mjs";
 import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
 import { json, readJson } from "../shared/http.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
+import { scheduleTaskAlarm } from "../workflow/alarm-scheduler.mjs";
 
 async function cfJson(url, token, options = {}) {
   const res = await fetch(url, {
@@ -117,7 +118,7 @@ function toolPayload(result) {
 
 export async function scheduleDeployFollowUpAlarm(state, task) {
   if (task?.deployStatus !== "pending") return;
-  await state.storage.setAlarm(Date.now() + 15000);
+  await scheduleTaskAlarm(state.storage, "deploy", Date.now() + 15000);
 }
 
 export async function syncPendingDeployment(env, task) {

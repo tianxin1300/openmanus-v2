@@ -401,3 +401,46 @@ test("workspace-runner.yml securely collects sandbox results into the single RES
   assert.match(yml, /sudo rm -rf "\$SANDBOX_HOME"/);
   assert.match(yml, /sudo rm -rf -- "\$SANDBOX_RESULT_DIR"/);
 });
+
+test("runChatToolLoop preserves tool cache state while emitting mount diagnostics", async () => {
+  const env = makeEnv();
+  env.TURN_METRICS = { toolListCache: { status: "miss", toolCount: SAMPLE_SPECS.length } };
+  const thread = { taskId: "chat-mount-diagnostics", userId: USER.userId, repo: REPO, status: "CHAT", threadType: "chat", messages: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+  await createTaskRecord(env, thread);
+  const res = await runChatToolLoop({
+    env, user: USER, repo: REPO, chatTask: thread, canonicalThread: thread,
+    provider: { async completeDetailed() { return { text: "已读取工具清单。", tool_calls: [] }; } },
+    message: "检查工具挂载状态",
+    persist: async ({ reply }) => ({ ...thread, reply }),
+    listSpecs: async () => [...SAMPLE_SPECS, SAMPLE_SPECS[0]],
+  });
+  const body = await res.json();
+  assert.equal(body.toolCache.status, "miss");
+  assert.equal(body.hasEvents, true);
+  const events = await listTaskEvents(env, thread, 0);
+  const mounted = events.events.find((event) => event.type === "tool.mounted");
+  assert.equal(mounted.data.cache, "miss");
+  assert.equal(mounted.data.advertisedCount, SAMPLE_SPECS.length + 1);
+  assert.deepEqual(mounted.data.duplicateTools, ["get_pr"]);
+  assert.deepEqual(mounted.data.filteredTools, ["delete_secret", "delete_variable", "set_secret", "set_variable"]);
+  assert.equal(mounted.data.mountedCount, 3);
+});
+
+test("runChatToolLoop suppresses mount events on tool cache hits", async () => {
+  const env = makeEnv();
+  env.TURN_METRICS = { toolListCache: { status: "hit", toolCount: SAMPLE_SPECS.length } };
+  const thread = { taskId: "chat-mount-cache-hit", userId: USER.userId, repo: REPO, status: "CHAT", threadType: "chat", messages: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+  await createTaskRecord(env, thread);
+  const res = await runChatToolLoop({
+    env, user: USER, repo: REPO, chatTask: thread, canonicalThread: thread,
+    provider: { async completeDetailed() { return { text: "缓存命中。", tool_calls: [] }; } },
+    message: "继续对话",
+    persist: async ({ reply }) => ({ ...thread, reply }),
+    listSpecs: async () => SAMPLE_SPECS,
+  });
+  const body = await res.json();
+  assert.equal(body.toolCache.status, "hit");
+  assert.equal(body.hasEvents, false);
+  const events = await listTaskEvents(env, thread, 0);
+  assert.equal(events.events.some((event) => event.type === "tool.mounted"), false);
+});

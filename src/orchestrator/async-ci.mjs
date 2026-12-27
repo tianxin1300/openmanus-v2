@@ -4,6 +4,7 @@ import { auditFor } from "../audit/index.mjs";
 import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
 import { completeStepTiming, computeTaskTimings } from "./step-timing.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
+import { scheduleTaskAlarm } from "../workflow/alarm-scheduler.mjs";
 
 const MAX_PENDING_CI_AGE_MS = 15 * 60 * 1000;
 
@@ -33,7 +34,7 @@ export function buildPendingCiTimeoutUpdate(task, nowMs = Date.now()) {
 export async function scheduleCiFollowUpAlarm(state, task, delayMs = 12000) {
   if (!task || task.status !== "AWAITING_APPROVAL" || task.ci?.status !== "pending") return;
   if (!state?.storage?.setAlarm) throw new Error("ci_alarm_storage_unavailable");
-  await state.storage.setAlarm(Date.now() + (isPendingCiExpired(task) ? 500 : Math.max(500, delayMs)));
+  await scheduleTaskAlarm(state.storage, "ci", Date.now() + (isPendingCiExpired(task) ? 500 : Math.max(500, delayMs)));
 }
 
 export async function requestCiFollowUpSchedule(env, task, delayMs = 12000) {

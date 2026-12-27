@@ -128,7 +128,10 @@ test("claim window, single use and token expiry are enforced by TaskRecord claim
   const ok = await acceptClaim(storage, { toolCallId: "tc-9", runId: 1, runCreatedAt: new Date(now).toISOString(), tokenHash: "h" }, now + 1000);
   assert.equal(ok.status, 200);
   assert.equal(Date.parse(ok.expiresAt), now + 1000 + STREAM_TOKEN_TTL_MS);
-  assert.equal((await acceptClaim(storage, { toolCallId: "tc-9", runId: 1, runCreatedAt: new Date(now).toISOString(), tokenHash: "h2" }, now + 2000)).status, 409);
+  const retry = await acceptClaim(storage, { toolCallId: "tc-9", runId: 1, runCreatedAt: new Date(now).toISOString(), tokenHash: "h" }, now + 2000);
+  assert.equal(retry.status, 200);
+  assert.equal(retry.alreadyClaimed, true);
+  assert.equal((await acceptClaim(storage, { toolCallId: "tc-9", runId: 2, runCreatedAt: new Date(now).toISOString(), tokenHash: "h2" }, now + 2000)).status, 409);
   assert.equal((await verifyClaimBatch(storage, { toolCallId: "tc-9", tokenHash: "x", seq: 1 }, now + 2000)).status, 401);
   assert.equal((await verifyClaimBatch(storage, { toolCallId: "tc-9", tokenHash: "h", seq: 1 }, now + 1000 + STREAM_TOKEN_TTL_MS + 1)).status, 410);
 });
@@ -152,7 +155,7 @@ test("runMatchesClaim requires the dispatched workspace runner run", () => {
 });
 
 test("runner claims a one-time token after run verification and streams deduplicated output batches", async () => {
-  const run = { id: 4242, path: ".github/workflows/workspace-runner.yml", event: "workflow_dispatch", head_branch: "main", status: "in_progress", run_attempt: 1, display_title: "Workspace Exec tc-live · mcp-0", created_at: new Date().toISOString(), repository: { full_name: REPO } };
+  const run = { id: 4242, path: ".github/workflows/workspace-runner.yml", event: "workflow_dispatch", head_branch: "main", status: "in_progress", run_attempt: 1, display_title: "Workspace Exec tc-live · mcp-0", created_at: new Date().toISOString(), html_url: "https://github.com/acme-org/test-repo/actions/runs/4242", repository: { full_name: REPO } };
   const { env, calls } = makeEnv({ run });
   const task = baseTask("task-stream-0004");
   await createTaskRecord(env, task);
@@ -171,10 +174,19 @@ test("runner claims a one-time token after run verification and streams deduplic
   assert.equal((await handleRunnerClaim(claimRequest({ ...identity, branch: "code/another-task", run_id: 4242, run_attempt: 1 }), env, RUNNER)).status, 404);
   const claimed = await handleRunnerClaim(claimRequest({ ...identity, run_id: 4242, run_attempt: 1 }), env, RUNNER);
   assert.equal(claimed.status, 200);
-  const { token } = await claimed.json();
+  const claimPayload = await claimed.json();
+  const { token } = claimPayload;
+  assert.equal(claimPayload.runId, 4242);
+  assert.equal(claimPayload.runUrl, "https://github.com/acme-org/test-repo/actions/runs/4242");
   assert.match(token, /^[A-Za-z0-9_-]{43}$/);
   assert.ok(calls.some((c) => c.name === "get_run" && c.arguments.run_id === 4242));
-  assert.equal((await handleRunnerClaim(claimRequest({ ...identity, run_id: 4242, run_attempt: 1 }), env, RUNNER)).status, 409);
+  const retriedClaim = await handleRunnerClaim(claimRequest({ ...identity, run_id: 4242, run_attempt: 1 }), env, RUNNER);
+  assert.equal(retriedClaim.status, 200);
+  const retriedPayload = await retriedClaim.json();
+  assert.equal(retriedPayload.idempotent, true);
+  assert.equal(retriedPayload.token, token);
+  assert.equal(retriedPayload.runUrl, "https://github.com/acme-org/test-repo/actions/runs/4242");
+  assert.equal(calls.filter((call) => call.name === "get_run").length, 1);
 
   const batch = { ...identity, seq: 1, events: [{ type: "command.started", data: { index: 0, command: "npm test" } }, { type: "output", data: { index: 0, stream: "stdout", lines: ["ok 1"] } }, { type: "status", data: { to: "DELIVERED" } }] };
   assert.equal((await handleRunnerEvents(claimRequest(batch, "x".repeat(43)), env, RUNNER)).status, 401);

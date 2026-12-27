@@ -4,6 +4,7 @@ import { removeTaskIndexEntry, updateTaskRecord } from "../workflow/task-store.m
 import { evaluatePolicy } from "../policy/index.mjs";
 import { json } from "../shared/http.mjs";
 import { owned } from "./tasks.mjs";
+import { scheduleTaskAlarm } from "../workflow/alarm-scheduler.mjs";
 
 export const APPROVAL_TTL_MS = 6 * 60 * 60 * 1000;
 const RUNNING_STATUSES = new Set(["RECEIVED", "CONTEXT_BOUND", "PLANNED", "AUTHORIZED", "ASSIGNED", "EXECUTING", "VERIFYING"]);
@@ -54,11 +55,11 @@ export function buildApprovalExpiredPatch(task, nowMs = Date.now(), { manual = f
 }
 
 export async function scheduleApprovalExpiryAlarm(state, task, nowMs = Date.now()) {
-  if (!task || task.status !== "AWAITING_APPROVAL" || task.ci?.status === "pending" || task.deployStatus === "pending") return false;
+  if (!task || task.status !== "AWAITING_APPROVAL") return false;
   if (!state?.storage?.setAlarm) return false;
   const expiresMs = getApprovalExpiresAtMs(task);
   const targetMs = Number.isFinite(expiresMs) ? Math.max(nowMs + 500, expiresMs) : nowMs + APPROVAL_TTL_MS;
-  await state.storage.setAlarm(targetMs);
+  await scheduleTaskAlarm(state.storage, "approval-expiry", targetMs);
   return true;
 }
 

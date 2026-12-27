@@ -85,6 +85,8 @@ export function summarizeToolPayload(payload, maxLen = 600) {
   return String(raw || "").slice(0, maxLen);
 }
 
+const REQUIRED_WORKSPACE_MCP_TOOLS = Object.freeze(["get_branch", "get_file", "get_file_range", "get_commit", "get_tree", "create_branch", "update_file", "patch_file", "delete_file", "dispatch_workflow", "list_runs", "get_run", "list_run_jobs", "get_job_logs", "cancel_run"]);
+
 export async function mountMcpTools(env, { listSpecs = listMcpToolSpecs } = {}) {
   try {
     const rawSpecs = await listSpecs(env);
@@ -98,12 +100,21 @@ export async function mountMcpTools(env, { listSpecs = listMcpToolSpecs } = {}) 
         message: "GitHub MCP 工具清单为空，当前未挂载可调用工具，无法执行仓库查询、PR 操作或命令。",
       };
     }
+    const advertisedNames = rawSpecs.map((item) => String(item?.name || "").trim()).filter(Boolean);
+    const nameCounts = new Map();
+    for (const name of advertisedNames) nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
+    const diagnostics = {
+      advertisedCount: advertisedNames.length,
+      duplicateTools: [...nameCounts].filter(([, count]) => count > 1).map(([name]) => name).sort(),
+      filteredTools: advertisedNames.filter((name) => classifyMcpTool(name) === "forbidden").sort(),
+      missingRequired: REQUIRED_WORKSPACE_MCP_TOOLS.filter((name) => !nameCounts.has(name)),
+    };
     const tools = [];
     const toolMap = new Map();
     for (const raw of rawSpecs) {
       const name = String(raw?.name || "").trim();
       const access = classifyMcpTool(name);
-      if (!name || access === "forbidden") continue;
+      if (!name || access === "forbidden" || toolMap.has(name)) continue;
       const spec = {
         name,
         description: String(raw?.description || "").slice(0, 320),
@@ -126,7 +137,9 @@ export async function mountMcpTools(env, { listSpecs = listMcpToolSpecs } = {}) 
         message: "GitHub MCP 未返回任何允许挂载到对话工作间的工具，当前工具未挂载。",
       };
     }
-    return { ok: true, mounted: true, tools, toolMap, error: null, message: "" };
+    diagnostics.mountedCount = tools.length;
+    diagnostics.availableRequired = REQUIRED_WORKSPACE_MCP_TOOLS.filter((name) => toolMap.has(name));
+    return { ok: true, mounted: true, tools, toolMap, diagnostics, error: null, message: "" };
   } catch (err) {
     const safeError = redactAllSecrets(err instanceof Error ? err.message : String(err), env).slice(0, 200);
     return {

@@ -4,6 +4,7 @@ import {
   appendEvents, readEvents, clearEvents, taskChangeEvents, streamFinished, sseFrame,
   registerClaim, acceptClaim, verifyClaimBatch, closeClaim, RUNNER_EVENT_TYPES,
 } from "./task-events.mjs";
+import { scheduleTaskAlarm, clearTaskAlarm, clearAllTaskAlarms, takeDueTaskAlarm } from "./alarm-scheduler.mjs";
 
 const ALARM_SKIP_STATUSES = new Set([
   "CHAT",
@@ -69,6 +70,12 @@ export class TaskRecord {
 
   async fetch(request) {
     const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname.endsWith("/workspace-exec/read")) {
+      const toolCallId = url.searchParams.get("tool_call_id") || "";
+      const current = await this.state.storage.get("workspaceExec");
+      if (!current || current.toolCallId !== toolCallId) return Response.json({ error: "workspace_exec_not_found" }, { status: 404 });
+      return Response.json(current);
+    }
     if (request.method === "GET" && url.pathname.endsWith("/events")) {
       const after = Math.max(0, Number(url.searchParams.get("after")) || 0);
       if (url.searchParams.get("stream") === "1") return this.openStream(after);
@@ -76,6 +83,10 @@ export class TaskRecord {
     }
     if (request.method === "GET" && url.pathname.endsWith("/claim/pointer")) {
       return Response.json((await this.state.storage.get("claimPointer")) ?? null);
+    }
+    if (request.method === "GET" && url.pathname.endsWith("/claim/read")) {
+      const toolCallId = url.searchParams.get("tool_call_id") || "";
+      return Response.json((await this.state.storage.get("claim:" + toolCallId)) ?? null);
     }
     if (request.method === "GET" && url.pathname.endsWith("/index/list")) {
       return Response.json({ tasks: (await this.state.storage.get("index")) ?? [] });
@@ -115,8 +126,38 @@ export class TaskRecord {
     }
     if (url.pathname.endsWith("/claim/register")) return Response.json(await registerClaim(this.state.storage, await request.json()));
     if (url.pathname.endsWith("/claim/close")) return Response.json(await closeClaim(this.state.storage, (await request.json())?.toolCallId));
+    if (url.pathname.endsWith("/workspace-exec/start")) {
+      const body = await request.json().catch(() => ({}));
+      const task = await this.state.storage.get("task");
+      if (!task || task.taskId !== body.taskId || task.repo !== body.repo || !body.toolCallId || !/^mcp-[0-9a-f]{48}$/.test(String(body.requestId || "")) || !/^(?:main|code\/[A-Za-z0-9._/-]+)$/.test(String(body.branch || "")) || String(body.branch || "").split("/").some((part) => !part || part === "." || part === "..") || !/^[0-9a-f]{40}$/.test(String(body.snapshotSha || "")) || typeof body.readOnly !== "boolean") return Response.json({ error: "workspace_exec_identity_invalid" }, { status: 400 });
+      const current = await this.state.storage.get("workspaceExec");
+      if (task.status === "CANCELLED") return Response.json({ error: "task_cancelled" }, { status: 409 });
+      if (current?.status === "pending") return Response.json({ error: "workspace_exec_already_pending" }, { status: 409 });
+      const state = { status: "pending", phase: "wait_claim", repo: task.repo, taskId: task.taskId, toolCallId: body.toolCallId, requestId: body.requestId, branch: body.branch, snapshotSha: body.snapshotSha, readOnly: body.readOnly === true, startedAt: Date.now(), deadlineAt: Date.now() + Math.min(330000, Math.max(30000, Number(body.timeoutMs) + 45000)), attempts: 0, runId: null, runUrl: null };
+      await this.state.storage.put("workspaceExec", state);
+      await scheduleTaskAlarm(this.state.storage, "workspace", Date.now() + 1000);
+      return Response.json({ ok: true, status: state.status });
+    }
+    if (url.pathname.endsWith("/workspace-exec/finish")) {
+      const body = await request.json().catch(() => ({}));
+      const current = await this.state.storage.get("workspaceExec");
+      if (!current || current.toolCallId !== body.toolCallId) return Response.json({ error: "workspace_exec_not_found" }, { status: 404 });
+      if (current.status === "cancelled") return Response.json(current);
+      const next = { ...current, status: body.status === "completed" ? "completed" : "failed", phase: "finished", error: body.error || null, completedAt: Date.now() };
+      await this.state.storage.put("workspaceExec", next);
+      if (next.status !== "pending") await clearTaskAlarm(this.state.storage, "workspace");
+      return Response.json(next);
+    }
     if (url.pathname.endsWith("/claim/accept")) {
-      const result = await acceptClaim(this.state.storage, await request.json());
+      const body = await request.json();
+      const result = await acceptClaim(this.state.storage, body);
+      if (result.status === 200 && !result.alreadyClaimed) {
+        const current = await this.state.storage.get("workspaceExec");
+        if (current?.status === "pending" && current.toolCallId === body.toolCallId) {
+          await this.state.storage.put("workspaceExec", { ...current, phase: "get_run", runId: Number(result.runId), runUrl: body.runUrl || null, attempts: 0 });
+          await scheduleTaskAlarm(this.state.storage, "workspace", Date.now() + 1000);
+        }
+      }
       return Response.json(result, { status: result.status });
     }
     if (url.pathname.endsWith("/claim/ingest")) {
@@ -192,13 +233,14 @@ export class TaskRecord {
       return Response.json({ deleted: true, taskId: body.taskId });
     }
     if (url.pathname.endsWith("/start")) {
-      await this.state.storage.setAlarm(Date.now() + 1);
+      await scheduleTaskAlarm(this.state.storage, "task-start", Date.now() + 1);
       return Response.json({ scheduled: true }, { status: 202 });
     }
     if (url.pathname.endsWith("/ci/schedule") || url.pathname.endsWith("/deploy/schedule")) {
       const body = await request.json().catch(() => ({}));
       const delayMs = Math.min(60000, Math.max(500, Number(body?.delayMs) || 12000));
-      await this.state.storage.setAlarm(Date.now() + delayMs);
+      const lane = url.pathname.endsWith("/ci/schedule") ? "ci" : "deploy";
+      await scheduleTaskAlarm(this.state.storage, lane, Date.now() + delayMs);
       return Response.json({ scheduled: true, delayMs }, { status: 202 });
     }
     if (url.pathname.endsWith("/update")) {
@@ -225,7 +267,14 @@ export class TaskRecord {
         next.approvalExpiresAt = computeApprovalExpiresAt(Date.parse(nowIso));
       }
       await this.state.storage.put("task", next);
-      if (next.status === "AWAITING_APPROVAL" && next.ci?.status !== "pending" && next.deployStatus !== "pending") {
+      if (next.status !== "AWAITING_APPROVAL") await clearTaskAlarm(this.state.storage, "approval-expiry");
+      if (next.ci?.status !== "pending") await clearTaskAlarm(this.state.storage, "ci");
+      if (next.deployStatus !== "pending") await clearTaskAlarm(this.state.storage, "deploy");
+      if (next.status === "CANCELLED") {
+        const activeExec = await this.state.storage.get("workspaceExec");
+        if (activeExec?.status === "pending") await this.state.storage.put("workspaceExec", { ...activeExec, status: "cancelled", phase: "cancelled", error: "task_cancelled", completedAt: Date.now() });
+        await clearAllTaskAlarms(this.state.storage);
+      } else if (next.status === "AWAITING_APPROVAL") {
         const { scheduleApprovalExpiryAlarm } = await import("../orchestrator/approval-expiry.mjs");
         await scheduleApprovalExpiryAlarm(this.state, next, Date.parse(nowIso));
       }
@@ -247,52 +296,85 @@ export class TaskRecord {
   }
 
   async alarm() {
-    const task = await this.state.storage.get("task");
+    let task = await this.state.storage.get("task");
     if (!task) return;
-    if (task.deployStatus === "pending") {
-      const { syncPendingDeployment, scheduleDeployFollowUpAlarm } = await import("../orchestrator/deploy.mjs");
-      const updated = await syncPendingDeployment(this.env, task);
-      await scheduleDeployFollowUpAlarm(this.state, updated || task);
+    if (task.status === "CANCELLED") {
+      const exec = await this.state.storage.get("workspaceExec");
+      if (exec?.status === "pending") await this.state.storage.put("workspaceExec", { ...exec, status: "cancelled", phase: "cancelled", error: "task_cancelled", completedAt: Date.now() });
+      await clearAllTaskAlarms(this.state.storage);
       return;
     }
-    if (task.status === "AWAITING_APPROVAL" && task.ci?.status === "pending") {
-      const { syncPendingDocsCi, scheduleCiFollowUpAlarm } = await import("../orchestrator/async-ci.mjs");
-      const updated = await syncPendingDocsCi(this.env, task, { task });
-      const active = updated || task;
-      if (active.status === "AWAITING_APPROVAL" && active.ci?.status === "pending") {
-        await scheduleCiFollowUpAlarm(this.state, active);
-      } else if (active.status === "AWAITING_APPROVAL") {
-        const { scheduleApprovalExpiryAlarm } = await import("../orchestrator/approval-expiry.mjs");
-        await scheduleApprovalExpiryAlarm(this.state, active);
-      }
+    let due = await takeDueTaskAlarm(this.state.storage);
+    if (!due) {
+      const now = Date.now(), exec = await this.state.storage.get("workspaceExec");
+      const schedule = await this.state.storage.get("alarmSchedule") || {};
+      if (exec?.status === "pending" && !Number.isFinite(schedule.workspace)) await scheduleTaskAlarm(this.state.storage, "workspace", now + 1);
+      if (task.deployStatus === "pending" && !Number.isFinite(schedule.deploy)) await scheduleTaskAlarm(this.state.storage, "deploy", now + 1);
+      if (task.status === "AWAITING_APPROVAL" && task.ci?.status === "pending" && !Number.isFinite(schedule.ci)) await scheduleTaskAlarm(this.state.storage, "ci", now + 1);
+      if (task.status === "AWAITING_APPROVAL" && !Number.isFinite(schedule["approval-expiry"])) await scheduleTaskAlarm(this.state.storage, "approval-expiry", Math.max(now + 1, Date.parse(task.approvalExpiresAt || "") || now + 1));
+      if (!ALARM_SKIP_STATUSES.has(task.status) && exec?.status !== "pending" && !Number.isFinite(schedule["task-start"])) await scheduleTaskAlarm(this.state.storage, "task-start", now + 1);
+      due = await takeDueTaskAlarm(this.state.storage, now + 2);
+    }
+    if (!due) return;
+    if (due.lane === "workspace") {
+      const exec = await this.state.storage.get("workspaceExec");
+      if (exec?.status === "pending") {
+        const { advanceWorkspaceExecAlarm } = await import("../workspace/runner-alarm.mjs");
+        await advanceWorkspaceExecAlarm({ env: this.env, task, storage: this.state.storage, setAlarm: (when) => scheduleTaskAlarm(this.state.storage, "workspace", when) });
+        if ((await this.state.storage.get("workspaceExec"))?.status !== "pending") await clearTaskAlarm(this.state.storage, "workspace");
+      } else await clearTaskAlarm(this.state.storage, "workspace");
       return;
     }
-    if (task.status === "AWAITING_APPROVAL") {
-      const { expireTaskIfNeeded, scheduleApprovalExpiryAlarm } = await import("../orchestrator/approval-expiry.mjs");
-      const result = await expireTaskIfNeeded(this.env, task, {
-        persistDirect: async (status, patch) => {
-          const nowIso = new Date().toISOString();
-          const next = { ...task, ...patch, status, statusChangedAt: nowIso, version: (task.version || 0) + 1, updatedAt: nowIso };
-          await this.state.storage.put("task", next);
-          await this.publish(taskChangeEvents(task, next));
-          return next;
-        },
-      });
-      if (!result.expired) await scheduleApprovalExpiryAlarm(this.state, result.task || task);
+    if (due.lane === "deploy") {
+      task = await this.state.storage.get("task") || task;
+      if (task.deployStatus === "pending") {
+        const { syncPendingDeployment, scheduleDeployFollowUpAlarm } = await import("../orchestrator/deploy.mjs");
+        const updated = await syncPendingDeployment(this.env, task);
+        await scheduleDeployFollowUpAlarm(this.state, updated || task);
+      } else await clearTaskAlarm(this.state.storage, "deploy");
       return;
     }
-    if (ALARM_SKIP_STATUSES.has(task.status)) return;
-    const { executeCodeTask } = await import("../orchestrator/runner.mjs");
-    const { getProvider } = await import("../providers/index.mjs");
-    await executeCodeTask(
-      this.env,
-      task,
-      getProvider(this.env, {
+    if (due.lane === "ci") {
+      task = await this.state.storage.get("task") || task;
+      if (task.status === "AWAITING_APPROVAL" && task.ci?.status === "pending") {
+        const { syncPendingDocsCi, scheduleCiFollowUpAlarm } = await import("../orchestrator/async-ci.mjs");
+        const updated = await syncPendingDocsCi(this.env, task, { task });
+        const active = updated || task;
+        if (active.status === "AWAITING_APPROVAL" && active.ci?.status === "pending") await scheduleCiFollowUpAlarm(this.state, active);
+        else if (active.status === "AWAITING_APPROVAL") {
+          const { scheduleApprovalExpiryAlarm } = await import("../orchestrator/approval-expiry.mjs");
+          await scheduleApprovalExpiryAlarm(this.state, active);
+        }
+      } else await clearTaskAlarm(this.state.storage, "ci");
+      return;
+    }
+    if (due.lane === "approval-expiry") {
+      task = await this.state.storage.get("task") || task;
+      if (task.status === "AWAITING_APPROVAL") {
+        const { expireTaskIfNeeded, scheduleApprovalExpiryAlarm } = await import("../orchestrator/approval-expiry.mjs");
+        const result = await expireTaskIfNeeded(this.env, task, {
+          persistDirect: async (status, patch) => {
+            const nowIso = new Date().toISOString();
+            const current = await this.state.storage.get("task") || task;
+            const updated = { ...current, ...patch, status, statusChangedAt: nowIso, version: (current.version || 0) + 1, updatedAt: nowIso };
+            await this.state.storage.put("task", updated);
+            await this.publish(taskChangeEvents(current, updated));
+            return updated;
+          },
+        });
+        if (!result.expired) await scheduleApprovalExpiryAlarm(this.state, result.task || task);
+      } else await clearTaskAlarm(this.state.storage, "approval-expiry");
+      return;
+    }
+    if (due.lane === "task-start" && !ALARM_SKIP_STATUSES.has(task.status)) {
+      const { executeCodeTask } = await import("../orchestrator/runner.mjs");
+      const { getProvider } = await import("../providers/index.mjs");
+      await executeCodeTask(this.env, task, getProvider(this.env, {
         preferredProvider: task.preferredProvider || undefined,
         preferredModel: task.preferredModel || undefined,
         providerOrder: Array.isArray(task.providerOrder) ? task.providerOrder : undefined,
         rotateKeysOn429: typeof task.rotateKeysOn429 === "boolean" ? task.rotateKeysOn429 : true,
-      })
-    );
+      }));
+    }
   }
 }

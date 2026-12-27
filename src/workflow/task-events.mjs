@@ -148,13 +148,16 @@ export async function acceptClaim(storage, body, nowMs = Date.now()) {
   if ((claim.claimId && claim.claimId !== body.claimId) || (claim.userId && body.userId && claim.userId !== body.userId)) {
     return { status: 403, error: "claim_identity_mismatch" };
   }
-  if (claim.claimed) return { status: 409, error: "claim_already_used" };
+  if (claim.claimed) {
+    if (Number(claim.runId) === Number(body.runId) && claim.tokenHash === body.tokenHash) return { status: 200, alreadyClaimed: true, expiresAt: new Date(claim.tokenExpiresAt).toISOString(), runId: claim.runId, runUrl: claim.runUrl || null };
+    return { status: 409, error: "claim_already_used" };
+  }
   if (claim.closed || nowMs > claim.claimDeadline) return { status: 410, error: "claim_window_expired" };
   const runCreatedMs = Date.parse(body.runCreatedAt || "");
   if (!Number.isFinite(runCreatedMs) || runCreatedMs < claim.dispatchedAt - 5000) return { status: 409, error: "run_predates_dispatch" };
-  const next = { ...claim, claimed: true, runId: body.runId, tokenHash: body.tokenHash, tokenExpiresAt: nowMs + STREAM_TOKEN_TTL_MS };
+  const next = { ...claim, claimed: true, runId: body.runId, runUrl: body.runUrl || null, tokenHash: body.tokenHash, tokenExpiresAt: nowMs + STREAM_TOKEN_TTL_MS };
   await storage.put("claim:" + body.toolCallId, next);
-  return { status: 200, expiresAt: new Date(next.tokenExpiresAt).toISOString() };
+  return { status: 200, expiresAt: new Date(next.tokenExpiresAt).toISOString(), runId: next.runId };
 }
 
 export async function verifyClaimBatch(storage, body, nowMs = Date.now()) {
