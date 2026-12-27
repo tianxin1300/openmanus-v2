@@ -67,7 +67,7 @@ export async function registerRunnerClaim(env, task, toolCallId) {
     if (!reg.ok) {
       return { ok: false, leaseAcquired: branchLeaseAcquired, reason: "claim_register_http_" + reg.status, message: "Runner 认领注册失败（HTTP " + reg.status + "），实时输出不可用。" };
     }
-    return { ok: true, claimId, tenantKey };
+    return { ok: true, leaseAcquired: branchLeaseAcquired, claimId, tenantKey };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     console.error("registerRunnerClaim_failed", task?.taskId || "", reason);
