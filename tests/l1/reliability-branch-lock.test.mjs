@@ -1,0 +1,138 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { TaskRecord } from "../../src/workflow/task-record.mjs";
+
+function makeStorage(seed = {}) {
+  const values = new Map(Object.entries(seed));
+  let alarm = null;
+  return {
+    async get(key) { return values.has(key) ? structuredClone(values.get(key)) : undefined; },
+    async put(key, value) { values.set(key, structuredClone(value)); },
+    async delete(key) { values.delete(key); },
+    async setAlarm(when) { alarm = when; },
+    async deleteAlarm() { alarm = null; },
+    getAlarm() { return alarm; },
+    values,
+  };
+}
+
+function relayValidator(relay, inputs) {
+  const marker = "          python3 - <<'PY'\n";
+  const start = relay.indexOf(marker);
+  assert.ok(start >= 0, "Relay must contain its inline Python validator");
+  const bodyStart = start + marker.length;
+  const end = relay.indexOf("\n          PY", bodyStart);
+  assert.ok(end > bodyStart, "Relay validator heredoc must close");
+  const script = relay.slice(bodyStart, end).split("\n").map(line => line.startsWith("          ") ? line.slice(10) : line).join("\n");
+  const env = {
+    CURRENT_REPOSITORY: "tianxin1300/openmanus-v2",
+    TRIGGER_ACTOR: "tianxin1300",
+    TARGET_WORKFLOW: "workspace-runner.yml",
+    TARGET_REF: "main",
+    TARGET_INPUTS: JSON.stringify(inputs),
+    REQUEST_ID: "mcp-" + "a".repeat(48),
+    CURRENT_RUN_ID: "999999",
+    GITHUB_TOKEN: "fixture-token",
+  };
+  const bootstrap = `
+import json, urllib.request
+class FakeResponse:
+    def __init__(self, status, payload): self.status, self.payload = status, payload
+    def __enter__(self): return self
+    def __exit__(self, *args): return False
+    def read(self): return json.dumps(self.payload).encode()
+def fake_urlopen(request, timeout=20):
+    url = request.full_url
+    method = getattr(request, "method", "GET")
+    if method == "POST" and url.endswith("/actions/workflows/workspace-runner.yml/dispatches"):
+        return FakeResponse(204, {})
+    if url.endswith("/actions/workflows/workspace-runner.yml/runs?event=workflow_dispatch&per_page=100"):
+        return FakeResponse(200, {"workflow_runs":[]})
+    if url.endswith("/git/ref/heads/main"):
+        return FakeResponse(200, {"object":{"sha":"a"*40}})
+    if url.endswith("/actions/workflows/workspace-runner.yml"):
+        return FakeResponse(200, {"state":"active","path":".github/workflows/workspace-runner.yml"})
+    raise AssertionError("unexpected relay API URL: " + url)
+urllib.request.urlopen = fake_urlopen
+exec(${JSON.stringify(script)})
+`;
+  try {
+    execFileSync("python3", ["-c", bootstrap], { encoding: "utf8", env: { ...process.env, ...env } });
+    return { ok: true, stderr: "" };
+  } catch (error) {
+    return { ok: false, stderr: String(error.stderr || "") };
+  }
+}
+
+function workspaceInputs(overrides = {}) {
+  return {
+    repo: "tianxin1300/openmanus-v2",
+    branch: "code/task-lock-1",
+    task_id: "task-12345678-1234-4123-8123-123456789abc",
+    tool_call_id: "tc-contract-1",
+    commands_json: JSON.stringify([{ ok: true, command: "git status", binary: "git", args: ["status"] }]),
+    timeout_sec: "60",
+    snapshot_sha: "a".repeat(40),
+    request_id: "mcp-" + "a".repeat(48),
+    read_only: "true",
+    claim_id: "claim-contract-1",
+    tenant_key: "tenant-contract-1",
+    ...overrides,
+  };
+}
+
+test("branch owner lease has a bounded TTL, heartbeat extends it, and an expired owner cannot renew", async () => {
+  const storage = makeStorage();
+  const record = new TaskRecord({ storage }, {});
+  const post = (path, body) => record.fetch(new Request("https://task.internal" + path, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  }));
+  const owner = {
+    userId: "user-1", repo: "acme/repo", taskId: "task-owner-1",
+    branch: "code/task-owner-1", leaseId: "lease-owner-1", ttlMs: 30000,
+  };
+
+  const acquired = await post("/branch-lock/acquire", owner);
+  assert.equal(acquired.status, 200);
+  const lease = await acquired.json();
+  assert.ok(Number.isFinite(lease.expiresAt));
+  assert.ok(lease.expiresAt > Date.now());
+  assert.ok(lease.expiresAt <= Date.now() + 30000);
+
+  const heartbeat = await post("/branch-lock/heartbeat", owner);
+  assert.equal(heartbeat.status, 200);
+  const renewed = await heartbeat.json();
+  assert.ok(renewed.expiresAt > lease.expiresAt);
+
+  const originalNow = Date.now;
+  try {
+    Date.now = () => renewed.expiresAt + 1;
+    const staleHeartbeat = await post("/branch-lock/heartbeat", owner);
+    assert.equal(staleHeartbeat.status, 409);
+    const takeover = await post("/branch-lock/acquire", {
+      ...owner, userId: "user-2", taskId: "task-owner-2", branch: owner.branch, leaseId: "lease-owner-2",
+    });
+    assert.equal(takeover.status, 200);
+  } finally {
+    Date.now = originalNow;
+  }
+});
+
+test("Relay and Runner share main branch semantics: read-only main is allowed and main writes are denied", async () => {
+  const relay = await readFile(new URL("../../.github/workflows/controlled-workflow-dispatch-relay.yml", import.meta.url), "utf8");
+  const readOnlyMain = relayValidator(relay, workspaceInputs({ branch: "main", read_only: "true" }));
+  assert.equal(readOnlyMain.ok, true, readOnlyMain.stderr);
+
+  const mainWrite = relayValidator(relay, workspaceInputs({ branch: "main", read_only: "false" }));
+  assert.equal(mainWrite.ok, false);
+  assert.match(mainWrite.stderr, /relay_workspace_main_write_denied/);
+});
+
+test("Relay rejects read-only main when the read_only contract is missing or malformed", async () => {
+  const relay = await readFile(new URL("../../.github/workflows/controlled-workflow-dispatch-relay.yml", import.meta.url), "utf8");
+  const missingContract = relayValidator(relay, workspaceInputs({ branch: "main", read_only: "" }));
+  assert.equal(missingContract.ok, false);
+  assert.match(missingContract.stderr, /relay_workspace_read_only_invalid/);
+});
