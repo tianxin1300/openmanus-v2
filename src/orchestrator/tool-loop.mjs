@@ -30,7 +30,7 @@ import { getLatestEventSeq, enforceExecutionEvidence } from "./evidence-gate.mjs
 import { raceWithCancel } from "./cancel-race.mjs";
 import { ensureCallIds, foldToolCalls } from "./tool-loop-dedup.mjs";
 import { createDeltaQueue } from "./delta-queue.mjs";
-import { explicitNarration, isSlimReportRound, buildReportMessages } from "./tool-loop-report.mjs";
+import { explicitNarration, isSlimReportRound, buildReportMessages, fallbackReplyAfterTools } from "./tool-loop-report.mjs";
 export { emitThreadEvents };
 const MAX_TOOL_ROUNDS = 6;
 // Single agent loop: mount all allowed tools on every turn and let the model decide.
@@ -432,9 +432,11 @@ export async function runChatToolLoop({
   }
 
   if (!finalReply) {
+    // Empty model text (incl. ignored hallucinated tool_calls on the slim
+    // report round) still owes the user a human account of what ran.
     finalReply = lastPrResult
       ? summarizePrResult(lastPrResult)
-      : "已完成 " + executedCalls.length + " 轮工具调用，但模型未返回最终文字总结。";
+      : fallbackReplyAfterTools({ executedCalls, narration });
   }
 
   const nextBoundPr = lastPrResult ? prObjectFromReadback(lastPrResult) : null;

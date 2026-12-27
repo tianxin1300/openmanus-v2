@@ -116,12 +116,17 @@ test("PR2-2: command intent triggers workspace_exec directly (read-only no branc
   };
   await createTaskRecord(env, task);
   let execBranch = null;
-  let round = 0;
+  const roModelCalls = [];
   const roProvider = {
     provider: "stub", model: "s",
-    async completeDetailed() {
-      round += 1;
-      if (round === 1) return { text: "", tool_calls: [{ id: "ro-1", name: "workspace_exec", arguments: { commands: ["git branch --show-current"] } }] };
+    // Explicit command: round 0 is synthesized server-side without a model
+    // call, so the provider only sees the slim report round (no tools
+    // mounted). Key the mock off the call shape, not a round counter: a
+    // tools-mounted call would be the model deciding to exec, the no-tools
+    // call must answer with the human summary of the executed result.
+    async completeDetailed(_msgs, opts = {}) {
+      roModelCalls.push(opts.tools);
+      if (opts.tools) return { text: "", tool_calls: [{ id: "ro-1", name: "workspace_exec", arguments: { commands: ["git branch --show-current"] } }] };
       return { text: "当前分支为 main。", tool_calls: [] };
     },
   };
@@ -146,6 +151,7 @@ test("PR2-2: command intent triggers workspace_exec directly (read-only no branc
   assert.equal(execBranch, null, "git branch --show-current must take the direct API path, not the Runner");
   assert.equal(roBody.toolCalls?.[0]?.executionPath, "direct_api");
   assert.equal(roBody.awaitingToolApproval, undefined);
+  assert.deepEqual(roModelCalls, [undefined], "explicit command skips round-0 model call; only the no-tools report round runs");
   assert.match(roBody.reply, /main/);
 
   const wrProvider = {

@@ -324,9 +324,11 @@ test("provider HTTP failure returns status/body and retains the prewritten user 
     const responseBody = await response.text();
     console.log("CHAT_DIAGNOSTIC", response.status, responseBody);
     assert.equal(response.status, 500, responseBody);
-    // Single provider, single real attempt: the legacy provider_http_<status>
-    // code is preserved instead of a provider_all_unavailable wrapper.
-    assert.deepEqual(JSON.parse(responseBody), { error: "internal_error", message: "provider_http_401" });
+    // Entry layer humanizes machine codes (safeErrorMessage in src/index.mjs):
+    // the provider_http_401 code must not reach the user message. The raw
+    // provider status/errorCode stays in the turn_subrequests attempt log
+    // (turn-budget accounting), not in the reply or the persisted turn.
+    assert.deepEqual(JSON.parse(responseBody), { error: "internal_error", message: "请求失败，请重试。" });
     assert.equal(userWasPersistedBeforeProviderCall, true);
     const record = tasks.objects.get(objectKey)?.storage.map.get("task");
     assert.equal(record.messages.filter((item) => item.turnId === turnId && item.role === "user").length, 1);

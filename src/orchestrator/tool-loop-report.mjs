@@ -32,6 +32,38 @@ export function isSlimReportRound({ explicitExec = null, executedCalls = [] } = 
   return true;
 }
 
+// Human fallback when the model returns no final text after tools ran
+// (e.g. a slim report round hallucinates tool_calls, which the loop
+// ignores, with empty text; or the round budget runs out mid-task). The
+// reply must still tell the user what was actually done — never a
+// machine-toned "model returned no summary" line. A single successful
+// workspace_exec also surfaces its plain output, which is the answer the
+// user asked the command for.
+export function fallbackReplyAfterTools({ executedCalls = [], narration = "" } = {}) {
+  const done = (Array.isArray(executedCalls) ? executedCalls : [])
+    .filter((call) => call && !call.awaitingApproval && !call.deduplicated);
+  const prefix = narration ? narration + "\n\n" : "";
+  if (!done.length) return prefix + "这一步没能跑完，你再发一次，我接着处理。";
+  const describe = (call) => {
+    const cmds = (Array.isArray(call.args?.commands) ? call.args.commands : [])
+      .map((c) => String(c).trim()).filter(Boolean);
+    if (cmds.length) return "执行了 `" + cmds.join("`、`") + "`";
+    if (call.args?.pr_number) return "查了 PR #" + call.args.pr_number;
+    return "跑了 `" + String(call.tool || "工具") + "`";
+  };
+  const actions = done.slice(0, 3).map(describe).join("，")
+    + (done.length > 3 ? "，等 " + done.length + " 步" : "");
+  const failed = done.filter((call) => !call.ok).length;
+  const head = prefix + "我已经" + actions
+    + (failed === done.length ? "，但没跑通" : failed ? "，其中 " + failed + " 步没跑通" : "") + "。";
+  const only = done.length === 1 ? done[0] : null;
+  const output = only?.ok && only.tool === "workspace_exec"
+    ? String(only.result || "").trim().slice(0, 300) : "";
+  if (output && !output.includes("\n")) return head + "结果是 " + output + (/[。.!！?？]$/.test(output) ? "" : "。") + "需要我接着往下看的话，直接说一声。";
+  if (output) return head + "\n结果是：\n" + output + "\n需要我接着往下看的话，直接说一声。";
+  return head + "细节都在这轮的执行记录里，需要我接着往下看的话，直接说一声。";
+}
+
 const TOOL_CONTENT_CAP = 6000;
 
 // system + latest user + the assistant tool_calls / tool results of the last
