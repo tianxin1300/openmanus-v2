@@ -42,7 +42,7 @@ export async function withConversation(repo, taskId, options, send) {
   const id = conversationId || threadId;
   if (!id || !CONVERSATION_ID.test(id) || (threadId && conversationId && threadId !== conversationId)) {
     const error = new Error("请先打开或新建一条有效对话，再发送消息。");
-    error.code = "conversation_id_required";
+    error.code = id ? "conversation_id_invalid" : "conversation_id_required";
     throw error;
   }
   const conversation = { threadId: id, conversationId: id };
