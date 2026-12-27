@@ -392,9 +392,16 @@ jobs:
           set -euo pipefail
           SOURCE_FILE="$RUNNER_TEMP/workspace-exec-result-source"
           COUNT_FILE="$RUNNER_TEMP/workspace-exec-result-command-count"
-          if [ ! -f "$SOURCE_FILE" ] || [ ! -f "$COUNT_FILE" ]; then echo "::error::runner_result_collection_metadata_missing"; exit 1; fi
-          SANDBOX_RESULT_DIR="$(cat "$SOURCE_FILE")"
-          COMMAND_COUNT="$(cat "$COUNT_FILE")"
+          if [ ! -f "$SOURCE_FILE" ] || [ ! -f "$COUNT_FILE" ]; then
+            echo "::error::runner_result_collection_metadata_missing"
+            SANDBOX_RESULT_DIR="$(mktemp -d /tmp/workspace-exec-result.XXXXXX)"
+            COMMAND_COUNT=1
+            printf '%s\n' 'runner_result_collection_metadata_missing' > "$RUNNER_TEMP/workspace-exec-sandbox.stderr"
+            printf '%s\n' '1' > "$RUNNER_TEMP/workspace-exec-exit-code"
+          else
+            SANDBOX_RESULT_DIR="$(cat "$SOURCE_FILE")"
+            COMMAND_COUNT="$(cat "$COUNT_FILE")"
+          fi
           EXEC_STATUS=1
           if [ -f "$RUNNER_TEMP/workspace-exec-exit-code" ]; then EXEC_STATUS="$(cat "$RUNNER_TEMP/workspace-exec-exit-code")"; fi
           if ! [[ "$EXEC_STATUS" =~ ^[0-9]+$ ]]; then EXEC_STATUS=1; fi

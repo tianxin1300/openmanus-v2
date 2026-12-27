@@ -75,7 +75,10 @@ test("Runner result collection rejects symlinks, directories, and unexpected fil
       }
       const attempt = spawnSync(process.execPath, [collector.pathname, sandbox, result, "1"], { encoding: "utf8" });
       assert.notEqual(attempt.status, 0, kind);
-      assert.deepEqual(readdirSync(result), [], kind);
+      assert.deepEqual(readdirSync(result).sort(), ["command-0-stderr.log", "command-0-stdout.log", "workspace-exec-result.json"], kind);
+      const fallback = JSON.parse(readFileSync(join(result, "workspace-exec-result.json"), "utf8"));
+      assert.equal(fallback.ok, false, kind);
+      assert.match(fallback.collectorError, /runner_result_/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -101,7 +104,7 @@ test("Runner result collection refuses to overwrite a pre-populated RESULT_DIR",
   }
 });
 
-test("Runner result collection fails closed when commands ran but sandbox produced no logs", () => {
+test("Runner result collection preserves a terminal failure record when the sandbox produced no logs", () => {
   const root = mkdtempSync(join(tmpdir(), "runner-result-empty-"));
   const sandbox = join(root, "sandbox");
   const result = join(root, "result");
@@ -111,9 +114,30 @@ test("Runner result collection fails closed when commands ran but sandbox produc
     writeFileSync(join(sandbox, "workspace-exec-result.json"), JSON.stringify({ results: [{ exitCode: 0 }] }));
     const attempt = spawnSync(process.execPath, [collector.pathname, sandbox, result, "1"], { encoding: "utf8" });
     assert.notEqual(attempt.status, 0);
-    assert.match(attempt.stderr, /runner_result_command_logs_missing/);
-    assert.deepEqual(readdirSync(result), []);
+    assert.deepEqual(readdirSync(result).sort(), ["command-0-stderr.log", "command-0-stdout.log", "workspace-exec-result.json"]);
+    const fallback = JSON.parse(readFileSync(join(result, "workspace-exec-result.json"), "utf8"));
+    assert.equal(fallback.exitCode, 1);
+    assert.equal(fallback.collectorError, "runner_result_command_logs_missing");
+    assert.match(fallback.stderr, /runner_result_command_logs_missing/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+test("Runner collection synthesizes stdout/stderr and preserves the shell exit code when metadata is missing", () => {
+  const root = mkdtempSync(join(tmpdir(), "runner-result-metadata-missing-"));
+  const sandbox = join(root, "sandbox");
+  const result = join(root, "result");
+  const stderr = join(root, "sandbox.stderr");
+  try {
+    mkdirSync(sandbox);
+    mkdirSync(result);
+    writeFileSync(stderr, "sudo: unable to execute sandbox process: Permission denied");
+    const attempt = spawnSync(process.execPath, [collector.pathname, join(root, "missing"), result, "1", "127", stderr], { encoding: "utf8" });
+    assert.notEqual(attempt.status, 0);
+    const data = JSON.parse(readFileSync(join(result, "workspace-exec-result.json"), "utf8"));
+    assert.equal(data.exitCode, 127);
+    assert.match(data.stderr, /Permission denied/);
+    assert.ok(readdirSync(result).includes("command-0-stdout.log"));
+    assert.ok(readdirSync(result).includes("command-0-stderr.log"));
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

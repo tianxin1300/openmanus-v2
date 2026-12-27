@@ -42,7 +42,7 @@ test("live verifier requests tools/list with a bearer token and validates the ex
     token: "fixture-token-never-logged",
     fetchImpl: async (url, init) => {
       request = { url, init };
-      return new Response(JSON.stringify({ jsonrpc: "2.0", id: "production-tools-list", result: { tools: names.map((name) => ({ name })) } }), {
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: "production-tools-list", result: { tools: TOOLS } }), {
         status: 200,
         headers: { "content-type": "application/json" }
       });
