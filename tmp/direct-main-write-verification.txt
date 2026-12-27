@@ -1,1 +1,1 @@
-Temporary verification marker for credential-gated direct main write. Remove after smoke recovery validation.
+Intentional smoke failure injection; expected to be rolled back automatically.
