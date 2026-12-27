@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { createTaskRecord, diagnoseTaskRecords, getTaskRecord, listTaskRecords } from "../../src/workflow/task-store.mjs";
 import { handleChatTurn } from "../../src/orchestrator/chat-turn.mjs";
+import { diagnoseTaskIndex } from "../../src/orchestrator/tasks.mjs";
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 
 const USER = { userId: "conversation-owner", actorId: "conversation-owner", actorType: "user", authnMethod: "cloudflare-access", email: "owner@example.com" };
