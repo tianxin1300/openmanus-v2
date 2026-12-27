@@ -445,7 +445,7 @@ export async function executeWorkspaceTool({
   const afterSha = execResult?.afterSha || (await adapter.getBranchHead()) || beforeSha;
   const changedPaths = Array.isArray(execResult?.changedPaths) ? execResult.changedPaths : [];
   const execStatus = execResult?.status || "completed";
-  const streamed = await closeRunnerClaim(env, task, callId);
+  const streamed = await closeRunnerClaim(env, { ...task, branch: execBranch }, callId);
   if (execResult?.claimReason && !warnings.some((w) => w.code === execResult.claimReason)) {
     const isMissingToken = /missing_access|missing_claim|token_missing/.test(execResult.claimReason);
     warnings.push({ code: execResult.claimReason, message: isMissingToken ? "推送令牌缺失或认领凭据未配置（" + execResult.claimReason + "），已保留最终日志尾部兜底。" : "Runner 认领失败（" + execResult.claimReason + "），已保留最终日志尾部兜底。" });
