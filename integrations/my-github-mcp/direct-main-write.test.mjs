@@ -13,11 +13,17 @@ test("validates a repository, signed actor and unique paths", () => {
   assert.deepEqual(result.paths, ["src/a.mjs"]);
 });
 
-test("rejects protected paths, duplicates and malformed expected SHA", () => {
-  const base = { repo:"owner/repo", expectedSha:sha, actor:"operator",
-    changes:[{path:".github/workflows/deploy.yml",operation:"upsert",content:"x"}] };
-  assert.throws(() => validateMainWrite(base), /protected_path_denied/);
-  assert.throws(() => validateMainWrite({...base, expectedSha:"bad", changes:[{path:"a",operation:"delete"}]}), /expected_main_sha_invalid/);
+test("allows workflow source while keeping secret and credential paths protected", () => {
+  const base = { repo:"owner/repo", expectedSha:sha, actor:"operator" };
+  assert.deepEqual(validateMainWrite({...base, changes:[{path:".github/workflows/deploy.yml",operation:"upsert",content:"x"}]}).paths, [".github/workflows/deploy.yml"]);
+  for (const path of [".github/workflows/secrets.yml", "integrations/my-github-mcp/credentials.json", "config/private-key.pem", ".env.production"]) {
+    assert.throws(() => validateMainWrite({...base, changes:[{path,operation:"upsert",content:"x"}]}), /protected_path_denied/);
+  }
+});
+
+test("rejects duplicate paths and malformed expected SHA", () => {
+  const base = { repo:"owner/repo", expectedSha:sha, actor:"operator", changes:[{path:"a",operation:"delete"}] };
+  assert.throws(() => validateMainWrite({...base, expectedSha:"bad"}), /expected_main_sha_invalid/);
   assert.throws(() => validateMainWrite({...base, changes:[{path:"a",operation:"delete"},{path:"a",operation:"delete"}]}), /duplicate_change_path/);
 });
 

@@ -1,5 +1,5 @@
 const SHA = /^[0-9a-f]{40}$/i;
-const FORBIDDEN = /(^|\/)(?:\.env(?:$|[./])|\.github\/workflows\/[^/]+|secrets?(?:\/|$)|credentials?(?:\/|$)|private(?:\/|$)|certs?(?:\/|$)|keys?(?:\/|$))|\.(?:pem|p12|pfx|key|keystore|jks)$/i;
+const FORBIDDEN = /(^|\/)(?:\.env(?:$|[./])|secrets?(?:\/|$)|credentials?(?:\/|$)|private(?:\/|$)|certs?(?:\/|$)|keys?(?:\/|$)|[^/]*(?:secret|credential|access[-_]?token|private[-_]?key)[^/]*)|\.(?:pem|p12|pfx|key|keystore|jks)$/i;
 
 export function validateMainWrite({ repo, expectedSha, changes, actor }) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(repo || ""))) throw new Error("repository_invalid");
@@ -10,7 +10,7 @@ export function validateMainWrite({ repo, expectedSha, changes, actor }) {
   for (const change of changes) {
     const path = String(change?.path || "");
     if (!path || path.length > 500 || path.startsWith("/") || path.split("/").some(part => !part || part === "." || part === "..")) throw new Error("change_path_invalid");
-    if (FORBIDDEN.test(path) || path === ".github/workflows" || path.startsWith(".github/workflows/")) throw new Error("protected_path_denied:" + path);
+    if (FORBIDDEN.test(path) || path === ".github/workflows") throw new Error("protected_path_denied:" + path);
     if (paths.has(path)) throw new Error("duplicate_change_path:" + path);
     paths.add(path);
     if (!["upsert", "delete"].includes(change.operation)) throw new Error("change_operation_invalid:" + path);
