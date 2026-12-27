@@ -1423,7 +1423,18 @@ async function callTool(name, args, context, env) {
           return value.data;
         }
       },
-      smoke: async () => ({ ok:false, reason:"smoke_runner_not_configured" })
+      smoke: async commitSha => {
+        const [ref, commit] = await Promise.all([
+          gh("/repos/" + repo + "/git/ref/heads/main", token),
+          gh("/repos/" + repo + "/git/commits/" + commitSha, token)
+        ]);
+        if (!ref.response.ok || !commit.response.ok ||
+            ref.data?.object?.sha !== commitSha ||
+            !/^[0-9a-f]{40}$/.test(String(commit.data?.tree?.sha || ""))) {
+          return { ok:false, reason:"post_write_integrity_smoke_failed" };
+        }
+        return { ok:true, main_sha:commitSha, tree_sha:commit.data.tree.sha };
+      }
     });
     return { content:[{type:"text",text:JSON.stringify(result)}] };
   }
