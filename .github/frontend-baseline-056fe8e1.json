@@ -108,6 +108,16 @@
       "currentMainSha256": "1192e9ee769ac2a6ead21e8174ec56f1ac8a7aa407e76521d4cafba860efe7e2",
       "baselineSha256": "",
       "reason": "Five production fault fixes 2026-12-27: conversation switch transaction (epoch/abort/skeleton/no cache preview), message seq ordering and real timestamps, rotation notice once"
+    },
+    "frontend/js/assistant-stream.mjs": {
+      "currentMainSha256": "67bfcb48f188cea2426bc12534dce006ce51a38ae9955d3f93575e6dfc06946f",
+      "baselineSha256": null,
+      "reason": "Devin 式流式气泡抽取：assistant.delta 按 turn/round/offset 去重逐字追加，单行工作摘要挂气泡内，最终消息替换为 Markdown 渲染"
+    },
+    "frontend/js/send-queue.mjs": {
+      "currentMainSha256": "e583609f043092953979e98dbe2fd083234eae146abc8313cfaec8cc2e91d2c1",
+      "baselineSha256": null,
+      "reason": "发送队列抽取：运行中提交的消息排队不丢、保留原 turnId 在本轮结束后自动发出，加载中未接受时保留输入文本"
     }
   }
 }

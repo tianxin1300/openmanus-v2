@@ -13,7 +13,7 @@ const locCi = (s) => CI_LABELS[String(s || "").toLowerCase()] || "处理中";
 const isPanelFinished = (status, deployStatus = null, lastTurnStatus = null) => (status === "CHAT" && Boolean(lastTurnStatus && lastTurnStatus !== "pending")) || (isTerminalStatus(status) && !isAwaitingApproval(status) && deployStatus !== "pending");
 const isPanelRunning = (status, deployStatus = null, lastTurnStatus = null) => !isPanelFinished(status, deployStatus, lastTurnStatus) && !isAwaitingApproval(status);
 export const stripAnsi = (value) => String(value ?? "").replace(/\u001B\[[0-?]*[ -/]*[@-~]/g, "");
-const READ_TOOL_RE = /^(?:read_file|get_file|get_file_contents|view_file|cat_file)$/i, SEARCH_TOOL_RE = /^(?:search_code|search_issues|search_repos|search_prs|find_files|grep|search_files)$/i, EDIT_TOOL_RE = /^(?:write_file|create_file|update_file|patch_file|edit_file|workspace_edit)$/i;
+const READ_TOOL_RE = /^(?:read_file|get_file|get_file_contents|view_file|cat_file|list_directory|list_files)$/i, SEARCH_TOOL_RE = /^(?:search(?:_.*)?|find_files|grep)$/i, EDIT_TOOL_RE = /^(?:write_file|create_file|update_file|patch_file|edit_file|workspace_edit)$/i;
 export function classifyActionKind({ type = "", tool = "", command = "", kind = "" } = {}) {
   if (["thought", "command", "read", "search", "edit", "mcp"].includes(kind)) return kind;
   if (type === "thought") return "thought";
@@ -23,17 +23,34 @@ export function classifyActionKind({ type = "", tool = "", command = "", kind = 
 }
 export function formatActionLabel(step = {}) {
   const title = stripAnsi(step.title || "").trim();
+  const path = stripAnsi(step.path || "").trim(), query = stripAnsi(step.query || "").trim();
+  const tool = stripAnsi(step.tool || "").trim(), branch = stripAnsi(step.branch || "").trim();
   const kind = step.kind || "";
-  if (kind === "thought") { const sec = Math.max(1, Math.round((Number(step.durationMs) || 1000) / 1000)); return `Thought for ${sec}s`; }
+  // Thought duration is only ever shown from a real durationMs; never invent 1s.
+  if (kind === "thought") { const ms = Number(step.durationMs); return Number.isFinite(ms) && ms > 0 ? `Thought for ${Math.max(1, Math.round(ms / 1000))}s` : "Thought"; }
   if (kind === "command") return title ? `Ran ${title}` : "Ran command";
-  if (kind === "read") return `Read ${step.path || title || "file"}`;
-  if (kind === "search") return `Searched ${step.query || title || "query"}`;
-  if (kind === "edit") { const diff = (typeof step.additions === "number" || typeof step.deletions === "number") ? ` +${step.additions ?? 0} -${step.deletions ?? 0}` : ""; return `Edited ${step.path || title || "file"}${diff}`; }
-  if (kind === "mcp" && step.tool) return `Called ${step.tool} on MCP${step.path ? " · " + step.path : step.branch ? " · " + step.branch : ""}`;
+  if (kind === "read") return `Read ${path || title || "file"}`;
+  if (kind === "search") return `Searched ${query || title || "query"}`;
+  if (kind === "edit") { const diff = (typeof step.additions === "number" || typeof step.deletions === "number") ? ` +${step.additions ?? 0} -${step.deletions ?? 0}` : ""; return `Edited ${path || title || "file"}${diff}`; }
+  if (kind === "mcp" && tool) return `Called ${tool} on MCP${path ? " · " + path : branch ? " · " + branch : ""}`;
   return title || t("bgStepFallback");
 }
 export function formatWorkDuration(seconds) { const s = Math.max(0, Math.round(Number(seconds) || 0)); return s >= 60 ? `${Math.floor(s / 60)}分${s % 60}秒` : `${s}秒`; }
-export function aggregateFileDiff(state) { let additions = 0, deletions = 0, hasDiff = false; for (const step of state?.steps || []) { if (typeof step.additions === "number" && step.additions >= 0) { additions += step.additions; hasDiff = true; } if (typeof step.deletions === "number" && step.deletions >= 0) { deletions += step.deletions; hasDiff = true; } } return { additions, deletions, hasDiff }; }
+export function aggregateFileDiff(state) {
+  // Task-level diff (summary.diff) is authoritative when present; summing
+  // step stats on top of it would double-count the same file edits.
+  if (state?.diffStats?.hasDiff) return state.diffStats;
+  let additions = 0, deletions = 0, hasDiff = false;
+  for (const step of state?.steps || []) { if (typeof step.additions === "number" && step.additions >= 0) { additions += step.additions; hasDiff = true; } if (typeof step.deletions === "number" && step.deletions >= 0) { deletions += step.deletions; hasDiff = true; } }
+  return { additions, deletions, hasDiff };
+}
+function diffStatsOf(summary = {}) {
+  let additions = 0, deletions = 0, hasDiff = false;
+  const add = (a, d) => { if (typeof a === "number" && a >= 0) { additions += a; hasDiff = true; } if (typeof d === "number" && d >= 0) { deletions += d; hasDiff = true; } };
+  if (Array.isArray(summary.diff)) for (const f of summary.diff) add(f?.additions, f?.deletions);
+  add(summary.additions, summary.deletions);
+  return hasDiff ? { additions, deletions, hasDiff } : null;
+}
 export function formatWorkSummaryText(state, nowMs = Date.now()) {
   const firstStepMs = (state?.steps || []).reduce((m, st) => (Number.isFinite(st.startedAt) && st.startedAt < m ? st.startedAt : m), Infinity);
   const startMs = Number.isFinite(state?.turnStartedAt) ? state.turnStartedAt : (Number.isFinite(firstStepMs) ? firstStepMs : nowMs);
@@ -46,8 +63,10 @@ export function formatWorkSummaryText(state, nowMs = Date.now()) {
   if (isAwaitingApproval(state?.status)) return { label: `等待批准 ${dur}`, diff, diffText, running: false };
   if (done) return { label: `工作了${dur}`, diff, diffText, running: false };
   const current = [...(state?.steps || [])].reverse().find((step) => step.status === "in_progress");
-  const action = current ? formatActionLabel(current) : "";
-  return { label: action ? `${action} · ${dur}` : `正在工作 ${dur}`, diff, diffText, running: true };
+  const rawAction = current ? formatActionLabel(current) : "";
+  const action = rawAction.length > 60 ? rawAction.slice(0, 59) + "…" : rawAction;
+  // Devin line: 正在工作 Xs first, current action only as a short suffix.
+  return { label: action ? `正在工作 ${dur} · ${action}` : `正在工作 ${dur}`, diff, diffText, running: true };
 }
 function pushUniqueLines(target, lines, seenSet = null) {
   for (const raw of lines) {
@@ -86,6 +105,11 @@ function upsertStep(state, key, patch) {
   // helper events (e.g. command.finished without durationMs must not
   // erase it and force a recompute from a shifted start).
   const { startedAt, durationMs, durationSource, ...rest } = patch;
+  // Out-of-order delivery: once the whole tool_call finished, a late
+  // started event must not flip its single row back to in_progress (title
+  // still fills in). Per-command finishes do not set callFinished, so the
+  // next command of a multi-command exec can still mark the row running.
+  if (step.callFinished && rest.status === "in_progress") delete rest.status;
   Object.assign(step, rest);
   if (Number.isFinite(startedAt)) step.startedAt = Math.min(step.startedAt || startedAt, startedAt);
   if (Number.isFinite(durationMs) && !(step.durationFromExec && durationSource !== "exec")) {
@@ -119,7 +143,8 @@ export function createTaskState(summary = {}) {
     turnStartedAt: Number.isFinite(createdMs) ? createdMs : null,
     turnFinishedAt: null,
     lastSeq: 0, execCommandCounts: {}, startedCommandKeys: {}, toolMountCount: null,
-    steps: [], lines: [], systemLogs: [], seenLogBatches: new Set(), streamWarning: null, streamingText: "",
+    steps: [], lines: [], systemLogs: [], seenLogBatches: new Set(), streamWarning: null, streamingText: "", streamingOffset: 0,
+    diffStats: diffStatsOf(summary),
   };
   return summary.streamWarning ? applyTaskSummary(state, { streamWarning: summary.streamWarning }) : state;
 }
@@ -157,7 +182,7 @@ export function reduceTaskEvent(state, event) {
     });
   } else if (event.type === "exec.finished") {
     const key = stepKeyForCall(call, event.seq);
-    const patch = { toolCallId: call, status: data.status === "completed" ? "completed" : "failed", durationMs: data.durationMs ?? null, durationSource: "exec", finishedAt: atMs };
+    const patch = { toolCallId: call, status: data.status === "completed" ? "completed" : "failed", durationMs: data.durationMs ?? null, durationSource: "exec", finishedAt: atMs, callFinished: true };
     if (data.afterSha) patch.commitSha = String(data.afterSha).slice(0, 8);
     if (data.runUrl) patch.url = data.runUrl;
     upsertStep(state, key, patch);
@@ -202,6 +227,7 @@ export function reduceTaskEvent(state, event) {
       toolCallId: call, kind, tool, query,
       ...(existing?.title?.includes(" && ") && !title.includes(" && ") ? {} : { title }),
       status: event.type === "tool.call.deduplicated" ? (data.ok === false ? "failed" : "completed") : "in_progress",
+      ...(event.type === "tool.call.deduplicated" ? { callFinished: true } : {}),
       startedAt: atMs, path, branch,
       ...(event.type === "tool.call.deduplicated" ? { durationMs: data.durationMs ?? 0, finishedAt: atMs } : {}),
     });
@@ -216,7 +242,7 @@ export function reduceTaskEvent(state, event) {
     const commands = Array.isArray(data.commands) ? data.commands : [];
     const patch = {
       toolCallId: call, kind: existing?.kind || (tool === "workspace_exec" ? "command" : classifyActionKind({ tool })), tool,
-      status: ok ? "completed" : "failed", finishedAt: atMs,
+      status: ok ? "completed" : "failed", finishedAt: atMs, callFinished: true,
       durationMs: Number.isFinite(data.durationMs) ? data.durationMs : null, durationSource: "tool",
       ...(commands.length && !existing?.title ? { title: commands.join(" && ") } : {}),
     };
@@ -243,14 +269,32 @@ export function reduceTaskEvent(state, event) {
     });
     if (data.patch_blob_sha) pushUniqueLines(step.lines, ["patch_blob_sha: " + data.patch_blob_sha], step.seenLines);
   } else if (event.type === "thought") {
-    upsertStep(state, `thought:${call || event.seq}`, { toolCallId: call, kind: "thought", title: stripAnsi(data.text || ""), status: "completed", durationMs: data.durationMs ?? 1000, durationSource: "thought", startedAt: atMs, finishedAt: atMs });
+    // No real reasoning duration on the event -> no Thought row at all.
+    if (Number.isFinite(data.durationMs) && data.durationMs > 0) {
+      upsertStep(state, `thought:${call || event.seq}`, { toolCallId: call, kind: "thought", title: stripAnsi(data.text || ""), status: "completed", durationMs: data.durationMs, durationSource: "thought", startedAt: atMs, finishedAt: atMs });
+    }
   } else if (event.type === "assistant.delta") {
     const round = Number.isSafeInteger(data.round) ? data.round : (state.streamingRound || 0);
-    if (round > (state.streamingRound || 0) && state.streamingText && !state.streamingText.endsWith("\n\n")) {
-      state.streamingText += state.streamingText.endsWith("\n") ? "\n" : "\n\n";
+    if (round < (state.streamingRound || 0)) return state;
+    if (round > (state.streamingRound || 0)) {
+      state.streamingOffset = 0;
+      if (state.streamingText && !state.streamingText.endsWith("\n\n")) {
+        state.streamingText += state.streamingText.endsWith("\n") ? "\n" : "\n\n";
+      }
     }
     state.streamingRound = Math.max(state.streamingRound || 0, round);
-    state.streamingText = (state.streamingText || "") + String(data.text || "");
+    // Same offset dedupe as assistant-stream: replayed/overlapping chunks
+    // (e.g. SSE replay after reconnect) must not duplicate text.
+    const chunk = String(data.text || "");
+    const offset = Number.isSafeInteger(data.offset) ? data.offset : null;
+    let slice = chunk;
+    if (offset !== null) {
+      const applied = state.streamingOffset || 0;
+      if (offset + chunk.length <= applied) return state;
+      if (offset < applied) slice = chunk.slice(applied - offset);
+      state.streamingOffset = Math.max(applied, offset + chunk.length);
+    } else state.streamingOffset = (state.streamingOffset || 0) + chunk.length;
+    state.streamingText = (state.streamingText || "") + slice;
   } else if (event.type === "task.spawned") {
     upsertStep(state, `spawn:${event.seq}`, { toolCallId: call, title: `子任务 ${String(data.spawnedTaskId || "").slice(0, 12)}`, status: "completed", finishedAt: atMs });
   }
@@ -265,6 +309,7 @@ export function applyTaskSummary(state, summary = {}) {
   if (summary.customTitle || summary.instruction) state.title = summary.customTitle || summary.instruction;
   if (summary.createdAt && !state.createdAt) state.createdAt = summary.createdAt;
   if (summary.turnId && state.turnId !== summary.turnId) state.turnId = summary.turnId;
+  const stats = diffStatsOf(summary); if (stats) state.diffStats = stats;
   if (summary.streamWarning && state.streamWarning !== summary.streamWarning) {
     state.streamWarning = stripAnsi(summary.streamWarning);
     pushUniqueLines(state.systemLogs, [state.streamWarning]);
@@ -395,7 +440,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
       state.steps = []; state.lines = []; state.systemLogs = []; state.streamWarning = null;
       state.execCommandCounts = {}; state.startedCommandKeys = {}; state.seenLogBatches = new Set();
       state.turnId = opts.turnId || ""; state.createdAt = now; state.turnStartedAt = nowMs; state.turnFinishedAt = null;
-      state.finishedAt = null; state.status = "RUNNING"; state.lastTurnStatus = "running"; state.streamingText = ""; state.streamingRound = 0;
+      state.finishedAt = null; state.status = "RUNNING"; state.lastTurnStatus = "running"; state.streamingText = ""; state.streamingRound = 0; state.streamingOffset = 0; state.diffStats = null;
     }
     openState.delete(taskId); openStepsByTask.delete(taskId); hosts.delete(taskId); stopTimerIfIdle();
   }

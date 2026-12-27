@@ -143,16 +143,26 @@ export function enhanceMarkdownTables(root) {
     const table = el("table", "md-table"), thead = el("thead"), htr = el("tr");
     for (const c of cells(lines[0])) htr.append(el("th", "", c)); thead.append(htr); table.append(thead);
     const tbody = el("tbody");
-    for (let i = 2; i < lines.length; i += 1) { if (!lines[i].includes("|")) break; const tr = el("tr"); for (const c of cells(lines[i])) tr.append(el("td", "", c)); tbody.append(tr); }
+    let i = 2;
+    for (; i < lines.length; i += 1) { if (!lines[i].includes("|")) break; const tr = el("tr"); for (const c of cells(lines[i])) tr.append(el("td", "", c)); tbody.append(tr); }
     table.append(tbody);
-    if (typeof child.replaceWith === "function") child.replaceWith(table); else { const idx = root.children.indexOf(child); if (idx !== -1) root.children[idx] = table; }
+    // Text after the table in the same paragraph (no blank line) is kept as
+    // a following paragraph instead of being dropped with the table lines.
+    // All cell/paragraph text goes through textContent, so no HTML injection.
+    const rest = lines.slice(i).join("\n").trim();
+    const restEl = rest ? el("p", "", rest) : null;
+    if (typeof child.replaceWith === "function") child.replaceWith(...(restEl ? [table, restEl] : [table]));
+    else { const idx = root.children.indexOf(child); if (idx !== -1) root.children.splice(idx, 1, ...(restEl ? [table, restEl] : [table])); }
   }
   return root;
 }
 export function enhanceAssistantMessage(msgEl, generatedFiles = []) {
   if (!msgEl) return msgEl;
   const body = msgEl.querySelector?.(".msg-body"); if (body) enhanceMarkdownTables(body);
-  if (Array.isArray(generatedFiles) && generatedFiles.length) {
+  // Attachment cards hang below the body (never paste the full document
+  // into the message text); re-enhancing the same element must not stack
+  // duplicate cards.
+  if (Array.isArray(generatedFiles) && generatedFiles.length && !msgEl.querySelector?.(".doc-attach-card")) {
     const cards = generatedFiles.map((f) => createDocAttachmentCard(f));
     if (body?.after) body.after(...cards); else msgEl.append?.(...cards);
   }

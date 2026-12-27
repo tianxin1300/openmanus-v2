@@ -86,14 +86,15 @@ test("single-line work summary formats live/done duration + file diff, aligns by
   assert.ok(state.systemLogs.includes("minor noise"));
   const live = formatWorkSummaryText(state, Date.parse("2026-01-01T00:00:12.000Z"));
   assert.equal(live.running, true);
-  // Running label is dynamic: current in-progress action + elapsed seconds.
-  assert.equal(live.label, "Ran echo b · 12秒");
+  // Devin running line: 正在工作 Xs first, current action as short suffix.
+  assert.equal(live.label, "正在工作 12秒 · Ran echo b");
   assert.equal(live.diffText, " +21 -7");
   reduceTaskEvent(state, { seq: 11, type: "status", at: "2026-01-01T00:03:51.000Z", data: { from: "EXECUTING", to: "DELIVERED" } });
   const done = formatWorkSummaryText(state, Date.parse("2026-01-01T00:05:00.000Z"));
   assert.equal(done.running, false);
   assert.equal(done.label, "工作了3分51秒");
   assert.equal(done.diffText, " +21 -7");
+  assert.equal(done.label + done.diffText, "工作了3分51秒 +21 -7");
   assert.equal(state.steps.some((s) => s.status === "in_progress"), false);
 });
 function extractRunnerScripts() {

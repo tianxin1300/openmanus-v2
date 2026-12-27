@@ -7,7 +7,7 @@ import { ResilientProvider, clearProviderNegativeCache } from "../../src/provide
 import { ProviderHttpError } from "../../src/providers/keys.mjs";
 import { getProvider } from "../../src/providers/index.mjs";
 import { createAssistantStream } from "../../frontend/js/assistant-stream.mjs";
-import { createTaskState, reduceTaskEvent, createWorkSummary, formatWorkSummaryText } from "../../frontend/js/task-panel.mjs";
+import { createTaskState, reduceTaskEvent, createWorkSummary, formatWorkSummaryText, formatActionLabel, classifyActionKind, applyTaskSummary } from "../../frontend/js/task-panel.mjs";
 import { createSendQueue } from "../../frontend/js/send-queue.mjs";
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
@@ -251,7 +251,7 @@ test("assistant stream appends rounds as paragraphs and hasWork only counts tool
   ws.event("t-work", { seq: 3, type: "tool.call.started", data: { toolCallId: "tc-1", tool: "workspace_exec", commands: ["git branch"] } });
   assert.equal(ws.hasWork("t-work"), true);
   const running = formatWorkSummaryText(ws.state("t-work"), Date.now() + 3000);
-  assert.match(running.label, /^Ran git branch · /);
+  assert.match(running.label, /^正在工作 \d+秒 · Ran git branch$/);
   const state = createTaskState({ taskId: "t-done", repo: "o/r", status: "CHAT", createdAt: "2026-01-01T00:00:00.000Z" });
   reduceTaskEvent(state, { seq: 1, type: "tool.call.finished", at: "2026-01-01T00:00:05.000Z", data: { toolCallId: "tc-9", tool: "workspace_exec", ok: true, durationMs: 5000 } });
   state.finishedAt = "2026-01-01T00:00:05.000Z";
@@ -340,4 +340,99 @@ test("backend returns 202 queued for a second turn while one is pending and stor
   assert.equal(stored.lastTurnId, pendingTurnId, "queued turn must not overwrite lastTurnId");
   assert.equal(stored.messages.length, 1, "queued user message is not stored until resend");
   assert.equal(stored.messages.some((m) => m.turnId === queuedTurnId), false);
+});
+
+test("Devin action labels map by tool name and thought never fabricates a duration", () => {
+  assert.equal(classifyActionKind({ tool: "workspace_exec", command: "git branch" }), "command");
+  assert.equal(classifyActionKind({ tool: "get_file" }), "read");
+  assert.equal(classifyActionKind({ tool: "list_directory" }), "read");
+  assert.equal(classifyActionKind({ tool: "search_code" }), "search");
+  assert.equal(classifyActionKind({ tool: "get_pr" }), "mcp");
+  assert.equal(formatActionLabel({ kind: "read", path: "frontend/js/app.mjs" }), "Read frontend/js/app.mjs");
+  assert.equal(formatActionLabel({ kind: "search", query: "rotationFor" }), "Searched rotationFor");
+  assert.equal(formatActionLabel({ kind: "mcp", tool: "get_pr" }), "Called get_pr on MCP");
+  assert.equal(formatActionLabel({ kind: "thought" }), "Thought", "no duration -> no invented seconds");
+  const state = createTaskState({ taskId: "t-thought", repo: "o/r", status: "EXECUTING" });
+  reduceTaskEvent(state, { seq: 1, type: "thought", data: { text: "thinking" } });
+  assert.equal(state.steps.length, 0, "thought without durationMs creates no row");
+  reduceTaskEvent(state, { seq: 2, type: "thought", data: { durationMs: 1000 } });
+  assert.equal(formatActionLabel(state.steps[0]), "Thought for 1s");
+  reduceTaskEvent(state, { seq: 3, type: "tool.call.started", data: { toolCallId: "tc-dir", tool: "list_directory", args: JSON.stringify({ path: "frontend/js" }) } });
+  assert.equal(formatActionLabel(state.steps.find((s) => s.key === "tool:tc-dir")), "Read frontend/js");
+});
+
+test("out-of-order finished, late started/output and duplicate events stay one row per tool_call id", () => {
+  const state = createTaskState({ taskId: "t-ooo", repo: "o/r", status: "EXECUTING", createdAt: "2026-01-01T00:00:00.000Z" });
+  // finished arrives before started/output for the same call id.
+  reduceTaskEvent(state, { seq: 1, type: "tool.call.finished", at: "2026-01-01T00:00:04.000Z", data: { toolCallId: "tc-x", tool: "workspace_exec", ok: true, commands: ["git branch"], durationMs: 4000, result: "main" } });
+  reduceTaskEvent(state, { seq: 2, type: "tool.call.started", at: "2026-01-01T00:00:01.000Z", data: { toolCallId: "tc-x", tool: "workspace_exec", commands: ["git branch"] } });
+  reduceTaskEvent(state, { seq: 3, type: "output", data: { toolCallId: "tc-x", index: 0, stream: "stdout", lines: ["\u001b[32mmain\u001b[0m"] } });
+  // Duplicate finished (new seq, same call id + same result) must not add a row or duplicate lines.
+  reduceTaskEvent(state, { seq: 4, type: "tool.call.finished", at: "2026-01-01T00:00:04.000Z", data: { toolCallId: "tc-x", tool: "workspace_exec", ok: true, commands: ["git branch"], durationMs: 4000, result: "main" } });
+  const rows = state.steps.filter((s) => s.toolCallId === "tc-x");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].key, "tool:tc-x");
+  assert.equal(rows[0].status, "completed", "late started must not flip a finished row back to running");
+  assert.equal(formatActionLabel(rows[0]), "Ran git branch");
+  assert.deepEqual(rows[0].lines, ["main"]);
+  // A second call's output never lands in the first call's row.
+  reduceTaskEvent(state, { seq: 5, type: "output", data: { toolCallId: "tc-y", index: 0, stream: "stdout", lines: ["from-y"] } });
+  assert.deepEqual(state.steps.find((s) => s.key === "tool:tc-y").lines, ["from-y"]);
+  assert.deepEqual(rows[0].lines, ["main"]);
+});
+
+test("assistant delta offset dedupe drops replayed and overlapping chunks", () => {
+  const body = { textContent: "" };
+  const element = { dataset: {}, classList: { add() {}, remove() {} }, querySelector: () => body, remove() {} };
+  const stream = createAssistantStream({ container: { append() {}, querySelector: () => null }, createElement: () => element });
+  stream.begin("turn-dedupe");
+  assert.equal(stream.applyDelta({ text: "好，我查", turnId: "turn-dedupe", round: 0, offset: 0 }), true);
+  assert.equal(stream.applyDelta({ text: "好，我查", turnId: "turn-dedupe", round: 0, offset: 0 }), false, "full replay dropped");
+  assert.equal(stream.applyDelta({ text: "查一下。", turnId: "turn-dedupe", round: 0, offset: 3 }), true, "overlap trimmed");
+  assert.equal(body.textContent, "好，我查一下。");
+  const state = createTaskState({ taskId: "t-delta", repo: "o/r", status: "RUNNING" });
+  reduceTaskEvent(state, { seq: 1, type: "assistant.delta", data: { text: "好，我查", round: 0, offset: 0 } });
+  reduceTaskEvent(state, { seq: 2, type: "assistant.delta", data: { text: "查一下。", round: 0, offset: 3 } });
+  assert.equal(state.streamingText, "好，我查一下。");
+});
+
+test("summary line takes +N -M from task diff without double-counting step stats", () => {
+  const state = createTaskState({ taskId: "t-diff", repo: "o/r", status: "EXECUTING", createdAt: "2026-01-01T00:00:00.000Z" });
+  reduceTaskEvent(state, { seq: 1, type: "tool.call.finished", at: "2026-01-01T00:00:05.000Z", data: { toolCallId: "tc-e", tool: "update_file", ok: true, result: JSON.stringify({ additions: 21, deletions: 7 }) } });
+  applyTaskSummary(state, { status: "DELIVERED", updatedAt: "2026-01-01T00:03:51.000Z", diff: [{ path: "src/a.mjs", additions: 21, deletions: 7 }] });
+  const done = formatWorkSummaryText(state);
+  assert.equal(done.label + done.diffText, "工作了3分51秒 +21 -7");
+});
+
+test("markdown table keeps trailing paragraph and attachment cards do not duplicate", async () => {
+  const { enhanceMarkdownTables, enhanceAssistantMessage } = await import("../../frontend/js/messages.mjs");
+  const prevDoc = globalThis.document;
+  const makeEl = (tag) => ({
+    tag, className: "", children: [], textContent: "", listeners: {},
+    classList: { toggle() {}, add() {}, remove() {} },
+    addEventListener(k, fn) { this.listeners[k] = fn; },
+    append(...n) { this.children.push(...n); }, replaceChildren(...n) { this.children = [...n]; },
+    splice(...a) { return this.children.splice(...a); },
+  });
+  globalThis.document = { createElement: makeEl, createTextNode: (t) => ({ textContent: t }) };
+  try {
+    const pEl = makeEl("p");
+    pEl.textContent = "| A | B |\n| --- | --- |\n| <script>x</script> | v2 |\n表后说明";
+    const root = makeEl("div"); root.children.push(pEl);
+    enhanceMarkdownTables(root);
+    assert.equal(root.children[0].tag, "table");
+    assert.equal(root.children[0].children[1].children[0].children[0].textContent, "<script>x</script>", "cell text stays text, never HTML");
+    assert.equal(root.children[1].textContent, "表后说明", "text after table is not dropped");
+    const bodyEl = makeEl("div"); bodyEl.className = "msg-body";
+    const appended = [];
+    const msgEl = {
+      querySelector: (sel) => (sel === ".msg-body" ? bodyEl : appended.find((c) => c.className === "doc-attach-card") || null),
+      append: (...n) => appended.push(...n),
+    };
+    bodyEl.after = (...n) => appended.push(...n);
+    const files = [{ path: "docs/report.md", content: "x".repeat(300) }];
+    enhanceAssistantMessage(msgEl, files);
+    enhanceAssistantMessage(msgEl, files);
+    assert.equal(appended.filter((c) => c.className === "doc-attach-card").length, 1, "re-enhance must not stack cards");
+  } finally { globalThis.document = prevDoc; }
 });
