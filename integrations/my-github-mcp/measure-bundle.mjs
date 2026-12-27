@@ -50,6 +50,8 @@ try {
   await copyFile(join(here, "wrangler.toml"), join(baselineRoot, "wrangler.toml"));
   await writeFile(join(baselineRoot, "sealed-box.js"),
     'export async function sealSecret() { throw new Error("baseline_sealed_box_stub"); }\n');
+  await writeFile(join(baselineRoot, "direct-main-write.mjs"),
+    'export async function writeMainWithRecovery() { throw new Error("baseline_direct_main_write_stub"); }\n');
   const baseline = await measure(baselineRoot, baselineOut);
   const current = await measure(here, currentOut);
   const report = {
