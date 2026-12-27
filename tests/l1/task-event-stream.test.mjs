@@ -161,6 +161,15 @@ test("runMatchesClaim requires the dispatched workspace runner run", () => {
   assert.equal(runMatchesClaim({ ...run, event: "push" }, claim), false);
 });
 
+test("Runner claim denial returns only non-secret service-principal diagnostics", async () => {
+  const { env } = makeEnv();
+  const task = baseTask("task-runner-diagnostic");
+  await createTaskRecord(env, task);
+  const response = await handleRunnerClaim(claimRequest({ repo: REPO, task_id: task.taskId, tool_call_id: "tc-diagnostic", claim_id: "a".repeat(32), tenant_key: "b".repeat(64), run_id: 4242, run_attempt: 1 }), env, USER);
+  assert.equal(response.status, 403);
+  assert.deepEqual(await response.json(), { error: "runner_principal_required", principalType: "user", serviceTokenName: "", expectedServiceTokenName: "openmanus-runner" });
+});
+
 test("runner claims a one-time token after run verification and streams deduplicated output batches", async () => {
   const run = { id: 4242, path: ".github/workflows/workspace-runner.yml", event: "workflow_dispatch", head_branch: "main", status: "in_progress", run_attempt: 1, display_title: "Workspace Exec tc-live · mcp-0", created_at: new Date().toISOString(), html_url: "https://github.com/acme-org/test-repo/actions/runs/4242", repository: { full_name: REPO } };
   const { env, calls } = makeEnv({ run });

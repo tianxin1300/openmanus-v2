@@ -140,6 +140,8 @@ jobs:
           if [ -z "$TOKEN" ]; then
             if [ "$READ_ONLY" != "true" ]; then echo "::error::runner_task_branch_claim_failed"; exit 1; fi
             CLAIM_ERR="$(printf '%s' "$RESPONSE" | jq -r '.error // "no_response"' 2>/dev/null | head -c 80 || echo "no_response")"
+            CLAIM_DIAGNOSTIC="$(printf '%s' "$RESPONSE" | jq -c '{principalType,serviceTokenName,expectedServiceTokenName}' 2>/dev/null || echo "{}")"
+            echo "STREAM_CLAIM_DIAGNOSTIC=${CLAIM_DIAGNOSTIC}"
             echo "STREAM_CLAIM_REASON=claim_rejected:${CLAIM_ERR}"
             echo "stream_claim_status=failed" >> "$GITHUB_OUTPUT"
             echo "stream_claim_reason=claim_rejected:${CLAIM_ERR}" >> "$GITHUB_OUTPUT"
@@ -340,6 +342,7 @@ jobs:
              "TARGET_BRANCH=$TARGET_BRANCH" \
              "PATCH_FILE=$PATCH_FILE" \
              "RUNNER_LOG_POLICY_PATH=$SANDBOX_HOME/runner-log-policy.mjs" \
+             "RUNNER_WORKSPACE=$GITHUB_WORKSPACE" \
             "RUNNER_TEMP=$SANDBOX_RESULT_DIR"
           set +e
           sudo -u nobody -- /usr/bin/env -i "${SANDBOX_ENV_ARGS[@]}" node --input-type=module -e '
@@ -347,6 +350,7 @@ jobs:
             import { existsSync, mkdirSync, writeFileSync } from "node:fs";
             import { join } from "node:path";
             const { appendBoundedLog, createLogBudget, redactLogText } = await import("file://" + process.env.RUNNER_LOG_POLICY_PATH);
+            process.chdir(process.env.RUNNER_WORKSPACE);
             const commands = JSON.parse(process.env.COMMANDS_JSON || "[]");
              const beforeSha = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
              const expectedBranch = process.env.TARGET_BRANCH;

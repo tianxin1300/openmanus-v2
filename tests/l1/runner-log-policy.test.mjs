@@ -17,6 +17,7 @@ test("workspace runner copies its log policy into the nobody-readable sandbox be
   assert.match(source, /cp scripts\/runner-log-policy\.mjs "\$SANDBOX_HOME\/runner-log-policy\.mjs"/);
   assert.match(source, /RUNNER_LOG_POLICY_PATH=\$SANDBOX_HOME\/runner-log-policy\.mjs/);
   assert.match(source, /await import\("file:\/\/" \+ process\.env\.RUNNER_LOG_POLICY_PATH\)/);
+  assert.match(source, /process\.chdir\(process\.env\.RUNNER_WORKSPACE\)/);
 });
 
 test("Runner log policy redacts credentials before persisting text", () => {

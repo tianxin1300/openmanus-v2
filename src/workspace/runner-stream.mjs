@@ -132,7 +132,11 @@ export function runMatchesClaim(run, { runId, repo, toolCallId }) {
 }
 
 export async function handleRunnerClaim(request, env, principal) {
-  if (!isRunnerPrincipal(principal, env)) return json({ error: "runner_principal_required" }, 403);
+  if (!isRunnerPrincipal(principal, env)) {
+    const diagnostic = { principalType: String(principal?.actorType || "unknown"), serviceTokenName: String(principal?.serviceTokenName || ""), expectedServiceTokenName: String(env?.RUNNER_ACCESS_SERVICE_NAME || "") };
+    console.warn("runner_principal_rejected", diagnostic);
+    return json({ error: "runner_principal_required", ...diagnostic }, 403);
+  }
   const body = await readJson(request);
   const resolved = await resolveClaim(env, body);
   if (!resolved) return json({ error: "claim_not_found" }, 404);
