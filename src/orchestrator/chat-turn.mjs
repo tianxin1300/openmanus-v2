@@ -108,12 +108,12 @@ async function runChat(request, env, user, turn) {
   const conversationId = CONVERSATION_ID.test(suppliedId) ? suppliedId : (!taskId && repo && env.TASKS ? "chat-" + crypto.randomUUID() : "");
   const turnId = typeof body.turnId === "string" && /^[0-9a-f-]{36}$/i.test(body.turnId) ? body.turnId : crypto.randomUUID();
   body.turnId = turnId;
-  if (!taskId && conversationId && repo && env.TASKS) {
-    if (!(await ensureConversation(env, user, repo, conversationId, message, turnId))) return new Response(JSON.stringify({ error: "policy_denied" }), { status: 403, headers: { "content-type": "application/json" } });
+  if (!taskId && conversationId) {
     body.threadId = conversationId;
     body.conversationId = conversationId;
   }
   const options = {};
+  options.ensureConversation = (id, prompt, idempotencyKey) => ensureConversation(env, user, repo, id, prompt, idempotencyKey);
   const chosen = await providerOptions(env, user, body, task);
   if (chosen.preferredModel) body.preferredModel = chosen.preferredModel;
   try { options.provider = guardProvider(getProvider(env, chosen), turn, chosen.preferredModel); }

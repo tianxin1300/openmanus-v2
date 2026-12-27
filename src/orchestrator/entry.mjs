@@ -35,7 +35,7 @@ export async function handleChat(request, env, user, options = {}) {
   if (!parsedAtt.ok) return json({ error: parsedAtt.error }, 400);
   const message = body.message.trim(), repo = typeof body.repo === "string" ? body.repo : "";
   if (!repo) { const denied = !authorize(user, "chat:send", { tenantId: user.userId, projectId: "chat", resourceId: "chat" }).allowed; return json(denied ? { error: "policy_denied" } : { error: "repo_required", message: "选择目标仓库后才能创建可持久化对话。" }, denied ? 403 : 400); }
-  if (!env?.TASKS) return json({ error: "task_storage_unavailable" }, 503);
+  if (!env?.TASKS && user.actorType !== "service") return json({ error: "task_storage_unavailable", message: "对话持久化存储不可用，本轮未调用模型。" }, 503);
   if (body.taskId) return continueTask({ ...body, repo, message }, env, user, parsedAtt.items, options);
 
   const requestedThreadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
@@ -53,6 +53,9 @@ export async function handleChat(request, env, user, options = {}) {
     const tRes = { tenantId: user.userId, projectId: repo, resourceId: requestedThreadId };
     if (!authorize(user, "chat:send", tRes).allowed || !authorize(user, "task:read", tRes).allowed) {
       return json({ error: "policy_denied", message: "当前账号没有在此仓库执行这项操作的权限，任务未被修改。" }, 403);
+    }
+    if (/^chat-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestedThreadId) && typeof options.ensureConversation === "function") {
+      if (!(await options.ensureConversation(requestedThreadId, message, body.turnId))) return json({ error: "policy_denied" }, 403);
     }
     const loaded = await getTaskRecord(env, user.userId, repo, requestedThreadId);
     if (!loaded || loaded.userId !== user.userId || loaded.repo !== repo) return json({ error: "thread_not_found" }, 404);

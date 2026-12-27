@@ -459,8 +459,7 @@ test("/api/plugins, /api/repo/file, /api/runtime/status, and live /api/tasks/:id
 });
 
 test("/api/chat returns direct single-agent-loop model reply with tools mounted", async () => {
-  const origFetch = globalThis.fetch;
-  const auth = await makeAccessFixture();
+  const origFetch = globalThis.fetch; const auth = await makeAccessFixture(), envRef = { env: null };
   try {
     let call = 0;
     globalThis.fetch = async (url) => {
@@ -477,9 +476,10 @@ test("/api/chat returns direct single-agent-loop model reply with tools mounted"
       CF_ACCESS_TEAM_DOMAIN: auth.issuer,
       CF_ACCESS_AUD: auth.aud,
       GROQ_KEYS: "k-groq",
+      TASKS: makeMemoryTasksBinding(envRef),
       AUDIT: makeMemoryAuditBinding(),
       MCP_DISPATCH_TOKEN: "test-mcp-token", MY_GITHUB_MCP: { fetch: async (req) => { const b = await req.json(); return Response.json({ jsonrpc: "2.0", id: b.id, result: { tools: [{ name: "get_pr", description: "Read PR", inputSchema: { type: "object" } }] } }); } },
-    };
+    }; envRef.env = env;
     const res = await worker.fetch(new Request("https://app.example/api/chat", {
       method: "POST",
       headers: { "cf-access-jwt-assertion": auth.jwt, "content-type": "application/json" },
