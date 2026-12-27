@@ -327,6 +327,7 @@ test("provider HTTP failure returns status/body and retains the prewritten user 
     assert.equal(userWasPersistedBeforeProviderCall, true);
     const record = tasks.objects.get(objectKey)?.storage.map.get("task");
     assert.equal(record.messages.filter((item) => item.turnId === turnId && item.role === "user").length, 1);
+    assert.equal(record.messages.find((item) => item.turnId === turnId && item.role === "user")?.deliveryState, "failed");
     assert.equal(record.messages.find((item) => item.turnId === turnId && item.role === "assistant")?.deliveryState, "failed");
     assert.equal(record.lastTurnStatus, "failed");
   } finally { globalThis.fetch = originalFetch; }
