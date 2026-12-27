@@ -121,7 +121,10 @@ async function gh(path, token, options = {}) {
 
 const TRUSTED_WORKFLOW_BLOB_SHA = Object.freeze({
   ".github/workflows/controlled-workflow-dispatch-relay.yml": "94c891633e3f653d4e586e5059e7da18e1d6a67a",
-  ".github/workflows/workspace-runner.yml": "8ea99435da59d1c8db564bba2397f7c209f93da9",
+  ".github/workflows/workspace-runner.yml": "075e5a47da4f445ff7ba121c3887fb5ac9d7adac",
+  "scripts/runner-execute-sandbox.mjs": "852059f843e7dac3e3ba0e1fa2b4f7f27d5ecf91",
+  "scripts/runner-log-policy.mjs": "000c82dceeca21a891d65dc623b0af4f330f394e",
+  "scripts/runner-collect-results.mjs": "d2f92d7f4e2dc372eaa2c87fafb77a77c1165707",
 });
 function decodeWorkflowContent(encoded) {
   const binary = atob(String(encoded || "").replace(/\s/g, ""));
@@ -283,6 +286,52 @@ function gitOpsRunnerContractValid(workflow, runnerScript, evidenceSource) {
     evidenceChecks.every(value => evidence.includes(value)) &&
     !/shell_command|commands_json|arbitrary_shell/i.test(source + script + evidence);
 }
+function workspaceRunnerSourceContractValid(workflow, executor, logPolicy, collector) {
+  const source = String(workflow || "");
+  const run = String(executor || "");
+  const policy = String(logPolicy || "");
+  const collect = String(collector || "");
+  const workflowChecks = [
+    /^name:\s*Workspace Runner\s*$/m,
+    /run-name:.*inputs\.tool_call_id/,
+    /cd "\$WORKSPACE_DIR"/,
+    /GIT_CONFIG_KEY_0=safe\.directory/,
+    /git -c safe\.directory=/,
+    /node "\$WORKSPACE_DIR\/scripts\/runner-execute-sandbox\.mjs"/,
+    /scripts\/runner-collect-results\.mjs/,
+    /workspace-exec-sandbox\.stderr/,
+    /EXEC_STATUS=\$\{PIPESTATUS\[0\]\}/,
+    /if: always\(\)/
+  ];
+  const executorChecks = [
+    /process\.chdir\(workspaceDir\)/,
+    /spawn\(binary, args, \{ cwd: workspaceDir/,
+    /safe\.directory/,
+    /runner_task_branch_mismatch/,
+    /command-0-stdout\.log/,
+    /command-0-stderr\.log/,
+    /workspace-exec-result\.json/,
+    /stdout:/,
+    /stderr:/,
+    /allowedGit/,
+    /allowedNpm/
+  ];
+  const policyChecks = [/appendBoundedLog/, /redactLogText/, /createLogBudget/];
+  const collectorChecks = [
+    /constants\.O_NOFOLLOW/,
+    /runner_result_file_list_empty/,
+    /runner_result_command_logs_missing/,
+    /command-0-stdout\.log/,
+    /command-0-stderr\.log/,
+    /workspace-exec-result\.json/,
+    /collectorError/
+  ];
+  return workflowChecks.every((pattern) => pattern.test(source)) &&
+    executorChecks.every((pattern) => pattern.test(run)) &&
+    policyChecks.every((pattern) => pattern.test(policy)) &&
+    collectorChecks.every((pattern) => pattern.test(collect)) &&
+    !/arbitrary_shell|shell_command/i.test(source + run);
+}
 async function assertDispatchContracts(token, repo, targetWorkflow) {
   const relay = await workflowSource(token, repo, RELAY);
   if (!relaySourceContractValid(relay)) throw new Error("relay_workflow_contract_invalid");
@@ -295,6 +344,11 @@ async function assertDispatchContracts(token, repo, targetWorkflow) {
     const runnerScript = await repositoryFileSource(token, repo, "integrations/my-github-mcp/git-ops-runner.mjs");
     const evidenceSource = await repositoryFileSource(token, repo, "integrations/my-github-mcp/git-ops-evidence.mjs");
     if (!gitOpsRunnerContractValid(target, runnerScript, evidenceSource)) throw new Error("git_ops_runner_contract_invalid");
+  } else if (targetWorkflow === "workspace-runner.yml") {
+    const executor = await repositoryFileSource(token, repo, "scripts/runner-execute-sandbox.mjs");
+    const logPolicy = await repositoryFileSource(token, repo, "scripts/runner-log-policy.mjs");
+    const collector = await repositoryFileSource(token, repo, "scripts/runner-collect-results.mjs");
+    if (!workspaceRunnerSourceContractValid(target, executor, logPolicy, collector)) throw new Error("workspace_runner_source_contract_invalid");
   } else if (!workflowRunCorrelationValid(target)) {
     throw new Error("target_workflow_missing_request_id_correlation_contract");
   }
