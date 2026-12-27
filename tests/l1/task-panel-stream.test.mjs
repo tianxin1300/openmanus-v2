@@ -79,13 +79,11 @@ function extractRunnerScripts() {
   const yml = readFileSync(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
   const sStart = yml.indexOf("\n", yml.indexOf("<<'STREAMER'")) + 1, sEnd = yml.indexOf("\n          STREAMER\n");
   const streamer = yml.slice(sStart, sEnd).split("\n").map((line) => line.slice(10)).join("\n");
-  const nStart = yml.indexOf("node --input-type=module -e '", yml.indexOf("sudo -u nobody")) + "node --input-type=module -e '".length;
-  const command = yml.slice(nStart, yml.indexOf("' | STREAM_DIR", nStart));
-  return { streamer, command };
+  return { streamer, commandPath: new URL("../../scripts/runner-execute-sandbox.mjs", import.meta.url) };
 }
 
 test("workspace runner emits command output line by line and the streamer forwards batches with the claimed token", async () => {
-  const { streamer, command } = extractRunnerScripts();
+  const { streamer, commandPath } = extractRunnerScripts();
   const dir = mkdtempSync(join(tmpdir(), "runner-stream-"));
   const workspace = join(dir, "workspace");
   mkdirSync(workspace, { recursive: true });
@@ -109,8 +107,9 @@ test("workspace runner emits command output line by line and the streamer forwar
   try {
     const targetBranch = "code/test-task-panel";
     const env = { PATH: process.env.PATH, TIMEOUT_SEC: "30", TASK_ID: "task-1", TOOL_CALL_ID: "tc-1", TARGET_BRANCH: targetBranch, RUNNER_TEMP: dir,
-      COMMANDS_JSON: JSON.stringify([{ command: "echo first", binary: "echo", args: ["first"] }, { command: "ls missing-dir", binary: "ls", args: ["missing-dir-xyz"] }]), RUNNER_LOG_POLICY_PATH: join(workspace, "scripts", "runner-log-policy.mjs") };
-    const exec = spawn(process.execPath, ["--input-type=module", "-e", command], { cwd: workspace, env, stdio: ["ignore", "pipe", "inherit"] });
+      COMMANDS_JSON: JSON.stringify([{ command: "echo first", binary: "echo", args: ["first"] }, { command: "ls missing-dir", binary: "ls", args: ["missing-dir-xyz"] }]), READ_ONLY: "false" };
+    env.WORKSPACE_DIR = workspace; env.GIT_CONFIG_COUNT = "1"; env.GIT_CONFIG_KEY_0 = "safe.directory"; env.GIT_CONFIG_VALUE_0 = workspace; env.GIT_CONFIG_GLOBAL = "/dev/null"; env.GIT_CONFIG_NOSYSTEM = "1";
+    const exec = spawn(process.execPath, [commandPath.pathname], { cwd: workspace, env, stdio: ["ignore", "pipe", "inherit"] });
     const pipe = spawn(process.execPath, [join(dir, "streamer.mjs")], {
       env: { PATH: process.env.PATH, STREAM_DIR: dir, WORKER_URL: "http://127.0.0.1:" + server.address().port, INPUT_REPO: "o/r", TASK_ID: "task-1", TARGET_BRANCH: targetBranch, TOOL_CALL_ID: "tc-1", CLAIM_ID: "c".repeat(32), TENANT_KEY: "a".repeat(64), CF_ACCESS_CLIENT_ID: "id", CF_ACCESS_CLIENT_SECRET: "secret" },
       stdio: ["pipe", "ignore", "inherit"] });
@@ -311,4 +310,31 @@ test("workspace-runner build_sandbox_env deduplicates keys (last wins), omits em
   const emptyProc = spawnSync("bash", ["-c", emptyScript], { encoding: "utf8" });
   assert.equal(emptyProc.status, 0, emptyProc.stderr);
   assert.equal(emptyProc.stdout, "");
+});
+test("Runner branch preflight failure still emits exit code and stdout/stderr artifacts", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "runner-branch-failure-"));
+  const workspace = join(dir, "workspace");
+  mkdirSync(workspace, { recursive: true });
+  execFileSync("git", ["init", "-q", "-b", "code/actual"], { cwd: workspace });
+  execFileSync("git", ["config", "user.name", "Runner fixture"], { cwd: workspace });
+  execFileSync("git", ["config", "user.email", "runner-fixture@example.invalid"], { cwd: workspace });
+  writeFileSync(join(workspace, "README.md"), "fixture\n");
+  execFileSync("git", ["add", "README.md"], { cwd: workspace });
+  execFileSync("git", ["commit", "-qm", "runner fixture"], { cwd: workspace });
+  try {
+    const env = {
+      PATH: process.env.PATH, WORKSPACE_DIR: workspace, RUNNER_TEMP: dir, TASK_ID: "task-branch-failure",
+      TOOL_CALL_ID: "tc-branch-failure", TARGET_BRANCH: "code/expected",
+      COMMANDS_JSON: JSON.stringify([{ command: "echo never", binary: "echo", args: ["never"] }]),
+      GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: workspace,
+      GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1"
+    };
+    const proc = spawnSync(process.execPath, [new URL("../../scripts/runner-execute-sandbox.mjs", import.meta.url).pathname], { cwd: workspace, env, encoding: "utf8" });
+    assert.equal(proc.status, 1);
+    const result = JSON.parse(readFileSync(join(dir, "workspace-exec-result.json"), "utf8"));
+    assert.equal(result.exitCode, 128);
+    assert.match(result.stderr, /runner_task_branch_mismatch/);
+    assert.ok(readFileSync(join(dir, "command-0-stdout.log"), "utf8") !== undefined);
+    assert.match(readFileSync(join(dir, "command-0-stderr.log"), "utf8"), /runner_task_branch_mismatch/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

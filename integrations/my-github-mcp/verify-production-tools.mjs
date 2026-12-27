@@ -1,3 +1,4 @@
+import { TOOLS } from "./worker.js";
 import { appendFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
@@ -22,27 +23,86 @@ export function declaredToolNames(source) {
   return names;
 }
 
-export function compareToolInventory(source, productionTools) {
-  const declared = declaredToolNames(source);
-  if (!Array.isArray(productionTools)) throw new Error("production_tools_list_missing");
-  const actual = productionTools.map((tool) => tool?.name);
-  if (actual.some((name) => typeof name !== "string") || new Set(actual).size !== actual.length) {
+function stableJson(value) {
+  if (Array.isArray(value)) return "[" + value.map(stableJson).join(",") + "]";
+  if (value && typeof value === "object") {
+    return "{" + Object.keys(value).sort().map((key) => JSON.stringify(key) + ":" + stableJson(value[key])).join(",") + "}";
+  }
+  return JSON.stringify(value);
+}
+
+function schemaDiff(expected, actual, path = "$") {
+  if (stableJson(expected) === stableJson(actual)) return [];
+  if (expected && actual && typeof expected === "object" && typeof actual === "object" &&
+      !Array.isArray(expected) && !Array.isArray(actual)) {
+    const keys = [...new Set([...Object.keys(expected), ...Object.keys(actual)])].sort();
+    return keys.flatMap((key) => {
+      if (!Object.hasOwn(expected, key)) return [path + "." + key + ":unexpected"];
+      if (!Object.hasOwn(actual, key)) return [path + "." + key + ":missing"];
+      return schemaDiff(expected[key], actual[key], path + "." + key);
+    });
+  }
+  if (Array.isArray(expected) && Array.isArray(actual)) {
+    if (expected.length !== actual.length) return [path + ":length"];
+    return expected.flatMap((value, index) => schemaDiff(value, actual[index], path + "[" + index + "]"));
+  }
+  return [path + ":value"];
+}
+
+export function compareToolInventory(source, productionTools, declaredTools = TOOLS) {
+  const declaredNames = declaredToolNames(source);
+  if (!Array.isArray(declaredTools) || !Array.isArray(productionTools)) throw new Error("production_tools_list_missing");
+  const sourceNames = declaredTools.map((tool) => tool?.name);
+  if (sourceNames.some((name) => typeof name !== "string") ||
+      new Set(sourceNames).size !== sourceNames.length ||
+      sourceNames.length !== declaredNames.length ||
+      declaredNames.some((name) => !sourceNames.includes(name))) {
+    throw new Error("source_tool_schema_inventory_invalid");
+  }
+  const actualNames = productionTools.map((tool) => tool?.name);
+  if (actualNames.some((name) => typeof name !== "string") || new Set(actualNames).size !== actualNames.length) {
     throw new Error("production_tools_list_invalid_or_duplicate");
   }
-  const missing = declared.filter((name) => !actual.includes(name));
-  const unexpected = actual.filter((name) => !declared.includes(name));
-  if (actual.length !== declared.length || missing.length || unexpected.length) {
+  const missing = declaredNames.filter((name) => !actualNames.includes(name));
+  const unexpected = actualNames.filter((name) => !declaredNames.includes(name));
+  if (actualNames.length !== declaredNames.length || missing.length || unexpected.length) {
     throw new Error(JSON.stringify({
       error: "production_tool_inventory_mismatch",
-      declared_count: declared.length,
-      production_count: actual.length,
+      declared_count: declaredNames.length,
+      production_count: actualNames.length,
       missing,
       unexpected
     }));
   }
-  return { declared_count: declared.length, production_count: actual.length, names: actual };
+  const sourceByName = new Map(declaredTools.map((tool) => [tool.name, tool]));
+  const productionByName = new Map(productionTools.map((tool) => [tool.name, tool]));
+  const schemaMismatches = [];
+  for (const name of declaredNames) {
+    const expected = sourceByName.get(name);
+    const actual = productionByName.get(name);
+    for (const field of ["inputSchema", "outputSchema"]) {
+      const paths = schemaDiff(expected[field] ?? null, actual[field] ?? null, "$." + field);
+      for (const path of paths) schemaMismatches.push({ tool: name, field_path: path });
+    }
+  }
+  if (schemaMismatches.length) {
+    throw new Error(JSON.stringify({
+      error: "production_tool_schema_mismatch",
+      declared_count: declaredNames.length,
+      production_count: actualNames.length,
+      compared_schema_count: declaredNames.length,
+      mismatch_count: schemaMismatches.length,
+      mismatches: schemaMismatches.slice(0, 100)
+    }));
+  }
+  return {
+    declared_count: declaredNames.length,
+    production_count: actualNames.length,
+    schema_compared_count: declaredNames.length,
+    schema_mismatch_count: 0,
+    names: actualNames
+  };
 }
-
 export async function verifyProductionTools({
   source, endpoint, token, fetchImpl = fetch, maxAttempts = 30,
   sleepImpl = (milliseconds) => new Promise(resolve => setTimeout(resolve, milliseconds))
@@ -77,7 +137,7 @@ export async function verifyProductionTools({
     }
     const payload = await response.json();
     if (payload?.error) throw new Error("production_tools_list_rpc_error");
-    return compareToolInventory(source, payload?.result?.tools);
+    return compareToolInventory(source, payload?.result?.tools, TOOLS);
   }
   throw new Error(`production_tools_list_http_${lastStatus || 503}`);
 }
@@ -94,7 +154,7 @@ async function main() {
   console.log(JSON.stringify(output));
   if (process.env.GITHUB_STEP_SUMMARY) {
     await appendFile(process.env.GITHUB_STEP_SUMMARY,
-      `## Production MCP tools/list\n\n- Status: PASS\n- Source-declared tools: ${report.declared_count}\n- Production tools/list: ${report.production_count}\n\n${report.names.map((name) => `- \`${name}\``).join("\n")}\n`);
+      `## Production MCP tools/list\n\n- Status: PASS\n- Source-declared tools: ${report.declared_count}\n- Production tools/list: ${report.production_count}\n- Input/output schemas compared field-by-field: ${report.schema_compared_count}\n- Schema mismatches: ${report.schema_mismatch_count}\n\n${report.names.map((name) => `- \`${name}\``).join("\n")}\n`);
   }
 }
 

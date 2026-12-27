@@ -71,6 +71,20 @@ recreate, or print either production secret as part of routine builds.
 
 ## MCP tool inventory
 
+## Tool permission matrix
+
+The Worker declaration is the schema and risk-label source of truth; V2 policy and signed task context enforce the effective caller scope. The matrix below describes the server-side boundary, not a grant of user permissions.
+
+| Capability group | Read operations | Mutating operations | Enforcement |
+| --- | --- | --- | --- |
+| Repository and branches | `get_repo`, `list_repos`, `search_repos`, `search_code`, `search_code_context`, `list_branches`, `get_branch`, `get_branch_protection`, `get_rate_limit`, `get_token_permissions`, `codespaces_list` | `create_branch`, `delete_branch` | Repository allowlist; default/protected branch checks; branch writes never target main. |
+| Files and Git objects | `get_file`, `get_file_range`, `list_directory`, `list_file_commits`, `list_commits`, `get_commit`, `compare_commits`, `get_ref`, `get_tree` | `create_file`, `update_file`, `patch_file`, `batch_patch`, `move_file`, `delete_file`, `create_blob`, `blob_upload_start`, `blob_upload_append`, `blob_upload_finalize`, `create_tree`, `create_commit`, `update_ref` | Signed user/repository/task context, path allowlists, expected SHA checks, protected-ref rejection; upload sessions bind user, installation, task and repository. |
+| Pull requests and issues | `list_prs`, `get_pr`, `get_pr_diff`, `list_pr_files`, `list_pr_reviews`, `list_issues`, `get_issue` | PR create/update/close/merge/review/comment; issue create/update/close/comment | Repository authorization and operation policy; merge requires explicit approval path and locked-head/CI verification. |
+| Actions and runtime operations | `get_task_status`, `list_workflows`, `list_runs`, `get_run`, `list_run_jobs`, `get_job_logs`, `get_check_status`, `download_artifact`, `ci_watch`, `deploy_verify`, `log_search` | `dispatch_workflow`, `cancel_run`, `rerun_run`, `rerun_failed_jobs` | Controlled Relay workflow allowlist, owner-only dispatch, strict input schemas, HMAC correlation, task-bound claim verification. |
+| Releases and tags | `list_releases`, `get_release`, `list_tags` | `create_tag`, `create_release` | Repository authorization and write-risk policy. |
+| Secrets and variables | `list_secret_names`, `list_variable_names` | `set_secret`, `set_variable` | Secret/variable write-risk policy; values are never returned or logged. |
+| Governance | `merge_guard` (read-only by default) | `direct_main_write`, `git_ops` | `direct_main_write` requires scoped approval credential + expected main SHA; `git_ops` is constrained to an open same-repository PR source branch. |
+
 ## Request authentication and execution paths
 
 The public Connector remains connected directly to:
@@ -87,7 +101,7 @@ Direct Bearer `update_file` and non-L4 `dispatch_workflow` calls are forwarded o
 
 Other direct Bearer GitHub operations use the Worker-held `GATEWAY_GITHUB_TOKEN`; GitHub enforces its actual permissions and the MCP returns the real API errors. Branch/file writes reject `main`, `master`, the repository default branch, and branches reported protected (including a protection-read failure); path traversal and sensitive Secrets/credential paths are rejected. `delete_branch` is restricted to this repository, reports the pre-delete Head SHA, and verifies the branch is absent after deletion.
 
-The Worker currently declares **78 MCP tools** in its `tools/list` response. `get_file_range` is the bounded line-oriented read tool; `get_file` remains the full-file read tool:
+The Worker currently declares **79 MCP tools** in its `tools/list` response. `get_file_range` is the bounded line-oriented read tool; `get_file` remains the full-file read tool:
 
 | Area | Tools |
 | --- | --- |

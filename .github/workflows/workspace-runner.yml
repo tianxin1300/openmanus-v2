@@ -103,8 +103,8 @@ jobs:
       - name: Claim task stream token
         id: claim_stream
         env:
-          CF_ACCESS_CLIENT_ID: ${{ secrets.RUNNER_ACCESS_CLIENT_ID }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.RUNNER_ACCESS_CLIENT_SECRET }}
+          CF_ACCESS_CLIENT_ID: ${{ vars.RUNNER_ACCESS_CLIENT_ID || secrets.CF_ACCESS_CLIENT_ID || secrets.RUNNER_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET || secrets.RUNNER_ACCESS_CLIENT_SECRET }}
           WORKER_URL: https://openmanus-v2.tianxinyuan881.workers.dev
           INPUT_REPO: ${{ inputs.repo }}
           TASK_ID: ${{ inputs.task_id }}
@@ -210,8 +210,8 @@ jobs:
           TARGET_BRANCH: ${{ inputs.branch }}
           PATCH_FILE: ${{ runner.temp }}/patch.diff
           INPUT_REPO: ${{ inputs.repo }}
-          CF_ACCESS_CLIENT_ID: ${{ secrets.RUNNER_ACCESS_CLIENT_ID }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.RUNNER_ACCESS_CLIENT_SECRET }}
+          CF_ACCESS_CLIENT_ID: ${{ vars.RUNNER_ACCESS_CLIENT_ID || secrets.CF_ACCESS_CLIENT_ID || secrets.RUNNER_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET || secrets.RUNNER_ACCESS_CLIENT_SECRET }}
           WORKER_URL: https://openmanus-v2.tianxinyuan881.workers.dev
           GITHUB_ENV: /dev/null
           GITHUB_PATH: /dev/null
@@ -358,106 +358,20 @@ jobs:
              "RUNNER_LOG_POLICY_PATH=$SANDBOX_HOME/runner-log-policy.mjs" \
             "RUNNER_TEMP=$SANDBOX_RESULT_DIR"
           set +e
-          sudo -u nobody -- /usr/bin/env -i "${SANDBOX_ENV_ARGS[@]}" node --input-type=module -e '
-            import { spawn, spawnSync } from "node:child_process";
-            import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-            import { join } from "node:path";
-            const { appendBoundedLog, createLogBudget, redactLogText } = await import("file://" + process.env.RUNNER_LOG_POLICY_PATH);
-            const commands = JSON.parse(process.env.COMMANDS_JSON || "[]");
-             const beforeSha = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
-             const expectedBranch = process.env.TARGET_BRANCH;
-             const branchCheck = spawnSync("git", ["branch", "--show-current"], { encoding: "utf8" });
-            if (branchCheck.status !== 0 || branchCheck.stdout.trim() !== expectedBranch) throw new Error("runner_task_branch_mismatch:" + JSON.stringify({ expectedBranch, actualBranch: branchCheck.stdout.trim(), exitCode: branchCheck.status, stderr: String(branchCheck.stderr || "").slice(0, 180) }));
-            if (!Array.isArray(commands) || commands.length < 1 || commands.length > 20) {
-              throw new Error("commands_count_out_of_range");
-            }
-             const patchPath = process.env.PATCH_FILE || "";
-             if (patchPath && existsSync(patchPath)) {
-              if (commands.length > 18) throw new Error("patch_command_budget_exceeded");
-              commands.unshift(
-               { ok: true, command: "git apply --check [verified patch blob]", binary: "git", args: ["apply", "--check", patchPath] },
-               { ok: true, command: "git apply [verified patch blob]", binary: "git", args: ["apply", patchPath] }
-              );
-            }
-            const allowedBins = new Set(["node", "npm", "git", "ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "echo", "pwd", "test", "mkdir", "cp", "mv"]);
-            const allowedGit = new Set(["status", "diff", "log", "show", "rev-parse", "ls-files", "add", "branch", "grep", "stash", "apply"]);
-            const allowedNpm = new Set(["test", "run", "ci", "ls", "audit", "--version"]);
-            const allowedNpmScripts = new Set(["test", "build", "lint", "typecheck", "check"]);
-            const nodeDeniedFlags = new Set(["-e", "--eval", "-p", "--print"]);
-            const deniedRe = /(?:\b(?:curl|wget|fetch|nc|ncat|netcat|telnet|ssh|scp|sftp|rsync|sudo|su|doas|chmod|chown|chgrp|mount|umount|chroot|mkfs|fdisk|dd|shutdown|reboot|halt|poweroff|killall|pkill|eval|exec|source|printenv|env|export|set)\b|\brm\b|\bgit\s+push\b|\bgit\s+reset\s+--hard\b|\bterraform\s+destroy\b|\bkubectl\s+delete\b|(?:^|[\s/])(?:\.env|\.ssh|\.aws|\.npmrc|\.git-credentials|id_rsa|id_ed25519|secrets?\.json)(?:$|[\s/])|\.\.(?:\/|$)|[;&|\x60<>]|\$\(|\$\{)/i;
-            const timeoutMs = Number(process.env.TIMEOUT_SEC || "120") * 1000;
-            const results = [];
-            const logBudget = createLogBudget();
-            const emit = (type, data) => process.stdout.write(JSON.stringify({ type, data: JSON.parse(redactLogText(JSON.stringify(data))) }) + "\n");
-            const runCommand = (binary, args, index) => new Promise((resolve) => {
-              const startedAt = Date.now();
-              for (const stream of ["stdout", "stderr"]) {
-                writeFileSync(join(process.env.RUNNER_TEMP || ".", "command-" + index + "-" + stream + ".log"), "", { flag: "w", mode: 0o600 });
-              }
-              const child = spawn(binary, args, { timeout: timeoutMs, stdio: ["ignore", "pipe", "pipe"] });
-              const pending = { stdout: "", stderr: "" }, tail = { stdout: "", stderr: "" };
-              let logLimitExceeded = false;
-              const onData = (stream, limit) => (chunk) => {
-                const logPath = join(process.env.RUNNER_TEMP || ".", "command-" + index + "-" + stream + ".log");
-                const appended = appendBoundedLog(logBudget, logPath, chunk);
-                if (!appended.ok) { logLimitExceeded = true; child.kill("SIGTERM"); return; }
-                const text = appended.text;
-                tail[stream] = (tail[stream] + text).slice(-limit);
-                const parts = (pending[stream] + text).split("\n");
-                pending[stream] = parts.pop();
-                if (parts.length) emit("output", { index, stream, lines: parts });
-              };
-              child.stdout.on("data", onData("stdout", 8000));
-              child.stderr.on("data", onData("stderr", 4000));
-              let spawnError = null;
-              child.on("error", (error) => { spawnError = error; });
-              child.on("close", (code, signal) => {
-                for (const stream of ["stdout", "stderr"]) if (pending[stream]) emit("output", { index, stream, lines: [pending[stream]] });
-                const durationMs = Date.now() - startedAt;
-                resolve({ exitCode: code ?? 1, timedOut: Boolean(signal) && durationMs >= timeoutMs - 100, error: logLimitExceeded ? { message: "runner_log_size_limit_exceeded" } : spawnError, durationMs, stdout: tail.stdout, stderr: tail.stderr });
-              });
-            });
-            const readOnlyMode = process.env.READ_ONLY === "true";
-            const readOnlyBins = new Set(["ls", "cat", "head", "tail", "wc", "grep", "rg", "pwd", "echo", "test"]);
-            const readOnlyGit = new Set(["status", "diff", "log", "show", "rev-parse", "ls-files", "grep"]);
-            const branchWriteFlags = new Set(["-d", "-D", "-m", "-M", "-c", "-C", "--delete", "--move", "--copy", "--force", "-f", "--set-upstream-to", "-u", "--unset-upstream", "--edit-description", "--create-reflog"]);
-            const branchReadFlags = new Set(["--show-current", "--list", "-l", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "--merged", "--no-merged", "--contains", "--no-contains", "--points-at", "--sort", "--format", "--abbrev", "--no-abbrev", "--color", "--no-color", "--column", "--no-column"]);
-            const findWriteFlags = new Set(["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"]);
-            for (const [index, item] of commands.entries()) {
-              const cmd = typeof item?.command === "string" ? item.command : "";
-              const binary = typeof item?.binary === "string" ? item.binary : "";
-              const args = Array.isArray(item?.args) ? item.args : null;
-              if (!cmd || !allowedBins.has(binary) || !args || args.some((arg) => typeof arg !== "string" || arg.length > 512 || /[\r\n\0]/.test(arg)) || deniedRe.test(cmd)) {
-                throw new Error("command_blocked_by_runner_policy:" + String(cmd || item).slice(0, 80));
-              }
-              if (binary === "git" && !allowedGit.has(args[0])) throw new Error("git_subcommand_not_allowlisted:" + String(args[0] || "none"));
-              if (binary === "npm" && (!allowedNpm.has(args[0]) || (args[0] === "run" && !allowedNpmScripts.has(args[1])))) {
-                throw new Error("npm_subcommand_not_allowlisted:" + String(args[0] || "none") + ":" + String(args[1] || ""));
-              }
-              if (binary === "node" && args.some((arg) => nodeDeniedFlags.has(arg))) throw new Error("node_inline_eval_blocked");
-              if (readOnlyMode) {
-                const okRo = readOnlyBins.has(binary)
-                  || (binary === "git" && (readOnlyGit.has(args[0]) || (args[0] === "branch" && args.slice(1).every((a) => !branchWriteFlags.has(a.split("=")[0]) && (!a.startsWith("-") || branchReadFlags.has(a.split("=")[0]))))))
-                  || (binary === "find" && !args.some((a) => findWriteFlags.has(a)))
-                  || (binary === "node" && args.length === 1 && (args[0] === "--version" || args[0] === "-v"))
-                  || (binary === "npm" && ["ls", "audit", "--version", "-v"].includes(args[0]));
-                if (!okRo) throw new Error("command_denied_in_readonly_mode:" + String(cmd).slice(0, 80));
-              }
-              emit("command.started", { index, command: cmd });
-              const res = await runCommand(binary, args, index);
-              emit("command.finished", { index, command: cmd, exitCode: res.exitCode, timedOut: res.timedOut, durationMs: res.durationMs });
-              results.push({ command: redactLogText(cmd), exitCode: res.exitCode, timedOut: res.timedOut, stdout: res.stdout, stderr: res.stderr });
-              if (res.exitCode !== 0 || res.error) break;
-            }
-            const failed = results.some((r) => r.exitCode !== 0 || r.timedOut);
-            const resultDir = process.env.RUNNER_TEMP || ".";
-            mkdirSync(resultDir, { recursive: true });
-            const resultPath = join(resultDir, "workspace-exec-result.json");
-            writeFileSync(resultPath, JSON.stringify({ taskId: process.env.TASK_ID, toolCallId: process.env.TOOL_CALL_ID, beforeSha, afterSha: beforeSha, changedPaths: [], ok: !failed, results }, null, 2));
-            if (failed) process.exit(1);
-          ' | STREAM_DIR="$STREAM_DIR" node "$STREAM_DIR/streamer.mjs"
+          sudo -u nobody -- /usr/bin/env -i "${SANDBOX_ENV_ARGS[@]}" bash -c '
+            set -euo pipefail
+            cd "$WORKSPACE_DIR"
+            test "$(pwd -P)" = "$(realpath "$WORKSPACE_DIR")"
+            stat -c "workspace_access_ok mode=%a owner=%U:%G" "$WORKSPACE_DIR"
+            git -c safe.directory="$WORKSPACE_DIR" -C "$WORKSPACE_DIR" branch --show-current
+            exec node "$WORKSPACE_DIR/scripts/runner-execute-sandbox.mjs"
+          ' 2>"$RUNNER_TEMP/workspace-exec-sandbox.stderr" | STREAM_DIR="$STREAM_DIR" node "$STREAM_DIR/streamer.mjs"
           EXEC_STATUS=${PIPESTATUS[0]}
           set -e
+          printf '%s\n' "$EXEC_STATUS" > "$RUNNER_TEMP/workspace-exec-exit-code"
+          if [ ! -f "$SANDBOX_RESULT_DIR/workspace-exec-result.json" ]; then
+            echo "::warning::Sandbox process exited before writing its result; the collector will preserve the failure details."
+          fi
           sudo chown -R -h "$RUNNER_USER:$RUNNER_GROUP" "$GITHUB_WORKSPACE"
           sudo chmod -R u+rwX "$GITHUB_WORKSPACE"
           COMMAND_COUNT="$(printf '%s' "$COMMANDS_JSON" | jq -r 'if type == "array" then length else 1 end')"
@@ -479,10 +393,13 @@ jobs:
           if [ ! -f "$SOURCE_FILE" ] || [ ! -f "$COUNT_FILE" ]; then echo "::error::runner_result_collection_metadata_missing"; exit 1; fi
           SANDBOX_RESULT_DIR="$(cat "$SOURCE_FILE")"
           COMMAND_COUNT="$(cat "$COUNT_FILE")"
+          EXEC_STATUS=1
+          if [ -f "$RUNNER_TEMP/workspace-exec-exit-code" ]; then EXEC_STATUS="$(cat "$RUNNER_TEMP/workspace-exec-exit-code")"; fi
+          if ! [[ "$EXEC_STATUS" =~ ^[0-9]+$ ]]; then EXEC_STATUS=1; fi
           if ! [[ "$SANDBOX_RESULT_DIR" =~ ^/tmp/workspace-exec-result\.[A-Za-z0-9]+$ ]]; then echo "::error::runner_result_source_path_invalid"; exit 1; fi
           if ! [[ "$COMMAND_COUNT" =~ ^[0-9]+$ ]]; then echo "::error::runner_result_command_count_invalid"; exit 1; fi
           COLLECT_STATUS=0
-          sudo env RUNNER_UID="$(id -u)" RUNNER_GID="$(id -g)" "$(command -v node)" scripts/runner-collect-results.mjs "$SANDBOX_RESULT_DIR" "$RESULT_DIR" "$COMMAND_COUNT" || COLLECT_STATUS=$?
+          sudo env RUNNER_UID="$(id -u)" RUNNER_GID="$(id -g)" "$(command -v node)" scripts/runner-collect-results.mjs "$SANDBOX_RESULT_DIR" "$RESULT_DIR" "$COMMAND_COUNT" "$EXEC_STATUS" "$RUNNER_TEMP/workspace-exec-sandbox.stderr" || COLLECT_STATUS=$?
           sudo rm -rf -- "$SANDBOX_RESULT_DIR"
           rm -f "$SOURCE_FILE" "$COUNT_FILE"
           if [ "$COLLECT_STATUS" -ne 0 ]; then exit "$COLLECT_STATUS"; fi

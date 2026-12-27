@@ -1,3 +1,4 @@
+import { TOOLS } from "../worker.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -16,9 +17,11 @@ test("source declares exactly 79 unique MCP tools", () => {
 
 test("production inventory must match source names and count exactly", () => {
   const names = declaredToolNames(source);
-  const result = compareToolInventory(source, names.map((name) => ({ name })));
+  const result = compareToolInventory(source, TOOLS);
   assert.equal(result.declared_count, 79);
   assert.equal(result.production_count, 79);
+  assert.equal(result.schema_compared_count, 79);
+  assert.equal(result.schema_mismatch_count, 0);
   assert.deepEqual(result.names, names);
 });
 
@@ -50,4 +53,17 @@ test("live verifier requests tools/list with a bearer token and validates the ex
   assert.equal(request.init.headers.Authorization, "Bearer fixture-token-never-logged");
   assert.equal(JSON.parse(request.init.body).method, "tools/list");
   assert.equal(result.production_count, 79);
+});
+test("production schema drift in required, enum, additionalProperties, or outputSchema fails closed", () => {
+  const live = structuredClone(TOOLS);
+  const range = live.find((tool) => tool.name === "get_file_range");
+  range.inputSchema.required = ["repo", "path"];
+  assert.throws(() => compareToolInventory(source, live), /production_tool_schema_mismatch/);
+  const restored = structuredClone(TOOLS);
+  const upload = restored.find((tool) => tool.name === "blob_upload_start");
+  upload.inputSchema.additionalProperties = true;
+  assert.throws(() => compareToolInventory(source, restored), /production_tool_schema_mismatch/);
+  const output = structuredClone(TOOLS);
+  output.find((tool) => tool.name === "get_file_range").outputSchema.properties.total_lines.type = "string";
+  assert.throws(() => compareToolInventory(source, output), /production_tool_schema_mismatch/);
 });
