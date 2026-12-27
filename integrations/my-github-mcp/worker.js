@@ -286,7 +286,7 @@ function gitOpsRunnerContractValid(workflow, runnerScript, evidenceSource) {
     evidenceChecks.every(value => evidence.includes(value)) &&
     !/shell_command|commands_json|arbitrary_shell/i.test(source + script + evidence);
 }
-function workspaceRunnerSourceContractValid(workflow, executor, logPolicy, collector) {
+export function workspaceRunnerSourceContractValid(workflow, executor, logPolicy, collector) {
   const source = String(workflow || "");
   const run = String(executor || "");
   const policy = String(logPolicy || "");

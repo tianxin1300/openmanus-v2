@@ -4,7 +4,7 @@ import { deflateRawSync } from "node:zlib";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import sodium from "libsodium-wrappers-sumo";
-import mcpWorker, { repositoryFileSource } from "../worker.js";
+import mcpWorker, { repositoryFileSource, workspaceRunnerSourceContractValid } from "../worker.js";
 import { sealSecret } from "../sealed-box.js";
 
 const DISPATCH = "test-mcp-dispatch-token";
@@ -615,4 +615,13 @@ test("trusted Runner executor script anchor rejects executable tampering", async
   }, async () => {
     await assert.rejects(repositoryFileSource(GH_TOKEN, REPO, path), /trusted_workflow_anchor_mismatch/);
   });
+});
+test("Workspace Runner dispatch contract matches the real executor cwd and git -C contract", () => {
+  const workflow = readFileSync(new URL("../../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
+  const executor = readFileSync(new URL("../../../scripts/runner-execute-sandbox.mjs", import.meta.url), "utf8");
+  const logPolicy = readFileSync(new URL("../../../scripts/runner-log-policy.mjs", import.meta.url), "utf8");
+  const collector = readFileSync(new URL("../../../scripts/runner-collect-results.mjs", import.meta.url), "utf8");
+  assert.equal(workspaceRunnerSourceContractValid(workflow, executor, logPolicy, collector), true);
+  assert.equal(workspaceRunnerSourceContractValid(workflow.replace('cd "$WORKSPACE_DIR"', 'cd "$RUNNER_TEMP"'), executor, logPolicy, collector), false);
+  assert.equal(workspaceRunnerSourceContractValid(workflow, executor.replace('["-C", workspaceDir', '["-C", "/tmp'), logPolicy, collector), false);
 });

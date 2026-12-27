@@ -84,6 +84,7 @@ The Worker declaration is the schema and risk-label source of truth; V2 policy a
 | Releases and tags | `list_releases`, `get_release`, `list_tags` | `create_tag`, `create_release` | Repository authorization and write-risk policy. |
 | Secrets and variables | `list_secret_names`, `list_variable_names` | `set_secret`, `set_variable` | Secret/variable write-risk policy; values are never returned or logged. |
 | Governance | `merge_guard` (read-only by default) | `direct_main_write`, `git_ops` | `direct_main_write` requires scoped approval credential + expected main SHA; `git_ops` is constrained to an open same-repository PR source branch. |
+| V2 workspace task tools (internal; not part of the 79 GitHub MCP tools) | `workspace_read_range`, `workspace_snapshot` | `workspace_exec`, `workspace_edit`, `workspace_delete`, `workspace_rollback` | Server-derived principal/task/repository/branch scope; `workspace:exec` and `workspace:rollback` capabilities; command allowlist and task-branch-only Runner; pre-edit snapshots, audit events, expected-SHA checks, and fail-closed claim/lease validation. |
 
 ## Request authentication and execution paths
 
