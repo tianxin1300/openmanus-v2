@@ -20,20 +20,17 @@ export function looksLikeModifyIntent(text) {
   if (!s) return false;
   return /修改|更新|编辑|替换|补充|重写|改一下|覆盖|\bupdate\b|\bedit\b|\bmodify\b|\bpatch\b|\breplace\b/i.test(s);
 }
-
 export function looksLikeCancelIntent(text) {
   const s = String(text || "").trim();
   if (!s) return false;
   return /^(?:算了|取消|不要了|不用了|先不|不删了|不改了|停止|终止|放弃|cancel|never\s*mind|abort|stop)[！!。.\s]*$/i.test(s)
     || /算了不用|取消这个操作|取消待办/.test(s);
 }
-
 export function looksLikeConfirmIntent(text) {
   const s = String(text || "").trim();
   if (!s) return false;
   return /^(?:好|好的|是|是的|对|对的|确定|确认|行|可以|就这个|就是这个|就它|删吧|删掉吧|执行|继续|没问题|yes|ok|okay|confirm|yep|y)[！!。.\s]*$/i.test(s);
 }
-
 export function extractPrReferences(text, defaultRepo = "", associatedPrNumbers = []) {
   const s = String(text || "");
   const prNumbers = [];
@@ -59,7 +56,6 @@ export function extractPrReferences(text, defaultRepo = "", associatedPrNumbers 
     prNumbers,
   };
 }
-
 export function extractExplicitPathsFromText(text, candidateFiles = []) {
   const cleaned = String(text || "").replace(/https?:\/\/\S+/gi, " ").trim();
   if (!cleaned) return [];
@@ -94,7 +90,6 @@ export function extractExplicitPathsFromText(text, candidateFiles = []) {
   }
   return matched;
 }
-
 export async function resolvePrTargetContext({ env, repo, prNumbers = [], scope = {}, continuity = null }) {
   const list = (Array.isArray(prNumbers) ? prNumbers : []).filter((n) => Number.isInteger(n) && n > 0).slice(0, 3);
   if (!list.length || !repo) return null;
@@ -161,6 +156,10 @@ export function inferActionType(text, fallback = "modify_file") {
   return fallback;
 }
 
+// Pending approval + ordinary message must not enter the model tool loop (fabricated
+// execution narration + silent pending clear). Deterministic waiting reply, pending kept.
+export const AWAITING_APPROVAL_REPLY = "上一步还在等你批准，批准前我不会执行，也没有对仓库做任何改动。点上面卡片的「批准执行」我就继续；不想做了就点「拒绝」。";
+export const isApprovalPending = (p) => Boolean(p && p.status === "pending" && (p.actionType === "command_confirmation" || p.actionType === "mcp_write_approval"));
 export function buildPendingAction({ actionType = "modify_file", knownParams = {}, missingSlots = [], candidateOptions = [], question = "" } = {}) {
   return {
     actionId: "pa-" + crypto.randomUUID().slice(0, 12),

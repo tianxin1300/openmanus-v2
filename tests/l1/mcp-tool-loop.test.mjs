@@ -327,7 +327,8 @@ test("runChatToolLoop blocks fake write claim without execution evidence", async
     listSpecs: async () => SAMPLE_SPECS,
   });
   const body = await res.json();
-  assert.match(body.reply, /服务端拦截/);
+  assert.doesNotMatch(body.reply, /服务端拦截|write_file/);
+  assert.match(body.reply, /还没真正执行/);
 });
 
 test("write gate intercepts close_pr, then approved write runs readback verification and clears boundPr", async () => {

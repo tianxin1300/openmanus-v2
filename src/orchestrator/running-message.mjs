@@ -4,7 +4,7 @@ import { auditFor } from "../audit/index.mjs";
 import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
 import { evaluatePolicy } from "../policy/index.mjs";
 import { getProvider } from "../providers/index.mjs";
-import { looksLikeCancelIntent } from "./pending-action.mjs";
+import { looksLikeCancelIntent, isApprovalPending, AWAITING_APPROVAL_REPLY } from "./pending-action.mjs";
 import { parseExplicitExecIntent } from "./explicit-exec-intent.mjs";
 import { commandBatchNeedsImpactConfirmation, isCommandExplainIntent, isCommandExecuteIntent, isExplicitHighImpactConfirmation } from "./command-confirmation.mjs";
 import { executeConfirmedCommand } from "./command-execution.mjs";
@@ -233,6 +233,12 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
       const next = await updateTaskRecord(env, task, null, { pendingAction: null, messages: appendTurn(task, turnId, message, reply), lastTurnId: turnId, lastTurnStatus: "complete" });
       return json({ kind: "running_chat", taskId, status: next.status, route: "approval", task: next, turnId, progress, pendingAction: null, pendingActionCleared: true, reply });
     }
+  }
+
+  if (isApprovalPending(pending) && !looksLikeCancelIntent(message) && !parseExplicitExecIntent(message)) {
+    const reply = AWAITING_APPROVAL_REPLY;
+    const next = await updateTaskRecord(env, task, null, { pendingAction: pending, messages: appendTurn(task, turnId, message, reply), lastTurnId: turnId, lastTurnStatus: "complete" });
+    return json({ kind: "running_chat", taskId, status: next.status, route: "awaiting_approval", task: next, turnId, progress, pendingAction: pending, approvalCard: pending.approvalCard || null, reply });
   }
 
   // 2) Explicit bare cancellation for an actively running task.

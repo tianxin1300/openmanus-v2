@@ -478,7 +478,9 @@ export async function enforceExecutionEvidence({ env, task, reply, afterSeq = 0,
         },
       }]).catch(() => {});
     }
-    return { blocked: true, reply: verdict.message, reason: verdict.reason, evidence };
+    // Internal intercept detail stays in the stream.warning event
+    // above (summary/log); the user-facing reply is plain human copy.
+    return { blocked: true, reply: "这一步还没真正执行，我先停在这里，没有对仓库做任何改动。你确认后我再继续。", reason: verdict.reason, detail: verdict.message, evidence };
   }
   return { blocked: false, reply: String(reply || "").trim(), reason: null, evidence };
 }

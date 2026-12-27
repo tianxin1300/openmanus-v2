@@ -12,7 +12,7 @@ import { normalizeApprovalMode, readUserSettings } from "./settings.mjs";
 import { githubAppAccess } from "./github-app.mjs";
 import { LONGDOC_SYSTEM_RULES, extractLongDocSpec } from "./longdoc.mjs";
 import { resolveAncestorContext, buildContinuityPromptBlock, extractPrNumberHint, isChatOrClarify, normalizeAttachments, formatAttachmentSummary } from "./continuity.mjs";
-import { extractPrReferences, resolvePrTargetContext, looksLikeDeleteIntent } from "./pending-action.mjs";
+import { extractPrReferences, resolvePrTargetContext, looksLikeDeleteIntent, isApprovalPending, AWAITING_APPROVAL_REPLY } from "./pending-action.mjs";
 import { shouldMountChatTools, runChatToolLoop } from "./tool-loop.mjs";
 import { parseExplicitExecIntent } from "./explicit-exec-intent.mjs";
 import { completeWithStepHeartbeat } from "./step-heartbeat.mjs";
@@ -189,6 +189,18 @@ export async function handleChat(request, env, user, options = {}) {
       modelUsed, canPersistChat, turnId: body.turnId,
       turnMeta: { ...turnMeta, pendingAction, ...(boundPr !== undefined ? { boundPr } : {}) },
     });
+
+  // Pending approval card on this thread: ordinary messages get a
+  // deterministic waiting reply — no model, no tools, pending kept.
+  if (isApprovalPending(canonicalThread?.pendingAction) && !parseExplicitExecIntent(message)) {
+    const pending = canonicalThread.pendingAction;
+    const saved = await persistToolTurn({ reply: AWAITING_APPROVAL_REPLY, kind: "chat", thread: canonicalThread, pendingAction: pending });
+    return json({
+      kind: "chat", route: "awaiting_approval", routeLane: "task", hasToolCalls: false,
+      reply: AWAITING_APPROVAL_REPLY, pendingAction: pending, approvalCard: pending.approvalCard || null,
+      ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}),
+    });
+  }
 
   // Single Agent Loop: all repo conversations go directly to the model with all tools mounted.
   if (repo && shouldMountChatTools()) {

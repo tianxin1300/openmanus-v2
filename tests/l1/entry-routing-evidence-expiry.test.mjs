@@ -101,9 +101,10 @@ test("PR2-1: AWAITING_APPROVAL task-bound message enters tool loop with all tool
   assert.ok(mountedTools.some((t) => t.name === "close_pr"));
   assert.ok(mountedTools.some((t) => t.name === "delete_branch"));
   assert.equal(body.evidenceBlocked, true);
-  assert.match(body.reply, /服务端拦截（无执行证据）/);
+  assert.doesNotMatch(body.reply, /服务端拦截|write_file/);
+  assert.match(body.reply, /还没真正执行/);
   const ev = await listEvents(env, task);
-  assert.ok(ev.some((e) => e.type === "stream.warning" && e.data?.code === "unverified_action_claim_blocked"));
+  assert.ok(ev.some((e) => e.type === "stream.warning" && e.data?.code === "unverified_action_claim_blocked" && /服务端拦截/.test(e.data?.message || "")), "intercept detail stays in the warning event");
 });
 
 test("PR2-2: command intent triggers workspace_exec directly (read-only no branch, write pops card)", async () => {
@@ -236,7 +237,8 @@ test("PR2-3: evidence gate enforces target + toolCallId correlation and per-clai
   });
   assert.equal(mixedBranchClaim.blocked, true);
   assert.equal(mixedBranchClaim.reason, "unverified_additional_claim");
-  assert.match(mixedBranchClaim.reply, /delete_branch feat\/old/);
+  assert.match(mixedBranchClaim.detail, /delete_branch feat\/old/);
+  assert.doesNotMatch(mixedBranchClaim.reply, /服务端拦截|delete_branch/);
 
   // One verified close_pr #95 MUST NOT greenlight close_pr #96 in the same reply!
   const mixedPrClaim = await enforceExecutionEvidence({
@@ -245,7 +247,8 @@ test("PR2-3: evidence gate enforces target + toolCallId correlation and per-clai
   });
   assert.equal(mixedPrClaim.blocked, true);
   assert.equal(mixedPrClaim.reason, "unverified_additional_claim");
-  assert.match(mixedPrClaim.reply, /close_pr #96/);
+  assert.match(mixedPrClaim.detail, /close_pr #96/);
+  assert.doesNotMatch(mixedPrClaim.reply, /服务端拦截|close_pr/);
 
   // Both claims verified with matching parentToolCallId + target -> PASS!
   const bothVerified = await enforceExecutionEvidence({
@@ -354,7 +357,8 @@ test("PR2-3d: handleChat persists get_pr outcome, blocks OPEN->closed lie, and m
   assert.equal(res.status, 200);
   assert.equal(body.evidenceBlocked, true);
   assert.equal(body.evidenceReason, "read_outcome_mismatch");
-  assert.match(body.reply, /结果状态不一致/);
+  assert.doesNotMatch(body.reply, /服务端拦截|结果状态不一致/);
+  assert.match(body.reply, /还没真正执行/);
   const ev = await listEvents(env, thread);
   const getPrEv = ev.find((e) => e.type === "tool.call.finished" && e.data?.tool === "get_pr");
   assert.deepEqual(getPrEv?.data?.outcome, { pr_number: 95, pr_state: "open", merged: false });

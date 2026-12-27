@@ -16,7 +16,7 @@ export async function executeConfirmedCommand({ env, user, repo, task, commands,
   const batch = (Array.isArray(commands) ? commands : []).map((c) => String(c)).filter(Boolean);
   const command = batch.join(" && ");
   if (batchHasDeploymentCommand(batch) && (batch.length !== 1 || patchBlobSha)) {
-    return { kind: "chat", status: 400, reply: "部署命令必须单独批准执行，不能与其它命令或 patch 混在同一批；本次未执行任何命令，请拆分后重试。" };
+    return { kind: "chat", status: 400, retryable: true, reply: "部署命令必须单独批准执行，不能与其它命令或 patch 混在同一批；本次未执行任何命令，请拆分后重试。" };
   }
   if (batch.length === 1 && isDeploymentCommand(batch[0])) {
     if (/\bwrangler\s+deploy\b/i.test(command)) {
@@ -31,10 +31,10 @@ export async function executeConfirmedCommand({ env, user, repo, task, commands,
     const targetVersionId = extractRollbackVersionId(command);
     if (!targetVersionId) {
       let reply;
-      try { reply = String(await provider.complete([
+      try { reply = String(await provider?.complete?.([
         { role: "system", content: "用户要求回滚生产 Worker，但命令没有目标 Version ID。只询问目标 Version ID，并说明回滚会走生产部署通道；不要执行回滚。" },
         { role: "user", content: JSON.stringify({ command, repo }) },
-      ], { timeoutMs: 30000 })).trim(); }
+      ], { timeoutMs: 30000 }) || "").trim(); }
       catch (error) { return { kind: "chat", status: 502, reply: humanizeToolError(error, { repo }).humanMessage }; }
       if (!reply) return { kind: "chat", status: 502, reply: "我没能确认回滚目标，请把目标 Version ID 发给我再试。" };
       return { kind: "clarify", status: 200, reply };
@@ -57,7 +57,7 @@ export async function executeConfirmedCommand({ env, user, repo, task, commands,
   } catch (error) {
     const humanized = humanizeToolError(error, { repo });
     return {
-      kind: "chat", status: 502,
+      kind: "chat", status: 502, retryable: true,
       reply: "任务分支「" + branch + "」准备失败，命令没有执行：" + humanized.humanMessage,
       execution: { ok: false, status: "blocked", error: humanized.machineCode, logs: [], run_id: null, run_url: null, changed_paths: [], branch },
     };
@@ -68,13 +68,13 @@ export async function executeConfirmedCommand({ env, user, repo, task, commands,
   // then runs through the existing patch_blob_sha execution chain.
   if (Array.isArray(fileWrites) && fileWrites.length) {
     if (patchBlobSha) {
-      return { kind: "chat", status: 400, reply: "这一批同时带了文件写入和 patch_blob_sha，无法确定要应用哪份改动；本次未执行任何命令。", execution: { ok: false, status: "blocked", error: "file_writes_patch_blob_conflict", logs: [], run_id: null, run_url: null, changed_paths: [], branch } };
+      return { kind: "chat", status: 400, retryable: true, reply: "这一批同时带了文件写入和 patch_blob_sha，无法确定要应用哪份改动；本次未执行任何命令。", execution: { ok: false, status: "blocked", error: "file_writes_patch_blob_conflict", logs: [], run_id: null, run_url: null, changed_paths: [], branch } };
     }
     try {
       patchBlobSha = await uploadExplicitPatchBlob({ env, user, repo, task, fileWrites, ...(callTool ? { callTool } : {}) });
     } catch (error) {
       const humanized = humanizeToolError(error, { repo });
-      return { kind: "chat", status: 502, reply: "文件改动准备失败，命令没有执行：" + humanized.humanMessage, execution: { ok: false, status: "blocked", error: humanized.machineCode, logs: [], run_id: null, run_url: null, changed_paths: [], branch } };
+      return { kind: "chat", status: 502, retryable: true, reply: "文件改动准备失败，命令没有执行：" + humanized.humanMessage, execution: { ok: false, status: "blocked", error: humanized.machineCode, logs: [], run_id: null, run_url: null, changed_paths: [], branch } };
     }
   }
   const commandPrincipal = {
@@ -151,7 +151,7 @@ export async function handleConfirmedChatCommand({
     ]);
   }
   return json({
-    kind: result.kind, reply: result.reply, pendingAction: null, pendingActionCleared: true,
+    kind: result.kind, ok: result.status < 400, execStatus: result.status || 200, retryable: Boolean(result.retryable), reply: result.reply, pendingAction: null, pendingActionCleared: true,
     ...(exec ? { hasEvents: true, commandExecution: {
       status: exec.status, runId: exec.run_id,
       runUrl: exec.run_url, changedPaths: exec.changed_paths || [],
@@ -159,5 +159,5 @@ export async function handleConfirmedChatCommand({
     } } : {}),
     ...boundPayload,
     ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: Boolean(exec) } : {}),
-  }, result.status || 200);
+  });
 }

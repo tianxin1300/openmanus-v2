@@ -38,6 +38,7 @@
 .approval-card-btn.approve { background: #16a34a; border-color: #16a34a; color: #fff; }
 .approval-card[data-risk="high"] .approval-card-btn.approve { background: #dc2626; border-color: #dc2626; }
 .approval-card-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.approval-card-error { font-size: 12px; line-height: 1.5; color: #fca5a5; }
 .msg-stream-body { white-space: pre-wrap; word-break: break-word; }
 
 .work-summary-step { display: block; border-radius: 6px; padding: 2px 4px; }

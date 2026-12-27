@@ -63,7 +63,7 @@ export function formatWorkSummaryText(state, nowMs = Date.now()) {
   const done = Boolean(state?.frozen || (state?.finishedAt && !isAwaitingApproval(state?.status)));
   const rawEnd = done ? (Number.isFinite(state?.turnFinishedAt) ? state.turnFinishedAt : (Date.parse(state.finishedAt || "") || startMs)) : nowMs;
   const endMs = Math.max(startMs, rawEnd);
-  const dur = formatWorkDuration((endMs - startMs) / 1000);
+  const dur = formatWorkDuration(Math.max(0, endMs - startMs - (Number(state?.timerPausedMs) || 0)) / 1000);
   const diff = aggregateFileDiff(state);
   const diffText = diff.hasDiff && (diff.additions > 0 || diff.deletions > 0) ? ` +${diff.additions} -${diff.deletions}` : "";
   if (done) return { label: `工作了${dur}`, diff, diffText, running: false };
@@ -92,7 +92,7 @@ export function runtimeLabel(state, nowMs = Date.now()) {
   // frozen historical turn never reads nowMs.
   const end = state.frozen || (state.finishedAt && !isAwaitingApproval(state.status))
     ? (Number.isFinite(state.turnFinishedAt) ? state.turnFinishedAt : Date.parse(state.finishedAt || "")) : nowMs;
-  const seconds = Math.max(0, Math.round((end - start) / 1000));
+  const seconds = Math.max(0, Math.round((end - start - (Number(state.timerPausedMs) || 0)) / 1000));
   const text = seconds >= 60 ? `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, "0")}s` : `${seconds}s`;
   if (isAwaitingApproval(state.status)) return t("bgAwaitingApproval", { time: text });
   return t(state.finishedAt ? "bgFinished" : "bgRuntime", { time: text });
@@ -141,4 +141,29 @@ export function renderWorkSummary(state, { onStop, open = false, nowMs = Date.no
   const panel = el("div", "work-summary-panel"); details.append(summary, panel);
   details._summaryLine = summary; details._summaryText = textEl; details._summaryPanel = panel;
   return patchSummaryNode(details, state, { onStop, nowMs });
+}
+
+// Approval click resume/settle on one turn's summary state. Waiting
+// time is paused out of the duration; settle puts the row back to
+// waiting so a retryable failure can be clicked again.
+export function resumeApprovalState(state, { toolCallIds = [], commands = [], startedAt = Date.now(), upsertStep } = {}) {
+  if (Number.isFinite(state.turnFinishedAt) && state.turnFinishedAt < startedAt) state.timerPausedMs = (Number(state.timerPausedMs) || 0) + (startedAt - state.turnFinishedAt);
+  if (!Number.isFinite(state.turnStartedAt)) state.turnStartedAt = startedAt;
+  state.frozen = false; state.finishedAt = null; state._finishedAtProvisional = false; state.turnFinishedAt = null;
+  state.status = "RUNNING"; state.lastTurnStatus = "running";
+  const ids = (Array.isArray(toolCallIds) ? toolCallIds : []).map(String).filter(Boolean);
+  let touched = false;
+  for (const step of state.steps) {
+    if ((ids.length && ids.includes(step.toolCallId)) || /^\[(?:等待批准|已批准)\]/.test(step.title || "")) {
+      step.status = "in_progress"; step.callFinished = false; step.finishedAt = null; step.durationMs = null; step.error = "";
+      step.title = "[已批准] " + String(step.title || "").replace(/^\[[^\]]+\]\s*/, ""); touched = true;
+    }
+  }
+  if (!touched && upsertStep) upsertStep(state, "tool:" + (ids[0] || "approval"), { toolCallId: ids[0] || "", kind: "command", tool: "workspace_exec", title: "[已批准] " + (commands.length ? commands.join(" && ") : "workspace_exec"), status: "in_progress", startedAt });
+  return state;
+}
+export function settleApprovalState(state, now = Date.now()) {
+  for (const step of state.steps) if (step.status === "in_progress" && /^\[已批准\]/.test(step.title || "")) { step.status = "completed"; step.finishedAt = now; step.title = step.title.replace(/^\[已批准\]/, "[等待批准]"); }
+  state.status = "CHAT"; state.lastTurnStatus = "complete"; state.finishedAt = new Date(now).toISOString(); state.turnFinishedAt = now;
+  return state;
 }

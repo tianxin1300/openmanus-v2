@@ -233,6 +233,9 @@ export const api = {
   approvalDecision: (id, repo, payload) =>
     request("/api/tasks/" + encodeURIComponent(id) + "/approval-decision?repo=" + encodeURIComponent(repo), {
       method: "POST",
+      // Same ceiling as chat: an approved Runner batch can legitimately
+      // take minutes, but a hung request must eventually surface.
+      signal: AbortSignal.timeout(360000),
       body: JSON.stringify(payload || {}),
     }),
   deploy: (id, repo) =>

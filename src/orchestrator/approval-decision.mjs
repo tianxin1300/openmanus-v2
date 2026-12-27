@@ -74,13 +74,19 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
     return json({ error: "policy_denied", message: "当前账号没有推进该操作的权限。" }, 403);
   }
 
-  const provider = options.provider || (env?.AI_API_KEY || env?.GROQ_API_KEY || env?.GEMINI_API_KEY || env?.OPENAI_API_KEY
-    ? getProvider(env, {
-      preferredProvider: task.preferredProvider || undefined,
-      preferredModel: task.preferredModel || undefined,
-      providerOrder: Array.isArray(task.providerOrder) ? task.providerOrder : undefined,
-    })
-    : null);
+  // Provider construction must never kill an approval: the zero-model
+  // card exists precisely for when providers are down/misconfigured,
+  // and explicit write batches need no model at all.
+  let provider = options.provider || null;
+  if (!provider && (env?.AI_API_KEY || env?.GROQ_API_KEY || env?.GEMINI_API_KEY || env?.OPENAI_API_KEY)) {
+    try {
+      provider = getProvider(env, {
+        preferredProvider: task.preferredProvider || undefined,
+        preferredModel: task.preferredModel || undefined,
+        providerOrder: Array.isArray(task.providerOrder) ? task.providerOrder : undefined,
+      });
+    } catch { provider = null; }
+  }
 
   if (pendingAction.actionType === "mcp_write_approval") {
     return executeApprovedMcpWrite({
@@ -128,7 +134,11 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
       ? exec.logs.flatMap((line) => redactAllSecrets(String(line), env).split(/\r?\n/)).filter((l) => l.length > 0).slice(-200)
       : [];
     const refreshed = await getTaskRecord(env, user.userId, r.repo, task.taskId).catch(() => task);
-    const saved = await persistDecision({ reply: execResult.reply, kind: execResult.kind || "chat", thread: refreshed, pendingAction: null, ...(exec ? { boundBranch: branch } : {}) });
+    // Blocked before anything executed (branch prep / blob upload /
+    // batch validation): keep the same pendingAction so the card can
+    // be retried instead of dying on a transient failure.
+    const retryable = Boolean(execResult.retryable);
+    const saved = await persistDecision({ reply: execResult.reply, kind: execResult.kind || "chat", thread: refreshed, pendingAction: retryable ? pendingAction : null, ...(exec?.ok ? { boundBranch: branch } : {}) });
     {
       const callId = exec?.tool_call_id || toolCallId || ("cmd-" + crypto.randomUUID().slice(0, 8));
       await appendTaskEvents(env, saved, [
@@ -138,20 +148,25 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
         ...toolCallIds.map((id) => ({ type: "tool.call.finished", data: { toolCallId: id, tool: "workspace_exec", ok: execResult.status < 400, commands, branch, ...(exec?.after_sha ? { after_sha: exec.after_sha } : {}), ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}), durationMs: exec?.duration_ms ?? (Date.now() - startedMs), ...(execResult.status >= 400 ? { error: String(execResult.reply || "exec_failed").slice(0, 240) } : { result: outputLines.join("\n").slice(0, 500) || "完成" }) } })),
       ]).catch(() => {});
     }
+    // The decision is consumed and the outcome persisted: HTTP 200
+    // with ok/execStatus in the body. A non-2xx here made the
+    // frontend throw away the human reply (silent click bug).
     return json({
       kind: execResult.kind || "chat",
       ok: execResult.status < 400,
+      execStatus: execResult.status || 200,
+      retryable,
       decision: "approve",
       reply: execResult.reply,
-      approvalCard: baseCard ? { ...baseCard, status: "approved", resolvedAt: new Date().toISOString() } : null,
-      pendingAction: null,
-      pendingActionCleared: true,
+      approvalCard: baseCard ? { ...baseCard, status: retryable ? "pending" : "approved", ...(retryable ? {} : { resolvedAt: new Date().toISOString() }) } : null,
+      pendingAction: retryable ? pendingAction : null,
+      pendingActionCleared: !retryable,
       ...(exec ? { commandExecution: { status: exec.status, runId: exec.run_id, runUrl: exec.run_url, branch, afterSha: exec.after_sha || null, ...(patchBlobSha ? { patchBlobSha } : {}), changedPaths: exec.changed_paths || [], output: outputLines.join("\n") } } : {}),
       threadId: saved.taskId,
       repo: saved.repo,
       task: saved,
       hasEvents: Boolean(exec),
-    }, execResult.status || 200);
+    });
   }
 
   return json({ error: "unsupported_approval_action", message: "当前待办类型不支持卡片审批。" }, 400);

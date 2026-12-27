@@ -1,33 +1,33 @@
-import { api, clearStoredConversationId, closeAllConversationStreams, setStoredConversationId, startNewConversation, storedConversationId } from "./api.mjs"; import { cacheConversationMessage, syncConversationCache, readConversationCache } from "./conversation-cache.mjs";
-import { t } from "./i18n.mjs";
-import { showDiff } from "./diff.mjs";
-import { isTerminalStatus, renderIdleProgress, renderProgress } from "./progress.mjs";
-import { createContextSheet } from "./context-sheet.mjs";
-import { createHomeView, bindComposerInputs } from "./home.mjs";
-import { shortRepoName, uniqueRepos } from "./icons.mjs";
-import { createToolsSheet } from "./tools-sheet.mjs";
-import { createItemSheet } from "./item-sheet.mjs";
-import { createSettingsSheet } from "./settings-sheet.mjs";
-import { createWelcomeElement, createMessageElement, enhanceAssistantMessage, messageAtFromResult, upsertMessageElement, setQueuedStatus as setQueuedStatusLine, clearQueuedStatus as clearQueuedStatusLine } from "./messages.mjs";
-import { createMenuControllers, createApprovalMenus, normalizeMode } from "./menus.mjs";
-import { createFileViewer } from "./file-viewer.mjs";
-import { renderFixtureView } from "./fixture.mjs";
-import { createWorkSummary, createAssistantStream } from "./task-panel.mjs";
-import { mountHistoryHosts } from "./history-hydrate.mjs";
-import { createSendQueue } from "./send-queue.mjs";
-import { createConversationSwitch, createConversationLoader, createThreadBindingBar, unmountConversationView } from "./conversation-switch.mjs";
-import { createApprovalCardElement, resolveApprovalCardElement } from "./approval-card.mjs";
-function renderApprovalCard(card, targetRepo, taskId) { const conv = $("#conversation"); if (!conv || !card) return; const el = createApprovalCardElement({ card, onDecision: async ({ approvalCard, decision, cardEl, badgeEl, actionsEl }) => { const epoch = switcher.current(); const res = await api.approvalDecision(taskId, targetRepo, { actionId: approvalCard.actionId, decision }); if (!switcher.isCurrent(epoch)) return; resolveApprovalCardElement(cardEl, badgeEl, actionsEl, res.decision === "approve" ? "approved" : "rejected"); if (res.boundPrCleared || res.boundPr?.state === "closed") { boundPr = null; if (currentTask?.pr) currentTask.pr = null; } else if (res.boundPr) boundPr = res.boundPr; if (res.task) { activeChatThread = res.task; if (res.hasEvents || res.commandExecution) workSummary.track(res.task, { resubscribe: true }); } syncThreadBindingBar(); if (res.reply) addMessage("assistant", res.reply, { modelUsed: res.modelUsed, turnId: res.turnId || res.task?.lastTurnId || undefined, at: messageAtFromResult(res) || undefined }); } }); conv.append(el); conv.scrollTop = conv.scrollHeight; }
+import { api, clearStoredConversationId, closeAllConversationStreams, setStoredConversationId, startNewConversation, storedConversationId } from "./api.mjs"; import { cacheConversationMessage, syncConversationCache, readConversationCache } from "./conversation-cache.mjs"; import { t } from "./i18n.mjs";
+import { showDiff } from "./diff.mjs"; import { isTerminalStatus, renderIdleProgress, renderProgress } from "./progress.mjs";
+import { createContextSheet } from "./context-sheet.mjs"; import { createHomeView, bindComposerInputs } from "./home.mjs";
+import { shortRepoName, uniqueRepos } from "./icons.mjs"; import { createToolsSheet } from "./tools-sheet.mjs";
+import { createItemSheet } from "./item-sheet.mjs"; import { createSettingsSheet } from "./settings-sheet.mjs";
+import { createWelcomeElement, createMessageElement, enhanceAssistantMessage, messageAtFromResult, upsertMessageElement, setQueuedStatus as setQueuedStatusLine, clearQueuedStatus as clearQueuedStatusLine } from "./messages.mjs"; import { createMenuControllers, createApprovalMenus, normalizeMode } from "./menus.mjs";
+import { createFileViewer } from "./file-viewer.mjs"; import { renderFixtureView } from "./fixture.mjs";
+import { createWorkSummary, createAssistantStream } from "./task-panel.mjs"; import { mountHistoryHosts } from "./history-hydrate.mjs";
+import { createSendQueue } from "./send-queue.mjs"; import { createConversationSwitch, createConversationLoader, createThreadBindingBar, unmountConversationView } from "./conversation-switch.mjs";
+import { createApprovalCardElement, createApprovalDecisionHandler } from "./approval-card.mjs"; function renderApprovalCard(card, targetRepo, taskId) {
+  const conv = $("#conversation"); if (!conv || !card) return;
+  if (card.actionId) conv.querySelector?.(`.approval-card[data-action-id="${CSS.escape(String(card.actionId))}"]`)?.remove?.();
+  const epoch = switcher.current(); const el = createApprovalCardElement({ card, onDecision: createApprovalDecisionHandler({
+    card, taskId, targetRepo, api, workSummary, isCurrent: () => switcher.isCurrent(epoch),
+    getTurnId: () => activeChatThread?.lastTurnId || currentTask?.lastTurnId || "",
+    onResolved: (res) => {
+      if (res.boundPrCleared || res.boundPr?.state === "closed") { boundPr = null; if (currentTask?.pr) currentTask.pr = null; } else if (res.boundPr) boundPr = res.boundPr;
+      if (res.task) activeChatThread = res.task; syncThreadBindingBar();
+      if (res.reply) addMessage("assistant", res.reply, { modelUsed: res.modelUsed, turnId: res.turnId || undefined, at: messageAtFromResult(res) || undefined });
+    },
+  }) }); if (card.actionId) el.dataset.actionId = String(card.actionId);
+  conv.append(el); conv.scrollTop = conv.scrollHeight;
+}
 import { isChatThread, syncThreadUrl, restoreTaskThread, notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove, runTaskDeploy, runAuditRecover, renderConversationLoadError, showToast } from "./task-actions.mjs";
 const $ = (s) => document.querySelector(s);
 const homeViewEl = $("#home-view"); const chatViewEl = $("#chat-view"); const panel = $("#progress-panel"); const input = $("#message"); const sendBtn = $("#send"); const approveBtn = $("#approve-task"); const approveCancelBtn = $("#approve-cancel"); const deployBtn = $("#deploy-task"); const approvalModeBtn = $("#approval-mode-btn"); const approvalModeMenu = $("#approval-mode-menu"); const homeApprovalBtn = $("#home-approval-mode-btn"); const homeApprovalMenu = $("#home-approval-mode-menu"); const attachmentChipsEl = $("#attachment-chips"); const homeAttachmentChipsEl = $("#home-attachment-chips"); const homeInput = $("#home-message"); const homeSendBtn = $("#home-send"); const topbarTitleEl = $("#topbar-title"); const topbarDotEl = $("#topbar-dot");
-let currentTask = null;
-let activeChatThreadId = null;
+let currentTask = null; let activeChatThreadId = null;
 let activeChatThread = null, rootThreadId = null, lastWorkTaskId = null, boundBranch = "", boundPr = null, boundBranchState = "none";
-const getActiveThread = () => currentTask || activeChatThread;
-let lastDiffData = null;
-let sending = false;
-let conversationLoading = false;
+const getActiveThread = () => currentTask || activeChatThread; let lastDiffData = null;
+let sending = false; let conversationLoading = false;
 let expanded = false;
 const switcher = createConversationSwitch();
 let sendingEpoch = 0;

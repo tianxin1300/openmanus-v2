@@ -91,6 +91,9 @@ export function buildApprovalCard({
   return {
     cardId: "ac-" + crypto.randomUUID().slice(0, 12),
     actionId: pendingAction?.actionId || "",
+    toolCallIds: pendingAction?.knownParams?.toolCallIds?.length
+      ? [...pendingAction.knownParams.toolCallIds]
+      : (pendingAction?.knownParams?.toolCallId ? [pendingAction.knownParams.toolCallId] : []),
     actionType,
     toolName: toolName || (isCommand ? "workspace_exec" : ""),
     repo: targetRepo,

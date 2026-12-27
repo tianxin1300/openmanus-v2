@@ -80,9 +80,9 @@ export async function executeApprovedMcpWrite({
     const failReply = "写操作「" + toolName + "」执行失败，未完成：" + safeErr;
     const saved = await persist({ reply: failReply, kind: "chat", thread: targetTask, modelUsed: null, pendingAction: null });
     return json({
-      kind: "chat", reply: failReply, verified: false, pendingAction: null, pendingActionCleared: true,
+      kind: "chat", ok: false, execStatus: 502, reply: failReply, verified: false, pendingAction: null, pendingActionCleared: true,
       ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
-    }, 502);
+    });
   }
 
   const verifyCallId = "verify-" + crypto.randomUUID().slice(0, 8);
@@ -115,9 +115,9 @@ export async function executeApprovedMcpWrite({
     const reply = "写操作已调用但未通过回读验证，不能报告完成：" + verification.summary;
     const saved = await persist({ reply, kind: "chat", thread: targetTask, modelUsed: null, pendingAction: null });
     return json({
-      kind: "chat", reply, verified: false, verificationError: gate.reason, pendingAction: null, pendingActionCleared: true,
+      kind: "chat", ok: false, execStatus: 502, reply, verified: false, verificationError: gate.reason, pendingAction: null, pendingActionCleared: true,
       ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
-    }, 502);
+    });
   }
 
   const readbackPr = toolName === "close_pr" || toolName === "merge_pr"

@@ -4,12 +4,10 @@
 // hydrate() (history-hydrate.mjs), freezing history at its last event.
 // Turn-less events route by toolCallId/window to their owner or the
 // legacy bucket — never silently into the current turn.
-import { t } from "./i18n.mjs";
-import { isTerminalStatus } from "./progress.mjs";
-import { createTaskStreams } from "./task-stream.mjs";
-import { createEventRouter, createHistoryHydrator, freezeTurnState, groupEventsByTurn, LEGACY_TURN_ID, ORIGIN_TOLERANCE_MS } from "./history-hydrate.mjs";
+import { t } from "./i18n.mjs"; import { isTerminalStatus } from "./progress.mjs";
+import { createTaskStreams } from "./task-stream.mjs"; import { createEventRouter, createHistoryHydrator, freezeTurnState, groupEventsByTurn, LEGACY_TURN_ID, ORIGIN_TOLERANCE_MS } from "./history-hydrate.mjs";
 export { groupEventsByTurn, LEGACY_TURN_ID };
-import { classifyActionKind, diffStatsOf, formatWorkSummaryText, isAwaitingApproval, patchSummaryNode, renderWorkSummary, stripAnsi } from "./summary-format.mjs";
+import { classifyActionKind, diffStatsOf, formatWorkSummaryText, isAwaitingApproval, patchSummaryNode, renderWorkSummary, resumeApprovalState, settleApprovalState, stripAnsi } from "./summary-format.mjs";
 export { createAssistantStream } from "./assistant-stream.mjs";
 export { aggregateFileDiff, classifyActionKind, formatActionLabel, formatTaskStepMeta, formatWorkDuration, formatWorkSummaryText, renderWorkSummary, runtimeLabel, stripAnsi } from "./summary-format.mjs";
 const MAX_LINES = 2000;
@@ -22,29 +20,23 @@ const isPanelFinished = (status, deployStatus = null, lastTurnStatus = null) => 
 const isPanelRunning = (status, deployStatus = null, lastTurnStatus = null) => !isPanelFinished(status, deployStatus, lastTurnStatus) && !isAwaitingApproval(status);
 function pushUniqueLines(target, lines, seenSet = null) {
   for (const raw of lines) {
-    const clean = stripAnsi(raw);
-    if (clean === "") continue;
+    const clean = stripAnsi(raw); if (clean === "") continue;
     if (seenSet) { if (seenSet.has(clean)) continue; seenSet.add(clean); }
     target.push(clean);
   }
   if (target.length > MAX_LINES) target.splice(0, target.length - MAX_LINES);
 }
 function parseJsonSafe(raw) { if (raw && typeof raw === "object") return raw; try { return JSON.parse(String(raw || "")); } catch { return null; } }
-const toolCallIdOf = (data = {}) => String(data.toolCallId || data.tool_call_id || "").trim();
-function finalizeRunningSteps(state, endMs) {
-  const failed = state.status === "FAILED" || state.status === "TIMED_OUT";
-  for (const s of state.steps) {
-    if (s.status !== "in_progress") continue;
-    s.status = failed ? "failed" : "completed";
-    s.finishedAt = endMs;
-    if (s.durationMs === null && s.startedAt) s.durationMs = Math.max(0, endMs - s.startedAt);
+const toolCallIdOf = (data = {}) => String(data.toolCallId || data.tool_call_id || "").trim(); function finalizeRunningSteps(state, endMs) {
+  const failed = state.status === "FAILED" || state.status === "TIMED_OUT"; for (const s of state.steps) {
+    if (s.status !== "in_progress") continue; s.status = failed ? "failed" : "completed";
+    s.finishedAt = endMs; if (s.durationMs === null && s.startedAt) s.durationMs = Math.max(0, endMs - s.startedAt);
   }
   // Monotonic: stale summary ends never shrink below the last event.
   state.turnFinishedAt = Number.isFinite(state.turnFinishedAt) ? Math.max(state.turnFinishedAt, endMs) : endMs;
 }
 function upsertStep(state, key, patch) {
-  let step = state.steps.find((item) => item.key === key);
-  if (!step) {
+  let step = state.steps.find((item) => item.key === key); if (!step) {
     step = {
       key, toolCallId: patch.toolCallId || "", kind: patch.kind || "", tool: patch.tool || "", query: patch.query || "", title: "", status: "pending",
       durationMs: null, durationFromExec: false,
@@ -53,8 +45,7 @@ function upsertStep(state, key, patch) {
       finishedAt: null, error: "",
       lines: [], seenBatches: new Set(), seenLines: new Set(), branch: "", commitSha: "", path: "",
       additions: null, deletions: null, url: null, exitCode: undefined,
-    };
-    state.steps.push(step);
+    }; state.steps.push(step);
   }
   // startedAt only moves earlier; an exec.finished durationMs outranks
   // later helper events (command.finished must not erase it).
@@ -448,6 +439,21 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     renderHost(summary.taskId, turnId);
     stopTimerIfIdle();
   }
+  // Approval click: summary ticks immediately, stream opens BEFORE the decision POST.
+  function resumeApproval(taskId, { repo = "", turnId = "", toolCallIds = [], commands = [], startedAt = Date.now() } = {}) {
+    if (!taskId) return null;
+    const targetRepo = repo || repoByTask.get(taskId) || ""; if (targetRepo) repoByTask.set(taskId, targetRepo);
+    const tid = String(turnId || currentTurnByTask.get(taskId) || ""); if (tid) currentTurnByTask.set(taskId, tid);
+    const state = resumeApprovalState(ensureState(taskId, tid, { repo: targetRepo }), { toolCallIds, commands, startedAt, upsertStep });
+    if (targetRepo && api?.taskEventsUrl) streams.open(taskId, targetRepo, { restart: true });
+    renderHost(taskId, tid); ensureTimer(); return state;
+  }
+  function settleApproval(taskId, { turnId = "" } = {}) {
+    if (!taskId) return null;
+    const tid = String(turnId || currentTurnByTask.get(taskId) || ""), state = stateFor(taskId, tid);
+    if (!state) return null;
+    settleApprovalState(state); renderHost(taskId, tid); stopTimerIfIdle(); return state;
+  }
   async function clearFinishedTasks(repo) {
     const target = repo || getRepo?.() || "";
     if (!target || !api?.clearFinishedTasks) return { deleted: 0 };
@@ -478,7 +484,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     return result;
   }
   return {
-    track, refresh, event: receiveEvent, resetTurn, mount, createHost, hydrate, clearFinishedTasks, clearLabel: () => t("bgClearFinishedBtn"),
+    track, refresh, event: receiveEvent, resetTurn, mount, createHost, hydrate, clearFinishedTasks, resumeApproval, settleApproval, clearLabel: () => t("bgClearFinishedBtn"),
     has: (taskId, turnId) => Boolean(stateFor(taskId, turnId)),
     state: (taskId, turnId) => stateFor(taskId, turnId),
     currentTurnId: (taskId) => currentTurnByTask.get(taskId) || "",
