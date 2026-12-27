@@ -153,17 +153,29 @@ test("diagnostics are read-only and available only to the authenticated user ide
   assert.equal((await denied.json()).error, "user_identity_required");
 });
 
-test("repro: missing or invalid conversation_id must not silently create a new conversation", async () => {
+test("repro: missing conversation_id must not silently create a new conversation", async () => {
   const env = makeEnv();
-  await withFakeModel(async () => {
+  const response = await handleChatTurn(new Request("https://v2.example.com/api/chat", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ message: "continue existing conversation", repo: REPO }),
+  }), env, USER);
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error, "conversation_id_required");
+  assert.deepEqual(await listTaskRecords(env, USER.userId, REPO), [], "missing identity must be rejected before creating a TaskRecord");
+});
+
+test("repro: malformed and conflicting conversation IDs are rejected before persistence", async () => {
+  for (const [conversationId, threadId, expected] of [
+    ["chat-not-a-uuid", "chat-not-a-uuid", "conversation_id_invalid"],
+    [CHAT_ID, "chat-00000000-0000-4000-8000-000000000322", "conversation_id_invalid"],
+  ]) {
+    const env = makeEnv();
     const response = await handleChatTurn(new Request("https://v2.example.com/api/chat", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "continue existing conversation", repo: REPO }),
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "continue existing conversation", repo: REPO, conversationId, threadId }),
     }), env, USER);
-    const payload = await response.json();
     assert.equal(response.status, 400);
-    assert.equal(payload.error, "conversation_id_required");
-    assert.deepEqual(await listTaskRecords(env, USER.userId, REPO), [], "invalid identity must be rejected before creating a TaskRecord");
-  });
+    assert.equal((await response.json()).error, expected);
+    assert.deepEqual(await listTaskRecords(env, USER.userId, REPO), [], "invalid or conflicting identity must not create a TaskRecord");
+  }
 });

@@ -124,6 +124,11 @@ test("branch owner lease has a bounded TTL, heartbeat extends it, and an expired
     const takeoverOwner = { ...owner, userId: "user-2", taskId: "task-owner-2", branch: owner.branch, leaseId: "lease-owner-2" };
     const takeover = await post("/branch-lock/acquire", takeoverOwner);
     assert.equal(takeover.status, 200);
+    const activeLease = await storage.get("branchOwnerLease");
+    assert.equal(activeLease.leaseId, takeoverOwner.leaseId);
+    assert.equal((await post("/branch-lock/heartbeat", owner)).status, 409, "expired owner cannot renew after another task takes over");
+    assert.equal((await post("/branch-lock/release", owner)).status, 409, "stale owner cannot release the new owner's lease");
+    assert.deepEqual(await storage.get("branchOwnerLease"), activeLease, "stale owner operations must not mutate the replacement lease");
     const release = await post("/branch-lock/release", takeoverOwner);
     assert.equal(release.status, 200);
     assert.equal(await storage.get("branchOwnerLease"), undefined);

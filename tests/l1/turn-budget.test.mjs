@@ -75,6 +75,17 @@ test("send rejects missing and malformed conversation IDs before invoking the re
   assert.equal(invoked, false);
 });
 
+test("conflicting conversationId and threadId are rejected before invoking the request", async () => {
+  const first = startNewConversation("o/conflict");
+  const second = "chat-00000000-0000-4000-8000-000000000999";
+  let invoked = false;
+  await assert.rejects(
+    withConversation("o/conflict", null, { conversationId: first, threadId: second }, async () => { invoked = true; }),
+    (error) => error.code === "conversation_id_invalid"
+  );
+  assert.equal(invoked, false);
+});
+
 test("three consecutive sends remain in one conversation", async () => {
   const sent = [], id = startNewConversation("o/three"), options = { threadId: id, conversationId: id };
   const send = async (payload) => { sent.push(payload.conversationId); return { threadId: payload.threadId }; };
