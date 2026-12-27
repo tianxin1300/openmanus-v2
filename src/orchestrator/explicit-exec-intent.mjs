@@ -35,10 +35,15 @@ const TRAILING_RE = /\s*(?:看看|一下|吧|。|！|!|\.)?\s*$/;
 // Text-file extensions a synthesized new-file write may target. Anything
 // else (binaries, extensionless files, dotfiles) goes back to the model.
 const TEXT_EXT_RE = /\.(?:md|markdown|mdx|txt|json|ya?ml|toml|csv|log|html|css|mjs|cjs|js|ts|tsx|jsx|py|sh|sql)$/i;
-const WRITE_BATCH_TAIL_COMMANDS = new Set(["git status", "git diff", "git branch", "git branch --show-current"]);
-// Fully anchored: optional run/write-batch prefix, 创建文件 <path>, 内容一行
-// "<content>", optional ，然后 <fixed tail>. No other clause can ride along.
-const WRITE_BATCH_RE = /^(?:请|帮我|麻烦你?)?\s*(?:(?:执行|运行)\s*)?(?:workspace_exec\s*)?(?:写批\s*[:：]\s*)?(?:在任务分支(?:上)?\s*)?(?:创建|新建)文件\s+`?([A-Za-z0-9_.\-/]+)`?\s*[，,、]?\s*内容(?:一行|是|为)?\s*[:：]?\s*(?:"([^"\n]*)"|“([^”\n]*)”|'([^'\n]*)')\s*(?:[，,、]\s*然后\s+(git\s+(?:status|diff|branch)(?:\s+--show-current)?))?\s*[。！!]?\s*$/;
+const WRITE_BATCH_TAIL_COMMANDS = new Set(["git status", "git status --porcelain", "git diff", "git branch", "git branch --show-current"]);
+// Anchored write-batch template with the harmless phrasing variants real
+// users actually send (2026-12-28 01:22 retest: a near-miss variant fell
+// back to the model, which split the batch and no card was generated):
+// optional run/write-batch prefix, 创建/新建/写入文件 <path>, 内容一行
+// "<content>" (any paired quote), optional ，然后(执行) <fixed tail>.
+// Still anchored: extra clauses, multiple files, unsafe paths and
+// non-fixed tails return null and fall back to the model.
+const WRITE_BATCH_RE = /^(?:请|帮我|麻烦你?)?\s*(?:(?:执行|运行|跑一下|跑)\s*)?(?:workspace_exec\s*)?(?:写批\s*[:：]?\s*)?(?:在任务分支(?:上)?\s*)?(?:创建|新建|写入)文件\s+`?([A-Za-z0-9_.\-/]+)`?\s*[，,、]?\s*内容(?:一行|是|为)?\s*[:：]?\s*(?:"([^"\n]*)"|“([^”\n]*)”|'([^'\n]*)'|‘([^’\n]*)’)\s*(?:[，,、;；]\s*然后\s*(?:执行|运行|跑)?\s*(git\s+(?:status|diff|branch)(?:\s+--show-current|\s+--porcelain)?))?\s*[。！!]?\s*$/;
 
 export function isValidExplicitFileWrite(write) {
   const path = typeof write?.path === "string" ? write.path : "";
@@ -72,12 +77,26 @@ function parseExplicitWriteBatch(raw) {
   const match = raw.match(WRITE_BATCH_RE);
   if (!match) return null;
   const path = match[1].replace(/^`+|`+$/g, "");
-  const content = match[2] ?? match[3] ?? match[4] ?? "";
+  const content = match[2] ?? match[3] ?? match[4] ?? match[5] ?? "";
   const fileWrites = validateExplicitFileWrites([{ path, content }]);
   if (!fileWrites) return null;
-  const tail = match[5] ? match[5].replace(/\s+/g, " ") : "git status";
+  const tail = match[6] ? match[6].replace(/\s+/g, " ") : "git status";
   if (!WRITE_BATCH_TAIL_COMMANDS.has(tail)) return null;
   return { commands: [tail], fileWrites, source: "explicit_write_batch" };
+}
+
+// A model that splits a write batch often expresses the file write as
+// `echo "<line>" > path`, which command policy blocks (redirection). The
+// intent is unambiguous and the content is a literal, so the server
+// converts it to the same validated fileWrites shape the explicit
+// template produces instead of rejecting the whole batch into no card.
+// Anything else (append >>, variables, pipes, multi-line) stays blocked.
+export function parseEchoFileWrite(command) {
+  const match = String(command || "").trim().match(/^echo\s+(?:"([^"\n]*)"|'([^'\n]*)'|([A-Za-z0-9][A-Za-z0-9 _.\-]*?))\s*>\s*`?([A-Za-z0-9_.\-/]+)`?\s*$/);
+  if (!match) return null;
+  const content = (match[1] ?? match[2] ?? match[3] ?? "").trim();
+  const writes = validateExplicitFileWrites([{ path: match[4], content }]);
+  return writes ? writes[0] : null;
 }
 
 function cleanCommand(raw) {
@@ -97,7 +116,14 @@ function isRunnableCommand(command) {
 // Returns { commands: [...] } (plus fileWrites/source for a write batch)
 // for an explicit execution instruction, else null.
 export function parseExplicitExecIntent(message) {
-  const raw = String(message || "").trim();
+  // Strip transport/markdown noise that carries no intent: zero-width
+  // characters, bold markers, escaped underscores, a wrapping code fence.
+  const raw = String(message || "")
+    .replace(/[​‌‍﻿]/g, "")
+    .replace(/\\_/g, "_")
+    .replace(/\*\*/g, "")
+    .trim()
+    .replace(/^```(?:bash|sh|shell|text)?\s*\n?/i, "").replace(/\n?```\s*$/, "").trim();
   if (!raw || raw.length > 4096) return null;
   if (/[?？]\s*$/.test(raw)) return null;
   // The anchored write-batch template is checked before the discussion

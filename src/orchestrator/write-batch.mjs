@@ -14,7 +14,10 @@ import { resolveWriteBranch } from "./branch-fallback.mjs";
 // with a plain-language error the model can act on, never silently split
 // into per-fragment approval cards.
 export function mergeWriteFragments(fragments = []) {
-  const commands = fragments.flatMap((f) => f.commands || []);
+  const mergedCommands = fragments.flatMap((f) => f.commands || []);
+  // A pure fileWrites batch (echo-to-file converted server-side) still
+  // needs one carrier command for the approved execution.
+  const commands = mergedCommands.length ? mergedCommands : ["git status"];
   // Explicit write batches carry fileWrites (server-synthesized, never
   // model-supplied): merge them through so the card and knownParams show
   // exactly the file the approval covers. Conflicting writes to one path
@@ -145,4 +148,44 @@ export async function resolveWriteBatchRound({
     ...boundPayload,
     ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
   });
+}
+
+// Round pre-scan: any workspace_exec call carrying write intent (non
+// read-only command, patch, fileWrites, echo-to-file) makes the whole
+// round a write batch; read-only siblings join the card instead of
+// executing ahead of approval.
+export function roundHasWriteIntent(groups, { validateCommandBatch, isReadOnlyCommandBatch, parseEchoFileWrite }) {
+  return groups.some((g) => {
+    if (String(g.call?.name || "") !== "workspace_exec") return false;
+    const args = g.call?.arguments && typeof g.call.arguments === "object" ? g.call.arguments : {};
+    if (args.patch_blob_sha || args.fileWrites) return true;
+    const cmds = (Array.isArray(args.commands) ? args.commands : []).map((c) => String(c)).filter(Boolean);
+    if (cmds.some((c) => parseEchoFileWrite(c))) return true;
+    const check = validateCommandBatch(cmds);
+    return !check.ok || !isReadOnlyCommandBatch(check.commands);
+  });
+}
+
+// A split batch containing a rejected command never partially cards:
+// every fragment is refused with regroup instructions; nothing executes.
+export async function rejectBlockedWriteBatch({ fragments, blocked, executedCalls, messages, emitThreadEvents, env, targetTask }) {
+  const regroup = "这一批写命令里有被拒绝的命令（" + blocked.map((b) => b.blockedCommand).join("；") + "），整批没有执行、没有生成审批卡。请把全部命令重组进一次 workspace_exec 的 commands 数组后重试，不要拆成多次调用。";
+  for (const fragment of fragments) {
+    await emitThreadEvents(env, targetTask, [
+      { type: "tool.call.started", data: { toolCallId: fragment.callId, tool: "workspace_exec", commands: fragment.commands } },
+      { type: "tool.call.finished", data: { toolCallId: fragment.callId, tool: "workspace_exec", ok: false, commands: fragment.commands, durationMs: Date.now() - fragment.startedMs, error: regroup, errorCode: "write_batch_regroup_required" } },
+    ]);
+    const entry = executedCalls.find((e) => e.toolCallId === fragment.callId);
+    if (entry) { entry.awaitingApproval = false; entry.error = "write_batch_regroup_required"; }
+    messages.push({ role: "tool", tool_call_id: fragment.callId, name: "workspace_exec", content: JSON.stringify({ error: "write_batch_regroup_required", message: regroup }) });
+  }
+}
+
+// Model split-batch repair: `echo "<line>" > path` becomes validated
+// fileWrites; remaining commands stay in the batch.
+export function extractEchoFileWrites(cmds, fileWrites, parseEchoFileWrite) {
+  if (fileWrites || !cmds.length) return { cmds, fileWrites, source: undefined };
+  const echoWrites = cmds.map((c) => parseEchoFileWrite(c)).filter(Boolean);
+  if (echoWrites.length !== 1) return { cmds, fileWrites, source: undefined };
+  return { cmds: cmds.filter((c) => !parseEchoFileWrite(c)), fileWrites: echoWrites, source: "explicit_write_batch" };
 }

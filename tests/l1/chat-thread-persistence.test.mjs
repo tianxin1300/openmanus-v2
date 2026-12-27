@@ -329,7 +329,7 @@ test("provider HTTP failure returns a human reply and retains the prewritten use
     const failure = JSON.parse(responseBody);
     assert.equal(failure.error, "provider_http_401");
     assert.match(failure.reply, /模型服务暂时不可用/);
-    assert.match(failure.reply, /已重试 1 次/);
+    assert.match(failure.reply, /已尝试 1 次/);
     assert.equal(failure.reply.includes("provider_"), false);
     assert.equal(failure.message, failure.reply);
     assert.equal(userWasPersistedBeforeProviderCall, true);

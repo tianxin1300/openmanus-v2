@@ -1,34 +1,19 @@
 import { callGithubMcpTool } from "../tools/github.mjs";
-import {
-  buildTerminalToolSpec,
-  mountMcpTools,
-  normalizePrArgs,
-  parseMcpToolObject,
-  requiredCapabilityForTool,
-  summarizeToolPayload,
-} from "../tools/mcp-catalog.mjs";
+import { buildTerminalToolSpec, mountMcpTools, normalizePrArgs, parseMcpToolObject, requiredCapabilityForTool, summarizeToolPayload } from "../tools/mcp-catalog.mjs";
 import { updateTaskRecord, getTaskRecord } from "../workflow/task-store.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
 import { commandPolicyHumanMessage, isReadOnlyCommandBatch, validateCommandBatch } from "../workspace/command-policy.mjs";
-import { resolveWriteBatchRound } from "./write-batch.mjs";
+import { resolveWriteBatchRound, roundHasWriteIntent as scanWriteIntent, rejectBlockedWriteBatch, extractEchoFileWrites } from "./write-batch.mjs";
 import { resolveWriteBranch } from "./branch-fallback.mjs";
 import { executeWorkspaceTool } from "../workspace/executor.mjs";
 import { authorize } from "./principal.mjs";
 import { buildPendingAction } from "./pending-action.mjs";
 import { batchHasDeploymentCommand, commandBatchNeedsImpactConfirmation, isDeploymentCommand } from "./command-confirmation.mjs";
-import { parseExplicitExecIntent, validateExplicitFileWrites } from "./explicit-exec-intent.mjs";
+import { parseExplicitExecIntent, parseEchoFileWrite, validateExplicitFileWrites } from "./explicit-exec-intent.mjs";
 import { explicitFileAlreadyExists } from "./explicit-write-batch.mjs";
 import { buildApprovalCard } from "./approval-card.mjs";
 import { json } from "../shared/http.mjs";
-import {
-  emitThreadEvents,
-  extractReadOutcome,
-  extractTargetMeta,
-  safeAudit,
-  summarizePrResult,
-  prObjectFromReadback,
-  runReadOnlyWorkspaceExec,
-} from "./tool-loop-helpers.mjs";
+import { emitThreadEvents, extractReadOutcome, extractTargetMeta, safeAudit, summarizePrResult, prObjectFromReadback, runReadOnlyWorkspaceExec } from "./tool-loop-helpers.mjs";
 import { getLatestEventSeq, enforceExecutionEvidence } from "./evidence-gate.mjs";
 import { raceWithCancel } from "./cancel-race.mjs";
 import { ensureCallIds, foldToolCalls } from "./tool-loop-dedup.mjs";
@@ -223,6 +208,8 @@ export async function runChatToolLoop({
     const toolStartedMs = Date.now();
     const groups = foldToolCalls(toolCalls);
     const writeFragments = [];
+    const roundHasWriteIntent = scanWriteIntent(groups, { validateCommandBatch, isReadOnlyCommandBatch, parseEchoFileWrite });
+    const blockedWriteCommands = [];
     for (const group of groups) {
       const call = group.call;
       const msgStart = messages.length, execStart = executedCalls.length;
@@ -250,14 +237,17 @@ export async function runChatToolLoop({
         // instead of silently dropped.
         const allowedKeys = call.forcedExplicit ? ["commands", "patch_blob_sha", "timeout_ms", "fileWrites", "source"] : ["commands", "patch_blob_sha", "timeout_ms"];
         const unknownKeys = Object.keys(rawArgs).filter((k) => !allowedKeys.includes(k));
-        const fileWrites = rawArgs.fileWrites === undefined ? null : validateExplicitFileWrites(rawArgs.fileWrites);
-        const source = rawArgs.source === "explicit_write_batch" && fileWrites ? "explicit_write_batch" : null;
-        const cmds = (Array.isArray(rawArgs.commands) ? rawArgs.commands : []).map((c) => String(c)).filter(Boolean);
+        let fileWrites = rawArgs.fileWrites === undefined ? null : validateExplicitFileWrites(rawArgs.fileWrites);
+        let source = rawArgs.source === "explicit_write_batch" && fileWrites ? "explicit_write_batch" : null;
+        let cmds = (Array.isArray(rawArgs.commands) ? rawArgs.commands : []).map((c) => String(c)).filter(Boolean);
+        const echoExtract = extractEchoFileWrites(cmds, fileWrites, parseEchoFileWrite);
+        cmds = echoExtract.cmds;
+        if (echoExtract.fileWrites) { fileWrites = echoExtract.fileWrites; if (echoExtract.source) source = echoExtract.source; }
         const patchBlobSha = typeof rawArgs.patch_blob_sha === "string" && rawArgs.patch_blob_sha ? rawArgs.patch_blob_sha : null;
         const timeoutMs = rawArgs.timeout_ms === undefined ? null : Number(rawArgs.timeout_ms);
         const execArgs = { commands: cmds, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}), ...(fileWrites ? { fileWrites, source } : {}), ...(timeoutMs !== null ? { timeout_ms: timeoutMs } : {}) };
         const argError = unknownKeys.length ? "workspace_exec_unknown_argument:" + unknownKeys.join(",")
-          : !Array.isArray(rawArgs.commands) || !cmds.length ? "workspace_exec_commands_required"
+          : !Array.isArray(rawArgs.commands) || !rawArgs.commands.length ? "workspace_exec_commands_required"
           : rawArgs.fileWrites !== undefined && !fileWrites ? "invalid_explicit_file_writes"
           : patchBlobSha && !/^[0-9a-f]{40}$/.test(patchBlobSha) ? "invalid_patch_blob_sha"
           : timeoutMs !== null && (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 300000) ? "invalid_timeout_ms"
@@ -265,6 +255,7 @@ export async function runChatToolLoop({
         const soleDeploy = cmds.length === 1 && isDeploymentCommand(cmds[0]) && !patchBlobSha;
         const cmdCheck = argError ? { ok: false, reason: argError }
           : soleDeploy ? { ok: true, commands: cmds.map((command) => ({ command })), commandStrings: cmds }
+          : !cmds.length && fileWrites ? { ok: true, commands: [], commandStrings: [] }
           : validateCommandBatch(cmds);
         if (!cmdCheck.ok) {
           // Plain-language failure on the event itself: the summary row
@@ -275,7 +266,8 @@ export async function runChatToolLoop({
             { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: false, commands: cmds, durationMs: Date.now() - execStartedMs, error: humanError, errorCode: cmdCheck.reason } },
           ]);
           executedCalls.push({ toolCallId: callId, tool: toolName, args: execArgs, ok: false, error: cmdCheck.reason, access: "workspace_exec", durationMs: Date.now() - execStartedMs, modelMs });
-          messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ error: cmdCheck.reason, message: humanError, blockedCommand: cmdCheck.blockedCommand || "" }) });
+          if (roundHasWriteIntent) blockedWriteCommands.push({ callId, reason: cmdCheck.reason, blockedCommand: cmdCheck.blockedCommand || cmds[0] || "" });
+          messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ error: cmdCheck.reason, message: humanError + " 写批必须一次 workspace_exec 调用把全部命令放进 commands 数组重组后重试，拆碎或含被拒命令的批次不会逐条放行、不会生成审批卡。", blockedCommand: cmdCheck.blockedCommand || "" }) });
           continue;
         }
         // Compound entries the policy could safely split (a && b) run as
@@ -283,7 +275,7 @@ export async function runChatToolLoop({
         const execCmds = cmdCheck.commandStrings || cmds;
         execArgs.commands = execCmds;
         // A patch always forces write approval, even with read-only commands.
-        if (!patchBlobSha && !fileWrites && !soleDeploy && isReadOnlyCommandBatch(cmdCheck.commands)) {
+        if (!patchBlobSha && !fileWrites && !soleDeploy && !roundHasWriteIntent && isReadOnlyCommandBatch(cmdCheck.commands)) {
           try {
             const { res, execBranch, output, executionPath, durationMs } = await raceCancel(runReadOnlyWorkspaceExec({
               env, user, repo, targetTask, boundBranch, callId, commands: execCmds, executeWorkspace, callTool, runnerDispatch, signal: abortController.signal, turnId, modelMs, timeoutMs,
@@ -422,6 +414,10 @@ export async function runChatToolLoop({
       }
     }
     timing.toolMs += Date.now() - toolStartedMs;
+    if (writeFragments.length && blockedWriteCommands.length && !cancelled) {
+      await rejectBlockedWriteBatch({ fragments: writeFragments, blocked: blockedWriteCommands, executedCalls, messages, emitThreadEvents, env, targetTask });
+      continue;
+    }
     if (writeFragments.length && !cancelled && !terminalFailure) {
       const batchResponse = await resolveWriteBatchRound({
         env, repo, targetTask, canonicalThread, boundBranch, fragments: writeFragments,

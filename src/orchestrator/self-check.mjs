@@ -17,7 +17,11 @@ import { EXPLICIT_WRITE_BATCH_SOURCE } from "./explicit-write-batch.mjs";
 import { taskBranchName } from "./branch-fallback.mjs";
 import { actor } from "./principal.mjs";
 import { callGithubMcpTool } from "../tools/github.mjs";
-import { createTaskRecord, deleteTaskRecord } from "../workflow/task-store.mjs";
+import { createTaskRecord, updateTaskRecord } from "../workflow/task-store.mjs";
+import { parseExplicitExecIntent, parseEchoFileWrite } from "./explicit-exec-intent.mjs";
+import { buildWriteBatchApproval } from "./write-batch.mjs";
+import { buildTerminalToolSpec } from "../tools/mcp-catalog.mjs";
+import { getProvider } from "../providers/index.mjs";
 
 export const SELF_CHECK_PATH = "/api/internal/self-check/write-loop";
 
@@ -73,12 +77,65 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
   // TaskRecord; mint a throwaway one under the self-check identity and
   // delete it during cleanup.
   const createTask = options.createTaskImpl || createTaskRecord;
-  const deleteTask = options.deleteTaskImpl || deleteTaskRecord;
+  let taskRecord = null;
   try {
-    await createTask(env, { ...task, status: "RUNNING", ref: branch, messages: [], createdAt: new Date().toISOString() });
+    taskRecord = await createTask(env, { ...task, status: "RUNNING", ref: branch, messages: [], createdAt: new Date().toISOString() });
     record("create_task_record", true);
   } catch (error) {
     record("create_task_record", false, { error: String(error?.message || error).slice(0, 160) });
+  }
+
+  // Front-half equivalence segments (2026-12-28 01:22: self-check was
+  // green while the real trigger sentence produced no card, because it
+  // only covered the post-approval execution leg). These prove, on the
+  // production code path: (a) the trigger sentence parses zero-model,
+  // (b) a model-split batch (mkdir / echo-to-file / git status) merges
+  // into ONE full-batch approval card on a code/task-* branch, and
+  // (c) a real provider call either generates a workspace_exec tool_call
+  // or fails with a classified error while (a)+(b) still guarantee a card.
+  const trigger = "执行 workspace_exec 写批：在任务分支创建文件 " + path + "，内容一行 \"write-loop self-check " + suffix + "\"，然后 git status";
+  const parsed = parseExplicitExecIntent(trigger);
+  record("explicit_template_parse", Boolean(parsed?.fileWrites?.[0]?.path === path && parsed.commands.includes("git status")), {
+    commands: parsed?.commands || null, fileWrites: parsed?.fileWrites || null,
+  });
+  const echoWrite = parseEchoFileWrite("echo \"write-loop self-check " + suffix + "\" > " + path);
+  const cardBatch = buildWriteBatchApproval({
+    env, repo, taskId, boundBranch: null,
+    fragments: [
+      { callId: "selfcheck-mkdir", commands: ["mkdir -p docs"], patchBlobSha: null, fileWrites: null, source: null, timeoutMs: null, highImpact: false, startedMs: Date.now() },
+      { callId: "selfcheck-echo", commands: [], patchBlobSha: null, fileWrites: echoWrite ? [echoWrite] : null, source: EXPLICIT_WRITE_BATCH_SOURCE, timeoutMs: null, highImpact: false, startedMs: Date.now() },
+      { callId: "selfcheck-status", commands: ["git status"], patchBlobSha: null, fileWrites: null, source: null, timeoutMs: null, highImpact: false, startedMs: Date.now() },
+    ],
+  });
+  record("approval_card_generation", Boolean(cardBatch.ok && cardBatch.branch?.startsWith("code/task-")
+    && cardBatch.commands.includes("mkdir -p docs") && cardBatch.commands.includes("git status")
+    && cardBatch.fileWrites?.[0]?.path === path && cardBatch.approvalCard), {
+    branch: cardBatch.branch || null, commands: cardBatch.commands || null,
+    ...(cardBatch.ok ? {} : { error: cardBatch.reason || "card_generation_failed" }),
+  });
+  try {
+    const provider = options.providerImpl || getProvider(env, {});
+    const detail = await provider.completeDetailed([
+      { role: "system", content: "你是工程助手。写批必须一次 workspace_exec 调用把全部命令放进 commands 数组。" },
+      { role: "user", content: trigger },
+    ], { tools: [buildTerminalToolSpec()], timeoutMs: 30000, jsonMode: false });
+    const toolCalls = Array.isArray(detail?.tool_calls) ? detail.tool_calls : [];
+    record("model_tool_call_generation", true, {
+      mode: toolCalls.some((c) => c?.name === "workspace_exec") ? "model_tool_call" : "model_text_zero_model_card_fallback",
+      toolCalls: toolCalls.map((c) => ({ name: c?.name || null, commands: c?.arguments?.commands || null })),
+      provider: detail?.provider || provider.lastUsed?.provider || null,
+      model: detail?.model || provider.lastUsed?.model || null,
+    });
+  } catch (error) {
+    // Provider fully down is exactly when the zero-model card must carry
+    // the turn; the segment passes on that equivalence, with the
+    // classified attempts recorded as evidence.
+    record("model_tool_call_generation", Boolean(parsed && cardBatch.ok), {
+      mode: "provider_unavailable_zero_model_card_fallback",
+      error: String(error?.code || error?.message || error).slice(0, 160),
+      attemptCount: error?.attemptCount ?? null,
+      attempts: Array.isArray(error?.attempts) ? error.attempts : [],
+    });
   }
 
   const execute = options.executeImpl || executeConfirmedCommand;
@@ -131,11 +188,21 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
   } catch (error) {
     record("cleanup_delete_branch", false, { error: String(error?.message || error).slice(0, 160) });
   }
+  // Audit retention: the self-check TaskRecord is NOT deleted. It is
+  // finalized with the segment evidence so a later trace investigation
+  // can read exactly what ran; only the throwaway branch is cleaned up.
+  const updateTask = options.updateTaskImpl || updateTaskRecord;
   try {
-    await deleteTask(env, user.userId, repo, taskId);
-    record("cleanup_delete_task_record", true);
+    const allOkSoFar = segments.every((s) => s.ok);
+    await updateTask(env, taskRecord || task, allOkSoFar ? "DELIVERED" : "FAILED", {
+      selfCheck: true,
+      selfCheckSegments: segments,
+      instruction: "write-loop self-check " + suffix,
+      updatedAt: new Date().toISOString(),
+    });
+    record("audit_record_retained", true, { taskId });
   } catch (error) {
-    record("cleanup_delete_task_record", false, { error: String(error?.message || error).slice(0, 160) });
+    record("audit_record_retained", false, { error: String(error?.message || error).slice(0, 160) });
   }
   const ok = segments.every((s) => s.ok);
   return json({

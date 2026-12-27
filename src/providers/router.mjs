@@ -15,11 +15,15 @@ function extractProviderCode(error) {
   const msg = String(error?.message || "");
   return /^provider_[a-z0-9_]+/i.test(msg) ? msg.split(":")[0] : "provider_error";
 }
-function providerError(code, detail, attemptCount, status = null) {
+function providerError(code, detail, attemptCount, status = null, attempts = []) {
   const error = new Error(detail && detail !== code ? code + ":" + detail : code);
   error.code = code;
   error.detail = detail || code;
   error.attemptCount = attemptCount;
+  // Per-attempt classification (provider/model/status/errorCode only,
+  // never key material) so the chat boundary can tell the user honestly
+  // whether it was rate limits, auth, or timeouts.
+  error.attempts = attempts.map((a) => ({ provider: a.provider, model: a.model, ok: a.ok, status: a.status, errorCode: a.errorCode, ms: a.ms }));
   if (status !== null) error.status = status;
   return error;
 }
@@ -176,12 +180,20 @@ export class ResilientProvider {
   // same-provider models first would keep the retry on the provider the
   // caller is switching away from and silently break those semantics.
   #candidates(switchAway) {
-    const all = [];
-    for (let gIdx = 0; gIdx < this.groups.length; gIdx++) {
-      const group = this.groups[gIdx];
+    // Cross-provider round-robin: one candidate per provider per pass, so
+    // the 8-attempt budget reaches every configured provider instead of
+    // being eaten by the head provider's model x key grid (2026-12-28
+    // 01:22: volcano/huggingface were never reached).
+    const perGroup = this.groups.map((group, gIdx) => {
+      const list = [];
       for (let mIdx = 0; mIdx < group.models.length; mIdx++) {
-        for (let kIdx = 0; kIdx < group.keys.length; kIdx++) all.push({ gIdx, mIdx, kIdx });
+        for (let kIdx = 0; kIdx < group.keys.length; kIdx++) list.push({ gIdx, mIdx, kIdx });
       }
+      return list;
+    });
+    const all = [];
+    for (let pass = 0; perGroup.some((list) => pass < list.length); pass += 1) {
+      for (const list of perGroup) if (pass < list.length) all.push(list[pass]);
     }
     const last = this.lastAttempt;
     if (!last) return all;
@@ -231,11 +243,15 @@ export class ResilientProvider {
         const detail = await callClientDetailed(group.createClient(group.keys[kIdx], model), messages, options, stats, group.provider);
         const ms = Date.now() - attemptStartedMs;
         if ((typeof detail?.text === "string" && detail.text.trim()) || (Array.isArray(detail?.tool_calls) && detail.tool_calls.length > 0)) {
+          negativeCache.delete(modelCacheId(group.provider, model));
+          negativeCache.delete(keyCacheId(group.provider, group.keys[kIdx]));
+          negativeCache.delete(keyModelCacheId(group.provider, model, group.keys[kIdx]));
           this.attempts.push({ provider: group.provider, model, keyIdx: kIdx, ok: true, status: 200, errorCode: null, ms, ttftMs: stats.ttftMs });
           console.info("provider_attempt_ok", JSON.stringify({ provider: group.provider, model, keyIdx: kIdx, ms, ttftMs: stats.ttftMs }));
           return this.#recordSuccess(group, model, gIdx, mIdx, kIdx, detail);
         }
         statuses.push("empty");
+        negativePut(keyModelCacheId(group.provider, model, group.keys[kIdx]), this.nowFn(), 60 * 1000);
         this.attempts.push({ provider: group.provider, model, keyIdx: kIdx, ok: false, status: 200, errorCode: "empty", ms, ttftMs: stats.ttftMs });
       } catch (error) {
         if (error?.message === "provider_aborted" || error?.partialStream) {
@@ -270,7 +286,7 @@ export class ResilientProvider {
         if (status !== null && isRetryableStatus(status)) {
           if (status === 429 && !this.rotateKeysOn429) {
             const summary = [...statusByProvider.entries()].map(([p, s]) => p + "=" + s.join(",")).join(";");
-            throw providerError("provider_rate_limited_no_rotate", summary, attemptCount, 429);
+            throw providerError("provider_rate_limited_no_rotate", summary, attemptCount, 429, this.attempts);
           }
           const waitMs = Math.min(this.maxRetryWaitMs, Number.isFinite(error.retryAfterMs) ? Math.max(0, error.retryAfterMs) : 0);
           if (waitMs > 0 && idx + 1 < candidates.length && attemptCount < MAX_ATTEMPTS_PER_COMPLETE) await this.sleepFn(waitMs);
@@ -285,6 +301,10 @@ export class ResilientProvider {
             const seen429 = (rateLimitedModelCount.get(gIdx + ":" + mIdx) || 0) + 1;
             rateLimitedModelCount.set(gIdx + ":" + mIdx, seen429);
             if (seen429 >= 2) blockedModels.add(gIdx + ":" + mIdx);
+            negativePut(keyModelCacheId(group.provider, model, group.keys[kIdx]), this.nowFn(), 60 * 1000);
+          } else {
+            // 408/5xx: short negative cache so a dead provider is not
+            // re-probed first on every turn.
             negativePut(keyModelCacheId(group.provider, model, group.keys[kIdx]), this.nowFn(), 60 * 1000);
           }
           continue;
@@ -305,6 +325,9 @@ export class ResilientProvider {
         } else if (errorCode === "first_token_timeout") {
           blockedModels.add(gIdx + ":" + mIdx);
           negativePut(modelCacheId(group.provider, model), this.nowFn(), 2 * 60 * 1000);
+        } else {
+          // Network/total-timeout/other: short negative cache, same reason.
+          negativePut(keyModelCacheId(group.provider, model, group.keys[kIdx]), this.nowFn(), 60 * 1000);
         }
       }
     }
@@ -314,10 +337,10 @@ export class ResilientProvider {
     // provider_all_unavailable. Multiple exhausted candidates keep the
     // per-provider summary.
     if (attemptCount === 1 && soleFailure) {
-      throw providerError(soleFailure.code, soleFailure.code, attemptCount, soleFailure.status);
+      throw providerError(soleFailure.code, soleFailure.code, attemptCount, soleFailure.status, this.attempts);
     }
     const summary = this.groups.map((g) => g.provider + "=" + ((statusByProvider.get(g.provider) || []).join(",") || "skipped")).join(";");
-    throw providerError("provider_all_unavailable", summary, attemptCount);
+    throw providerError("provider_all_unavailable", summary, attemptCount, null, this.attempts);
   }
 
   async complete(messages, options = {}) {

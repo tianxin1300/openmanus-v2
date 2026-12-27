@@ -62,7 +62,7 @@ test("self-check runs approved-write path, records segments, cleans branch", asy
     if (name === "delete_branch") return { deleted: true, verified_absent: true };
     throw new Error("unexpected probe " + name);
   };
-  const response = await handleWriteLoopSelfCheck(signedRequest(), env, { executeImpl, callTool, probeImpl, createTaskImpl: async () => ({}), deleteTaskImpl: async () => ({}) });
+  const response = await handleWriteLoopSelfCheck(signedRequest(), env, { executeImpl, callTool, probeImpl, createTaskImpl: async () => ({}), updateTaskImpl: async () => ({}), providerImpl: { completeDetailed: async () => { const e = new Error("provider_all_unavailable"); e.code = "provider_all_unavailable"; e.attemptCount = 2; e.attempts = [{ provider: "groq", model: "m", ok: false, status: 429, errorCode: "429" }]; throw e; } } });
   assert.equal(response.status, 200);
   const body = await response.json();
   assert.equal(body.ok, true);
@@ -71,11 +71,16 @@ test("self-check runs approved-write path, records segments, cleans branch", asy
   assert.match(seen[0].task.taskId, /^chat-[0-9a-f-]{36}$/);
   assert.equal(body.after_sha, "b".repeat(40));
   assert.deepEqual(body.segments.map((s) => s.segment), [
-    "create_task_record",
+    "create_task_record", "explicit_template_parse", "approval_card_generation",
+    "model_tool_call_generation",
     "blob_upload_start", "blob_upload_append", "blob_upload_finalize",
     "execute_confirmed_command", "verify_branch_head", "cleanup_delete_branch",
-    "cleanup_delete_task_record",
+    "audit_record_retained",
   ]);
+  const cardSeg = body.segments.find((s) => s.segment === "approval_card_generation");
+  assert.deepEqual(cardSeg.commands, ["mkdir -p docs", "git status"]);
+  const modelSeg = body.segments.find((s) => s.segment === "model_tool_call_generation");
+  assert.equal(modelSeg.mode, "provider_unavailable_zero_model_card_fallback");
   assert.ok(body.segments.every((s) => s.ok));
   // Fixed shape: caller cannot influence repo/branch/file/command.
   assert.equal(seen[0].repo, REPO);
@@ -100,7 +105,7 @@ test("self-check failure still cleans up and reports segment error", async () =>
     if (name === "delete_branch") { deleted = true; return { deleted: true, verified_absent: true }; }
     throw new Error("unexpected probe " + name);
   };
-  const response = await handleWriteLoopSelfCheck(signedRequest(), env, { executeImpl, callTool, probeImpl, createTaskImpl: async () => ({}), deleteTaskImpl: async () => ({}) });
+  const response = await handleWriteLoopSelfCheck(signedRequest(), env, { executeImpl, callTool, probeImpl, createTaskImpl: async () => ({}), updateTaskImpl: async () => ({}), providerImpl: { completeDetailed: async () => { const e = new Error("provider_all_unavailable"); e.code = "provider_all_unavailable"; e.attemptCount = 2; e.attempts = [{ provider: "groq", model: "m", ok: false, status: 429, errorCode: "429" }]; throw e; } } });
   assert.equal(response.status, 502);
   const body = await response.json();
   assert.equal(body.ok, false);

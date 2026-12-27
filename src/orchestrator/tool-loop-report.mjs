@@ -45,22 +45,31 @@ export function isSlimReportRound({ explicitExec = null, executedCalls = [] } = 
 // workspace_exec also surfaces its plain output, which is the answer the
 // user asked the command for.
 export function fallbackReplyAfterTools({ executedCalls = [], narration = "" } = {}) {
-  const done = (Array.isArray(executedCalls) ? executedCalls : [])
-    .filter((call) => call && !call.awaitingApproval && !call.deduplicated);
+  // Server-event-driven narration only: a call counts as executed solely
+  // when its recorded outcome is ok. Rejected/failed calls are reported
+  // as NOT executed (2026-12-28 01:22: blocked mkdir/echo/git status were
+  // narrated as "我已经执行了…但没跑通", contradicting the provider
+  // failure note in the same reply).
+  const calls = (Array.isArray(executedCalls) ? executedCalls : []).filter((call) => call && !call.deduplicated);
+  const done = calls.filter((call) => !call.awaitingApproval);
+  const awaiting = calls.filter((call) => call.awaitingApproval);
   const prefix = narration ? narration + "\n\n" : "";
-  if (!done.length) return prefix + "这一步没能跑完，你再发一次，我接着处理。";
+  if (!done.length && !awaiting.length) return prefix + "这一步没有真正执行，你再发一次，我接着处理。";
   const describe = (call) => {
     const cmds = (Array.isArray(call.args?.commands) ? call.args.commands : [])
       .map((c) => String(c).trim()).filter(Boolean);
-    if (cmds.length) return "执行了 `" + cmds.join("`、`") + "`";
-    if (call.args?.pr_number) return "查了 PR #" + call.args.pr_number;
-    return "跑了 `" + String(call.tool || "工具") + "`";
+    if (cmds.length) return "`" + cmds.join("`、`") + "`";
+    if (call.args?.pr_number) return "PR #" + call.args.pr_number + " 查询";
+    return "`" + String(call.tool || "工具") + "`";
   };
-  const actions = done.slice(0, 3).map(describe).join("，")
-    + (done.length > 3 ? "，等 " + done.length + " 步" : "");
-  const failed = done.filter((call) => !call.ok).length;
-  const head = prefix + "我已经" + actions
-    + (failed === done.length ? "，但没跑通" : failed ? "，其中 " + failed + " 步没跑通" : "") + "。";
+  const succeeded = done.filter((call) => call.ok);
+  const failed = done.filter((call) => !call.ok);
+  const parts = [];
+  if (succeeded.length) parts.push("已真实执行：" + succeeded.slice(0, 3).map(describe).join("，") + (succeeded.length > 3 ? "，等 " + succeeded.length + " 步" : "") + "。");
+  if (failed.length) parts.push("没有执行成功：" + failed.slice(0, 3).map(describe).join("，") + "（被拒绝或失败，未产生仓库改动，也没有生成审批卡）。");
+  if (awaiting.length) parts.push("还有 " + awaiting.length + " 步在等待批准，尚未执行。");
+  if (!succeeded.length && failed.length) parts.unshift("这批没有跑起来。");
+  const head = prefix + parts.join("");
   const only = done.length === 1 ? done[0] : null;
   const output = only?.ok && only.tool === "workspace_exec"
     ? String(only.result || "").trim().slice(0, 300) : "";

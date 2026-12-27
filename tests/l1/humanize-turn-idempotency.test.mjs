@@ -7,6 +7,7 @@ import { createTaskRecord, getTaskRecord } from "../../src/workflow/task-store.m
 import { handleChatTurn } from "../../src/orchestrator/chat-turn.mjs";
 import { handleChat } from "../../src/orchestrator/entry.mjs";
 import { humanizeToolError } from "../../src/orchestrator/humanize-error.mjs";
+import { clearProviderNegativeCache } from "../../src/providers/router.mjs";
 import { dedupeMessages, upsertMessageElement, setQueuedStatus, clearQueuedStatus } from "../../frontend/js/messages.mjs";
 import { createAssistantStream } from "../../frontend/js/assistant-stream.mjs";
 import { fallbackErrorMessage, withConversation } from "../../frontend/js/api.mjs";
@@ -26,6 +27,7 @@ function makeStorage() {
   };
 }
 function makeEnv(extra = {}) {
+  clearProviderNegativeCache();
   const env = {
     ...githubAppTestBindings([REPO]),
     PROVIDER: "groq", GROQ_KEYS: "k-groq", OPENROUTER_KEYS: "k-or",
@@ -74,7 +76,7 @@ test("provider all unavailable: reply and persisted copy are the same human sent
   assert.equal(response.status, 200);
   assert.equal(body.error, "provider_all_unavailable");
   assert.match(body.reply, /模型服务暂时不可用/);
-  assert.match(body.reply, /已重试 \d+ 次/);
+  assert.match(body.reply, /已尝试 \d+ 次/);
   assert.match(body.reply, /建议稍后再发/);
   assert.equal(body.reply.includes("provider_"), false);
   assert.ok(modelCalls >= 2);
@@ -88,7 +90,7 @@ test("provider all unavailable: reply and persisted copy are the same human sent
 
 test("humanize: attemptCount=0 invents no retry count; Chinese-wrapped raw codes never pass through", () => {
   const zero = humanizeToolError(Object.assign(new Error("provider_all_unavailable:groq=503"), { code: "provider_all_unavailable", attemptCount: 0 }));
-  assert.equal(zero.humanMessage.includes("已重试"), false);
+  assert.equal(zero.humanMessage.includes("已尝试"), false);
   const wrapped = humanizeToolError("模型挂了 provider_all_unavailable:groq=503 请重试");
   assert.equal(wrapped.humanMessage.includes("provider_"), false);
   assert.match(wrapped.humanMessage, /模型服务暂时不可用/);
@@ -111,7 +113,7 @@ test("report round provider failure still returns the executed tool result", asy
   });
   assert.equal(res.status, 200);
   const body = await res.json();
-  assert.match(body.reply, /查了 PR #94/);
+  assert.match(body.reply, /已真实执行：PR #94/);
   assert.match(body.reply, /模型服务暂时不可用/);
   assert.equal(body.reply.includes("provider_"), false);
   assert.equal(body.toolCalls.filter((c) => c.ok).length, 1);

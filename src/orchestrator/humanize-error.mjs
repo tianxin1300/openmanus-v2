@@ -32,8 +32,25 @@ export function humanizeToolError(rawError, context = {}) {
   // Provider failures always map below, even when a caller wrapped the raw
   // composite string in Chinese prose; raw codes never pass through.
   if (isProviderError(rawError) || /provider_[a-z0-9_]+/i.test(msg)) {
-    const retried = attemptCount > 0 ? `我已重试 ${attemptCount} 次还是没接通，` : "";
-    return { machineCode, humanMessage: `模型服务暂时不可用，${retried}建议稍后再发一次；你这条消息已经保留。` };
+    const retried = attemptCount > 0 ? `我已尝试 ${attemptCount} 次还是没接通，` : "";
+    // Honest classification from the router's per-attempt record (or the
+    // per-provider summary in detail): rate limit vs auth vs timeout vs
+    // model unavailable, instead of one vague "稍后再发".
+    const attempts = Array.isArray(rawError?.attempts) ? rawError.attempts : [];
+    const buckets = { 限流: 0, 鉴权失败: 0, 超时: 0, 模型不可用: 0, 服务端错误: 0, 其他: 0 };
+    for (const a of attempts) {
+      if (a?.ok) continue;
+      const code = String(a?.errorCode || "");
+      if (a?.status === 429 || /rate_limit|1305/.test(code)) buckets.限流 += 1;
+      else if (a?.status === 401 || a?.status === 403) buckets.鉴权失败 += 1;
+      else if (/timeout/.test(code)) buckets.超时 += 1;
+      else if ([400, 402, 404, 410, 422].includes(a?.status)) buckets.模型不可用 += 1;
+      else if (a?.status >= 500) buckets.服务端错误 += 1;
+      else buckets.其他 += 1;
+    }
+    const breakdown = Object.entries(buckets).filter(([, n]) => n > 0).map(([k, n]) => `${k} ${n} 次`).join("、");
+    const detailText = breakdown ? `（${breakdown}）` : "";
+    return { machineCode, humanMessage: `模型服务暂时不可用，${retried}${detailText}建议稍后再发一次；你这条消息已经保留，点重试即可重发。` };
   }
   if (/task_cancelled|turn_cancelled/i.test(machineCode)) return { machineCode, humanMessage: "这一轮已停止，请重新发送。" };
   if (/task_update_conflict/i.test(machineCode)) return { machineCode, humanMessage: "对话状态刚刚更新，请重新发送。" };

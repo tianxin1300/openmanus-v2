@@ -308,3 +308,27 @@ test("summary line is per turn: two turns never share steps or timer, history re
   done2.finishedAt = new Date(t1 + 7000).toISOString();
   assert.equal(formatWorkSummaryText(done2).label, "工作了7秒", "replayed turn timer starts at its first event");
 });
+
+test("model-split mkdir/echo-to-file/git status merges into ONE card; read-only leg does not run ahead", async () => {
+  const env = makeEnv();
+  const task = thread("chat-22222222-2222-4222-8222-222222222222");
+  await createTaskRecord(env, task);
+  const turnId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
+  const calls = [
+    execCall("tc-mkdir", ["mkdir -p docs"]),
+    execCall("tc-echo", ['echo "exec loop probe 2026-12-27" > docs/exec-loop-probe-20261227.md']),
+    execCall("tc-status", ["git status"]),
+  ];
+  const res = await handleChat(chatReq("创建探针文件然后看状态", { threadId: task.taskId, turnId }), env, USER, {
+    provider: providerFor(calls),
+    listSpecs: async () => SPECS,
+    callTool: async () => mcpResult([]),
+    executeWorkspace: async () => { throw new Error("must_not_execute_before_approval"); },
+  });
+  const body = await res.json();
+  assert.ok(body.approvalCard, "one full-batch approval card: " + JSON.stringify(body).slice(0,600));
+  assert.deepEqual(body.approvalCard.commands, ["mkdir -p docs", "git status"]);
+  assert.match(body.approvalCard.branch, /^code\/task-/);
+  assert.ok(JSON.stringify(body.approvalCard).includes("docs/exec-loop-probe-20261227.md"));
+  assert.equal(body.pendingAction.knownParams.fileWrites[0].content, "exec loop probe 2026-12-27");
+});

@@ -67,9 +67,11 @@ test("when all keys of the primary provider return 429, router automatically fai
     );
     const out = await provider.complete([{ role: "user", content: "hi" }]);
     assert.equal(out, '{"from":"openrouter"}');
-    assert.equal(calls.filter((c) => c.url.includes("api.groq.com")).length, 2);
+    // Cross-provider round-robin: one groq attempt, then openrouter succeeds
+    // instead of burning the budget on groq key 2 first.
+    assert.equal(calls.filter((c) => c.url.includes("api.groq.com")).length, 1);
     assert.equal(calls.some((c) => c.url.includes("openrouter.ai")), true);
-    assert.deepEqual(waits, [1000, 1000]);
+    assert.deepEqual(waits, [1000]);
     assert.equal(provider.lastUsed.provider, "openrouter");
   } finally {
     globalThis.fetch = originalFetch;
@@ -115,7 +117,7 @@ test("Retry-After is bounded and provider_all_unavailable lists each provider st
     const safe = safeErrorMessage(new Error("err or-secret-canary"), env);
     assert.equal(safe.includes("or-secret-canary"), false);
     assert.match(safe, /系统未能完成当前操作/);
-    assert.match(safeErrorMessage(Object.assign(new Error("provider_all_unavailable:groq=429"), { code: "provider_all_unavailable", attemptCount: 2 }), env), /已重试 2 次/);
+    assert.match(safeErrorMessage(Object.assign(new Error("provider_all_unavailable:groq=429"), { code: "provider_all_unavailable", attemptCount: 2 }), env), /已尝试 2 次/);
   } finally {
     globalThis.fetch = originalFetch;
   }
