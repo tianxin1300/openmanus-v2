@@ -240,10 +240,20 @@ jobs:
           SAFE_PATH="$PATH"
           sudo chown -R -h nobody:nogroup "$GITHUB_WORKSPACE"
           sudo chmod -R u+rwX "$GITHUB_WORKSPACE"
+          WORKSPACE_PARENT_PATHS=()
+          WORKSPACE_PARENT_MODES=()
           WORKSPACE_PARENT="$(dirname "$GITHUB_WORKSPACE")"
-          WORKSPACE_PARENT_MODE="$(stat -c '%a' "$WORKSPACE_PARENT")"
-          sudo chmod o+x "$WORKSPACE_PARENT"
-          trap 'sudo chmod "$WORKSPACE_PARENT_MODE" "$WORKSPACE_PARENT" || true' EXIT
+          while [[ "$WORKSPACE_PARENT" != "/" ]]; do
+            WORKSPACE_PARENT_PATHS+=("$WORKSPACE_PARENT")
+            WORKSPACE_PARENT_MODES+=("$(stat -c '%a' "$WORKSPACE_PARENT")")
+            sudo chmod o+x "$WORKSPACE_PARENT"
+            WORKSPACE_PARENT="$(dirname "$WORKSPACE_PARENT")"
+          done
+          restore_workspace_parent_modes() {
+            local index
+            for index in "${!WORKSPACE_PARENT_PATHS[@]}"; do sudo chmod "${WORKSPACE_PARENT_MODES[$index]}" "${WORKSPACE_PARENT_PATHS[$index]}" || true; done
+          }
+          trap restore_workspace_parent_modes EXIT
           sudo chown nobody:nogroup "$SANDBOX_HOME"
           STREAM_DIR="$RUNNER_TEMP/task-stream"
           mkdir -p "$STREAM_DIR"
