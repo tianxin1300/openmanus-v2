@@ -776,3 +776,13 @@
 - `BLOCKED`：受权限、资源、审批或外部条件阻断；不得报告完成。
 
 **正文维护规则：** 第 1–14 节为本次审计原始记录，后续只追加更正/证据，不得删除、缩写或改写原文。当前状态栏可更新，但必须在状态更新记录中保留旧值、新值及证据链。
+
+## 16. 本次文档 PR 的 CI 治理证据（追加记录）
+
+- PR：[#118](https://github.com/tianxin1300/openmanus-v2/pull/118)
+- 初始 Head：`60269f1fd75b4017f65d324750f48a2d7b46a9b7`
+- Actions Run：`52036692907`，Run URL：https://github.com/tianxin1300/openmanus-v2/actions/runs/52036692907
+- 第一次 L1 Guardrails 失败原因：`scripts/check-ci-gates.mjs` 拒绝 PR 描述缺少 `<!-- APPROVED_FILES_START --> ... <!-- APPROVED_FILES_END -->` 区块；YAML 校验本身通过。日志 job：`160895701842`。
+- 随后已将 PR 描述补充为只声明 `docs/WORKFLOW_CONSTRAINTS.md` 的 APPROVED_FILES 区块。对原 Run 执行 rerun 仍使用首次 workflow_dispatch/pull_request 事件载荷，第二次日志仍显示旧 PR_BODY，因此不能把该次 rerun 当作修复后验证。
+- 下一次同步事件必须读取更新后的 PR 描述并重新执行治理门禁；在新的 Head/Run 上 L1 Guardrails 成功前，CI 状态保持 OPEN/未通过。
+- 该失败属于 PR 描述治理门禁，不是审计文档本身的 Markdown/YAML 解析失败；仍然是必须修复并以新 Run 证明的真实失败。
