@@ -319,8 +319,12 @@ test("Workspace Runner accepts bounded Git blob patches and retains complete com
   assert.match(patchVerifier, /patch_blob_size_out_of_range/);
   assert.match(patchVerifier, /git hash-object/);
   assert.match(runner, /PATCH_FILE="\$RUNNER_TEMP\/patch\.diff"/);
-  assert.match(runner, /git apply --check \[verified patch blob\]/);
-  assert.match(runner, /args: \["apply", patchPath\]/);
+  const sandboxExecutor = await read("../../scripts/runner-execute-sandbox.mjs");
+  assert.match(sandboxExecutor, /git apply --check \[verified patch blob\]/);
+  assert.match(sandboxExecutor, /args: \["apply", patchPath\]/);
+  assert.match(runner, /cd "\$WORKSPACE_DIR"/);
+  assert.match(runner, /GIT_CONFIG_KEY_0=safe\.directory/);
+  assert.match(runner, /WORKSPACE_DIR=\$GITHUB_WORKSPACE/);
   assert.match(runner, /PATCH_FILE="\$PATCH_FILE" PATCH_EXPECTED_SIZE="\$SIZE" bash scripts\/runner-verify-patch-blob\.sh/);
   const logPolicy = await read("../../scripts/runner-log-policy.mjs");
   assert.match(logPolicy, /MAX_LOG_FILE_BYTES/);
