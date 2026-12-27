@@ -391,6 +391,9 @@ export async function executeWorkspaceTool({
   const warnings = [];
   if (branchFallback) warnings.push({ code: "branch_fallback", message: branchFallback.notice });
   const claim = await registerRunnerClaim(env, { ...task, branch: execBranch }, callId);
+  if (!claim?.ok && execBranch !== "main") {
+    return { ok: false, status: "failed", error: claim?.reason || "runner_branch_owner_lock_failed", branch: execBranch, run_url: null, logs: [claim?.message || "分支所有权租约未建立，拒绝执行写操作。"] };
+  }
   if (!claim?.ok) warnings.push({ code: claim?.reason || "claim_failed", message: claim?.message || "Runner 认领失败，实时输出不可用，已回退为最终日志尾部兜底。" });
   const startEvents = [
     ...(warnings.length ? [{ type: "stream.warning", data: { toolCallId: callId, code: warnings[0].code, message: warnings[0].message } }] : []),
