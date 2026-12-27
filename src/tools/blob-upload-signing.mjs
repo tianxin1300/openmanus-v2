@@ -29,7 +29,7 @@ export async function signedMcpHeaders(env, name, args, scope) {
   const repo = String(args?.repo || "");
   if (!task || typeof task !== "object" || typeof task.userId !== "string" || !task.userId ||
       task.userId !== scope?.user?.userId || typeof task.taskId !== "string" || !task.taskId ||
-      task.repo !== repo || scope.repo !== repo) fail("signed_mcp_task_scope_required");
+      task.repo !== repo || scope.repo !== repo) fail(name === "direct_main_write" ? "direct_main_write_task_scope_required" : "blob_upload_task_scope_required");
   const access = await githubAppAccessForTask(env, task, repo);
   return signAuthorizedMcpContext(env, task, repo, access, name, args, scope);
 }
@@ -45,7 +45,8 @@ export async function signAuthorizedMcpContext(env, task, repo, access, name = "
   const aesKey = await deriveAesKey(env.MCP_DISPATCH_TOKEN);
   const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, aesKey, enc.encode(access.token)));
   const context = {
-    aud: "my-github-mcp", user: task.userId, task_id: task.taskId, repo,
+    aud: "my-github-mcp", user: task.userId, task_id: task.taskId, repo, operation: name,
+    ...(smokeFailureInjection ? { smoke_failure_injection: true } : {}),
     installation_id: String(access.installationId), installation_token_ciphertext: encodeBase64Url(ciphertext),
     installation_token_iv: encodeBase64Url(iv), request_id: crypto.randomUUID(), nonce: crypto.randomUUID(),
     body_sha256: await digestBody(name, args), iat: now, exp: now + 60,
