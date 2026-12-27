@@ -31,22 +31,17 @@ import { getSettings, updateSettings, readUserSettings } from "./orchestrator/se
 import { listSecretBindingsMetadata, writeSecretBinding } from "./orchestrator/secret-bindings.mjs";
 import { getGitHubAppStatus, verifyGitHubAppCredentials, startGitHubAppConnection, handleGitHubAppCallback, updateGitHubAppRepositories, disconnectGitHubApp } from "./orchestrator/github-app.mjs";
 import { json } from "./shared/http.mjs";
+import { humanizeToolError } from "./orchestrator/humanize-error.mjs";
 import { redactAllSecrets } from "./providers/keys.mjs";
 import { listConfiguredProviders } from "./providers/index.mjs";
 import { TaskRecord } from "./workflow/task-record.mjs";
 import { AuditRecord } from "./audit/audit-record.mjs";
 import { ConnectionRecord } from "./workflow/connection-record.mjs";
 
-const ERROR_MESSAGES = {
-  task_cancelled: "这一轮已停止，请重新发送。",
-  turn_cancelled: "这一轮已停止，请重新发送。",
-  task_update_conflict: "对话状态刚刚更新，请重新发送。",
-};
+// Single humanize boundary: raw machine strings (including composites like
+// provider_all_unavailable:groq=429) never reach the response body.
 export function safeErrorMessage(error, env = {}) {
-  const message = error instanceof Error ? error.message : String(error);
-  if (ERROR_MESSAGES[message]) return ERROR_MESSAGES[message];
-  if (/^[a-z][a-z0-9_]+$/.test(message)) return "请求失败，请重试。";
-  return redactAllSecrets(message, env);
+  return redactAllSecrets(humanizeToolError(error).humanMessage, env);
 }
 
 export { TaskRecord, AuditRecord, ConnectionRecord };
@@ -151,7 +146,9 @@ export default {
       }
       return json({ error: "not_found" }, 404);
     } catch (error) {
-      return json({ error: "internal_error", message: safeErrorMessage(error, env) }, 500);
+      const failure = humanizeToolError(error);
+      console.error("request_failed", JSON.stringify({ code: failure.machineCode, detail: String(error?.detail || error?.message || error).slice(0, 300), attemptCount: error?.attemptCount || 0 }));
+      return json({ error: failure.machineCode === "unknown_error" ? "internal_error" : failure.machineCode, message: safeErrorMessage(error, env) }, 500);
     }
   },
 };

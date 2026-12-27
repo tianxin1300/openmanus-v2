@@ -119,6 +119,11 @@
       "baselineSha256": null,
       "reason": "发送队列抽取：运行中提交的消息排队不丢、保留原 turnId 在本轮结束后自动发出，加载中未接受时保留输入文本"
     },
+    "frontend/js/history-hydrate.mjs": {
+      "currentMainSha256": null,
+      "baselineSha256": null,
+      "reason": "Old-conversation history migration: explicit hydrate(taskId, events, messages) groups the stored event log by owning turn (toolCallId owner, message time window, legacy bucket), freezes historical turns at their last event, and advances the seq watermark so reopened chats never rebuild via after=0 replay into the live turn"
+    },
     "frontend/js/summary-format.mjs": {
       "currentMainSha256": "94f9349412e2f89d1c71e8d8e0db10fc509823569afd6f54d668781903a85866",
       "baselineSha256": null,

@@ -6,16 +6,19 @@ export function createAssistantStream({ container, createElement } = {}) {
     if (bubble) return bubble;
     if (!container) return null;
     if (typeof createElement === "function") {
-      bubble = createElement({ role: "assistant", text: "" });
+      bubble = createElement({ role: "assistant", text: "", meta: { turnId: activeTurnId || undefined } });
       bubble.classList?.add?.("streaming");
       bodyEl = bubble.querySelector?.(".msg-body") || bubble;
     } else if (typeof document !== "undefined") {
       bubble = document.createElement("article");
       bubble.className = "message assistant streaming";
+      bubble.dataset.role = "assistant";
+      if (activeTurnId) bubble.dataset.turnId = activeTurnId;
       bodyEl = document.createElement("div");
       bodyEl.className = "msg-body msg-stream-body";
       bubble.append(bodyEl);
     }
+    if (bubble && activeTurnId) { bubble.dataset.turnId = activeTurnId; bubble.dataset.role = "assistant"; }
     container.querySelector?.("#welcome")?.remove?.();
     if (bubble && container.append) container.append(bubble);
     return bubble;

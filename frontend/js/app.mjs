@@ -8,15 +8,16 @@ import { shortRepoName, uniqueRepos } from "./icons.mjs";
 import { createToolsSheet } from "./tools-sheet.mjs";
 import { createItemSheet } from "./item-sheet.mjs";
 import { createSettingsSheet } from "./settings-sheet.mjs";
-import { createWelcomeElement, createMessageElement, enhanceAssistantMessage, messageAtFromResult } from "./messages.mjs";
+import { createWelcomeElement, createMessageElement, enhanceAssistantMessage, messageAtFromResult, upsertMessageElement, setQueuedStatus as setQueuedStatusLine, clearQueuedStatus as clearQueuedStatusLine } from "./messages.mjs";
 import { createMenuControllers, createApprovalMenus, normalizeMode } from "./menus.mjs";
 import { createFileViewer } from "./file-viewer.mjs";
 import { renderFixtureView } from "./fixture.mjs";
 import { createWorkSummary, createAssistantStream } from "./task-panel.mjs";
+import { mountHistoryHosts } from "./history-hydrate.mjs";
 import { createSendQueue } from "./send-queue.mjs";
 import { createConversationSwitch, createConversationLoader, createThreadBindingBar, unmountConversationView } from "./conversation-switch.mjs";
 import { createApprovalCardElement, resolveApprovalCardElement } from "./approval-card.mjs";
-function renderApprovalCard(card, targetRepo, taskId) { const conv = $("#conversation"); if (!conv || !card) return; const el = createApprovalCardElement({ card, onDecision: async ({ approvalCard, decision, cardEl, badgeEl, actionsEl }) => { const epoch = switcher.current(); const res = await api.approvalDecision(taskId, targetRepo, { actionId: approvalCard.actionId, decision }); if (!switcher.isCurrent(epoch)) return; resolveApprovalCardElement(cardEl, badgeEl, actionsEl, res.decision === "approve" ? "approved" : "rejected"); if (res.boundPrCleared || res.boundPr?.state === "closed") { boundPr = null; if (currentTask?.pr) currentTask.pr = null; } else if (res.boundPr) boundPr = res.boundPr; if (res.task) { activeChatThread = res.task; if (res.hasEvents || res.commandExecution) workSummary.track(res.task, { resubscribe: true }); } syncThreadBindingBar(); if (res.reply) addMessage("assistant", res.reply, { modelUsed: res.modelUsed, at: messageAtFromResult(res) || undefined }); } }); conv.append(el); conv.scrollTop = conv.scrollHeight; }
+function renderApprovalCard(card, targetRepo, taskId) { const conv = $("#conversation"); if (!conv || !card) return; const el = createApprovalCardElement({ card, onDecision: async ({ approvalCard, decision, cardEl, badgeEl, actionsEl }) => { const epoch = switcher.current(); const res = await api.approvalDecision(taskId, targetRepo, { actionId: approvalCard.actionId, decision }); if (!switcher.isCurrent(epoch)) return; resolveApprovalCardElement(cardEl, badgeEl, actionsEl, res.decision === "approve" ? "approved" : "rejected"); if (res.boundPrCleared || res.boundPr?.state === "closed") { boundPr = null; if (currentTask?.pr) currentTask.pr = null; } else if (res.boundPr) boundPr = res.boundPr; if (res.task) { activeChatThread = res.task; if (res.hasEvents || res.commandExecution) workSummary.track(res.task, { resubscribe: true }); } syncThreadBindingBar(); if (res.reply) addMessage("assistant", res.reply, { modelUsed: res.modelUsed, turnId: res.turnId || res.task?.lastTurnId || undefined, at: messageAtFromResult(res) || undefined }); } }); conv.append(el); conv.scrollTop = conv.scrollHeight; }
 import { isChatThread, syncThreadUrl, restoreTaskThread, notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove, runTaskDeploy, runAuditRecover, renderConversationLoadError, showToast } from "./task-actions.mjs";
 const $ = (s) => document.querySelector(s);
 const homeViewEl = $("#home-view"); const chatViewEl = $("#chat-view"); const panel = $("#progress-panel"); const input = $("#message"); const sendBtn = $("#send"); const approveBtn = $("#approve-task"); const approveCancelBtn = $("#approve-cancel"); const deployBtn = $("#deploy-task"); const approvalModeBtn = $("#approval-mode-btn"); const approvalModeMenu = $("#approval-mode-menu"); const homeApprovalBtn = $("#home-approval-mode-btn"); const homeApprovalMenu = $("#home-approval-mode-menu"); const attachmentChipsEl = $("#attachment-chips"); const homeAttachmentChipsEl = $("#home-attachment-chips"); const homeInput = $("#home-message"); const homeSendBtn = $("#home-send"); const topbarTitleEl = $("#topbar-title"); const topbarDotEl = $("#topbar-dot");
@@ -107,9 +108,6 @@ const safeModelLabel = (value) => /^ep-/i.test(String(value || "").trim()) ? "�
 const safeMessageMeta = (meta) => { if (!meta?.modelUsed?.model) return meta; const used = meta.modelUsed, label = safeModelLabel, rot = used.rotation, realRot = rot?.from && rot?.to && label(rot.from) !== label(rot.to), model = realRot ? label(rot.from) + " → " + label(rot.to) + " · " + String(rot.reason || "上游不可用") : label(used.model); return { ...meta, modelUsed: { ...used, model, ...(realRot ? {} : { rotation: undefined }) } }; };
 function buildMessage(role, text, meta = {}) {
   if (role === "user") lastUserPrompt = String(text ?? "");
-  // Every rendered message carries a real `at`: persisted/restored messages
-  // keep the server timestamp; a live message without one is stamped with
-  // its actual creation time here (the last hop), never left blank.
   const stampedMeta = meta.at || meta.restored ? meta : { ...meta, at: new Date().toISOString() };
   const el = createMessageElement({ role, text, meta: safeMessageMeta(stampedMeta), fallbackPrompt: lastUserPrompt,
     onRetry: (promptText) => {
@@ -130,17 +128,19 @@ function buildMessage(role, text, meta = {}) {
   });
   return el;
 }
-// Rendering never writes the cache. Only the optimistic user send passes
-// pendingCache with its owning threadId/repo and turnId.
 function addMessage(role, text, meta = {}, { pendingCache = null } = {}) {
   const conv = $("#conversation");
   $("#welcome")?.remove();
   const el = buildMessage(role, text, meta);
-  conv.append(el);
+  // One bubble per turnId+role: optimistic, streamed, final and restored
+  // copies upsert in place instead of stacking duplicates.
+  upsertMessageElement(conv, el, { role, turnId: meta.turnId || "" });
   if (pendingCache && !cacheConversationMessage({ id: pendingCache.threadId, repo: pendingCache.repo, message: { role, content: String(text ?? ""), at: meta.at, turnId: meta.turnId } })) showToast("本地消息缓存失败；当前消息仅在页面内可见，请勿刷新或关闭页面。");
   conv.scrollTop = conv.scrollHeight;
   return el;
 }
+function setQueuedStatus(turnId) { return setQueuedStatusLine($("#conversation"), turnId); }
+function clearQueuedStatus(turnId) { clearQueuedStatusLine($("#conversation"), turnId); }
 function notifyTransition(task) {
   notifyTaskTransition({ task, notifiedStates, addMessage, api, isCurrent: epochGuard(), onDiffReady: (d) => { lastDiffData = d; } });
 }
@@ -287,6 +287,11 @@ const conversationLoader = createConversationLoader({
   clearConversation, showHomeView, setLastDiffData: (d) => { lastDiffData = d; },
   cache: { read: readConversationCache, sync: syncConversationCache },
   stored: { set: setStoredConversationId, clear: clearStoredConversationId },
+  hydrateHistory: async (task, targetRepo, isCurrent) => { const taskId = task.conversationThreadId || task.taskId;
+    const events = await api.taskEventHistory(taskId, targetRepo).catch(() => []); if (!isCurrent() || !events.length) return;
+    const live = task.lastTurnStatus === "running" || task.status === "AWAITING_APPROVAL" || task.pendingAction?.approvalCard?.status === "pending";
+    const result = workSummary.hydrate(taskId, events, task.messages || [], { repo: targetRepo, liveTurnId: live ? (task.lastTurnId || task.turnId || "") : "" });
+    if (result && isCurrent()) mountHistoryHosts({ workSummary, taskId, turnIds: result.turnIds, legacyTurnId: result.legacyTurnId }); },
   actions: { isChatThread, restoreTaskThread, renderConversationLoadError, syncThreadUrl, showToast },
 });
 const loadTaskById = (id, targetRepo, opts) => conversationLoader.load(id, targetRepo, opts);
@@ -316,6 +321,7 @@ async function runPrompt(text, explicitRepo, queuedItem = null) {
   const epoch = switcher.current();
   const isCurrent = () => switcher.isCurrent(epoch) && activeChatThreadId === conversationId;
   const turnId = queuedItem?.turnId || crypto.randomUUID();
+  if (queuedItem) clearQueuedStatus(turnId);
   if (!queuedItem?.rendered) addMessage("user", mentions ? text + "\n" + mentions : text, { turnId, at: new Date().toISOString() }, { pendingCache: { threadId: conversationId, repo: targetRepo } });
   // Send buttons stay enabled while a turn runs: submitting queues the next
   // message instead of silently discarding it.
@@ -340,7 +346,7 @@ async function runPrompt(text, explicitRepo, queuedItem = null) {
     if (result.kind === "queued") { // live turn elsewhere: requeue same turnId, resend when free (queued stored nothing)
       assistantStream.finish();
       sendQueue.requeue({ text, explicitRepo: targetRepo, turnId, attachments: sentAttachments, rendered: true });
-      addMessage("assistant", "还在跑，你这条已排队，跑完接着回。", { turnId });
+      setQueuedStatus(turnId);
       return;
     }
     const liveSummaryHost = assistantStream.finish({ keepSummary: false });
@@ -384,7 +390,7 @@ async function runPrompt(text, explicitRepo, queuedItem = null) {
     if (!isCurrent()) return;
     assistantStream.finish();
     workSummary.refresh({ taskId: conversationId, repo: targetRepo, status: "FAILED", updatedAt: new Date().toISOString() });
-    addMessage("assistant", "请求失败：" + error.message, { retryText: text, turnId });
+    addMessage("assistant", error.message, { retryText: text, turnId });
   } finally {
     if (sendingEpoch === epoch) { sending = false; syncComposerMode(); }
   }
@@ -398,7 +404,7 @@ const sendQueue = createSendQueue({
     item.attachments = [...attachments]; attachments = []; renderAttachments();
     const mentions = item.attachments.filter((a) => a.kind === "mention" && !item.text.includes(a.path || a.name)).map((a) => "@" + (a.path || a.name)).join(" ");
     addMessage("user", mentions ? item.text + "\n" + mentions : item.text, { turnId: item.turnId, at: new Date().toISOString() }, conversationId ? { pendingCache: { threadId: conversationId, repo: item.explicitRepo || repo() } } : {});
-    addMessage("assistant", "还在跑，你这条已排队，跑完接着回。", { turnId: item.turnId });
+    setQueuedStatus(item.turnId);
   },
 });
 const submitPrompt = (text, explicitRepo) => sendQueue.submit(text, explicitRepo);

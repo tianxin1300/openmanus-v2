@@ -7,6 +7,7 @@
 // restore-rewrite bug) as well as exact duplicates.
 
 import { sortMessagesBySeq } from "./conversation-switch.mjs";
+import { messageKey, dedupeMessages } from "./messages.mjs";
 
 const STORAGE_KEY = "openmanus_chats_v2";
 
@@ -24,11 +25,6 @@ function writeAll(items) {
   catch { return false; }
 }
 
-function messageKey(message) {
-  if (message?.turnId) return ["turn", message.turnId, message.role || ""].join("\u0000");
-  if (Number.isFinite(message?.seq)) return ["seq", message.seq, message.role || "", message.content ?? message.text ?? ""].join("\u0000");
-  return ["legacy", message?.role || "", message?.content ?? message?.text ?? "", message?.at || ""].join("\u0000");
-}
 
 // Never fabricate a timestamp: a message without `at` stays without one.
 function normalizeMessage(message, syncState = "pending") {
@@ -41,18 +37,14 @@ function normalizeMessage(message, syncState = "pending") {
 // Drop pending entries that carry no turnId (they can only be stock
 // duplicates from restore-time rewrites) and collapse exact duplicates.
 function cleanMessages(messages) {
-  const seen = new Set();
-  const cleaned = [];
+  const kept = [];
   for (const raw of messages || []) {
     const message = normalizeMessage(raw);
     if (!message) continue;
     if (message.syncState !== "synced" && !message.turnId) continue;
-    const key = messageKey(message);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    cleaned.push(message);
+    kept.push(message);
   }
-  return cleaned;
+  return dedupeMessages(kept);
 }
 
 export function readConversationCache(id, repo = "") {

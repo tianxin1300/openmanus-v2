@@ -7,6 +7,7 @@ import { executeConfirmedCommand } from "./command-execution.mjs";
 import { executeApprovedMcpWrite, emitThreadEvents } from "./tool-loop.mjs";
 import { owned } from "./tasks.mjs";
 import { resolveWriteBranch } from "./branch-fallback.mjs";
+import { upsertTurnMessage } from "./turn-messages.mjs";
 
 export async function decideTaskApproval(id, request, url, env, user, options = {}) {
   const r = await owned(id, url, env, user, "task:approve");
@@ -28,10 +29,13 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
     return json({ error: "approval_action_mismatch", message: "审批卡片已过期或与当前待办不匹配，请刷新对话后重试。" }, 409);
   }
   const baseCard = pendingAction.approvalCard || null;
+  const turnId = task.lastTurnId || pendingAction.knownParams?.turnId || null;
   const persistDecision = async ({ reply, kind = "chat", thread, modelUsed = null, pendingAction: nextPending = null, boundPr, boundBranch }) => {
     const now = new Date().toISOString();
     const target = thread || task;
-    const messages = [...(Array.isArray(target.messages) ? target.messages : []), { role: "assistant", content: reply, kind, modelUsed, at: now }];
+    // Same turn as the approval card: upsert replaces the clarify copy
+    // instead of appending a second assistant message for the turn.
+    const messages = upsertTurnMessage(target.messages || [], { role: "assistant", content: reply, kind, modelUsed, ...(turnId ? { turnId } : {}), deliveryState: "synced", at: now });
     const patch = {
       messages,
       pendingAction: nextPending,
@@ -97,7 +101,9 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
     const commands = (Array.isArray(pendingAction.knownParams?.commands) && pendingAction.knownParams.commands.length
       ? pendingAction.knownParams.commands
       : [pendingAction.knownParams?.command || ""]).map((c) => String(c)).filter(Boolean);
-    const patchBlobSha = pendingAction.knownParams?.patchBlobSha || null;
+    let patchBlobSha = pendingAction.knownParams?.patchBlobSha || null;
+    const fileWrites = pendingAction.knownParams?.fileWrites?.length ? pendingAction.knownParams.fileWrites : null;
+    const source = pendingAction.knownParams?.source || null;
     const timeoutMs = pendingAction.knownParams?.timeoutMs ?? null;
     const toolCallId = pendingAction.knownParams?.toolCallId || null;
     const toolCallIds = pendingAction.knownParams?.toolCallIds?.length ? pendingAction.knownParams.toolCallIds : [toolCallId].filter(Boolean);
@@ -112,10 +118,11 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
       { type: "tool.call.started", data: { toolCallId: id, tool: "workspace_exec", commands, branch, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } },
     ]));
     const execResult = await executeConfirmedCommand({
-      env, user, repo: r.repo, task, commands, patchBlobSha, timeoutMs, toolCallId, branch, provider, principal: actor(user),
+      env, user, repo: r.repo, task, commands, patchBlobSha, fileWrites, source, callTool: options.callTool, timeoutMs, toolCallId, branch, provider, principal: actor(user),
       executeWorkspace: options.executeWorkspace,
       ...(options.ensureWriteBranch ? { ensureWriteBranchImpl: options.ensureWriteBranch } : {}),
     });
+    patchBlobSha = execResult.patchBlobSha || patchBlobSha;
     const exec = execResult.execution;
     const outputLines = exec && Array.isArray(exec.logs)
       ? exec.logs.flatMap((line) => redactAllSecrets(String(line), env).split(/\r?\n/)).filter((l) => l.length > 0).slice(-200)
@@ -139,7 +146,7 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
       approvalCard: baseCard ? { ...baseCard, status: "approved", resolvedAt: new Date().toISOString() } : null,
       pendingAction: null,
       pendingActionCleared: true,
-      ...(exec ? { commandExecution: { status: exec.status, runId: exec.run_id, runUrl: exec.run_url, branch, afterSha: exec.after_sha || null, changedPaths: exec.changed_paths || [], output: outputLines.join("\n") } } : {}),
+      ...(exec ? { commandExecution: { status: exec.status, runId: exec.run_id, runUrl: exec.run_url, branch, afterSha: exec.after_sha || null, ...(patchBlobSha ? { patchBlobSha } : {}), changedPaths: exec.changed_paths || [], output: outputLines.join("\n") } } : {}),
       threadId: saved.taskId,
       repo: saved.repo,
       task: saved,

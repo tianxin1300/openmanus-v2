@@ -1,13 +1,14 @@
-// Single-line collapsible work summary embedded in the assistant message
-// flow: ONE row per turn. States and hosts are keyed by
-// conversationId+turnId; a new turn freezes the previous row in place and
-// starts a fresh row whose timer runs from that turn's first event.
-// Server events carry data.turnId; events without one (legacy rows,
-// runner command/output batches) route to the turn owning their
-// toolCallId, else the current turn.
+// Single-line collapsible work summary in the assistant flow: ONE row
+// per turn, states/hosts keyed by conversationId+turnId. A new turn
+// freezes the previous row; reopened conversations rebuild rows via
+// hydrate() (history-hydrate.mjs), freezing history at its last event.
+// Turn-less events route by toolCallId/window to their owner or the
+// legacy bucket — never silently into the current turn.
 import { t } from "./i18n.mjs";
 import { isTerminalStatus } from "./progress.mjs";
 import { createTaskStreams } from "./task-stream.mjs";
+import { createEventRouter, createHistoryHydrator, freezeTurnState, groupEventsByTurn, LEGACY_TURN_ID, ORIGIN_TOLERANCE_MS } from "./history-hydrate.mjs";
+export { groupEventsByTurn, LEGACY_TURN_ID };
 import { classifyActionKind, diffStatsOf, formatWorkSummaryText, isAwaitingApproval, patchSummaryNode, renderWorkSummary, stripAnsi } from "./summary-format.mjs";
 export { createAssistantStream } from "./assistant-stream.mjs";
 export { aggregateFileDiff, classifyActionKind, formatActionLabel, formatTaskStepMeta, formatWorkDuration, formatWorkSummaryText, renderWorkSummary, runtimeLabel, stripAnsi } from "./summary-format.mjs";
@@ -47,8 +48,7 @@ function upsertStep(state, key, patch) {
     step = {
       key, toolCallId: patch.toolCallId || "", kind: patch.kind || "", tool: patch.tool || "", query: patch.query || "", title: "", status: "pending",
       durationMs: null, durationFromExec: false,
-      // A finished-only row (history replay) starts durationMs before its
-      // finish event, so the turn timer still origins at the real start.
+      // Finished-only row (replay): origin = finish - durationMs.
       startedAt: patch.startedAt || (Number.isFinite(patch.durationMs) && patch.finishedAt ? patch.finishedAt - patch.durationMs : state._eventAtMs || Date.now()),
       finishedAt: null, error: "",
       lines: [], seenBatches: new Set(), seenLines: new Set(), branch: "", commitSha: "", path: "",
@@ -56,15 +56,12 @@ function upsertStep(state, key, patch) {
     };
     state.steps.push(step);
   }
-  // startedAt only ever moves earlier; durationMs only accepts a real
-  // (non-null) value, and an exec.finished duration outranks later
-  // helper events (e.g. command.finished without durationMs must not
-  // erase it and force a recompute from a shifted start).
+  // startedAt only moves earlier; an exec.finished durationMs outranks
+  // later helper events (command.finished must not erase it).
   const { startedAt, durationMs, durationSource, ...rest } = patch;
-  // Out-of-order delivery: once the whole tool_call finished, a late
-  // started event must not flip its single row back to in_progress (title
-  // still fills in). Per-command finishes do not set callFinished, so the
-  // next command of a multi-command exec can still mark the row running.
+  // Out-of-order: a late started event must not flip a finished
+  // tool_call back to in_progress (per-command finishes don't set
+  // callFinished, so multi-command execs can still mark it running).
   if (step.callFinished && rest.status === "in_progress") delete rest.status;
   Object.assign(step, rest);
   if (Number.isFinite(startedAt)) step.startedAt = Math.min(step.startedAt || startedAt, startedAt);
@@ -76,10 +73,15 @@ function upsertStep(state, key, patch) {
     if (!step.finishedAt) step.finishedAt = Date.now();
     if (step.durationMs === null && step.startedAt) step.durationMs = Math.max(0, step.finishedAt - step.startedAt);
   }
-  if (Number.isFinite(step.startedAt)) {
-    state.turnStartedAt = Number.isFinite(state.turnStartedAt) ? Math.min(state.turnStartedAt, step.startedAt) : step.startedAt;
-  }
+  if (Number.isFinite(step.startedAt)) noteTurnStart(state, step.startedAt);
   return step;
+}
+// Origin insurance: events/steps predating this turn's origin beyond
+// tolerance never drag its timer start back (the 251-minute bug).
+function noteTurnStart(state, atMs) {
+  if (!Number.isFinite(atMs)) return;
+  if (Number.isFinite(state._turnOriginMs) && atMs < state._turnOriginMs - ORIGIN_TOLERANCE_MS) return;
+  state.turnStartedAt = Number.isFinite(state.turnStartedAt) ? Math.min(state.turnStartedAt, atMs) : atMs;
 }
 // One summary row per tool_call_id; all its events update the same step.
 const stepKeyForCall = (callId, seq) => `tool:${callId || seq}`;
@@ -96,16 +98,17 @@ export function createTaskState(summary = {}) {
     lastTurnStatus: summary.lastTurnStatus || null,
     createdAt: summary.createdAt || null, finishedAt: null,
     turnId: summary.turnId || summary.lastTurnId || "",
-    // Timer origin is this turn only: resetTurn time or first step event.
-    // Seeding from the conversation createdAt made the line accumulate
-    // every previous turn (the 84-minute summary bug), so createdAt only
-    // seeds turn-less single-run work tasks, never a chat turn.
+    // Timer origin is this turn only; createdAt seeds only turn-less
+    // single-run work tasks, never a chat turn (84-minute bug).
     turnStartedAt: Number.isFinite(summary.turnStartedAt) ? summary.turnStartedAt
       : (!summary.turnId && !summary.lastTurnId && Number.isFinite(Date.parse(summary.createdAt || "")) ? Date.parse(summary.createdAt) : null),
     turnFinishedAt: null,
+    // frozen: historical turn pinned to its last event; legacy: untimed.
+    frozen: false, legacy: (summary.turnId || summary.lastTurnId || "") === LEGACY_TURN_ID,
     lastSeq: 0, execCommandCounts: {}, startedCommandKeys: {}, toolMountCount: null,
     steps: [], lines: [], systemLogs: [], seenLogBatches: new Set(), streamWarning: null, streamingText: "", streamingOffset: 0,
-    diffStats: diffStatsOf(summary),
+    // Cumulative task diff hangs only on the current turn.
+    diffStats: (summary.turnId || summary.lastTurnId || "") === LEGACY_TURN_ID ? null : diffStatsOf(summary),
   };
   return summary.streamWarning ? applyTaskSummary(state, { streamWarning: summary.streamWarning }) : state;
 }
@@ -114,10 +117,10 @@ export function reduceTaskEvent(state, event) {
   state.lastSeq = event.seq;
   const data = event.data || {}, call = toolCallIdOf(data), atMs = Date.parse(event.at || "") || Date.now();
   state._eventAtMs = atMs;
-  // Turn bounds from this turn's own events (earlier resetTurn origin
-  // wins via min): replay rebuilds first-at -> last-at, never a stale seed.
-  state.turnStartedAt = Number.isFinite(state.turnStartedAt) ? Math.min(state.turnStartedAt, atMs) : atMs;
-  state.turnFinishedAt = Number.isFinite(state.turnFinishedAt) ? Math.max(state.turnFinishedAt, atMs) : atMs;
+  // Turn bounds from this turn's own events (origin-guarded min/max);
+  // a frozen turn's end is owned by freezeTurnState.
+  noteTurnStart(state, atMs);
+  if (!state.frozen) state.turnFinishedAt = Number.isFinite(state.turnFinishedAt) ? Math.max(state.turnFinishedAt, atMs) : atMs;
   if (event.type === "exec.started") {
     const commands = Array.isArray(data.commands) ? data.commands : [];
     state.execCommandCounts[call] = commands.length;
@@ -183,8 +186,7 @@ export function reduceTaskEvent(state, event) {
     const label = stripAnsi(data.message || "工具清单拉取失败，工具未挂载。");
     pushUniqueLines(state.systemLogs, [label]); state.streamWarning = label;
   } else if (event.type === "tool.call.started" || event.type === "tool.call.deduplicated") {
-    // Every tool_call gets exactly one dynamic summary row, including the
-    // direct-API fast path and same-round deduplicated calls.
+    // Every tool_call gets exactly one row, deduplicated calls included.
     const tool = String(data.tool || "tool");
     const args = parseJsonSafe(data.args);
     const commands = Array.isArray(data.commands) ? data.commands : (Array.isArray(args?.commands) ? args.commands : []);
@@ -254,8 +256,7 @@ export function reduceTaskEvent(state, event) {
       }
     }
     state.streamingRound = Math.max(state.streamingRound || 0, round);
-    // Same offset dedupe as assistant-stream: replayed/overlapping chunks
-    // (e.g. SSE replay after reconnect) must not duplicate text.
+    // Offset dedupe: replayed chunks must not duplicate text.
     const chunk = String(data.text || "");
     const offset = Number.isSafeInteger(data.offset) ? data.offset : null;
     let slice = chunk;
@@ -274,20 +275,22 @@ export function reduceTaskEvent(state, event) {
 export function acceptTaskEvent(state, event) { if (!state || !event || !Number.isSafeInteger(event.seq) || event.seq <= state.lastSeq) return false; reduceTaskEvent(state, event); return true; }
 export function applyTaskSummary(state, summary = {}) {
   if (!state || !summary) return state;
-  if (summary.status) state.status = summary.status;
-  if (Object.hasOwn(summary, "deployStatus")) state.deployStatus = summary.deployStatus || null;
-  if (Object.hasOwn(summary, "lastTurnStatus")) state.lastTurnStatus = summary.lastTurnStatus || null;
   if (summary.customTitle || summary.instruction) state.title = summary.customTitle || summary.instruction;
   if (summary.createdAt && !state.createdAt) state.createdAt = summary.createdAt;
-  const stats = diffStatsOf(summary); if (stats) state.diffStats = stats;
   if (summary.streamWarning && state.streamWarning !== summary.streamWarning) {
     state.streamWarning = stripAnsi(summary.streamWarning);
     pushUniqueLines(state.systemLogs, [state.streamWarning]);
   }
+  // Frozen turns are capped by their own last event: summary
+  // status/updatedAt/diff must not unfreeze, extend, or add diffStats.
+  if (state.frozen) return state;
+  if (summary.status) state.status = summary.status;
+  if (Object.hasOwn(summary, "deployStatus")) state.deployStatus = summary.deployStatus || null;
+  if (Object.hasOwn(summary, "lastTurnStatus")) state.lastTurnStatus = summary.lastTurnStatus || null;
+  const stats = diffStatsOf(summary); if (stats) state.diffStats = stats;
   if (isPanelFinished(state.status, state.deployStatus, state.lastTurnStatus)) {
     // Only updatedAt / event-set finishedAt is a real completion time;
-    // an invented now (track before replay) must not seed the timer.
-    // Provisional finishedAt only marks done until events/updatedAt.
+    // a provisional finishedAt only marks done until events arrive.
     const authoritativeEndMs = Date.parse(summary.updatedAt || (state._finishedAtProvisional ? "" : state.finishedAt) || "");
     if (Number.isFinite(authoritativeEndMs)) {
       if (state._finishedAtProvisional || !state.finishedAt || authoritativeEndMs > Date.parse(state.finishedAt)) state.finishedAt = new Date(authoritativeEndMs).toISOString();
@@ -303,20 +306,6 @@ export function applyTaskSummary(state, summary = {}) {
   }
   return state;
 }
-// Group a replayed event log by owning turn, preserving seq order.
-// Events without turnId join the most recent turn seen (legacy logs), so
-// history rebuilds one summary row per turn instead of one cumulative row.
-export function groupEventsByTurn(events = []) {
-  const groups = new Map();
-  let lastTurnId = "";
-  for (const event of events) {
-    const turnId = String(event?.data?.turnId || lastTurnId || "");
-    if (turnId) lastTurnId = turnId;
-    if (!groups.has(turnId)) groups.set(turnId, []);
-    groups.get(turnId).push(event);
-  }
-  return groups;
-}
 export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, EventSourceImpl = globalThis.EventSource } = {}) {
   // Keyed by taskId + turnId: each turn owns its state and host element.
   const states = new Map(), hosts = new Map(), openState = new Map(), openStepsByKey = new Map();
@@ -325,7 +314,9 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
   const keyOf = (taskId, turnId = "") => taskId + "\u0000" + (turnId || "");
   const currentKey = (taskId) => keyOf(taskId, currentTurnByTask.get(taskId) || "");
   const stateFor = (taskId, turnId) => states.get(turnId === undefined ? currentKey(taskId) : keyOf(taskId, turnId));
-  const hasActiveWork = () => { for (const s of states.values()) if (s.steps.some((st) => st.status === "in_progress")) return true; return false; };
+  // Only the current turn ticks; frozen/legacy rows never re-label.
+  const isCurrentState = (s) => !s.frozen && s.turnId === (currentTurnByTask.get(s.taskId) || "");
+  const hasActiveWork = () => { for (const s of states.values()) if (isCurrentState(s) && s.steps.some((st) => st.status === "in_progress")) return true; return false; };
   function stopTimerIfIdle() { if (timer && !hasActiveWork()) { clearInterval(timer); timer = null; } }
   function renderHost(taskId, turnId) {
     const key = turnId === undefined ? currentKey(taskId) : keyOf(taskId, turnId);
@@ -347,7 +338,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     timer = setInterval(() => {
       if (!hasActiveWork()) { stopTimerIfIdle(); return; }
       for (const [key, state] of states) {
-        if (!state.steps.some((s) => s.status === "in_progress")) continue;
+        if (!isCurrentState(state) || !state.steps.some((s) => s.status === "in_progress")) continue;
         const host = hosts.get(key);
         if (host) {
           const info = formatWorkSummaryText(state);
@@ -359,7 +350,8 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     timer.unref?.();
   }
   const streams = createTaskStreams({
-    urlFor: (taskId, repo) => api.taskEventsUrl(taskId, repo),
+    // Resume after the watermark, never after=0 (the history bug).
+    urlFor: (taskId, repo) => api.taskEventsUrl(taskId, repo, seqByTask.get(taskId) || 0),
     EventSourceImpl,
     onEvent: (taskId, event) => receiveEvent(taskId, event),
     onEnd: (taskId) => { const state = stateFor(taskId); if (state) { applyTaskSummary(state, { updatedAt: new Date().toISOString() }); renderHost(taskId, state.turnId); stopTimerIfIdle(); } onListChanged?.(); },
@@ -367,53 +359,48 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
   function ensureState(taskId, turnId, summary = {}) {
     const key = keyOf(taskId, turnId);
     if (!states.has(key)) {
-      states.set(key, createTaskState({ taskId, repo: summary.repo || repoByTask.get(taskId) || "", turnId, ...summary }));
+      states.set(key, createTaskState({ ...summary, taskId, repo: summary.repo || repoByTask.get(taskId) || "", turnId }));
     }
     return states.get(key);
   }
-  // Route an event to its owning turn: explicit data.turnId first, then
-  // the turn that already owns this toolCallId (runner command/output
-  // batches carry no turnId), else the current turn.
-  function routeState(taskId, event) {
-    const turnId = String(event?.data?.turnId || "");
-    if (turnId) return ensureState(taskId, turnId);
-    const call = toolCallIdOf(event?.data || {});
-    if (call) {
-      for (const state of states.values()) {
-        if (state.taskId === taskId && state.steps.some((st) => st.toolCallId === call)) return state;
-      }
-    }
-    return ensureState(taskId, currentTurnByTask.get(taskId) || "");
-  }
-  function receiveEvent(taskId, event) {
+  const routeState = createEventRouter({ states, ensureState, currentTurnId: (id) => currentTurnByTask.get(id) || "" });
+  // opts.replay: stored-log replay — never defaults to the current
+  // turn and fires no live side effects (refetch/host mounting).
+  function receiveEvent(taskId, event, { replay = false } = {}) {
     if (!event || !Number.isSafeInteger(event.seq)) return false;
     if (event.seq <= (seqByTask.get(taskId) || 0)) return false;
     seqByTask.set(taskId, event.seq);
-    const state = routeState(taskId, event);
+    const state = routeState(taskId, event, { replay });
     // reduceTaskEvent owns state.lastSeq and drops seq <= lastSeq as a
     // replay; pre-setting it here would make every event dedupe itself
     // and no step (or stop button) would ever render.
     reduceTaskEvent(state, event);
+    // Late live event on a frozen turn extends + re-freezes its end.
+    if (state.frozen) freezeTurnState(state, Math.max(state.turnFinishedAt || 0, Date.parse(event.at || "") || 0) || state.turnFinishedAt);
     if (event.type === "assistant.delta") return true;
-    if (REFRESH_TYPES.has(event.type)) onTaskEvent?.(taskId, state.repo, event);
+    if (!replay && REFRESH_TYPES.has(event.type)) onTaskEvent?.(taskId, state.repo, event);
     renderHost(taskId, state.turnId);
     if (hasActiveWork()) ensureTimer(); else stopTimerIfIdle();
     return true;
   }
-  // A new turn freezes the previous row exactly as rendered (its host and
-  // state stay keyed to the old turnId and only that turn's late events,
-  // e.g. an approval decision, may still update it) and starts a fresh
-  // state: no steps, no diff, timer from this turn's start.
+  // New turn: freeze the previous row at its last event (a still-
+  // running previous turn stays live) and start fresh from origin.
   function resetTurn(taskId, opts = {}) {
     streams.close?.(taskId);
     const turnId = String(opts.turnId || "");
     const startedAt = Number.isFinite(opts.startedAt) ? opts.startedAt : Date.now();
     const previous = stateFor(taskId);
-    if (previous && previous.turnId !== turnId) renderHost(taskId, previous.turnId);
+    if (previous && previous.turnId !== turnId) {
+      const stillRunning = previous.steps.some((st) => st.status === "in_progress")
+        && !isPanelFinished(previous.status, previous.deployStatus, previous.lastTurnStatus);
+      if (!stillRunning && previous.steps.length) freezeTurnState(previous, previous.turnFinishedAt);
+      renderHost(taskId, previous.turnId);
+    }
     currentTurnByTask.set(taskId, turnId);
     const state = ensureState(taskId, turnId);
     state.steps = []; state.lines = []; state.systemLogs = []; state.streamWarning = null;
     state.execCommandCounts = {}; state.startedCommandKeys = {}; state.seenLogBatches = new Set();
+    state.frozen = false; state.legacy = false; state._turnOriginMs = startedAt;
     state.turnStartedAt = startedAt; state.turnFinishedAt = null;
     state.finishedAt = null; state._finishedAtProvisional = false; state.status = "RUNNING"; state.lastTurnStatus = "running";
     state.streamingText = ""; state.streamingRound = 0; state.streamingOffset = 0; state.diffStats = null;
@@ -473,8 +460,25 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     stopTimerIfIdle(); onListChanged?.();
     return result;
   }
+  const hydrator = createHistoryHydrator({
+    ensureState, renderHost, reduce: reduceTaskEvent,
+    getSeq: (taskId) => seqByTask.get(taskId) || 0,
+    setSeq: (taskId, seq) => seqByTask.set(taskId, seq),
+    setCurrentTurn: (taskId, turnId) => currentTurnByTask.set(taskId, turnId),
+    currentTurnId: (taskId) => currentTurnByTask.get(taskId) || "",
+  });
+  // Explicit history migration for a reopened conversation: rebuild
+  // and freeze every historical turn from the stored event log and
+  // advance the watermark (see history-hydrate.mjs). The loader calls
+  // this after restoring messages, then mounts hosts on the bubbles.
+  function hydrate(taskId, events, messages = [], opts = {}) {
+    if (opts.repo) repoByTask.set(taskId, opts.repo);
+    const result = hydrator.hydrate(taskId, events, messages, opts);
+    if (hasActiveWork()) ensureTimer(); else stopTimerIfIdle();
+    return result;
+  }
   return {
-    track, refresh, event: receiveEvent, resetTurn, mount, createHost, clearFinishedTasks, clearLabel: () => t("bgClearFinishedBtn"),
+    track, refresh, event: receiveEvent, resetTurn, mount, createHost, hydrate, clearFinishedTasks, clearLabel: () => t("bgClearFinishedBtn"),
     has: (taskId, turnId) => Boolean(stateFor(taskId, turnId)),
     state: (taskId, turnId) => stateFor(taskId, turnId),
     currentTurnId: (taskId) => currentTurnByTask.get(taskId) || "",

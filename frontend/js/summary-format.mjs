@@ -44,20 +44,30 @@ export function diffStatsOf(summary = {}) {
   add(summary.additions, summary.deletions);
   return hasDiff ? { additions, deletions, hasDiff } : null;
 }
+// The legacy bucket (turn-less history that cannot be attributed to a
+// turn) is labelled as history and never timed: its events may span
+// the whole conversation, so any duration would be a lie.
+export function legacySummaryLabel(state) {
+  const actions = (state?.steps || []).filter((step) => step.toolCallId).length || (state?.steps || []).length;
+  return `历史记录 · ${actions} 个动作`;
+}
 // One turn's line: the timer starts at THIS turn's start (resetTurn time,
 // else the turn's first step) and only counts this turn's steps. It never
-// falls back to the conversation's createdAt.
+// falls back to the conversation's createdAt. A frozen (historical,
+// non-current) turn ends at its last event and never reads nowMs, so
+// its label cannot grow while the conversation sits open.
 export function formatWorkSummaryText(state, nowMs = Date.now()) {
+  if (state?.legacy) return { label: legacySummaryLabel(state), diff: { additions: 0, deletions: 0, hasDiff: false }, diffText: "", running: false };
   const firstStepMs = (state?.steps || []).reduce((m, st) => (Number.isFinite(st.startedAt) && st.startedAt < m ? st.startedAt : m), Infinity);
   const startMs = Number.isFinite(state?.turnStartedAt) ? state.turnStartedAt : (Number.isFinite(firstStepMs) ? firstStepMs : nowMs);
-  const done = Boolean(state?.finishedAt && !isAwaitingApproval(state?.status));
-  const rawEnd = done ? (Number.isFinite(state?.turnFinishedAt) ? state.turnFinishedAt : (Date.parse(state.finishedAt) || nowMs)) : nowMs;
+  const done = Boolean(state?.frozen || (state?.finishedAt && !isAwaitingApproval(state?.status)));
+  const rawEnd = done ? (Number.isFinite(state?.turnFinishedAt) ? state.turnFinishedAt : (Date.parse(state.finishedAt || "") || startMs)) : nowMs;
   const endMs = Math.max(startMs, rawEnd);
   const dur = formatWorkDuration((endMs - startMs) / 1000);
   const diff = aggregateFileDiff(state);
   const diffText = diff.hasDiff && (diff.additions > 0 || diff.deletions > 0) ? ` +${diff.additions} -${diff.deletions}` : "";
-  if (isAwaitingApproval(state?.status)) return { label: `等待批准 ${dur}`, diff, diffText, running: false };
   if (done) return { label: `工作了${dur}`, diff, diffText, running: false };
+  if (isAwaitingApproval(state?.status)) return { label: `等待批准 ${dur}`, diff, diffText, running: false };
   const current = [...(state?.steps || [])].reverse().find((step) => step.status === "in_progress");
   const rawAction = current ? formatActionLabel(current) : "";
   const action = rawAction.length > 60 ? rawAction.slice(0, 59) + "…" : rawAction;
@@ -73,13 +83,15 @@ export function formatTaskStepMeta(step = {}, nowMs = Date.now()) {
   return [failure, exit, dur].filter(Boolean).join(" · ");
 }
 export function runtimeLabel(state, nowMs = Date.now()) {
+  if (state?.legacy) return legacySummaryLabel(state);
   const firstStepMs = (state?.steps || []).reduce((m, st) => (Number.isFinite(st.startedAt) && st.startedAt < m ? st.startedAt : m), Infinity);
   const start = Number.isFinite(state?.turnStartedAt) ? state.turnStartedAt : (Number.isFinite(firstStepMs) ? firstStepMs : Date.parse(state.createdAt || ""));
   if (!Number.isFinite(start)) return "";
   // Same per-turn end as formatWorkSummaryText: the turn's last event /
-  // completion (turnFinishedAt), not a provisional finishedAt seed.
-  const end = state.finishedAt && !isAwaitingApproval(state.status)
-    ? (Number.isFinite(state.turnFinishedAt) ? state.turnFinishedAt : Date.parse(state.finishedAt)) : nowMs;
+  // completion (turnFinishedAt), not a provisional finishedAt seed. A
+  // frozen historical turn never reads nowMs.
+  const end = state.frozen || (state.finishedAt && !isAwaitingApproval(state.status))
+    ? (Number.isFinite(state.turnFinishedAt) ? state.turnFinishedAt : Date.parse(state.finishedAt || "")) : nowMs;
   const seconds = Math.max(0, Math.round((end - start) / 1000));
   const text = seconds >= 60 ? `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, "0")}s` : `${seconds}s`;
   if (isAwaitingApproval(state.status)) return t("bgAwaitingApproval", { time: text });

@@ -1,5 +1,6 @@
 import { showDiff } from "./diff.mjs";
 import { sortMessagesBySeq } from "./conversation-switch.mjs";
+import { dedupeMessages } from "./messages.mjs";
 import { t } from "./i18n.mjs";
 
 function prStatusMapForTask(task) {
@@ -52,6 +53,7 @@ export function buildStatusSummaryText(task) {
 function appendAssistantWithDiff({ task, text, addMessage, api, onDiffReady, expandDiffCard = false, isCurrent = () => true }) {
   const diff = Array.isArray(task.diff) ? task.diff : [];
   const baseMeta = {
+    turnId: task.lastTurnId || undefined,
     modelUsed: task.modelUsed,
     retryText: task.instruction,
     at: task.updatedAt || task.createdAt,
@@ -136,11 +138,11 @@ export function restoreTaskThread({ task, notifiedStates, addMessage, api, onDif
   // messages themselves, so seeding never hides the summary.
   const summaryText = buildStatusSummaryText(task);
   if (summaryText) notifiedStates?.add(task.taskId + ":" + task.status);
-  const messages = sortMessagesBySeq(
+  const messages = dedupeMessages(sortMessagesBySeq(
     Array.isArray(task.messages)
       ? task.messages.filter((m) => m && typeof m.content === "string" && m.content.trim())
       : [],
-  );
+  ));
   if (isChatThread(task)) {
     for (const msg of messages) {
       // Each message keeps its own at/turnId/modelUsed; old replies never

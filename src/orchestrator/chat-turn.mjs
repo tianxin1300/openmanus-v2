@@ -6,6 +6,10 @@ import { getProvider } from "../providers/index.mjs";
 import { callGithubMcpTool } from "../tools/github.mjs";
 import { createTaskRecord, getTaskRecord, updateTaskRecord, hasTaskCatalogEntry } from "../workflow/task-store.mjs";
 import { json } from "../shared/http.mjs";
+import { humanizeToolError } from "./humanize-error.mjs";
+import { upsertTurnMessage, storedTurnReply } from "./turn-messages.mjs";
+
+export const TURN_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 import { auditFor } from "../audit/index.mjs";
 import {
   budgetMessage, createTurn, displayModel, instrumentEnv, nearLimit,
@@ -20,6 +24,7 @@ async function ensureConversation(env, user, repo, id, message, turnId) {
   const now = new Date().toISOString();
   const userTurn = { role: "user", content: message, at: now, turnId, deliveryState: "pending" };
   let existing = await getTaskRecord(env, user.userId, repo, id);
+  let preExisting = Boolean(existing);
   if (existing && (existing.userId !== user.userId || existing.repo !== repo || existing.taskId !== id)) return false;
   if (!existing) {
     if (await hasTaskCatalogEntry(env, user.userId, repo, id)) return { error: "thread_not_found", status: 404 };
@@ -37,6 +42,7 @@ async function ensureConversation(env, user, repo, id, message, turnId) {
     } catch (error) {
       if (/^task_index_upsert_http_/.test(error instanceof Error ? error.message : String(error))) throw error;
       existing = await getTaskRecord(env, user.userId, repo, id);
+      preExisting = Boolean(existing);
       if (!existing || existing.userId !== user.userId || existing.repo !== repo || existing.taskId !== id) throw error;
     }
   }
@@ -46,15 +52,20 @@ async function ensureConversation(env, user, repo, id, message, turnId) {
   // overwrite lastTurnId, or launch a second loop. The caller resends the
   // same turnId after the pending turn finishes and only then is it stored.
   // A pending turn stale for 10+ minutes is treated as crashed and taken over.
+  const stored = storedTurnReply(existing, turnId);
+  if (stored) return { kind: "complete", record: existing, reply: stored.content };
   const pendingAgeMs = Date.now() - (Date.parse(existing.updatedAt || "") || 0);
-  if (existing.lastTurnStatus === "pending" && existing.lastTurnId && turnId && existing.lastTurnId !== turnId && pendingAgeMs < 10 * 60 * 1000) {
+  if (preExisting && existing.lastTurnStatus === "pending" && existing.lastTurnId && turnId && pendingAgeMs < 10 * 60 * 1000) {
+    // Same turnId still running elsewhere, or a different live turn: either
+    // way this submission is queued with its original id, never re-run.
     return { kind: "queued", status: 202, pendingTurnId: existing.lastTurnId };
   }
   if (existing.status === "CANCELLED" && isChatRecord && turnId === existing.cancelledTurnId) {
     return { error: "turn_cancelled", status: 409, message: "这一轮已停止，请重新发送。" };
   }
   const isChatReset = existing.status === "CANCELLED" && isChatRecord && Boolean(turnId) && turnId !== existing.cancelledTurnId;
-  if (isChatReset || !(existing.messages || []).some((item) => item?.turnId === turnId && item.role === "user")) {
+  const staleSameTurn = existing.lastTurnStatus === "pending" && existing.lastTurnId === turnId;
+  if (isChatReset || staleSameTurn || !(existing.messages || []).some((item) => item?.turnId === turnId && item.role === "user")) {
     const messages = (existing.messages || []).some((item) => item?.turnId === turnId && item.role === "user")
       ? existing.messages : [...(existing.messages || []), userTurn];
     await updateTaskRecord(env, existing, isChatReset ? "CHAT" : null, { messages, instruction: message.slice(0, 140), lastTurnId: turnId, lastTurnStatus: "pending", lastError: null, ...(isChatReset ? { turnReset: true } : {}), updatedAt: now });
@@ -66,9 +77,8 @@ async function keepFailedTurn(env, user, repo, id, message, reply, modelUsed = n
   const record = await getTaskRecord(env, user.userId, repo, id);
   if (!record || record.userId !== user.userId || record.repo !== repo) return null;
   const at = new Date().toISOString();
-  const messages = [...(record.messages || [])];
-  if (!turnId || !messages.some((item) => item?.turnId === turnId && item.role === "user")) messages.push({ role: "user", content: message, at, ...(turnId ? { turnId } : {}), deliveryState: "pending" });
-  if (!turnId || !messages.some((item) => item?.turnId === turnId && item.role === "assistant")) messages.push({ role: "assistant", content: reply, kind: "chat", ...(turnId ? { turnId } : {}), deliveryState: "failed", ...(modelUsed ? { modelUsed } : {}), at });
+  let messages = upsertTurnMessage(record.messages || [], { role: "user", content: message, at, ...(turnId ? { turnId } : {}), deliveryState: "pending" });
+  messages = upsertTurnMessage(messages, { role: "assistant", content: reply, kind: "chat", ...(turnId ? { turnId } : {}), deliveryState: "failed", ...(modelUsed ? { modelUsed } : {}), at });
   return updateTaskRecord(env, record, null, { messages, lastTurnId: turnId || null, lastTurnStatus: "failed", lastError: reply, ...(modelUsed ? { modelUsed } : {}), updatedAt: at });
 }
 
@@ -152,10 +162,34 @@ async function runChat(request, env, user, turn) {
     }
   }
   const conversationId = suppliedId;
-  const turnId = typeof body.turnId === "string" && /^[0-9a-f-]{36}$/i.test(body.turnId) ? body.turnId : crypto.randomUUID();
+  // turnId is the client message id, minted once by the sender. The server
+  // never regenerates it: a missing/invalid id is a 400, because inventing
+  // one here is exactly how a resend becomes a duplicate user message.
+  const turnId = typeof body.turnId === "string" ? body.turnId.trim() : "";
+  if (!TURN_ID_RE.test(turnId)) {
+    return json({
+      error: turnId ? "turn_id_invalid" : "turn_id_required",
+      message: "这条消息缺少有效的发送标识，未发送；请重新发送一次。",
+    }, 400);
+  }
   body.turnId = turnId;
   body.threadId = conversationId;
   body.conversationId = conversationId;
+  // Idempotent replay: a completed turn returns its stored reply without
+  // running the loop again; the same turn still pending is queued (202).
+  if (repo) {
+    for (const recordId of [...new Set([conversationId, taskId].filter(Boolean))]) {
+      const record = recordId === taskId && task ? task : await getTaskRecord(env, user.userId, repo, recordId).catch(() => null);
+      if (!record || record.userId !== user.userId || record.repo !== repo) continue;
+      const stored = storedTurnReply(record, turnId);
+      if (stored) return json({ kind: "chat", deduplicated: true, threadId: conversationId, turnId, reply: stored.content, modelUsed: stored.modelUsed || record.modelUsed || null, task: record });
+      const pendingAgeMs = Date.now() - (Date.parse(record.updatedAt || "") || 0);
+      if (record.lastTurnStatus === "pending" && record.lastTurnId === turnId && pendingAgeMs < 10 * 60 * 1000
+        && (record.messages || []).some((item) => item?.turnId === turnId && item.role === "user")) {
+        return json({ kind: "queued", queued: true, threadId: conversationId, turnId, pendingTurnId: turnId, reply: "还在跑，你这条已排队，跑完接着回。" }, 202);
+      }
+    }
+  }
   const options = {};
   options.ensureConversation = (id, prompt, idempotencyKey) => ensureConversation(env, user, repo, id, prompt, idempotencyKey);
   const chosen = await providerOptions(env, user, body, task);
@@ -175,15 +209,30 @@ async function runChat(request, env, user, turn) {
     const response = await handleChat(forwarded, env, user, options);
     if (response.status >= 400 && threadId && repo) {
       const data = await response.clone().json().catch(() => ({}));
-      if (!data.threadId) await keepFailedTurn(env, user, repo, threadId, message, "请求失败：" + (data.message || data.error || response.status), null, turnId).catch(() => {});
+      if (!data.threadId) {
+        // Persisted copy and response copy are the same human sentence;
+        // the raw code stays in the error field / logs only.
+        const reply = humanizeToolError({ code: data.error, message: data.reply || data.message || data.error || "" }).humanMessage;
+        const saved = await keepFailedTurn(env, user, repo, threadId, message, reply, null, turnId).catch(() => null);
+        return json({ kind: "chat", error: data.error || "chat_failed", message: reply, reply, turnId, threadId, ...(saved ? { task: saved } : {}) }, response.status);
+      }
     }
     return response;
   } catch (error) {
-    const reply = turn.stopped ? budgetMessage(turn) : "请求失败：服务处理本轮时出错，消息已保留在本对话中。";
+    // Single boundary for turn failures: humanize once, persist that exact
+    // sentence, return it as the reply. Raw detail goes to the log only.
+    const failure = humanizeToolError(error);
+    console.error("chat_turn_failed", JSON.stringify({ code: failure.machineCode, detail: String(error?.detail || error?.message || error).slice(0, 300), attemptCount: error?.attemptCount || 0, turnId }));
+    const reply = turn.stopped ? budgetMessage(turn) : failure.humanMessage;
     const lastSuccessfulModel = turn.lastSuccessfulModel && options.provider?.lastUsed ? options.provider.lastUsed : null;
     const saved = threadId && repo ? await keepFailedTurn(env, user, repo, threadId, message, reply, lastSuccessfulModel, turnId).catch(() => null) : null;
-    if (!turn.stopped) throw error;
-    return json({ kind: "chat", error: "subrequest_budget_near_limit", reply, ...(lastSuccessfulModel ? { modelUsed: lastSuccessfulModel } : {}), ...(saved ? { threadId: saved.taskId, task: saved } : {}) });
+    return json({
+      kind: "chat",
+      error: turn.stopped ? "subrequest_budget_near_limit" : failure.machineCode,
+      message: reply, reply, turnId,
+      ...(lastSuccessfulModel ? { modelUsed: lastSuccessfulModel } : {}),
+      ...(saved ? { threadId: saved.taskId, task: saved } : { threadId }),
+    }, saved ? 200 : 502);
   }
 }
 

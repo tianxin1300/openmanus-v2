@@ -17,6 +17,76 @@ export function messageAtFromResult(result, turnId = "") {
   return "";
 }
 
+// The one legacy/turn message key, shared by cache, merge and restore.
+export function messageKey(message) {
+  if (message?.turnId) return ["turn", message.turnId, message.role || ""].join("\u0000");
+  if (Number.isFinite(message?.seq)) return ["seq", message.seq, message.role || "", message.content ?? message.text ?? ""].join("\u0000");
+  return ["legacy", message?.role || "", message?.content ?? message?.text ?? "", message?.at || ""].join("\u0000");
+}
+
+// Restore-time dedupe: same key once, and adjacent same role+content
+// copies (stock duplicates from older append paths) collapse to one.
+export function dedupeMessages(messages, { collapseAdjacent = true } = {}) {
+  const seen = new Set();
+  const out = [];
+  for (const message of Array.isArray(messages) ? messages : []) {
+    if (!message || typeof (message.content ?? message.text) !== "string") continue;
+    const key = messageKey(message);
+    if (seen.has(key)) continue;
+    const prev = out[out.length - 1];
+    if (collapseAdjacent && prev && prev.role === message.role
+      && String(prev.content ?? prev.text ?? "") === String(message.content ?? message.text ?? "")) continue;
+    seen.add(key);
+    out.push(message);
+  }
+  return out;
+}
+
+// DOM upsert by data-turn-id + role: re-rendering a turn replaces its
+// bubble in place (keeping any work-summary host) instead of appending.
+export function upsertMessageElement(container, el, { role = "", turnId = "" } = {}) {
+  if (!container || !el) return el;
+  if (turnId) {
+    const existing = [...(container.children || [])].find((node) =>
+      node !== el && node?.dataset?.turnId === String(turnId)
+      && (node?.dataset?.role === role || node?.classList?.contains?.(role)));
+    if (existing) {
+      const host = existing.querySelector?.(".work-summary, .task-summary, [data-work-summary]");
+      if (host) el.querySelector?.(".msg-body")?.before?.(host);
+      if (typeof existing.replaceWith === "function") existing.replaceWith(el);
+      else {
+        const idx = [...container.children].indexOf(existing);
+        container.children.splice?.(idx, 1, el);
+        el.parentElement = container;
+      }
+      return el;
+    }
+  }
+  container.append(el);
+  return el;
+}
+
+// Queued notice: one keyed status line per turn, never an assistant
+// message bubble, so it cannot occupy or duplicate the assistant slot.
+export function setQueuedStatus(container, turnId, text = "还在跑，你这条已排队，跑完接着回。", createElement = null) {
+  if (!container || !turnId) return null;
+  let line = [...(container.children || [])].find((node) => node?.dataset?.queueTurnId === String(turnId));
+  if (!line) {
+    line = createElement ? createElement("div") : document.createElement("div");
+    line.className = "queue-status";
+    line.dataset.queueTurnId = String(turnId);
+    line.setAttribute?.("role", "status");
+    container.append(line);
+  }
+  line.textContent = text;
+  if (typeof container.scrollTop === "number" && typeof container.scrollHeight === "number") container.scrollTop = container.scrollHeight;
+  return line;
+}
+export function clearQueuedStatus(container, turnId) {
+  if (!container || !turnId) return;
+  [...(container.children || [])].find((node) => node?.dataset?.queueTurnId === String(turnId))?.remove?.();
+}
+
 export function formatTime(iso) {
   if (!iso) return "";
   const d = new Date(iso);
@@ -35,6 +105,7 @@ export function createMessageElement({ role, text, meta = {}, fallbackPrompt = "
   const raw = String(text ?? "");
   const wrap = document.createElement("article");
   wrap.className = "message " + role;
+  wrap.dataset.role = role;
   if (meta.turnId) wrap.dataset.turnId = String(meta.turnId);
 
   const body = document.createElement("div");

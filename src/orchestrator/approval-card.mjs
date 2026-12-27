@@ -27,6 +27,7 @@ export function buildApprovalCard({
   command = "",
   commands = [],
   patchBlobSha = "",
+  fileWrites = [],
   timeoutMs = null,
   highImpact = null,
 } = {}) {
@@ -50,11 +51,15 @@ export function buildApprovalCard({
       ? pendingAction.knownParams.commands
       : [command || pendingAction?.knownParams?.command || ""])).map((c) => String(c)).filter(Boolean);
   const patchSha = String(patchBlobSha || pendingAction?.knownParams?.patchBlobSha || "");
+  const writes = (Array.isArray(fileWrites) && fileWrites.length ? fileWrites : (pendingAction?.knownParams?.fileWrites || []))
+    .filter((w) => w?.path).map((w) => ({ path: String(w.path), content: String(w.content ?? "") }));
   if (isCommand) {
     title = isHighImpact ? "高风险命令需批准" : "执行命令需批准";
-    summary = (isHighImpact
-      ? "即将执行可能修改代码、文件或线上环境的命令"
-      : "即将执行可能产生修改副作用的命令")
+    summary = (writes.length
+      ? "即将创建文件 " + writes.map((w) => w.path).join("、") + " 并执行写批"
+      : isHighImpact
+        ? "即将执行可能修改代码、文件或线上环境的命令"
+        : "即将执行可能产生修改副作用的命令")
       + (batch.length > 1 ? "（共 " + batch.length + " 条，批准后整批执行）" : "")
       + (targetBranch ? "，在分支 " + targetBranch + " 上执行" : "")
       + (patchSha ? "，并先应用 patch blob " + patchSha.slice(0, 12) + "…" : "")
@@ -62,8 +67,9 @@ export function buildApprovalCard({
     // The card shows every command in the batch; approval covers exactly
     // this list (plus the patch), nothing is truncated away.
     detail = [
+      ...writes.map((w) => "创建文件 " + w.path + "，内容一行 \"" + w.content + "\""),
       ...(patchSha ? ["patch_blob_sha: " + patchSha] : []),
-      ...batch.map((c, i) => (batch.length > 1 ? (i + 1) + ". " : "") + c),
+      ...batch.map((c, i) => (batch.length > 1 || writes.length ? (i + 1) + ". " : "") + c),
     ].join("\n");
   } else {
     const label = WRITE_TOOL_LABELS[toolName] || ("执行写操作：" + toolName);
@@ -92,7 +98,7 @@ export function buildApprovalCard({
     title,
     summary,
     detail: String(detail || "").slice(0, isCommand ? 12000 : 400),
-    ...(isCommand ? { commands: batch, ...(patchSha ? { patch_blob_sha: patchSha } : {}), ...(Number.isFinite(timeoutMs ?? pendingAction?.knownParams?.timeoutMs) ? { timeout_ms: timeoutMs ?? pendingAction.knownParams.timeoutMs } : {}) } : {}),
+    ...(isCommand ? { commands: batch, ...(writes.length ? { fileWrites: writes } : {}), ...(patchSha ? { patch_blob_sha: patchSha } : {}), ...(Number.isFinite(timeoutMs ?? pendingAction?.knownParams?.timeoutMs) ? { timeout_ms: timeoutMs ?? pendingAction.knownParams.timeoutMs } : {}) } : {}),
     riskLevel: isHighImpact ? "high" : "write",
     highImpact: isHighImpact,
     status: "pending",

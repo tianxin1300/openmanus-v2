@@ -39,7 +39,16 @@ export async function withConversation(repo, taskId, options, send) {
     throw error;
   }
   const conversation = { threadId: id, conversationId: id };
-  const result = await send({ ...options, ...conversation, turnId: options.turnId || crypto.randomUUID() });
+  // turnId is the client message id minted by the composer/queue. Never
+  // regenerate it here: a fresh id per attempt turns a resend into a
+  // duplicate user message.
+  const turnId = typeof options.turnId === "string" ? options.turnId.trim() : "";
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(turnId)) {
+    const error = new Error("这条消息缺少有效的发送标识，未发送；请重新发送一次。");
+    error.code = turnId ? "turn_id_invalid" : "turn_id_required";
+    throw error;
+  }
+  const result = await send({ ...options, ...conversation, turnId });
   if (result?.threadId && result.threadId !== id) {
     const error = new Error("服务器返回的对话标识与当前对话不一致，已保留原对话并停止本次切换。");
     error.code = "conversation_id_conflict"; error.status = 409; throw error;
@@ -53,6 +62,14 @@ export async function withConversation(repo, taskId, options, send) {
   return result;
 }
 const ERROR_COPY = {
+  turn_id_required: "这条消息缺少有效的发送标识，未发送；请重新发送一次。",
+  turn_id_invalid: "这条消息的发送标识无效，未发送；请重新发送一次。",
+  provider_all_unavailable: "模型服务暂时不可用，建议稍后再发一次；你这条消息已经保留。",
+  provider_timeout: "模型服务暂时不可用，建议稍后再发一次；你这条消息已经保留。",
+  provider_network_error: "模型服务暂时不可用，建议稍后再发一次；你这条消息已经保留。",
+  provider_rate_limited: "模型服务暂时繁忙，建议稍后再发一次；你这条消息已经保留。",
+  provider_rate_limited_no_rotate: "模型服务暂时繁忙，建议稍后再发一次；你这条消息已经保留。",
+  mcp_tools_list_failed: "GitHub 工具清单暂时拉取失败，工具未挂载；请稍后再发一次。",
   conversation_id_required: "请先打开或新建一条有效对话，再发送消息。",
   conversation_id_invalid: "当前对话 ID 无效，请从对话列表重新打开后重试。",
   conversation_id_conflict: "当前任务与所打开的对话不匹配，已停止发送；请从原对话列表重新打开。",
@@ -72,15 +89,15 @@ const ERROR_COPY = {
   step_timeout: "当前模型步骤等待超过 60 秒，系统已尝试切换可用模型，但仍未完成。请检查模型供应商状态后重试。",
   audit_storage_http_500: "审计记录暂时无法写入，安全检查未通过，操作已停止；没有继续执行仓库副作用。请检查审计服务后重试。",
 };
-function fallbackErrorMessage(data, status) {
+export function fallbackErrorMessage(data, status) {
   const code = String(data?.error || "").trim();
-  const raw = String(data?.message || "").trim();
-  // These two codes must never surface raw, even if the server echoes them
-  // as the message; other known codes still prefer a specific human message.
-  if (code === "task_cancelled" || code === "task_update_conflict") return ERROR_COPY[code];
-  const containsMachineCode = /(?:github_api_http_\d{3}|model_returned_no_patches_for_step|step_timeout|audit_storage_http_\d{3}|unrecognized_tool_failure|unknown_error|task_cancelled|task_update_conflict)/i.test(raw);
-  if (raw && !containsMachineCode) return raw;
+  const raw = String(data?.reply || data?.message || "").trim();
+  // Known codes always render their human copy; the server message is
+  // never passed through raw when it could carry a machine string.
   if (ERROR_COPY[code]) return ERROR_COPY[code];
+  if (/^provider_/i.test(code)) return ERROR_COPY.provider_all_unavailable;
+  const containsMachineCode = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/i.test(raw);
+  if (raw && !containsMachineCode && /[\u3400-\u9fff]/u.test(raw)) return raw;
   if (status === 403) return "当前账号无权执行这项操作，未进行修改。请检查账号权限和仓库授权范围后重试。";
   if (status === 404) return "找不到请求的任务、文件或仓库资源；没有确认任何修改成功。请检查仓库、分支和路径后重试。";
   if (status === 409) return "目标资源状态已经变化，操作没有继续执行。请刷新任务状态并确认目标后重试。";
@@ -130,7 +147,24 @@ export const api = {
     request("/api/tasks" + (repo ? "?repo=" + encodeURIComponent(repo) : "")),
   taskDiagnostics: (repo) =>
     request("/api/tasks/diagnostics?repo=" + encodeURIComponent(repo)),
-  taskEventsUrl: (id, repo) => "/api/tasks/" + encodeURIComponent(id) + "/events?repo=" + encodeURIComponent(repo),
+  taskEventsUrl: (id, repo, after = 0) => "/api/tasks/" + encodeURIComponent(id) + "/events?repo=" + encodeURIComponent(repo)
+    + (Number.isSafeInteger(after) && after > 0 ? "&after=" + after : ""),
+  // Stored event log for history hydration: stream=0 returns JSON
+  // pages of <=1000 events; page with after=<last seq> until the
+  // server's lastSeq is covered (retention caps this at a few pages).
+  taskEventHistory: async (id, repo, { signal } = {}) => {
+    const events = [];
+    let after = 0;
+    for (let page = 0; page < 10; page++) {
+      const data = await request("/api/tasks/" + encodeURIComponent(id) + "/events?repo=" + encodeURIComponent(repo) + "&stream=0&after=" + after, { signal });
+      const batch = Array.isArray(data?.events) ? data.events : [];
+      events.push(...batch);
+      if (!batch.length || !Number.isSafeInteger(batch.at(-1)?.seq)) break;
+      after = batch.at(-1).seq;
+      if (Number.isSafeInteger(data?.lastSeq) && after >= data.lastSeq) break;
+    }
+    return events;
+  },
   chat: (message, repo, taskId, options = {}) => withConversation(repo, taskId, options, (requestOptions) => {
     const conversationId = requestOptions.conversationId || requestOptions.threadId;
     // Open the event stream BEFORE the POST so early narration/tool events

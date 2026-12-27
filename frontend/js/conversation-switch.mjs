@@ -6,6 +6,8 @@
 // stale and must be dropped instead of appending into (or caching against)
 // whatever conversation happens to be active when it finally resolves.
 
+import { dedupeMessages, upsertMessageElement } from "./messages.mjs";
+
 export function createConversationSwitch() {
   let epoch = 0;
   let controller = null;
@@ -39,23 +41,14 @@ export function sortMessagesBySeq(messages) {
     .map(({ message }) => message);
 }
 
-function mergeKey(message) {
-  if (message.turnId) return ["turn", message.turnId, message.role || ""].join("\u0000");
-  if (Number.isFinite(message.seq)) return ["seq", message.seq, message.role || "", message.content].join("\u0000");
-  return ["legacy", message.role || "", message.content, message.at || ""].join("\u0000");
-}
 
 // Merge the root thread's messages with the latest work task's messages.
 // Overlapping copies (same turn / seq) collapse to one; the result follows
 // server seq order, never `at` order.
 export function mergeConversationMessages(rootMessages, taskMessages) {
-  const merged = new Map();
-  for (const message of [...(Array.isArray(rootMessages) ? rootMessages : []), ...(Array.isArray(taskMessages) ? taskMessages : [])]) {
-    if (!message || typeof message.content !== "string") continue;
-    const key = mergeKey(message);
-    if (!merged.has(key)) merged.set(key, message);
-  }
-  return sortMessagesBySeq([...merged.values()]);
+  const all = [...(Array.isArray(rootMessages) ? rootMessages : []), ...(Array.isArray(taskMessages) ? taskMessages : [])]
+    .filter((message) => message && typeof message.content === "string");
+  return dedupeMessages(sortMessagesBySeq(all));
 }
 
 // True loading skeleton: solid blocks only, no translucent overlay of the
@@ -115,15 +108,20 @@ export function unmountConversationView({ doc = document, conversation, placehol
 export function createFragmentRenderer({ container, buildMessage, isCurrent = () => true } = {}) {
   const fragment = document.createDocumentFragment();
   let committed = false;
-  const addNode = (node) => {
+  const addNode = (node, key = null) => {
     if (!node) return node;
-    if (!committed) fragment.append(node);
-    else if (isCurrent()) container.append(node);
+    if (!committed) {
+      if (key?.turnId) upsertMessageElement(fragment, node, key);
+      else fragment.append(node);
+    } else if (isCurrent()) {
+      if (key?.turnId) upsertMessageElement(container, node, key);
+      else container.append(node);
+    }
     return node;
   };
   return {
     addMessage(role, text, meta = {}) {
-      return addNode(buildMessage(role, text, meta));
+      return addNode(buildMessage(role, text, meta), { role, turnId: meta.turnId || "" });
     },
     addNode,
     commit() {
@@ -218,7 +216,7 @@ export function createConversationLoader(deps) {
             activeChatThread: { taskId: id, repo: targetRepo, status: "CHAT", threadType: "chat", messages: cached.msgs },
           });
           const renderer = createFragmentRenderer({ container: conversationEl(), buildMessage, isCurrent });
-          for (const msg of cached.msgs) {
+          for (const msg of dedupeMessages(cached.msgs)) {
             renderer.addMessage(msg.role, msg.content ?? msg.text ?? "", { ...(msg.meta || {}), modelUsed: msg.modelUsed || msg.meta?.modelUsed, at: msg.at, turnId: msg.turnId, restored: true });
           }
           renderer.commit();
@@ -263,6 +261,16 @@ export function createConversationLoader(deps) {
       if (!getSelectedModel().provider && task.modelUsed?.model) menus().renderModelLabel(task.modelUsed);
       restoreTaskThread({ task, notifiedStates, addMessage: renderer.addMessage, api, isCurrent });
       renderer.commit();
+      // Explicit history migration: rebuild + freeze each historical
+      // turn's work-summary row from the stored event log and mount
+      // its host on the matching assistant bubble, instead of letting
+      // the next send's SSE replay from after=0 rebuild (and pollute)
+      // the live turn. Awaited so the seq watermark is set before any
+      // new turn opens its stream; failure leaves messages untouched.
+      if (deps.hydrateHistory) {
+        try { await deps.hydrateHistory(task, targetRepo, isCurrent); } catch {}
+        if (!isCurrent()) return;
+      }
       if (task.pendingAction?.approvalCard?.status === "pending") {
         renderApprovalCard(task.pendingAction.approvalCard, targetRepo, task.taskId);
       }
