@@ -132,6 +132,14 @@ test("Relay and Runner share main branch semantics: read-only main is allowed an
   assert.match(mainWrite.stderr, /relay_workspace_main_write_denied/);
 });
 
+test("Runner keeps main read-only and refuses patch application to main", async () => {
+  const workflow = await readFile(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
+  assert.match(workflow, /runner_main_patch_denied/);
+  assert.match(workflow, /const readOnlyMode = process\.env\.READ_ONLY === "true"/);
+  assert.match(workflow, /const readOnlyGit = new Set\(\["status", "diff", "log", "show", "rev-parse", "ls-files", "grep"\]\)/);
+  assert.match(workflow, /command_denied_in_readonly_mode/);
+});
+
 test("Relay rejects read-only main when the read_only contract is missing or malformed", async () => {
   const relay = await readFile(new URL("../../.github/workflows/controlled-workflow-dispatch-relay.yml", import.meta.url), "utf8");
   const missingContract = relayValidator(relay, workspaceInputs({ branch: "main", read_only: "" }));
