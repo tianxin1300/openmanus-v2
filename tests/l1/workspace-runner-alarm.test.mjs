@@ -187,6 +187,28 @@ test("TaskRecord cancellation persists workspace cancelled and clears all alarm 
   assert.equal((await storage.get("workspaceExec")).status, "cancelled");
 });
 
+test("workspace deadline finalizes a lost Runner claim and never leaves pending state", async () => {
+  const storage = makeStorage({ workspaceExec: pendingState({ phase: "wait_claim", runId: null, deadlineAt: Date.now() - 1 }) });
+  let calls = 0;
+  await advanceWorkspaceExecAlarm({ env: {}, task: {}, storage, callTool: async () => { calls++; throw new Error("must_not_lookup_after_deadline"); }, setAlarm: async () => {} });
+  const result = await storage.get("workspaceExec");
+  assert.equal(result.status, "timed_out");
+  assert.equal(result.error, "runner_claim_timeout");
+  assert.equal(calls, 0);
+});
+
+test("TaskRecord workspace start is idempotent for the same tool call and rejects a competing dispatch", async () => {
+  const storage = makeStorage({ task: { taskId: "task-runner-1", userId: "user-1", repo: "acme/repo", status: "EXECUTING", version: 1 } });
+  const record = new TaskRecord({ storage }, {});
+  const body = { taskId: "task-runner-1", repo: "acme/repo", toolCallId: "tc-runner-1", requestId: "mcp-" + "a".repeat(48), branch: "code/task-runner-1", snapshotSha: "1".repeat(40), timeoutMs: 120000, readOnly: false };
+  const send = (payload) => record.fetch(new Request("https://task.internal/workspace-exec/start", { method: "POST", body: JSON.stringify(payload) }));
+  assert.equal((await send(body)).status, 200);
+  const repeated = await (await send(body)).json();
+  assert.equal(repeated.alreadyStarted, true);
+  const competing = await send({ ...body, toolCallId: "tc-runner-2", requestId: "mcp-" + "b".repeat(48) });
+  assert.equal(competing.status, 409);
+});
+
 test("workspace timeout finalizes execution, closes claim, releases its branch lease and allows a new execution", async () => {
   const taskId = "task-timeout-cleanup";
   const toolCallId = "tc-timeout-cleanup";

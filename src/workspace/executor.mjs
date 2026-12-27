@@ -412,11 +412,23 @@ export async function executeWorkspaceTool({
     return { ok: false, status: "failed", error: "invalid_request_id", request_id: boundRequestId, branch: execBranch, run_url: null, logs: ["invalid_request_id"], ...(warnings.length ? { warnings } : {}) };
   }
   const requestId = boundRequestId || ("mcp-" + [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join(""));
+  let startData = null;
+  const taskStub = taskRecordStub(env, task.userId, repo, task.taskId);
   if (!runnerDispatch) {
-    const startResponse = await taskRecordStub(env, task.userId, repo, task.taskId).fetch("https://task.internal/workspace-exec/start", {
+    const startResponse = await taskStub.fetch("https://task.internal/workspace-exec/start", {
       method: "POST", body: JSON.stringify({ taskId: task.taskId, repo, toolCallId: callId, requestId, branch: execBranch, snapshotSha: beforeSha, timeoutMs, readOnly: isReadOnlyExec }),
     });
-    if (!startResponse.ok) return { ok: false, status: "failed", error: "workspace_exec_schedule_failed_http_" + startResponse.status, branch: execBranch, request_id: requestId, logs: ["workspace_exec_schedule_failed"] };
+    startData = await startResponse.json().catch(() => ({}));
+    if (!startResponse.ok) return { ok: false, status: "failed", error: startData.error || "workspace_exec_schedule_failed_http_" + startResponse.status, branch: execBranch, request_id: requestId, logs: ["workspace_exec_schedule_failed"] };
+    if (startData.alreadyStarted) return { ok: false, status: "pending", error: "workspace_exec_already_started", request_id: startData.requestId || requestId, logs: ["相同执行调用已在运行，本次未重复派发。"] };
+  }
+  const claim = await registerRunnerClaim(env, { ...task, branch: execBranch }, callId);
+  if (!claim?.ok) {
+    const reason = claim?.reason || "runner_claim_failed";
+    if (!runnerDispatch) await taskStub.fetch("https://task.internal/workspace-exec/finish", {
+      method: "POST", body: JSON.stringify({ toolCallId: callId, status: "failed", error: reason }),
+    }).catch(() => {});
+    return { ok: false, status: "failed", error: reason, branch: execBranch, request_id: requestId, logs: [claim?.message || reason] };
   }
   let execResult;
   try {
@@ -439,6 +451,11 @@ export async function executeWorkspaceTool({
         method: "POST", body: JSON.stringify({ toolCallId: callId, status: "failed", error: detail || "workspace_dispatch_failed" }),
       }).catch(() => {});
     }
+  }
+  if (!runnerDispatch && ["timed_out", "cancelled", "failed"].includes(execResult?.status)) {
+    await taskStub.fetch("https://task.internal/workspace-exec/finish", {
+      method: "POST", body: JSON.stringify({ toolCallId: callId, status: execResult.status, error: execResult.error || execResult.status }),
+    }).catch((error) => console.error("workspace_exec_terminal_persist_failed", task.taskId, callId, String(error?.message || error)));
   }
   let cancelled = execResult?.status === "cancelled";
   if (execResult?.status === "timed_out" && execResult?.runId) {

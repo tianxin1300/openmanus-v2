@@ -180,7 +180,15 @@ export class TaskRecord {
       await this.state.storage.put("claimPointer", body);
       return Response.json({ ok: true });
     }
-    if (url.pathname.endsWith("/claim/register")) return Response.json(await registerClaim(this.state.storage, await request.json()));
+    if (url.pathname.endsWith("/claim/register")) {
+      const body = await request.json();
+      const existing = await this.state.storage.get("claim:" + body.toolCallId);
+      if (existing && !existing.closed) {
+        if (existing.claimId === body.claimId && existing.userId === body.userId) return Response.json(existing);
+        return Response.json({ error: "runner_claim_already_registered" }, { status: 409 });
+      }
+      return Response.json(await registerClaim(this.state.storage, body));
+    }
     if (url.pathname.endsWith("/claim/close")) return Response.json(await closeClaim(this.state.storage, (await request.json())?.toolCallId));
     if (url.pathname.endsWith("/workspace-exec/start")) {
       const body = await request.json().catch(() => ({}));
@@ -188,19 +196,26 @@ export class TaskRecord {
       if (!task || task.taskId !== body.taskId || task.repo !== body.repo || !body.toolCallId || !/^mcp-[0-9a-f]{48}$/.test(String(body.requestId || "")) || !/^(?:main|code\/[A-Za-z0-9._/-]+)$/.test(String(body.branch || "")) || String(body.branch || "").split("/").some((part) => !part || part === "." || part === "..") || !/^[0-9a-f]{40}$/.test(String(body.snapshotSha || "")) || typeof body.readOnly !== "boolean") return Response.json({ error: "workspace_exec_identity_invalid" }, { status: 400 });
       const current = await this.state.storage.get("workspaceExec");
       if (task.status === "CANCELLED") return Response.json({ error: "task_cancelled" }, { status: 409 });
-      if (current?.status === "pending") return Response.json({ error: "workspace_exec_already_pending" }, { status: 409 });
-      const state = { status: "pending", phase: "wait_claim", repo: task.repo, taskId: task.taskId, toolCallId: body.toolCallId, requestId: body.requestId, branch: body.branch, snapshotSha: body.snapshotSha, readOnly: body.readOnly === true, startedAt: Date.now(), deadlineAt: Date.now() + Math.min(330000, Math.max(30000, Number(body.timeoutMs) + 45000)), attempts: 0, runId: null, runUrl: null };
+      if (current?.status === "pending") {
+        if (current.toolCallId === body.toolCallId) return Response.json({ ok: true, alreadyStarted: true, status: current.status, requestId: current.requestId });
+        return Response.json({ error: "workspace_exec_already_pending", activeToolCallId: current.toolCallId }, { status: 409 });
+      }
+      const now = Date.now();
+      const timeoutMs = Number(body.timeoutMs);
+      if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 300000) return Response.json({ error: "workspace_exec_timeout_invalid" }, { status: 400 });
+      const state = { status: "pending", phase: "wait_claim", repo: task.repo, taskId: task.taskId, toolCallId: body.toolCallId, requestId: body.requestId, branch: body.branch, snapshotSha: body.snapshotSha, readOnly: body.readOnly === true, startedAt: now, deadlineAt: now + timeoutMs + 45000, attempts: 0, runId: null, runUrl: null };
       await this.state.storage.put("workspaceExec", state);
-      await scheduleTaskAlarm(this.state.storage, "workspace", Date.now() + 1000);
-      return Response.json({ ok: true, status: state.status });
+      await scheduleTaskAlarm(this.state.storage, "workspace", now + 1000);
+      return Response.json({ ok: true, status: state.status, alreadyStarted: false });
     }
     if (url.pathname.endsWith("/workspace-exec/finish")) {
       const body = await request.json().catch(() => ({}));
       const current = await this.state.storage.get("workspaceExec");
       if (!current || current.toolCallId !== body.toolCallId) return Response.json({ error: "workspace_exec_not_found" }, { status: 404 });
       if (current.status !== "pending") return Response.json(current);
+      const terminalStatus = ["completed", "failed", "timed_out", "cancelled"].includes(body.status) ? body.status : "failed";
       const next = await finalizeWorkspaceExec({ storage: this.state.storage, state: current,
-        status: body.status === "completed" ? "completed" : "failed", error: body.error || null });
+        status: terminalStatus, error: body.error || null });
       await clearTaskAlarm(this.state.storage, "workspace");
       return Response.json(next);
     }
@@ -332,7 +347,7 @@ export class TaskRecord {
       if (next.deployStatus !== "pending") await clearTaskAlarm(this.state.storage, "deploy");
       if (next.status === "CANCELLED") {
         const activeExec = await this.state.storage.get("workspaceExec");
-        if (activeExec?.status === "pending") await this.state.storage.put("workspaceExec", { ...activeExec, status: "cancelled", phase: "cancelled", error: "task_cancelled", completedAt: Date.now() });
+        if (activeExec?.status === "pending") await finalizeWorkspaceExec({ storage: this.state.storage, state: activeExec, status: "cancelled", error: "task_cancelled" });
         await clearAllTaskAlarms(this.state.storage);
       } else if (next.status === "AWAITING_APPROVAL") {
         const { scheduleApprovalExpiryAlarm } = await import("../orchestrator/approval-expiry.mjs");
