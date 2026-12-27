@@ -218,3 +218,5 @@ Explicit exec enforcement: explicit command requests force a real workspace_exec
 Write-loop self-check: POST /internal/self-check/write-loop (dispatch-token auth) relays via the GATEWAY service binding to the main Worker self-check, which runs the approved-write path on a throwaway branch and cleans up.
 
 <!-- source_sha alignment 2026-12-28 write-loop-retest-fix -->
+
+<!-- source_sha alignment 2026-12-28 write-loop-retest-fix-2 -->

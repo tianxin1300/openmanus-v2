@@ -176,7 +176,8 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
   const probe = options.probeImpl || (async (name, args) => toolObject(await baseCallTool(env, name, args, probeScope)));
   try {
     const head = await probe("get_branch", { repo, branch });
-    record("verify_branch_head", /^[0-9a-f]{40}$/.test(String(head?.commit?.sha || "")), { sha: head?.commit?.sha || null });
+    record("verify_branch_head", /^[0-9a-f]{40}$/.test(String(head?.commit?.sha || ""))
+      && (!execution?.after_sha || head.commit.sha === execution.after_sha), { sha: head?.commit?.sha || null });
   } catch (error) {
     record("verify_branch_head", false, { error: String(error?.message || error).slice(0, 160) });
   }
@@ -194,8 +195,11 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
   const updateTask = options.updateTaskImpl || updateTaskRecord;
   try {
     const allOkSoFar = segments.every((s) => s.ok);
-    await updateTask(env, taskRecord || task, allOkSoFar ? "DELIVERED" : "FAILED", {
+    // Status stays as the execution chain left it (RUNNING is outside the
+    // v1 transition table); the audit patch itself is the retention.
+    await updateTask(env, taskRecord || task, null, {
       selfCheck: true,
+      selfCheckOk: allOkSoFar,
       selfCheckSegments: segments,
       instruction: "write-loop self-check " + suffix,
       updatedAt: new Date().toISOString(),
