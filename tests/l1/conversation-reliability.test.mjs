@@ -130,7 +130,7 @@ test("repro: refresh the conversation list after an index write failure and reco
 
 test("catalog pointer survives a list refresh racing ahead of first TaskRecord persistence", async () => {
   const env = makeEnv();
-  const catalogStub = env.TASKS.get(env.TASKS.idFromName(USER.userId + "\\u0000" + REPO + "\\u0000__index__"));
+  const catalogStub = env.TASKS.get(env.TASKS.idFromName(taskIndexObjectKey(USER.userId, REPO)));
   const registered = await catalogStub.fetch("https://task.internal/index/catalog/register", {
     method: "POST", body: JSON.stringify({ taskId: CHAT_ID }),
   });
