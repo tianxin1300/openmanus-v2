@@ -44,6 +44,7 @@ function post(stub, path, body) {
 }
 
 export async function registerRunnerClaim(env, task, toolCallId) {
+  let branchLeaseAcquired = task?.branch === "main";
   try {
     if (!env?.TASKS || !task?.userId || !REPO_RE.test(String(task.repo || "")) || !ID_RE.test(String(task.taskId || "")) || !ID_RE.test(String(toolCallId || "")) || !/^(?:main|code\/[A-Za-z0-9._/-]+)$/.test(String(task.branch || "")) || String(task.branch || "").split("/").some(part => !part || part === "." || part === "..")) {
       return { ok: false, reason: "invalid_claim_inputs", message: "Runner 认领参数缺失或不合法，实时输出未建立。" };
