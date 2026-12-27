@@ -121,7 +121,7 @@ async function gh(path, token, options = {}) {
 
 const TRUSTED_WORKFLOW_BLOB_SHA = Object.freeze({
   ".github/workflows/controlled-workflow-dispatch-relay.yml": "94c891633e3f653d4e586e5059e7da18e1d6a67a",
-  ".github/workflows/workspace-runner.yml": "dd4f68285b0caa79330cd8b83f0973c732b88982",
+  ".github/workflows/workspace-runner.yml": "a969680c5d6f06820c974c7bfc12759c094d1144",
   "scripts/runner-execute-sandbox.mjs": "91e99421566180885e77a62dbbe4eaae19191b35",
   "scripts/runner-log-policy.mjs": "000c82dceeca21a891d65dc623b0af4f330f394e",
   "scripts/runner-collect-results.mjs": "d2f92d7f4e2dc372eaa2c87fafb77a77c1165707",
