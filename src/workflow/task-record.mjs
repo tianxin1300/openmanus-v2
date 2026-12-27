@@ -19,6 +19,28 @@ const ALARM_SKIP_STATUSES = new Set([
   "EXPIRED",
 ]);
 
+// Server-assigned monotonic message sequence. The DO is the single writer, so
+// seq is the one ordering truth; `at` is display-only. A late message from an
+// old turn anchors to its turn's user message (+0.5) instead of jumping to
+// the bottom under newer turns.
+export function assignMessageSeq(messages) {
+  if (!Array.isArray(messages)) return messages;
+  let maxSeq = 0;
+  const turnAnchor = new Map();
+  for (const m of messages) {
+    if (Number.isFinite(m?.seq)) { maxSeq = Math.max(maxSeq, m.seq); if (m.turnId && m.role === "user") turnAnchor.set(m.turnId, m.seq); }
+  }
+  return messages.map((m, index) => {
+    if (!m || typeof m !== "object") return m;
+    if (Number.isFinite(m.seq)) return m;
+    let seq;
+    if (m.turnId && turnAnchor.has(m.turnId)) seq = turnAnchor.get(m.turnId) + 0.5;
+    else { seq = Math.max(maxSeq, index) + 1; if (m.turnId && m.role === "user") turnAnchor.set(m.turnId, seq); }
+    maxSeq = Math.max(maxSeq, seq);
+    return { ...m, seq };
+  });
+}
+
 export class TaskRecord {
   constructor(state, env) { this.state = state; this.env = env; this.subscribers = new Set(); this.heartbeat = null; }
 
@@ -197,13 +219,16 @@ export class TaskRecord {
       const current = await this.state.storage.get("workspaceExec");
       if (task.status === "CANCELLED") return Response.json({ error: "task_cancelled" }, { status: 409 });
       if (current?.status === "pending") {
-        if (current.toolCallId === body.toolCallId) return Response.json({ ok: true, alreadyStarted: true, status: current.status, requestId: current.requestId });
+        if (current.toolCallId === body.toolCallId) {
+          if (current.argsFingerprint && body.argsFingerprint && current.argsFingerprint !== body.argsFingerprint) return Response.json({ error: "idempotency_key_conflict" }, { status: 409 });
+          return Response.json({ ok: true, alreadyStarted: true, status: current.status, requestId: current.requestId });
+        }
         return Response.json({ error: "workspace_exec_already_pending", activeToolCallId: current.toolCallId }, { status: 409 });
       }
       const now = Date.now();
       const timeoutMs = Number(body.timeoutMs);
       if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 300000) return Response.json({ error: "workspace_exec_timeout_invalid" }, { status: 400 });
-      const state = { status: "pending", phase: "wait_claim", repo: task.repo, taskId: task.taskId, toolCallId: body.toolCallId, requestId: body.requestId, branch: body.branch, snapshotSha: body.snapshotSha, readOnly: body.readOnly === true, startedAt: now, deadlineAt: now + timeoutMs + 45000, attempts: 0, runId: null, runUrl: null };
+      const state = { status: "pending", phase: "wait_claim", repo: task.repo, taskId: task.taskId, toolCallId: body.toolCallId, requestId: body.requestId, branch: body.branch, snapshotSha: body.snapshotSha, readOnly: body.readOnly === true, idempotencyKey: body.idempotencyKey || null, argsFingerprint: body.argsFingerprint || null, startedAt: now, deadlineAt: now + timeoutMs + 45000, attempts: 0, runId: null, runUrl: null };
       await this.state.storage.put("workspaceExec", state);
       await scheduleTaskAlarm(this.state.storage, "workspace", now + 1000);
       return Response.json({ ok: true, status: state.status, alreadyStarted: false });
@@ -286,6 +311,7 @@ export class TaskRecord {
       }
       const stored = {
         ...task,
+        ...(Array.isArray(task.messages) ? { messages: assignMessageSeq(task.messages) } : {}),
         ref: task.ref || task.executionContext?.ref || "main",
         parentTaskId: task.parentTaskId ?? task.executionContext?.parent_task_id ?? null,
         correlationId: task.correlationId || deriveCorrelationId({ taskId: task.taskId, parentContext: task.executionContext }),
@@ -330,9 +356,11 @@ export class TaskRecord {
       }
       if (update.status && update.status !== current.status && !allowChatTurnReset) assertTransition(current.status, update.status);
       const nowIso = new Date().toISOString();
+      const patch = { ...(update.patch || {}) };
+      if (Array.isArray(patch.messages)) patch.messages = assignMessageSeq(patch.messages);
       const next = {
         ...current,
-        ...Object.fromEntries(Object.entries(update.patch || {}).filter(([k]) => k !== "turnReset")),
+        ...Object.fromEntries(Object.entries(patch).filter(([k]) => k !== "turnReset")),
         status: update.status ?? current.status,
         version: current.version + 1,
         updatedAt: nowIso,

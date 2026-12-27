@@ -98,6 +98,16 @@
       "currentMainSha256": null,
       "baselineSha256": null,
       "reason": "New focused module for full local conversation transcript cache; server TaskRecord remains authoritative and sync reconciliation is centralized here."
+    },
+    "frontend/js/messages.mjs": {
+      "currentMainSha256": "e2fc885eaff30794a8c8026175c67e756adc04d1a4c3207a80943194fc3f2f5e",
+      "baselineSha256": "4d3add9e466f45ca8cf059bfeef8aab11c06dea664537df9ac7f4c32d00364c8",
+      "reason": "Five production fault fixes 2026-12-27: conversation switch transaction (epoch/abort/skeleton/no cache preview), message seq ordering and real timestamps, rotation notice once"
+    },
+    "frontend/js/conversation-switch.mjs": {
+      "currentMainSha256": "1192e9ee769ac2a6ead21e8174ec56f1ac8a7aa407e76521d4cafba860efe7e2",
+      "baselineSha256": "",
+      "reason": "Five production fault fixes 2026-12-27: conversation switch transaction (epoch/abort/skeleton/no cache preview), message seq ordering and real timestamps, rotation notice once"
     }
   }
 }

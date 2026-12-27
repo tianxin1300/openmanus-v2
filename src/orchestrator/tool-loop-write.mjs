@@ -1,0 +1,166 @@
+import { callGithubMcpTool } from "../tools/github.mjs";
+import {
+  assertWriteCompletionEvidence,
+  classifyMcpTool,
+  normalizePrArgs,
+  parseMcpToolObject,
+  requiredCapabilityForTool,
+  summarizeToolPayload,
+  verifyMcpWriteReadback,
+} from "../tools/mcp-catalog.mjs";
+import { updateTaskRecord, getTaskRecord } from "../workflow/task-store.mjs";
+import { redactAllSecrets } from "../providers/keys.mjs";
+import { authorize } from "./principal.mjs";
+import { githubAppAccess } from "./github-app.mjs";
+import { buildApprovalCard } from "./approval-card.mjs";
+import { json } from "../shared/http.mjs";
+import {
+  READBACK_TOOL_MAP,
+  emitThreadEvents,
+  extractReadOutcome,
+  extractTargetMeta,
+  safeAudit,
+  prObjectFromReadback,
+} from "./tool-loop-helpers.mjs";
+
+// Approved MCP write execution + readback verification. Moved verbatim from
+// tool-loop.mjs to keep that file within the 500-line budget.
+export async function executeApprovedMcpWrite({
+  env,
+  user,
+  repo,
+  task,
+  conversationThread,
+  pendingAction,
+  provider,
+  boundPayload = {},
+  persist,
+  callTool = callGithubMcpTool,
+}) {
+  const targetTask = conversationThread || task;
+  const toolName = String(pendingAction?.knownParams?.toolName || "").trim();
+  const args = normalizePrArgs(toolName, pendingAction?.knownParams?.args || {}, repo);
+  const targetRepo = args.repo || repo;
+  if (!toolName || classifyMcpTool(toolName) === "forbidden") {
+    return json({ error: "tool_forbidden", message: "该工具不允许在对话中执行。" }, 403);
+  }
+  const access = await githubAppAccess(env, user, targetRepo);
+  if (!access.ok) return json({ error: access.reason, message: access.message || "仓库授权校验未通过。" }, access.status || 403);
+  const cap = requiredCapabilityForTool(toolName);
+  const resource = { tenantId: user.userId, projectId: targetRepo, resourceId: targetTask.taskId };
+  if (!authorize(user, cap, resource).allowed) {
+    return json({ error: "policy_denied", message: "当前账号没有执行该写操作的权限。" }, 403);
+  }
+
+  const execCallId = "write-" + crypto.randomUUID().slice(0, 8);
+  const writeTarget = extractTargetMeta(args, targetRepo);
+  await emitThreadEvents(env, targetTask, [
+    { type: "tool.approval.approved", data: { toolCallId: execCallId, tool: toolName, target: writeTarget, args: summarizeToolPayload(args, 400) } },
+    { type: "tool.call.started", data: { toolCallId: execCallId, tool: toolName, target: writeTarget, args: summarizeToolPayload(args, 400) } },
+  ]);
+
+  let execResult;
+  try {
+    execResult = await callTool(env, toolName, args, { user });
+    const parsedExec = parseMcpToolObject(execResult);
+    await emitThreadEvents(env, targetTask, [
+      { type: "tool.call.finished", data: { toolCallId: execCallId, tool: toolName, ok: true, target: writeTarget, result: summarizeToolPayload(parsedExec, 500) } },
+    ]);
+  } catch (err) {
+    const safeErr = redactAllSecrets(err instanceof Error ? err.message : String(err), env).slice(0, 240);
+    await emitThreadEvents(env, targetTask, [
+      { type: "tool.call.finished", data: { toolCallId: execCallId, tool: toolName, ok: false, target: writeTarget, error: safeErr } },
+    ]);
+    const failReply = "写操作「" + toolName + "」执行失败，未完成：" + safeErr;
+    const saved = await persist({ reply: failReply, kind: "chat", thread: targetTask, modelUsed: null, pendingAction: null });
+    return json({
+      kind: "chat", reply: failReply, verified: false, pendingAction: null, pendingActionCleared: true,
+      ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
+    }, 502);
+  }
+
+  const verifyCallId = "verify-" + crypto.randomUUID().slice(0, 8);
+  let verification;
+  try {
+    const expectedVerifyTool = READBACK_TOOL_MAP[toolName] || null;
+    if (expectedVerifyTool) {
+      await emitThreadEvents(env, targetTask, [
+        { type: "tool.call.started", data: { toolCallId: verifyCallId, parentToolCallId: execCallId, tool: expectedVerifyTool, target: writeTarget, args: summarizeToolPayload(args, 400) } },
+      ]);
+    }
+    verification = await verifyMcpWriteReadback({ env, toolName, args, scope: { user }, callTool });
+    if (verification.verifyTool) {
+      const readOutcome = extractReadOutcome(verification.verifyTool, verification.data, writeTarget.pr_number);
+      await emitThreadEvents(env, targetTask, [
+        { type: "tool.call.finished", data: { toolCallId: verifyCallId, parentToolCallId: execCallId, tool: verification.verifyTool, ok: verification.verified, target: writeTarget, ...(readOutcome ? { outcome: readOutcome } : {}), result: summarizeToolPayload(verification.data, 500) } },
+      ]);
+    }
+  } catch (err) {
+    const safeErr = redactAllSecrets(err instanceof Error ? err.message : String(err), env).slice(0, 240);
+    verification = { verified: false, verifyTool: "readback", data: null, summary: "回读验证异常：" + safeErr };
+    await emitThreadEvents(env, targetTask, [
+      { type: "tool.call.finished", data: { toolCallId: verifyCallId, parentToolCallId: execCallId, tool: "readback", ok: false, target: writeTarget, error: safeErr } },
+    ]);
+  }
+
+  const gate = assertWriteCompletionEvidence({ toolName, execResult, verification });
+  if (!gate.ok) {
+    const reply = "写操作已调用但未通过回读验证，不能报告完成：" + verification.summary;
+    const saved = await persist({ reply, kind: "chat", thread: targetTask, modelUsed: null, pendingAction: null });
+    return json({
+      kind: "chat", reply, verified: false, verificationError: gate.reason, pendingAction: null, pendingActionCleared: true,
+      ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
+    }, 502);
+  }
+
+  const readbackPr = toolName === "close_pr" || toolName === "merge_pr"
+    ? prObjectFromReadback(verification.data, args.pr_number)
+    : null;
+  let reply = "";
+  if (provider?.complete) {
+    try {
+      const drafted = await provider.complete([
+        { role: "system", content: "根据真实执行和回读验证证据，用简短自然中文告知用户结果。若 verified 为 false 必须明确说明未回读，不得编造或宣称已验证通过。" },
+        { role: "user", content: JSON.stringify({ toolName, args, executionOk: true, verified: Boolean(verification?.verified), verification: verification.summary, pr: readbackPr }) },
+      ], { timeoutMs: 20000 });
+      reply = String(drafted || "").trim();
+    } catch { /* fall back to deterministic evidence reply */ }
+  }
+  if (!reply) reply = "已执行「" + toolName + "」。" + verification.summary;
+
+  const clearedPr = toolName === "close_pr" && readbackPr?.state === "closed";
+  if (clearedPr && targetTask?.taskId && env?.TASKS) {
+    await updateTaskRecord(env, targetTask, null, { boundPr: null, inheritPr: null, pendingAction: null }).catch(() => {});
+  }
+  const isVerified = Boolean(verification?.verified);
+  if (!isVerified && !reply.includes("未回读")) reply = reply + "（未回读）";
+  await safeAudit(env, targetTask, isVerified ? "mcp.write.verified" : "mcp.write.unverified", { toolName, repo: targetRepo, prNumber: args.pr_number || null, verified: isVerified, unverifiedReason: verification?.unverifiedReason || null });
+
+  const latestThread = targetTask?.taskId
+    ? await getTaskRecord(env, user.userId, repo, targetTask.taskId).catch(() => targetTask)
+    : targetTask;
+  const saved = await persist({
+    reply,
+    kind: "chat",
+    thread: latestThread,
+    modelUsed: provider?.lastUsed || null,
+    pendingAction: null,
+    boundPr: clearedPr ? null : (readbackPr || undefined),
+  });
+  return json({
+    kind: "chat",
+    reply,
+    verified: isVerified,
+    ...(!isVerified ? { unverified: true, unverifiedReason: verification?.unverifiedReason || "readback_not_verified" } : {}),
+    verification: { tool: verification.verifyTool, summary: verification.summary },
+    pendingAction: null,
+    pendingActionCleared: true,
+    toolCalls: [
+      { toolCallId: execCallId, tool: toolName, args, ok: true, access: "write_gated" },
+      ...(verification.verifyTool ? [{ toolCallId: verifyCallId, tool: verification.verifyTool, ok: true, access: "read" }] : []),
+    ],
+    ...boundPayload,
+    ...(clearedPr ? { boundPr: null, boundPrCleared: true } : readbackPr ? { boundPr: readbackPr } : {}),
+    ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
+  });
+}

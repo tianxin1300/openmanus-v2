@@ -248,23 +248,69 @@ test("a missing TaskRecord with a durable catalog pointer is not silently recrea
   assert.deepEqual(catalog.taskIds, [CHAT_ID]);
 });
 
-test("conversation switch clears stale view synchronously, gates late replies, and scopes subscriptions and cache by chatId", () => {
-  const root = new URL("../../", import.meta.url);
-  const app = readFileSync(new URL("frontend/js/app.mjs", root), "utf8");
-  const api = readFileSync(new URL("frontend/js/api.mjs", root), "utf8");
-  const panel = readFileSync(new URL("frontend/js/task-panel.mjs", root), "utf8");
-  const cache = readFileSync(new URL("frontend/js/conversation-cache.mjs", root), "utf8");
-  assert.match(app, /activeChatThreadId = id;[\s\S]*?conversationLoading = true;[\s\S]*?conv\.replaceChildren\(\);/);
-  assert.match(app, /cachedAtOpen\?\.msgs\?\.length/);
-  assert.match(app, /seq !== loadSeq \|\| activeChatThreadId !== id/);
-  assert.match(app, /activeChatThreadId !== conversationId\) return/);
-  assert.match(app, /closeAllConversationStreams\(\)/);
-  assert.match(app, /workSummary\.closeAll\(\)/);
-  assert.match(panel, /closeAll: \(\) => \{ streams\.closeAll\?\.\(\)/);
-  assert.match(api, /conversationStreams = new Map/);
-  assert.match(api, /closeConversationStream\(conversationId\)/);
-  assert.match(api, /conversationStreams\.set\(conversationId, source\)/);
-  assert.match(cache, /item\.id === id && \(item\.repo \|\| ""\) === \(repo \|\| ""\)/);
+test("switch epoch aborts the previous load and merge orders by seq without duplicates", async () => {
+  const { createConversationSwitch, mergeConversationMessages, sortMessagesBySeq } = await import("../../frontend/js/conversation-switch.mjs");
+  const switcher = createConversationSwitch();
+  const first = switcher.begin();
+  assert.equal(switcher.isCurrent(first.epoch), true);
+  const second = switcher.begin();
+  assert.equal(first.signal.aborted, true, "beginning a switch aborts the previous load");
+  assert.equal(switcher.isCurrent(first.epoch), false);
+  assert.equal(switcher.isCurrent(second.epoch), true);
+  const merged = mergeConversationMessages(
+    [{ role: "user", content: "a", seq: 1, turnId: "t1" }, { role: "assistant", content: "b", seq: 2, turnId: "t1" }],
+    [{ role: "assistant", content: "b", seq: 2, turnId: "t1" }, { role: "user", content: "c", seq: 3, turnId: "t2", at: "2020-01-01T00:00:00.000Z" }],
+  );
+  assert.deepEqual(merged.map((m) => m.content), ["a", "b", "c"], "overlap deduped, seq order beats at order");
+  assert.deepEqual(sortMessagesBySeq([{ content: "x" }, { content: "y" }]).map((m) => m.content), ["x", "y"], "legacy no-seq keeps array order");
+});
+
+test("conversation loader drops late results: only the current epoch commits and writes stored id", async () => {
+  const { createConversationSwitch, createConversationLoader } = await import("../../frontend/js/conversation-switch.mjs");
+  const node = () => ({ children: [], className: "", setAttribute() {}, append(...kids) { this.children.push(...kids); } });
+  const previousDocument = globalThis.document;
+  globalThis.document = { createElement: () => node(), createDocumentFragment: () => ({ ...node(), isFragment: true }) };
+  try {
+    const switcher = createConversationSwitch();
+    const container = { children: ["OLD"], scrollTop: 0, scrollHeight: 0, replaceChildren(...kids) { this.children = kids.flatMap((k) => k.isFragment ? k.children : [k]); }, append(kid) { this.children.push(kid); } };
+    const placeholders = [], storedWrites = [], cacheSyncs = [];
+    let releaseA;
+    const loader = createConversationLoader({
+      api: { task: (id) => id === "chat-a"
+        ? new Promise((resolve) => { releaseA = () => resolve({ taskId: id, threadType: "chat", status: "CHAT", messages: [{ role: "user", content: "A-MARKER" }] }); })
+        : Promise.resolve({ taskId: id, threadType: "chat", status: "CHAT", messages: [{ role: "user", content: "B-MARKER" }] }) },
+      switcher,
+      beginSwitch: (placeholder) => { placeholders.push(placeholder.className); container.replaceChildren(placeholder); return switcher.begin(); },
+      buildMessage: (role, text) => ({ role, text }),
+      conversationEl: () => container,
+      setThreadState: () => {}, setConversationLoading: () => {}, setRepo: () => {},
+      showChatView: () => {}, syncComposerMode: () => {}, syncTopbar: () => {},
+      syncThreadBindingBar: () => {}, idleProgress: () => {}, paint: () => {},
+      followTask: () => {}, renderApprovalCard: () => {}, notifiedStates: new Set(),
+      getSelectedModel: () => ({}), menus: () => ({ renderModelLabel() {} }),
+      homeView: () => ({ refresh() {}, patchTaskCache() {} }),
+      clearConversation: () => {}, showHomeView: () => {}, setLastDiffData: () => {},
+      cache: { read: () => null, sync: (entry) => { cacheSyncs.push(entry.id); return true; } },
+      stored: { set: (repo, id) => storedWrites.push(id), clear: () => {} },
+      actions: {
+        isChatThread: () => true,
+        restoreTaskThread: ({ task, addMessage }) => task.messages.forEach((m) => addMessage(m.role, m.content, {})),
+        renderConversationLoadError: () => {}, syncThreadUrl: () => {}, showToast: () => {},
+      },
+    });
+    const loadA = loader.load("chat-a", "o/r");
+    assert.deepEqual(container.children.map((c) => c.className), ["conversation-loading"], "old DOM replaced by skeleton synchronously");
+    await loader.load("chat-b", "o/r");
+    assert.deepEqual(container.children.map((c) => c.text), ["B-MARKER"]);
+    releaseA();
+    await loadA;
+    assert.deepEqual(container.children.map((c) => c.text), ["B-MARKER"], "late A result never appends into B");
+    assert.deepEqual(storedWrites, ["chat-b"], "stored id only from the confirmed current chat");
+    assert.deepEqual(cacheSyncs, ["chat-b"], "late A result does not sync cache");
+    assert.deepEqual(placeholders, ["conversation-loading", "conversation-loading"]);
+  } finally {
+    globalThis.document = previousDocument;
+  }
 });
 
 test("delta stream applies canonical round/offset strictly, ignores stale turnId and duplicate offsets", async () => {
@@ -297,14 +343,12 @@ test("cancelled chat thread accepts a brand-new turnId while cancelled work task
   const { readFileSync } = await import("node:fs");
   const rec = readFileSync(new URL("../../src/workflow/task-record.mjs", import.meta.url), "utf8");
   const store = readFileSync(new URL("../../src/workflow/task-store.mjs", import.meta.url), "utf8");
-  const entry = readFileSync(new URL("../../src/orchestrator/entry.mjs", import.meta.url), "utf8");
+  const entry = readFileSync(new URL("../../src/orchestrator/chat-turn.mjs", import.meta.url), "utf8");
   const app = readFileSync(new URL("../../frontend/js/app.mjs", import.meta.url), "utf8");
   assert.match(rec, /allowChatTurnReset.*turnReset === true.*cancelledTurnId/s);
   assert.match(store, /allowChatTurnReset.*turnReset === true.*cancelledTurnId/s);
   assert.match(entry, /isChatReset.*turnReset: true/s);
   assert.match(app, /closeAllConversationStreams\(\)/);
-  assert.match(app, /setStoredConversationId\(targetRepo, conversationThreadId\)/);
-  assert.match(app, /#nav-back"\)\.addEventListener\("click", \(\) => \{ clearStoredConversationId/);
-  assert.doesNotMatch(app, /closeAllConversationStreams\(\); workSummary\.closeAll\(\); setStoredConversationId/);
+  assert.match(app, /#nav-back"[\s\S]*?clearConversation\(\); clearStoredConversationId/);
   assert.match(app, /const accepted = workSummary\.event\(conversationId, event\); if \(!accepted\) return;/);
 });

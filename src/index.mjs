@@ -36,8 +36,15 @@ import { TaskRecord } from "./workflow/task-record.mjs";
 import { AuditRecord } from "./audit/audit-record.mjs";
 import { ConnectionRecord } from "./workflow/connection-record.mjs";
 
+const ERROR_MESSAGES = {
+  task_cancelled: "这一轮已停止，请重新发送。",
+  turn_cancelled: "这一轮已停止，请重新发送。",
+  task_update_conflict: "对话状态刚刚更新，请重新发送。",
+};
 export function safeErrorMessage(error, env = {}) {
   const message = error instanceof Error ? error.message : String(error);
+  if (ERROR_MESSAGES[message]) return ERROR_MESSAGES[message];
+  if (/^[a-z][a-z0-9_]+$/.test(message)) return "请求失败，请重试。";
   return redactAllSecrets(message, env);
 }
 

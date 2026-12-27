@@ -172,7 +172,8 @@ test("workspace dispatch preserves supplied request_id in direct MCP context", a
 
 test("workspace executor dispatches request_id matching workspace-runner contract", async () => {
   const execSrc = await readFile(new URL("../../src/workspace/executor.mjs", import.meta.url), "utf8");
-  assert.match(execSrc, /request_id:\s*reqId/);
+  const dispatchSrc = await readFile(new URL("../../src/workspace/runner-dispatch.mjs", import.meta.url), "utf8");
+  assert.match(dispatchSrc, /request_id:\s*payload\.requestId/);
   assert.match(execSrc, /const boundRequestId = explicitRequestId \|\| explicitRequestIdCamel;/);
   assert.match(execSrc, /explicitRequestId !== explicitRequestIdCamel/);
   assert.match(execSrc, /error: "request_id_mismatch"/);

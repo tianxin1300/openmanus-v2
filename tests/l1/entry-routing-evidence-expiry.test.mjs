@@ -135,10 +135,16 @@ test("PR2-2: command intent triggers workspace_exec directly (read-only no branc
       execBranch = execTask.branch;
       return { ok: true, status: "completed", logs: ["main"] };
     },
+    callTool: async (_env, name, args) => {
+      assert.equal(name, "get_branch");
+      assert.equal(args.branch, "main");
+      return { content: [{ type: "text", text: JSON.stringify({ name: "main", commit: { sha: "a".repeat(40) } }) }] };
+    },
   });
   const roBody = await roRes.json();
   assert.equal(roRes.status, 200);
-  assert.equal(execBranch, "main");
+  assert.equal(execBranch, null, "git branch --show-current must take the direct API path, not the Runner");
+  assert.equal(roBody.toolCalls?.[0]?.executionPath, "direct_api");
   assert.equal(roBody.awaitingToolApproval, undefined);
   assert.match(roBody.reply, /main/);
 

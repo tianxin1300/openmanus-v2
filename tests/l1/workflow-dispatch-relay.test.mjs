@@ -200,7 +200,7 @@ test("Runner rejects an expired but otherwise correctly signed Relay envelope be
 
 test("Relay workspace-runner schema accepts executor fields and rejects drift", async () => {
   const relay = await read("../../.github/workflows/controlled-workflow-dispatch-relay.yml");
-  const executor = await read("../../src/workspace/executor.mjs");
+  const executor = await read("../../src/workspace/runner-dispatch.mjs");
   assert.match(executor, /read_only: payload\.readOnly \? "true" : "false"/);
   assert.match(executor, /claim_id: payload\.claimId/);
   assert.match(executor, /tenant_key: payload\.tenantKey/);
@@ -263,7 +263,7 @@ test("target workflows expose request_id correlation required by the controlled 
   const [runner, ci, executor] = await Promise.all([
     read("../../.github/workflows/workspace-runner.yml"),
     read("../../.github/workflows/ci.yml"),
-    read("../../src/workspace/executor.mjs"),
+    read("../../src/workspace/runner-dispatch.mjs"),
   ]);
   assert.match(runner, /request_id:/);
   assert.match(runner, /run-name: Workspace Exec .*inputs\.request_id/);

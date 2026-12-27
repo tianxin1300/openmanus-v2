@@ -2,19 +2,59 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
-  clearTaskNotifiedStates,
   restoreTaskThread,
   notifyTaskTransition,
 } from "../../frontend/js/task-actions.mjs";
+import { formatTime } from "../../frontend/js/messages.mjs";
 import { summarizeTask } from "../../src/workflow/task-store.mjs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
 
-test("clearTaskNotifiedStates clears only matching taskId entries", () => {
-  const notified = new Set(["task-a:AWAITING_APPROVAL", "task-a:DELIVERED", "task-b:DELIVERED"]);
-  clearTaskNotifiedStates(notified, "task-a");
-  assert.equal(notified.has("task-a:AWAITING_APPROVAL"), false);
-  assert.equal(notified.has("task-a:DELIVERED"), false);
-  assert.equal(notified.has("task-b:DELIVERED"), true);
+test("restore seeds notified state so SSE replay does not duplicate the terminal summary", () => {
+  const notifiedStates = new Set();
+  const out = [];
+  const addMessage = (role, text, meta) => out.push({ role, text, meta });
+  const task = {
+    taskId: "t-seed", repo: "o/r", status: "DELIVERED", mergeSha: "a".repeat(40),
+    pr: { number: 9, url: "https://example/pr/9" },
+    messages: [{ role: "user", content: "做事", at: "2026-12-27T00:00:00.000Z", turnId: "turn-1", seq: 1 }],
+  };
+  restoreTaskThread({ task, notifiedStates, addMessage, api: {} });
+  assert.equal(out.length, 2, "user message plus restored summary");
+  assert.equal(notifiedStates.has("t-seed:DELIVERED"), true);
+  notifyTaskTransition({ task, notifiedStates, addMessage, api: {} });
+  assert.equal(out.length, 2, "replayed terminal status appends nothing");
+  // Reopening re-renders from messages even though the marker is seeded.
+  const reopened = [];
+  restoreTaskThread({ task, notifiedStates, addMessage: (r, t, m) => reopened.push({ r, t, m }), api: {} });
+  assert.equal(reopened.length, 2);
+});
+
+test("restore passes each message at/turnId, orders by seq, and never inherits task modelUsed", () => {
+  const out = [];
+  const rotation = { provider: "p", model: "new-model", rotation: { from: "old", to: "new-model", reason: "429" } };
+  restoreTaskThread({
+    task: {
+      taskId: "chat-x", repo: "o/r", status: "CHAT", threadType: "chat", modelUsed: rotation,
+      createdAt: "2026-12-27T00:00:00.000Z", updatedAt: "2026-12-27T09:00:00.000Z",
+      messages: [
+        { role: "assistant", content: "second reply", seq: 4, at: "2026-12-27T00:03:00.000Z", turnId: "t2", modelUsed: { provider: "p", model: "m2" } },
+        { role: "user", content: "first ask", seq: 1, at: "2026-12-27T00:00:00.000Z", turnId: "t1" },
+        { role: "assistant", content: "first reply", seq: 2, turnId: "t1" },
+        { role: "user", content: "second ask", seq: 3, at: "2026-12-27T00:02:00.000Z", turnId: "t2" },
+      ],
+    },
+    notifiedStates: new Set(),
+    addMessage: (role, text, meta) => out.push({ role, text, meta }),
+    api: {},
+  });
+  assert.deepEqual(out.map((m) => m.text), ["first ask", "first reply", "second ask", "second reply"]);
+  assert.equal(out[2].meta.at, "2026-12-27T00:02:00.000Z", "non-first user keeps its own at");
+  assert.equal(out[2].meta.turnId, "t2");
+  assert.equal(out[1].meta.at, undefined, "missing at is not fabricated from task timestamps");
+  assert.equal(out[1].meta.modelUsed, undefined, "old reply does not inherit task modelUsed/rotation");
+  assert.equal(out[3].meta.modelUsed.model, "m2");
+  assert.equal(formatTime(undefined), "");
+  assert.equal(formatTime("not-a-date"), "");
 });
 
 test("restoreTaskThread re-renders multi-turn messages, PR, and diff even when task was previously notified", () => {

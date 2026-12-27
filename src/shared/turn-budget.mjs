@@ -161,20 +161,19 @@ export function rotationFor(attempts, preferredModel = "") {
   if (!Array.isArray(attempts) || !attempts.length) return null;
   let lastOkIdx = -1;
   for (let i = attempts.length - 1; i >= 0; i -= 1) if (attempts[i]?.outcome === "ok") { lastOkIdx = i; break; }
-  if (lastOkIdx === -1) return null;
-  const last = attempts[lastOkIdx];
-  const hadFailureBeforeOk = attempts.slice(0, lastOkIdx).some((attempt) => attempt?.outcome !== "ok");
-  if (!hadFailureBeforeOk) return null;
+  if (lastOkIdx <= 0) return null;
   const first = attempts[0];
-  const toLabel = displayModel(last.model);
+  if (first.outcome === "ok") return null;
   const fromLabel = displayModel(first.model);
-  if (first.outcome !== "ok" && fromLabel && toLabel && fromLabel !== toLabel) return { from: fromLabel, to: toLabel, reason: "已切换至可用模型" };
+  const toLabel = displayModel(attempts[lastOkIdx].model);
   if (!fromLabel || !toLabel || fromLabel === toLabel) return null;
+  const preferredLabel = preferredModel ? displayModel(preferredModel) : "";
+  if (preferredLabel && preferredLabel !== fromLabel) return null;
   const reason = first.outcome === "401" || first.outcome === "403" ? "所选模型鉴权失败"
     : first.outcome === "429" ? "所选模型触发限流"
       : first.outcome === "timeout" ? "所选模型请求超时"
         : first.outcome === "network" ? "所选模型连接失败"
           : /^5\d\d$/.test(String(first.outcome || "")) ? "所选模型上游错误"
-            : "所选模型不可用";
+            : "已切换至可用模型";
   return { from: fromLabel, to: toLabel, reason };
 }

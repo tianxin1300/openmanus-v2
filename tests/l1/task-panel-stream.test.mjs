@@ -458,7 +458,7 @@ test("per-action collapsible rows format Thought/Ran/MCP/Read/Searched/Edited, f
   } finally { globalThis.document = prevDoc; }
 });
 test("markdown renders GFM tables safely and doc attachment card exposes preview/expand/download", async () => {
-  const { enhanceMarkdownTables, createDocAttachmentCard } = await import("../../frontend/js/task-panel.mjs");
+  const { enhanceMarkdownTables, createDocAttachmentCard } = await import("../../frontend/js/messages.mjs");
   const prevDoc = globalThis.document;
   const makeEl = (tag) => ({
     tag, className: "", children: [], textContent: "", listeners: {},
@@ -491,3 +491,4 @@ test("markdown renders GFM tables safely and doc attachment card exposes preview
   const appSrc = readFileSync(new URL("../../frontend/js/app.mjs", import.meta.url), "utf8");
   assert.match(appSrc, /event\?\.type === "assistant\.delta".*assistantStream\.applyDelta/);
 });
+

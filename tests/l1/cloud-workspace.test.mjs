@@ -223,10 +223,11 @@ test("Workspace Runner consumes structured argv and isolates write credentials f
 
 test("default Workspace Runner dispatch waits on task-scoped DO state instead of Worker list_runs polling", async () => {
   const executor = await readFile(new URL("../../src/workspace/executor.mjs", import.meta.url), "utf8");
+  const dispatch = await readFile(new URL("../../src/workspace/runner-dispatch.mjs", import.meta.url), "utf8");
   assert.match(executor, /workspace-exec\/start/);
-  assert.match(executor, /workspace-exec\/read/);
-  assert.match(executor, /taskRecordStub\(env, task\.userId, payload\.repo, payload\.taskId\)/);
-  assert.doesNotMatch(executor, /callGithubMcpTool\(env, "list_runs"/);
+  assert.match(dispatch, /workspace-exec\/read/);
+  assert.match(dispatch, /taskRecordStub\(env, task\.userId, payload\.repo, payload\.taskId\)/);
+  assert.doesNotMatch(executor + dispatch, /callGithubMcpTool\(env, "list_runs"/);
 });
 
 test("workspace_exec runs batched commands via runner, blocks injection, and records audit", async () => {

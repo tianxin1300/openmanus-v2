@@ -3,7 +3,8 @@ import { createIcon, shortModelName } from "./icons.mjs";
 import { createChangedFilesCard } from "./changed-files-card.mjs";
 
 export function formatTime(iso) {
-  const d = iso ? new Date(iso) : new Date();
+  if (!iso) return "";
+  const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
 }
@@ -101,4 +102,44 @@ export function createMessageElement({ role, text, meta = {}, fallbackPrompt = "
 
   wrap.append(actions);
   return wrap;
+}
+
+function el(tag, className, text) { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; }
+export function createDocAttachmentCard(file = {}) {
+  const path = String(file.path || file.name || "document.md"), name = String(file.name || path.split("/").pop() || "document.md"), content = String(file.content ?? "");
+  const card = el("div", "doc-attach-card"), head = el("div", "doc-attach-head"); head.append(el("span", "doc-attach-name", name));
+  if (typeof file.additions === "number" || typeof file.deletions === "number") head.append(el("span", "doc-attach-stat", "+" + (file.additions ?? 0) + " -" + (file.deletions ?? 0)));
+  const actions = el("div", "doc-attach-actions"), toggleBtn = el("button", "doc-attach-btn", "展开"), dlBtn = el("button", "doc-attach-btn", "下载");
+  toggleBtn.type = "button"; dlBtn.type = "button"; actions.append(toggleBtn, dlBtn); head.append(actions);
+  const shortText = content.length > 240 ? content.slice(0, 240) + "…" : content, preview = el("pre", "doc-attach-preview", shortText);
+  let expanded = false;
+  toggleBtn.addEventListener("click", () => { expanded = !expanded; preview.textContent = expanded ? content : shortText; preview.classList?.toggle?.("expanded", expanded); toggleBtn.textContent = expanded ? "收起" : "展开"; });
+  dlBtn.addEventListener("click", () => { if (typeof Blob !== "function" || typeof URL?.createObjectURL !== "function") return; const url = URL.createObjectURL(new Blob([content], { type: "text/plain;charset=utf-8" })), a = el("a", ""); a.href = url; a.download = name; document.body?.append?.(a); a.click?.(); a.remove?.(); setTimeout(() => URL.revokeObjectURL?.(url), 1000); });
+  card.append(head, preview); return card;
+}
+export function enhanceMarkdownTables(root) {
+  if (!root?.children) return root;
+  const isSep = (r) => /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(r);
+  const cells = (r) => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  for (const child of [...root.children]) {
+    if (String(child.tagName || child.tag || "").toLowerCase() !== "p") continue;
+    const raw = String(child.textContent || ""), lines = raw.split("\n");
+    if (lines.length < 3 || !lines[0].includes("|") || !isSep(lines[1])) continue;
+    const table = el("table", "md-table"), thead = el("thead"), htr = el("tr");
+    for (const c of cells(lines[0])) htr.append(el("th", "", c)); thead.append(htr); table.append(thead);
+    const tbody = el("tbody");
+    for (let i = 2; i < lines.length; i += 1) { if (!lines[i].includes("|")) break; const tr = el("tr"); for (const c of cells(lines[i])) tr.append(el("td", "", c)); tbody.append(tr); }
+    table.append(tbody);
+    if (typeof child.replaceWith === "function") child.replaceWith(table); else { const idx = root.children.indexOf(child); if (idx !== -1) root.children[idx] = table; }
+  }
+  return root;
+}
+export function enhanceAssistantMessage(msgEl, generatedFiles = []) {
+  if (!msgEl) return msgEl;
+  const body = msgEl.querySelector?.(".msg-body"); if (body) enhanceMarkdownTables(body);
+  if (Array.isArray(generatedFiles) && generatedFiles.length) {
+    const cards = generatedFiles.map((f) => createDocAttachmentCard(f));
+    if (body?.after) body.after(...cards); else msgEl.append?.(...cards);
+  }
+  return msgEl;
 }

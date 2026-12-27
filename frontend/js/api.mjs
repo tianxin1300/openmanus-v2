@@ -24,16 +24,6 @@ export function clearStoredConversationId(repo) {
   if (!Object.hasOwn(map, key)) return;
   const next = { ...map }; delete next[key]; saveConversations(next);
 }
-export function conversationFor(repo, threadId) {
-  const key = conversationStorageKey(repo), map = loadConversations();
-  if (threadId) {
-    saveConversations({ ...map, [key]: threadId });
-    return { threadId, conversationId: threadId };
-  }
-  const id = map[key] || "chat-" + crypto.randomUUID();
-  saveConversations({ ...map, [key]: id });
-  return { threadId: id, conversationId: id };
-}
 export function startNewConversation(repo = "") {
   const key = conversationStorageKey(repo), id = "chat-" + crypto.randomUUID();
   saveConversations({ ...loadConversations(), [key]: id });
@@ -54,8 +44,12 @@ export async function withConversation(repo, taskId, options, send) {
     const error = new Error("服务器返回的对话标识与当前对话不一致，已保留原对话并停止本次切换。");
     error.code = "conversation_id_conflict"; error.status = 409; throw error;
   }
-  if (Array.isArray(result?.task?.messages)) syncConversationCache({ id, repo, messages: result.task.messages });
-  saveConversations({ ...loadConversations(), [conversationStorageKey(repo)]: id });
+  // A late reply for a conversation the user already left must not rewrite
+  // the stored id or sync cache; the caller confirms via isCurrent (epoch).
+  if (typeof options.isCurrent === "function" && options.isCurrent()) {
+    if (Array.isArray(result?.task?.messages)) syncConversationCache({ id, repo, messages: result.task.messages });
+    saveConversations({ ...loadConversations(), [conversationStorageKey(repo)]: id });
+  }
   return result;
 }
 const ERROR_COPY = {
@@ -70,6 +64,8 @@ const ERROR_COPY = {
   policy_denied: "当前账号没有执行这项操作的权限，操作已在产生副作用前拒绝。请检查账号权限和仓库授权范围后重试。",
   task_not_found: "找不到这条任务记录，可能已被删除或不属于当前账号；没有对仓库执行操作。请确认任务和仓库后刷新。",
   thread_not_found: "找不到这条对话，可能已归档或不属于当前账号。请从对话列表重新打开。",
+  task_cancelled: "任务已取消，本次操作没有继续执行。已完成的部分和分支改动会保留，可从对话中查看后决定下一步。",
+  task_update_conflict: "任务状态刚刚被更新，与本次操作冲突，已保留最新状态且没有重复执行。请刷新任务状态后重试。",
   task_not_active: "任务当前不在可取消状态，任务状态没有改变。请刷新任务卡查看当前进度。",
   command_confirmation_required: "执行命令前需要确认操作范围，命令尚未运行。请核对目标仓库、分支和命令影响后再继续。",
   model_returned_no_patches_for_step: "模型没有生成可应用的文件修改，任务尚未交付；没有文件被写入。请补充目标文件和具体修改要求后重试。",
@@ -79,7 +75,10 @@ const ERROR_COPY = {
 function fallbackErrorMessage(data, status) {
   const code = String(data?.error || "").trim();
   const raw = String(data?.message || "").trim();
-  const containsMachineCode = /(?:github_api_http_\d{3}|model_returned_no_patches_for_step|step_timeout|audit_storage_http_\d{3}|unrecognized_tool_failure|unknown_error)/i.test(raw);
+  // These two codes must never surface raw, even if the server echoes them
+  // as the message; other known codes still prefer a specific human message.
+  if (code === "task_cancelled" || code === "task_update_conflict") return ERROR_COPY[code];
+  const containsMachineCode = /(?:github_api_http_\d{3}|model_returned_no_patches_for_step|step_timeout|audit_storage_http_\d{3}|unrecognized_tool_failure|unknown_error|task_cancelled|task_update_conflict)/i.test(raw);
   if (raw && !containsMachineCode) return raw;
   if (ERROR_COPY[code]) return ERROR_COPY[code];
   if (status === 403) return "当前账号无权执行这项操作，未进行修改。请检查账号权限和仓库授权范围后重试。";
@@ -164,13 +163,14 @@ export const api = {
     source?.addEventListener("end", () => closeConversationStream(conversationId));
     return pending.finally(() => { if (conversationStreams.get(conversationId) === source) closeConversationStream(conversationId); else source?.close(); });
   }),
-  task: (id, repo) =>
-    request("/api/tasks/" + encodeURIComponent(id) + "?repo=" + encodeURIComponent(repo)),
+  task: (id, repo, options = {}) =>
+    request("/api/tasks/" + encodeURIComponent(id) + "?repo=" + encodeURIComponent(repo), { signal: options.signal }),
   taskPlugins: (id, repo) =>
     request("/api/tasks/" + encodeURIComponent(id) + "/plugins?repo=" + encodeURIComponent(repo)),
-  updateTask: (id, repo, patch) =>
+  updateTask: (id, repo, patch, options = {}) =>
     request("/api/tasks/" + encodeURIComponent(id) + "?repo=" + encodeURIComponent(repo), {
       method: "PATCH",
+      signal: options.signal,
       body: JSON.stringify(patch),
     }),
   duplicateTask: (id, repo) =>
@@ -183,8 +183,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ targetRepo }),
     }),
-  diff: (id, repo) =>
-    request("/api/tasks/" + encodeURIComponent(id) + "/diff?repo=" + encodeURIComponent(repo)),
+  diff: (id, repo, options = {}) =>
+    request("/api/tasks/" + encodeURIComponent(id) + "/diff?repo=" + encodeURIComponent(repo), { signal: options.signal }),
   logs: (id, repo) =>
     request("/api/tasks/" + encodeURIComponent(id) + "/logs?repo=" + encodeURIComponent(repo)),
   approve: (id, repo) =>

@@ -211,8 +211,8 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     layer: 1, intent: "single_agent_loop", confidence: 1, taskStatus: task.status, taskBound: true,
   }));
 
-  const now = new Date().toISOString();
   const persistBoundTurn = async ({ reply, kind, modelUsed = null, pendingAction = null, boundPr }) => {
+    const now = new Date().toISOString();
     const latest = await getTaskRecord(env, user.userId, repo, taskId).catch(() => task);
     const base = latest || task;
     const mergedAtt = [...(Array.isArray(base.attachments) ? base.attachments : []), ...attachments].slice(-8);

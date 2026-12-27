@@ -1,4 +1,5 @@
 import { showDiff } from "./diff.mjs";
+import { sortMessagesBySeq } from "./conversation-switch.mjs";
 import { t } from "./i18n.mjs";
 
 function prStatusMapForTask(task) {
@@ -48,7 +49,7 @@ export function buildStatusSummaryText(task) {
   return "";
 }
 
-function appendAssistantWithDiff({ task, text, addMessage, api, onDiffReady, expandDiffCard = false }) {
+function appendAssistantWithDiff({ task, text, addMessage, api, onDiffReady, expandDiffCard = false, isCurrent = () => true }) {
   const diff = Array.isArray(task.diff) ? task.diff : [];
   const baseMeta = {
     modelUsed: task.modelUsed,
@@ -64,23 +65,16 @@ function appendAssistantWithDiff({ task, text, addMessage, api, onDiffReady, exp
   const needsDiffFetch = ["AWAITING_APPROVAL", "DELIVERED", "PARTIALLY_DELIVERED", "FAILED"].includes(task.status);
   if (needsDiffFetch && api?.diff && task.taskId && task.repo) {
     api.diff(task.taskId, task.repo).then((res) => {
+      if (!isCurrent()) return;
       const fetched = Array.isArray(res?.diff) ? res.diff : [];
       if (fetched.length) onDiffReady?.(res);
       addMessage("assistant", text, { ...baseMeta, ...(fetched.length ? { diff: fetched, expandDiffCard } : {}) });
     }).catch(() => {
-      addMessage("assistant", text, baseMeta);
+      if (isCurrent()) addMessage("assistant", text, baseMeta);
     });
     return;
   }
   addMessage("assistant", text, baseMeta);
-}
-
-export function clearTaskNotifiedStates(notifiedStates, taskId) {
-  if (!notifiedStates || !taskId) return;
-  const prefix = taskId + ":";
-  for (const key of [...notifiedStates]) {
-    if (key.startsWith(prefix)) notifiedStates.delete(key);
-  }
 }
 
 export function formatThreadTranscript(task) {
@@ -134,19 +128,27 @@ export function syncThreadUrl(targetRepo, id) {
   history.replaceState(null, "", params.toString() ? "?" + params : location.pathname);
 }
 
-export function restoreTaskThread({ task, notifiedStates, addMessage, api, onDiffReady }) {
+export function restoreTaskThread({ task, notifiedStates, addMessage, api, onDiffReady, isCurrent = () => true }) {
   if (!task?.taskId) return;
-  clearTaskNotifiedStates(notifiedStates, task.taskId);
-  const messages = Array.isArray(task.messages)
-    ? task.messages.filter((m) => m && typeof m.content === "string" && m.content.trim())
-    : [];
+  // Seed the notified marker for the status being restored instead of
+  // clearing it: an SSE replay of this same status must not append the
+  // terminal summary a second time. Reopening still re-renders from the
+  // messages themselves, so seeding never hides the summary.
+  const summaryText = buildStatusSummaryText(task);
+  if (summaryText) notifiedStates?.add(task.taskId + ":" + task.status);
+  const messages = sortMessagesBySeq(
+    Array.isArray(task.messages)
+      ? task.messages.filter((m) => m && typeof m.content === "string" && m.content.trim())
+      : [],
+  );
   if (isChatThread(task)) {
-    messages.forEach((msg, idx) => {
-      const meta = msg.role === "assistant"
-        ? { modelUsed: msg.modelUsed || task.modelUsed, at: msg.at || task.updatedAt || task.createdAt }
-        : (idx === 0 ? { at: msg.at || task.createdAt } : {});
+    for (const msg of messages) {
+      // Each message keeps its own at/turnId/modelUsed; old replies never
+      // inherit the task-level modelUsed (and its rotation) .
+      const meta = { at: msg.at, turnId: msg.turnId };
+      if (msg.role === "assistant" && msg.modelUsed) meta.modelUsed = msg.modelUsed;
       addMessage(msg.role === "assistant" ? "assistant" : "user", msg.content, meta);
-    });
+    }
     return;
   }
   const diff = Array.isArray(task.diff) ? task.diff : [];
@@ -158,11 +160,13 @@ export function restoreTaskThread({ task, notifiedStates, addMessage, api, onDif
   if (messages.length) {
     messages.forEach((msg, idx) => {
       const isLastAssistant = idx === lastAssistantIdx;
-      const meta = {
-        ...(idx === 0 ? { at: task.createdAt } : {}),
-        ...(isLastAssistant ? { modelUsed: task.modelUsed, retryText: task.instruction, prStatuses } : {}),
-        ...(isLastAssistant && diff.length ? { diff, expandDiffCard: task.status === "AWAITING_APPROVAL" } : {}),
-      };
+      const meta = { at: msg.at, turnId: msg.turnId };
+      if (msg.role === "assistant" && msg.modelUsed) meta.modelUsed = msg.modelUsed;
+      if (isLastAssistant) {
+        meta.retryText = task.instruction;
+        meta.prStatuses = prStatuses;
+        if (diff.length) { meta.diff = diff; meta.expandDiffCard = task.status === "AWAITING_APPROVAL"; }
+      }
       addMessage(msg.role === "assistant" ? "assistant" : "user", msg.content, meta);
     });
   } else if (task.instruction) {
@@ -172,9 +176,7 @@ export function restoreTaskThread({ task, notifiedStates, addMessage, api, onDif
     onDiffReady?.({ branch: task.branch || "main", headSha: task.headSha || "", diff });
   }
   if (!hasAssistantMsg) {
-    const summaryText = buildStatusSummaryText(task);
     if (summaryText) {
-      notifiedStates?.add(task.taskId + ":" + task.status);
       appendAssistantWithDiff({
         task,
         text: summaryText,
@@ -182,6 +184,7 @@ export function restoreTaskThread({ task, notifiedStates, addMessage, api, onDif
         api,
         onDiffReady,
         expandDiffCard: task.status === "AWAITING_APPROVAL",
+        isCurrent,
       });
     } else if (diff.length) {
       const pr = task.pr?.url || task.prUrl || "";
@@ -192,7 +195,6 @@ export function restoreTaskThread({ task, notifiedStates, addMessage, api, onDif
           ? "已重新读取分支「" + (task.branch || "main") + "」上的文件改动：" + paths.join("、") + "。"
           : "已重新读取任务记录，目前没有可展示的文件改动。";
       addMessage("assistant", restoredText, {
-        modelUsed: task.modelUsed,
         retryText: task.instruction,
         at: task.updatedAt || task.createdAt,
         prStatuses,
@@ -203,8 +205,8 @@ export function restoreTaskThread({ task, notifiedStates, addMessage, api, onDif
   }
 }
 
-export function notifyTaskTransition({ task, notifiedStates, addMessage, api, onDiffReady }) {
-  if (!task?.taskId) return;
+export function notifyTaskTransition({ task, notifiedStates, addMessage, api, onDiffReady, isCurrent = () => true }) {
+  if (!task?.taskId || !isCurrent()) return;
   const key = task.taskId + ":" + task.status;
   if (notifiedStates.has(key)) return;
   const text = buildStatusSummaryText(task);
@@ -217,43 +219,48 @@ export function notifyTaskTransition({ task, notifiedStates, addMessage, api, on
     api,
     onDiffReady,
     expandDiffCard: task.status === "AWAITING_APPROVAL",
+    isCurrent,
   });
 }
 
-export async function runTaskCancel({ api, task, addMessage, paint }) {
+export async function runTaskCancel({ api, task, addMessage, paint, isCurrent = () => true }) {
   if (!task) return;
   const btn = document.querySelector("#cancel-task");
   btn.disabled = true;
   try {
     await api.cancel(task.taskId, task.repo);
+    if (!isCurrent()) return;
     const latest = await api.task(task.taskId, task.repo);
+    if (!isCurrent()) return;
     const summary = buildStatusSummaryText(latest);
     if (summary) addMessage("assistant", summary);
     paint(latest, { notify: false });
   } catch (error) {
-    addMessage("assistant", "取消失败：" + error.message);
+    if (isCurrent()) addMessage("assistant", "取消失败：" + error.message);
   } finally {
     btn.disabled = false;
   }
 }
 
-export async function runShowDiff({ api, task, addMessage, fileViewer }) {
+export async function runShowDiff({ api, task, addMessage, fileViewer, isCurrent = () => true }) {
   if (!task) return addMessage("assistant", "当前没有可查看 Diff 的任务。");
   try {
     const data = await api.diff(task.taskId, task.repo);
+    if (!isCurrent()) return;
     if (fileViewer) fileViewer.openReview(data);
     else showDiff(document.querySelector("#diff-dialog"), data);
   } catch (error) {
-    addMessage("assistant", "Diff 读取失败：" + error.message);
+    if (isCurrent()) addMessage("assistant", "Diff 读取失败：" + error.message);
   }
 }
 
-export async function runTaskApprove({ api, task, approveBtn, approveCancelBtn, resetApproveArm, notifiedStates, addMessage, paint, onTaskUpdated }) {
+export async function runTaskApprove({ api, task, approveBtn, approveCancelBtn, resetApproveArm, notifiedStates, addMessage, paint, onTaskUpdated, isCurrent = () => true }) {
   if (!task) return;
   approveBtn.disabled = true;
   approveCancelBtn.hidden = true;
   try {
     const result = await api.approve(task.taskId, task.repo);
+    if (!isCurrent()) return;
     resetApproveArm();
     const prText = result.prNumber || task.pr?.number ? "PR #" + (result.prNumber || task.pr?.number) : "PR";
     const lines = [
@@ -265,12 +272,15 @@ export async function runTaskApprove({ api, task, approveBtn, approveCancelBtn, 
     notifiedStates.add(task.taskId + ":" + result.status);
     addMessage("assistant", lines.join("\n"), { modelUsed: task.modelUsed });
     const latest = await api.task(task.taskId, task.repo);
+    if (!isCurrent()) return;
     paint(latest);
     onTaskUpdated?.(latest, { reason: "approve", resubscribe: false });
   } catch (error) {
+    if (!isCurrent()) return;
     resetApproveArm();
     const isPartial = error?.status === 503 && (error?.code === "audit_partial" || error?.data?.status === "PARTIALLY_DELIVERED");
     const latest = await api.task(task.taskId, task.repo).catch(() => task);
+    if (!isCurrent()) return;
     if (isPartial) {
       const merged = error.data?.mergeSha || latest.mergeSha;
       const partialTask = { ...latest, status: "PARTIALLY_DELIVERED", auditState: "partial", auditRecovery: error.data?.auditRecovery || latest.auditRecovery, ...(merged ? { mergeSha: merged } : {}), error: "" };
@@ -289,26 +299,29 @@ export async function runTaskApprove({ api, task, approveBtn, approveCancelBtn, 
   }
 }
 
-export async function runTaskDeploy({ api, task, deployBtn, addMessage, paint, onTaskUpdated }) {
+export async function runTaskDeploy({ api, task, deployBtn, addMessage, paint, onTaskUpdated, isCurrent = () => true }) {
   if (!task || !deployBtn) return;
   deployBtn.disabled = true;
   const prev = deployBtn.textContent;
   deployBtn.textContent = "部署中…";
   try {
     const result = await api.deploy(task.taskId, task.repo);
+    if (!isCurrent()) return;
     addMessage("assistant", result.message || (result.versionId ? "已部署：" + result.versionId : "已触发部署。"));
     const latest = await api.task(task.taskId, task.repo);
+    if (!isCurrent()) return;
     paint(latest);
     onTaskUpdated?.(latest, { reason: "deploy", resubscribe: true });
   } catch (error) {
     const isPartial = error?.status === 503 && (error?.code === "audit_partial" || error?.data?.status === "PARTIALLY_DELIVERED");
     if (isPartial) {
       const latest = await api.task(task.taskId, task.repo).catch(() => task);
+      if (!isCurrent()) return;
       const partialTask = { ...latest, status: "PARTIALLY_DELIVERED", auditState: "partial", auditRecovery: error.data?.auditRecovery || latest.auditRecovery, error: "" };
       paint(partialTask);
       onTaskUpdated?.(partialTask, { reason: "deploy", resubscribe: true });
       addMessage("assistant", t("partialDeployNotice", { message: error.data?.message || error.message }));
-    } else {
+    } else if (isCurrent()) {
       addMessage("assistant", "部署失败：" + error.message);
     }
   } finally {
@@ -317,28 +330,31 @@ export async function runTaskDeploy({ api, task, deployBtn, addMessage, paint, o
   }
 }
 
-export async function runAuditRecover({ api, task, addMessage, paint, btn }) {
+export async function runAuditRecover({ api, task, addMessage, paint, btn, isCurrent = () => true }) {
   if (!task?.taskId || !task?.repo) return;
   if (btn) { btn.disabled = true; btn.textContent = t("auditRecovering"); }
   try {
     const res = await api.recoverAudit(task.taskId, task.repo);
+    if (!isCurrent()) return;
     addMessage?.("assistant", t("auditRecovered"));
     const latest = await api.task(task.taskId, task.repo).catch(() => ({ ...task, status: res.status || "DELIVERED", auditState: res.auditState || "complete" }));
-    paint?.(latest);
+    if (isCurrent()) paint?.(latest);
   } catch (error) {
+    if (!isCurrent()) return;
     addMessage?.("assistant", t("auditRecoverFailed", { error: error.message }));
     const latest = await api.task(task.taskId, task.repo).catch(() => task);
-    paint?.(latest);
+    if (isCurrent()) paint?.(latest);
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = t("auditRecoverBtn"); }
   }
 }
 
-export function renderConversationLoadError(error, { targetRepo, clearStoredConversationId, reset, showHomeView, refreshHome, showToast, addMessage, conversation, retry }) {
+export function renderConversationLoadError(error, { targetRepo, clearStoredConversationId, reset, showHomeView, refreshHome, showToast, addMessage, conversation, retry, appendNode }) {
   if (error?.status === 404) { clearStoredConversationId(targetRepo); reset(); showHomeView(); refreshHome(); showToast("这条对话已不存在，已返回对话列表。"); return; }
-  conversation.replaceChildren();
+  if (!appendNode) conversation.replaceChildren();
   addMessage("assistant", "暂时无法读取这条对话，已保留对话 ID。服务恢复后可重试。");
   const button = document.createElement("button");
   button.type = "button"; button.className = "secondary-btn"; button.textContent = "重试读取";
-  button.addEventListener("click", retry); conversation.append(button);
+  button.addEventListener("click", retry);
+  if (appendNode) appendNode(button); else conversation.append(button);
 }

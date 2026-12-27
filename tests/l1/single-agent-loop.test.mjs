@@ -156,13 +156,15 @@ test("acceptance 2: '跑一下 git branch --show-current' runs read-only on main
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.approvalCard, undefined);
-  assert.equal(dispatchedReadOnly, true);
+  assert.equal(dispatchedReadOnly, null, "git branch --show-current must not dispatch the Runner (direct API path)");
   assert.equal(mcpCalls.includes("create_branch"), false, "read-only command must not create a branch");
   assert.match(body.reply, /main/);
   const events = await listEvents(env, body.threadId);
   const types = events.map((e) => e.type);
   assert.ok(types.includes("command.started") && types.includes("output") && types.includes("command.finished") && types.includes("tool.call.finished"));
   assert.ok(events.some((e) => e.type === "output" && e.data.lines.includes("main")));
+  assert.ok(events.some((e) => e.type === "command.finished" && e.data.execution_path === "direct_api" && e.data.read_only === true && typeof e.data.durationMs === "number"));
+  assert.ok(events.some((e) => e.type === "tool.call.finished" && e.data.execution_path === "direct_api" && e.data.before_sha === "a".repeat(40) && e.data.after_sha === "a".repeat(40)));
 });
 
 test("acceptance 3: '关掉 PR #95' pops approval card, approves via API, closes PR, reads back, and supports reject", async () => {

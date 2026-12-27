@@ -40,8 +40,15 @@ async function ensureConversation(env, user, repo, id, message, turnId) {
       if (!existing || existing.userId !== user.userId || existing.repo !== repo || existing.taskId !== id) throw error;
     }
   }
-  if (!(existing.messages || []).some((item) => item?.turnId === turnId && item.role === "user")) {
-    await updateTaskRecord(env, existing, null, { messages: [...(existing.messages || []), userTurn], instruction: message.slice(0, 140), lastTurnId: turnId, lastTurnStatus: "pending", lastError: null, updatedAt: now });
+  const isChatRecord = existing.threadType === "chat" || String(existing.taskId || "").startsWith("chat-");
+  if (existing.status === "CANCELLED" && isChatRecord && turnId === existing.cancelledTurnId) {
+    return { error: "turn_cancelled", status: 409, message: "这一轮已停止，请重新发送。" };
+  }
+  const isChatReset = existing.status === "CANCELLED" && isChatRecord && Boolean(turnId) && turnId !== existing.cancelledTurnId;
+  if (isChatReset || !(existing.messages || []).some((item) => item?.turnId === turnId && item.role === "user")) {
+    const messages = (existing.messages || []).some((item) => item?.turnId === turnId && item.role === "user")
+      ? existing.messages : [...(existing.messages || []), userTurn];
+    await updateTaskRecord(env, existing, isChatReset ? "CHAT" : null, { messages, instruction: message.slice(0, 140), lastTurnId: turnId, lastTurnStatus: "pending", lastError: null, ...(isChatReset ? { turnReset: true } : {}), updatedAt: now });
   }
   return true;
 }
@@ -56,7 +63,7 @@ async function keepFailedTurn(env, user, repo, id, message, reply, modelUsed = n
   return updateTaskRecord(env, record, null, { messages, lastTurnId: turnId || null, lastTurnStatus: "failed", lastError: reply, ...(modelUsed ? { modelUsed } : {}), updatedAt: at });
 }
 
-function guardProvider(provider, turn, preferredModel) {
+function guardProvider(provider, turn, preferredModel, noticedRotationKey = "") {
   let rotation = null;
   const signature = () => {
     const used = provider.lastUsed || { provider: provider.provider, model: provider.model };
@@ -69,7 +76,8 @@ function guardProvider(provider, turn, preferredModel) {
     rotation = null;
     try {
       const detail = await provider.completeDetailed(messages, options);
-      rotation = rotationFor(turn.attempts.slice(start), preferredModel);
+      const candidate = rotationFor(turn.attempts.slice(start), preferredModel);
+      rotation = candidate && `${candidate.from}->${candidate.to}` !== noticedRotationKey ? candidate : null;
       return detail;
     } catch (error) {
       if (turn.stopped) return stop();
@@ -143,7 +151,8 @@ async function runChat(request, env, user, turn) {
   options.ensureConversation = (id, prompt, idempotencyKey) => ensureConversation(env, user, repo, id, prompt, idempotencyKey);
   const chosen = await providerOptions(env, user, body, task);
   if (chosen.preferredModel) body.preferredModel = chosen.preferredModel;
-  try { options.provider = guardProvider(getProvider(env, chosen), turn, chosen.preferredModel); }
+  const conversationRecord = repo ? await getTaskRecord(env, user.userId, repo, conversationId).catch(() => null) : null;
+  try { options.provider = guardProvider(getProvider(env, chosen), turn, chosen.preferredModel, conversationRecord?.rotationNoticeKey || ""); }
   catch { /* handleChat reports the configuration error */ }
   options.callTool = (...args) => {
     if (nearLimit(turn)) { turn.stopped = true; const error = new Error("subrequest_budget_near_limit"); error.code = "subrequest_budget_near_limit"; throw error; }

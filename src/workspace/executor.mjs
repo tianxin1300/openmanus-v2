@@ -15,8 +15,11 @@ import { normalizeProviderName, WORKSPACE_TOOL_NAMES } from "./tools.mjs";
 import { registerRunnerClaim, closeRunnerClaim } from "./runner-stream.mjs";
 import { appendTaskEvents, updateTaskRecord, taskRecordStub } from "../workflow/task-store.mjs";
 import { isBranchNotFoundError, buildBranchFallbackNotice } from "../orchestrator/branch-fallback.mjs";
+import { createRunnerDispatch, waitForWorkspaceExecState } from "./runner-dispatch.mjs";
+import { ExecIdempotencyRegistry, argsFingerprint, deriveExecKeys, requestIdForIdempotencyKey } from "./exec-idempotency.mjs";
 const ALLOWED_TOOL_SET = new Set(WORKSPACE_TOOL_NAMES);
-const WORKSPACE_RUNNER_WORKFLOW = "workspace-runner.yml";
+const execRegistry = new ExecIdempotencyRegistry();
+export function clearExecIdempotencyRegistry() { execRegistry.clear(); }
 function fail(message, code = "workspace_error") {
   const err = new Error(message);
   err.code = code;
@@ -42,9 +45,11 @@ function stripModelActorFields(rawArgs) {
   delete clean.tenantId;
   return clean;
 }
-function deriveCapability(toolName) {
+function deriveCapability(toolName, args = {}) {
   if (toolName === "workspace_read_range") return "github:read";
-  if (toolName === "workspace_exec") return "workspace:exec";
+  // Read-only batches never need workspace:exec (and callers must not
+  // self-grant it); mutating exec still requires the explicit capability.
+  if (toolName === "workspace_exec") return !args.patch_blob_sha && isReadOnlyCommandBatch(args.commands) ? "github:read" : "workspace:exec";
   if (toolName === "workspace_snapshot") return "workspace:snapshot";
   if (toolName === "workspace_rollback") return "workspace:rollback";
   return "github:file:write";
@@ -124,7 +129,22 @@ async function createSnapshotRecord({ env, task, repo, branch, label, actorId, a
   return record;
 }
 
-export async function executeWorkspaceTool({
+export async function executeWorkspaceTool(input = {}) {
+  const { toolName, task, principal, args = {}, toolCallId = "", turnId = null, idempotencyKey = null } = input;
+  const keyMaterial = idempotencyKey || (turnId && toolCallId ? (await deriveExecKeys({ turnId, toolCallId })).idempotencyKey : null);
+  if (toolName !== "workspace_exec" || !keyMaterial || !task?.taskId || !principal?.userId) {
+    return executeWorkspaceToolInner(input);
+  }
+  const registryKey = [principal.userId, task.repo || "", task.taskId, keyMaterial].join("\0");
+  const fingerprint = await argsFingerprint({ commands: args.commands || [], patch_blob_sha: args.patch_blob_sha || "", branch: task.branch || "" });
+  const outcome = await execRegistry.run(registryKey, fingerprint, () => executeWorkspaceToolInner({ ...input, idempotencyKey: keyMaterial }));
+  if (outcome.conflict) {
+    return { ok: false, status: 409, error: "idempotency_key_conflict", idempotency_key: keyMaterial, logs: ["idempotency_key_conflict: same key with different commands"] };
+  }
+  return outcome.replayed ? { ...outcome.result, deduplicated: true, idempotent_replay: true } : outcome.result;
+}
+
+async function executeWorkspaceToolInner({
   env,
   principal,
   task,
@@ -132,6 +152,8 @@ export async function executeWorkspaceTool({
   args = {},
   agentProvider = "unknown",
   toolCallId = "",
+  turnId = null,
+  idempotencyKey = null,
   runnerDispatch = null,
   restoreBranchRef = null,
   signal = null,
@@ -150,20 +172,19 @@ export async function executeWorkspaceTool({
   const cleanArgs = stripModelActorFields(args);
   const repo = task.repo;
   const branch = String(task.branch || "");
-  const capability = deriveCapability(toolName);
+  const capability = deriveCapability(toolName, cleanArgs);
   const resource = { tenantId: principal.userId, projectId: repo, resourceId: task.taskId };
 
-  const policyDecision = evaluatePolicy({
-    principal: {
-      tenantId: principal.userId,
-      userId: principal.userId,
-      actorId,
-      capabilitySet: Array.isArray(principal.capabilitySet) ? principal.capabilitySet : [capability],
-      resourceScope: resource,
-    },
-    capability,
-    resource,
-  });
+  const principalForPolicy = {
+    tenantId: principal.userId, userId: principal.userId, actorId,
+    capabilitySet: Array.isArray(principal.capabilitySet) ? principal.capabilitySet : [capability],
+    resourceScope: resource,
+  };
+  let policyDecision = evaluatePolicy({ principal: principalForPolicy, capability, resource });
+  // Read-only exec is satisfied by github:read or the stronger workspace:exec.
+  if (!policyDecision.allowed && capability === "github:read" && principalForPolicy.capabilitySet.includes("workspace:exec")) {
+    policyDecision = evaluatePolicy({ principal: principalForPolicy, capability: "workspace:exec", resource });
+  }
   if (!policyDecision.allowed) {
     await auditFor(env, task).writeBound("workspace.exec.blocked", {
       actor_id: actorId,
@@ -339,48 +360,7 @@ export async function executeWorkspaceTool({
   });
   const timeoutMs = Math.min(300000, Math.max(1000, Number(cleanArgs.timeout_ms) || 120000));
   const timeoutSec = Math.min(300, Math.max(10, Math.ceil(timeoutMs / 1000)));
-  const dispatch = runnerDispatch || (async (payload) => {
-    const startedAt = Date.now();
-    const reqId = payload.requestId;
-    await callGithubMcpTool(env, "dispatch_workflow", {
-      repo: payload.repo, target_workflow: WORKSPACE_RUNNER_WORKFLOW, target_ref: "main",
-      target_inputs: {
-        repo: payload.repo, branch: payload.branch, task_id: payload.taskId, tool_call_id: payload.toolCallId,
-        commands_json: JSON.stringify(payload.commands), timeout_sec: String(payload.timeoutSec), snapshot_sha: payload.snapshotSha, request_id: reqId,
-        read_only: payload.readOnly ? "true" : "false",
-        ...(payload.patchBlobSha ? { patch_blob_sha: payload.patchBlobSha } : {}),
-        ...(payload.claimId && payload.tenantKey ? { claim_id: payload.claimId, tenant_key: payload.tenantKey } : {}),
-      },
-    }, scope);
-    const stub = taskRecordStub(env, task.userId, payload.repo, payload.taskId);
-    const deadline = startedAt + Math.min(payload.timeoutMs + 45000, 330000);
-    let state = null, delayMs = 500;
-    while (Date.now() < deadline) {
-      if (payload.signal?.aborted) {
-        const runId = Number(state?.runId || 0);
-        let runnerCancelled = false;
-        if (runId > 0) { try { await callGithubMcpTool(env, "cancel_run", { repo: payload.repo, run_id: runId }, scope); runnerCancelled = true; } catch {} }
-        return { status: "cancelled", afterSha: payload.snapshotSha, changedPaths: [], logs: ["Workspace Runner cancelled after task stop."], runId: runId || null, runUrl: state?.runUrl || null, runnerCancelled };
-      }
-      const response = await stub.fetch("https://task.internal/workspace-exec/read?tool_call_id=" + encodeURIComponent(payload.toolCallId));
-      if (response.ok) state = await response.json();
-      if (state && ["completed", "failed", "timed_out"].includes(state.status)) {
-        return {
-          status: state.status, afterSha: state.afterSha || payload.snapshotSha,
-          changedPaths: Array.isArray(state.changedPaths) ? state.changedPaths : [],
-          logs: Array.isArray(state.logs) ? state.logs : [],
-          runId: state.runId || null, runUrl: state.runUrl || null,
-          claimReason: state.claimReason || null, streamWarning: state.streamWarning || null,
-          streamBatches: Number(state.streamBatches) || 0,
-          error: state.error || null,
-        };
-      }
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
-      delayMs = Math.min(2000, delayMs * 2);
-    }
-    const runId = Number(state?.runId || 0);
-    return { status: "timed_out", afterSha: payload.snapshotSha, changedPaths: [], logs: ["Workspace Runner DO alarm did not reach a terminal state before timeout."], runId: runId || null, runUrl: state?.runUrl || null };
-  });
+  const dispatch = runnerDispatch || createRunnerDispatch({ env, task, scope });
   const execStartedMs = Date.now();
   const warnings = [];
   if (branchFallback) warnings.push({ code: "branch_fallback", message: branchFallback.notice });
@@ -394,18 +374,25 @@ export async function executeWorkspaceTool({
   if (boundRequestId && !/^mcp-[0-9a-f]{48}$/.test(boundRequestId)) {
     return { ok: false, status: "failed", error: "invalid_request_id", request_id: boundRequestId, branch: execBranch, run_url: null, logs: ["invalid_request_id"], ...(warnings.length ? { warnings } : {}) };
   }
-  const requestId = boundRequestId || ("mcp-" + [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join(""));
+  const derivedKeys = turnId ? await deriveExecKeys({ turnId, toolCallId: callId }) : null;
+  const effectiveIdempotencyKey = idempotencyKey || derivedKeys?.idempotencyKey || null;
+  const requestId = boundRequestId || derivedKeys?.requestId
+    || (effectiveIdempotencyKey ? await requestIdForIdempotencyKey(effectiveIdempotencyKey) : null)
+    || ("mcp-" + [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join(""));
   let startData = null;
   const taskStub = taskRecordStub(env, task.userId, repo, task.taskId);
   if (!runnerDispatch) {
     const startResponse = await taskStub.fetch("https://task.internal/workspace-exec/start", {
-      method: "POST", body: JSON.stringify({ taskId: task.taskId, repo, toolCallId: callId, requestId, branch: execBranch, snapshotSha: beforeSha, timeoutMs, readOnly: isReadOnlyExec }),
+      method: "POST", body: JSON.stringify({ taskId: task.taskId, repo, toolCallId: callId, requestId, branch: execBranch, snapshotSha: beforeSha, timeoutMs, readOnly: isReadOnlyExec, idempotencyKey: effectiveIdempotencyKey, argsFingerprint: await argsFingerprint({ commands: cmdCheck.commands.map((c) => c.command), patch_blob_sha: patchBlobSha, branch: execBranch }) }),
     });
     startData = await startResponse.json().catch(() => ({}));
+    if (startResponse.status === 409 || startData.error === "idempotency_key_conflict") {
+      return { ok: false, status: 409, error: "idempotency_key_conflict", branch: execBranch, request_id: requestId, idempotency_key: effectiveIdempotencyKey, logs: ["idempotency_key_conflict"] };
+    }
     if (!startResponse.ok) return { ok: false, status: "failed", error: startData.error || "workspace_exec_schedule_failed_http_" + startResponse.status, branch: execBranch, request_id: requestId, logs: ["workspace_exec_schedule_failed"] };
-    if (startData.alreadyStarted) return { ok: false, status: "pending", error: "workspace_exec_already_started", request_id: startData.requestId || requestId, logs: ["相同执行调用已在运行，本次未重复派发。"] };
   }
-  const claim = await registerRunnerClaim(env, { ...task, branch: execBranch }, callId);
+  const alreadyStarted = Boolean(startData?.alreadyStarted);
+  const claim = alreadyStarted ? { ok: true, claimId: "", tenantKey: "" } : await registerRunnerClaim(env, { ...task, branch: execBranch }, callId);
   if (!claim?.ok) {
     const reason = claim?.reason || "runner_claim_failed";
     if (!runnerDispatch) await taskStub.fetch("https://task.internal/workspace-exec/finish", {
@@ -413,16 +400,19 @@ export async function executeWorkspaceTool({
     }).catch(() => {});
     return { ok: false, status: "failed", error: reason, branch: execBranch, request_id: requestId, logs: [claim?.message || reason] };
   }
-  const startEvents = [{ type: "exec.started", data: { toolCallId: callId, branch: execBranch, readOnly: isReadOnlyExec, commands: cmdCheck.commands.map((c) => c.command) } }];
-  const startPersist = await appendTaskEvents(env, task, startEvents);
+  const startEvents = alreadyStarted ? [] : [{ type: "exec.started", data: { toolCallId: callId, branch: execBranch, readOnly: isReadOnlyExec, read_only: isReadOnlyExec, execution_path: "runner", commands: cmdCheck.commands.map((c) => c.command) } }];
+  const startPersist = startEvents.length ? await appendTaskEvents(env, task, startEvents) : null;
   if (startPersist && startPersist.ok === false) warnings.push({ code: startPersist.error || "event_persist_failed", message: startPersist.message || "事件日志持久化失败。" });
   let execResult;
+  const dispatchStartedMs = Date.now();
   try {
-    execResult = await dispatch({
+    execResult = alreadyStarted
+      ? await waitForWorkspaceExecState({ stub: taskStub, toolCallId: callId, timeoutMs, snapshotSha: beforeSha, signal, onCancelRun: (runId) => callGithubMcpTool(env, "cancel_run", { repo, run_id: runId }, scope) })
+      : await dispatch({
       repo, branch: execBranch, readOnly: isReadOnlyExec, taskId: task.taskId, toolCallId: callId, requestId,
       claimId: claim?.ok ? claim.claimId : "", tenantKey: claim?.ok ? claim.tenantKey : "",
-      commands: cmdCheck.commands, timeoutMs, timeoutSec, snapshotSha: beforeSha, patchBlobSha, signal,
-    });
+        commands: cmdCheck.commands, timeoutMs, timeoutSec, snapshotSha: beforeSha, patchBlobSha, signal,
+      });
   } catch (error) {
     const detail = String(error instanceof Error ? error.message : error || "workspace_dispatch_failed").slice(0, 240);
     execResult = {
@@ -432,17 +422,18 @@ export async function executeWorkspaceTool({
       changedPaths: [],
       logs: [detail || "workspace_dispatch_failed"],
     };
-    if (!runnerDispatch) {
+    if (!runnerDispatch && !alreadyStarted) {
       await taskRecordStub(env, task.userId, repo, task.taskId).fetch("https://task.internal/workspace-exec/finish", {
         method: "POST", body: JSON.stringify({ toolCallId: callId, status: "failed", error: detail || "workspace_dispatch_failed" }),
       }).catch(() => {});
     }
   }
-  if (!runnerDispatch && ["timed_out", "cancelled", "failed"].includes(execResult?.status)) {
+  if (!runnerDispatch && !alreadyStarted && ["timed_out", "cancelled", "failed"].includes(execResult?.status)) {
     await taskStub.fetch("https://task.internal/workspace-exec/finish", {
       method: "POST", body: JSON.stringify({ toolCallId: callId, status: execResult.status, error: execResult.error || execResult.status }),
     }).catch((error) => console.error("workspace_exec_terminal_persist_failed", task.taskId, callId, String(error?.message || error)));
   }
+  const runnerElapsedMs = Date.now() - dispatchStartedMs;
   let cancelled = execResult?.status === "cancelled";
   if (execResult?.status === "timed_out" && execResult?.runId) {
     try { await callGithubMcpTool(env, "cancel_run", { repo, run_id: Number(execResult.runId) }, scope); cancelled = true; }
@@ -467,7 +458,7 @@ export async function executeWorkspaceTool({
   const endPersist = await appendTaskEvents(env, task, [
     ...realWarnings.map((w) => ({ type: "stream.warning", data: { toolCallId: callId, code: w.code, message: w.message } })),
     ...(fallbackLines.length ? [{ type: "output", data: { toolCallId: callId, stream: "log", tail: true, partialRecovery: streamed.received > 0, lines: fallbackLines } }] : []),
-    { type: "exec.finished", data: { toolCallId: callId, requestId, status: execStatus, durationMs: Date.now() - execStartedMs, afterSha, changedPaths, streamBatches: Number(execResult?.streamBatches) || 0, runId: execResult?.runId || null, runUrl: execResult?.runUrl || null } },
+    { type: "exec.finished", data: { toolCallId: callId, requestId, status: execStatus, durationMs: Date.now() - execStartedMs, dispatch_ms: dispatchStartedMs - execStartedMs, runner_ms: runnerElapsedMs, return_ms: Math.max(0, Date.now() - execStartedMs - runnerElapsedMs - (dispatchStartedMs - execStartedMs)), execution_path: "runner", read_only: isReadOnlyExec, ...(alreadyStarted ? { deduplicated: true } : {}), before_sha: beforeSha, afterSha, changedPaths, streamBatches: Number(execResult?.streamBatches) || 0, runId: execResult?.runId || null, runUrl: execResult?.runUrl || null } },
   ]);
   if (endPersist && endPersist.ok === false) { const w = { code: endPersist.error || "event_persist_failed", message: endPersist.message || "事件日志持久化失败。" }; warnings.push(w); realWarnings.push(w); }
   const streamWarningText = realWarnings.length ? [...new Set(realWarnings.map((w) => w.message))].join("；") : null;
@@ -479,7 +470,13 @@ export async function executeWorkspaceTool({
     actor_id: actorId, agent_provider: providerName, tool_call_id: callId, tool_name: toolName,
     branch: execBranch, before_sha: beforeSha, after_sha: afterSha, changed_paths: changedPaths,
     snapshot_id: snap?.snapshot_id || null, exec_status: execStatus, read_only: isReadOnlyExec,
-    request_id: requestId, ...(execResult?.runId ? { run_id: execResult.runId } : {}),
+    execution_path: "runner", duration_ms: Date.now() - execStartedMs, runner_ms: runnerElapsedMs,
+    ...(alreadyStarted ? { deduplicated: true } : {}),
+    ...(effectiveIdempotencyKey ? { idempotency_key: effectiveIdempotencyKey } : {}),
+    request_id: requestId, execution_path: "runner", duration_ms: Date.now() - execStartedMs, runner_ms: runnerElapsedMs,
+    ...(effectiveIdempotencyKey ? { idempotency_key: effectiveIdempotencyKey } : {}),
+    ...(alreadyStarted ? { deduplicated: true, idempotent_replay: true } : {}),
+    ...(execResult?.runId ? { run_id: execResult.runId } : {}),
     ...(cancelled ? { cancelled: true } : {}),
   });
   return {
@@ -488,7 +485,10 @@ export async function executeWorkspaceTool({
     snapshot_id: snap?.snapshot_id || null, before_sha: beforeSha, after_sha: afterSha,
     changed_paths: changedPaths, status: execStatus, read_only: isReadOnlyExec,
     ...(branchFallback ? { branch_fallback: branchFallback } : {}),
-    request_id: requestId, ...(execResult?.runId ? { run_id: execResult.runId } : {}),
+    request_id: requestId, execution_path: "runner", duration_ms: Date.now() - execStartedMs, runner_ms: runnerElapsedMs,
+    ...(effectiveIdempotencyKey ? { idempotency_key: effectiveIdempotencyKey } : {}),
+    ...(alreadyStarted ? { deduplicated: true, idempotent_replay: true } : {}),
+    ...(execResult?.runId ? { run_id: execResult.runId } : {}),
     ...(cancelled ? { cancelled: true } : {}),
     run_url: execResult?.runUrl || null, stream_batches: Number(execResult?.streamBatches) || 0,
     error: execResult?.error || null,

@@ -74,18 +74,30 @@ function upsertStep(state, key, patch) {
   if (!step) {
     step = {
       key, toolCallId: patch.toolCallId || "", kind: patch.kind || "", tool: patch.tool || "", query: patch.query || "", title: "", status: "pending",
-      durationMs: null, startedAt: patch.startedAt || Date.now(), finishedAt: null,
+      durationMs: null, durationFromExec: false, startedAt: patch.startedAt || Date.now(), finishedAt: null,
       lines: [], seenBatches: new Set(), seenLines: new Set(), branch: "", commitSha: "", path: "",
       additions: null, deletions: null, url: null, exitCode: undefined,
     };
     state.steps.push(step);
   }
-  Object.assign(step, patch);
+  // startedAt only ever moves earlier; durationMs only accepts a real
+  // (non-null) value, and an exec.finished duration outranks later
+  // helper events (e.g. command.finished without durationMs must not
+  // erase it and force a recompute from a shifted start).
+  const { startedAt, durationMs, durationSource, ...rest } = patch;
+  Object.assign(step, rest);
+  if (Number.isFinite(startedAt)) step.startedAt = Math.min(step.startedAt || startedAt, startedAt);
+  if (Number.isFinite(durationMs) && !(step.durationFromExec && durationSource !== "exec")) {
+    step.durationMs = durationMs;
+    if (durationSource === "exec") step.durationFromExec = true;
+  }
   if (step.status === "completed" || step.status === "failed") {
     if (!step.finishedAt) step.finishedAt = Date.now();
     if (step.durationMs === null && step.startedAt) step.durationMs = Math.max(0, step.finishedAt - step.startedAt);
   }
-  if (!Number.isFinite(state.turnStartedAt)) state.turnStartedAt = step.startedAt;
+  if (Number.isFinite(step.startedAt)) {
+    state.turnStartedAt = Number.isFinite(state.turnStartedAt) ? Math.min(state.turnStartedAt, step.startedAt) : step.startedAt;
+  }
   return step;
 }
 function findStepForOutput(state, callId, index) { const cmdKey = `cmd:${callId}:${index}`; let step = state.steps.find((i) => i.key === cmdKey); if (step) return step; if (callId) { step = state.steps.find((i) => i.key === `exec:${callId}`) || state.steps.find((i) => i.key === `tool:${callId}`); return step || upsertStep(state, cmdKey, { toolCallId: callId, kind: "command", title: "", status: "in_progress" }); } return null; }
@@ -199,11 +211,11 @@ export function reduceTaskEvent(state, event) {
     const idx = data.index ?? 0;
     upsertStep(state, `cmd:${call}:${idx}`, {
       toolCallId: call, status: data.exitCode === 0 && !data.timedOut ? "completed" : "failed",
-      exitCode: data.exitCode, durationMs: data.durationMs ?? null, finishedAt: atMs,
+      exitCode: data.exitCode, durationMs: data.durationMs ?? null, durationSource: "command", finishedAt: atMs,
     });
   } else if (event.type === "exec.finished") {
     const key = state.execCommandCounts?.[call] === 1 ? `cmd:${call}:0` : `exec:${call}`;
-    const patch = { toolCallId: call, status: data.status === "completed" ? "completed" : "failed", durationMs: data.durationMs ?? null, finishedAt: atMs };
+    const patch = { toolCallId: call, status: data.status === "completed" ? "completed" : "failed", durationMs: data.durationMs ?? null, durationSource: "exec", finishedAt: atMs };
     if (data.afterSha) patch.commitSha = String(data.afterSha).slice(0, 8);
     if (data.runUrl) patch.url = data.runUrl;
     upsertStep(state, key, patch);
@@ -215,7 +227,7 @@ export function reduceTaskEvent(state, event) {
     state.finishedAt = isPanelFinished(state.status, state.deployStatus, state.lastTurnStatus) ? (event.at || new Date().toISOString()) : null;
     if (state.finishedAt) finalizeRunningSteps(state, atMs);
   } else if (event.type === "step") {
-    upsertStep(state, `step:${data.id}`, { toolCallId: call, title: data.title || t("bgStepFallback"), status: data.status || "pending", durationMs: data.durationMs ?? null, startedAt: atMs });
+    upsertStep(state, `step:${data.id}`, { toolCallId: call, title: data.title || t("bgStepFallback"), status: data.status || "pending", durationMs: data.durationMs ?? null, durationSource: "step", startedAt: atMs });
   } else if (event.type === "ci" || event.type === "deploy") {
     const done = data.status === "completed" && (data.conclusion || "success") === "success";
     if (event.type === "deploy") {
@@ -262,7 +274,7 @@ export function reduceTaskEvent(state, event) {
     const status = event.type.endsWith("requested") ? "in_progress" : event.type.endsWith("approved") ? "completed" : "failed";
     upsertStep(state, `approval:${call || event.seq}`, { toolCallId: call, title: `[${tag}] ${data.tool || data.command || "写操作"}`, status, startedAt: atMs });
   } else if (event.type === "thought") {
-    upsertStep(state, `thought:${call || event.seq}`, { toolCallId: call, kind: "thought", title: stripAnsi(data.text || ""), status: "completed", durationMs: data.durationMs ?? 1000, startedAt: atMs, finishedAt: atMs });
+    upsertStep(state, `thought:${call || event.seq}`, { toolCallId: call, kind: "thought", title: stripAnsi(data.text || ""), status: "completed", durationMs: data.durationMs ?? 1000, durationSource: "thought", startedAt: atMs, finishedAt: atMs });
   } else if (event.type === "assistant.delta") {
     state.streamingText = (state.streamingText || "") + String(data.text || "");
   } else if (event.type === "task.spawned") {
@@ -454,42 +466,4 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     hasWork: (taskId) => Boolean(states.get(taskId)?.steps?.length),
     close: (taskId) => streams.close?.(taskId), closeAll: () => { streams.closeAll?.(); if (timer) { clearInterval(timer); timer = null; } openState.clear(); openStepsByTask.clear(); }, discover: async () => {},
   };
-}
-export function createDocAttachmentCard(file = {}) {
-  const path = String(file.path || file.name || "document.md"), name = String(file.name || path.split("/").pop() || "document.md"), content = String(file.content ?? "");
-  const card = el("div", "doc-attach-card"), head = el("div", "doc-attach-head"); head.append(el("span", "doc-attach-name", name));
-  if (typeof file.additions === "number" || typeof file.deletions === "number") head.append(el("span", "doc-attach-stat", "+" + (file.additions ?? 0) + " -" + (file.deletions ?? 0)));
-  const actions = el("div", "doc-attach-actions"), toggleBtn = el("button", "doc-attach-btn", "展开"), dlBtn = el("button", "doc-attach-btn", "下载");
-  toggleBtn.type = "button"; dlBtn.type = "button"; actions.append(toggleBtn, dlBtn); head.append(actions);
-  const shortText = content.length > 240 ? content.slice(0, 240) + "…" : content, preview = el("pre", "doc-attach-preview", shortText);
-  let expanded = false;
-  toggleBtn.addEventListener("click", () => { expanded = !expanded; preview.textContent = expanded ? content : shortText; preview.classList?.toggle?.("expanded", expanded); toggleBtn.textContent = expanded ? "收起" : "展开"; });
-  dlBtn.addEventListener("click", () => { if (typeof Blob !== "function" || typeof URL?.createObjectURL !== "function") return; const url = URL.createObjectURL(new Blob([content], { type: "text/plain;charset=utf-8" })), a = el("a", ""); a.href = url; a.download = name; document.body?.append?.(a); a.click?.(); a.remove?.(); setTimeout(() => URL.revokeObjectURL?.(url), 1000); });
-  card.append(head, preview); return card;
-}
-export function enhanceMarkdownTables(root) {
-  if (!root?.children) return root;
-  const isSep = (r) => /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(r);
-  const cells = (r) => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
-  for (const child of [...root.children]) {
-    if (String(child.tagName || child.tag || "").toLowerCase() !== "p") continue;
-    const raw = String(child.textContent || ""), lines = raw.split("\n");
-    if (lines.length < 3 || !lines[0].includes("|") || !isSep(lines[1])) continue;
-    const table = el("table", "md-table"), thead = el("thead"), htr = el("tr");
-    for (const c of cells(lines[0])) htr.append(el("th", "", c)); thead.append(htr); table.append(thead);
-    const tbody = el("tbody");
-    for (let i = 2; i < lines.length; i += 1) { if (!lines[i].includes("|")) break; const tr = el("tr"); for (const c of cells(lines[i])) tr.append(el("td", "", c)); tbody.append(tr); }
-    table.append(tbody);
-    if (typeof child.replaceWith === "function") child.replaceWith(table); else { const idx = root.children.indexOf(child); if (idx !== -1) root.children[idx] = table; }
-  }
-  return root;
-}
-export function enhanceAssistantMessage(msgEl, generatedFiles = []) {
-  if (!msgEl) return msgEl;
-  const body = msgEl.querySelector?.(".msg-body"); if (body) enhanceMarkdownTables(body);
-  if (Array.isArray(generatedFiles) && generatedFiles.length) {
-    const cards = generatedFiles.map((f) => createDocAttachmentCard(f));
-    if (body?.after) body.after(...cards); else msgEl.append?.(...cards);
-  }
-  return msgEl;
 }

@@ -405,12 +405,13 @@ test("frontend renders #thread-binding-bar and forwards rootThreadId", () => {
   assert.ok(api.includes("storedConversationId"));
   assert.ok(app.includes("storedConversationId(repo())"));
   assert.ok(app.includes("params.get(\"thread\")"));
+  const switchModule = readFileSync(join(REPO_ROOT, "frontend/js/conversation-switch.mjs"), "utf8");
   assert.ok(app.includes("syncThreadBindingBar") && app.includes("rootThreadId"));
-  assert.ok(app.includes("conversationThreadId = task.conversationThreadId || task.taskId"));
-  assert.ok(app.includes("onNewChat: () => { clearConversation(); activeChatThreadId = startNewConversation(repo());"));
-  assert.ok(app.includes("clearConversation(); activeChatThreadId = startNewConversation(target); rootThreadId = activeChatThreadId;"), "explicit home composer creation must bind the generated ID before sending");
+  assert.ok(switchModule.includes("conversationThreadId = task.conversationThreadId || task.taskId"));
+  assert.ok(app.includes("onNewChat: () => newConversation()"));
+  assert.ok(app.includes("clearConversation(); setRepo(target); activeChatThreadId = startNewConversation(target); rootThreadId = activeChatThreadId;"), "explicit home composer creation must bind the generated ID before sending");
   assert.ok(app.includes("function enterRepoThread(text, target) { if (currentTask || activeChatThreadId || activeChatThread)"));
-  assert.ok(app.includes("mergeConversationMessages(rootThread.messages, latest.messages)"));
+  assert.ok(switchModule.includes("mergeConversationMessages(rootThread.messages, latest.messages)"));
   assert.ok(app.includes("result.toolCache?.status === \"hit\""));
   assert.equal(isTerminalStatus("CHAT"), true);
   assert.ok(app.includes("toolCache"));

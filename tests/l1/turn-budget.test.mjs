@@ -1,16 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { clearTurnCaches, createTurn, instrumentEnv, nearLimit, rotationFor, runTurn, scrubEndpoints } from "../../src/shared/turn-budget.mjs";
-import { clearStoredConversationId, conversationFor, storedConversationId, startNewConversation, withConversation } from "../../frontend/js/api.mjs";
+import { clearStoredConversationId, storedConversationId, startNewConversation, withConversation } from "../../frontend/js/api.mjs";
 
-test("same conversation id is reused until the plus action starts a new one", () => {
-  const first = conversationFor("o/r").conversationId;
-  assert.equal(conversationFor("o/r").conversationId, first);
+test("stored conversation id is per-repo until a new conversation starts", () => {
+  const first = startNewConversation("o/r");
   assert.equal(storedConversationId("o/r"), first);
-  const otherRepo = conversationFor("o/other").conversationId;
-  startNewConversation("o/r");
-  assert.notEqual(conversationFor("o/r").conversationId, first);
-  assert.equal(conversationFor("o/other").conversationId, otherRepo);
+  const otherRepo = startNewConversation("o/other");
+  const second = startNewConversation("o/r");
+  assert.notEqual(second, first);
+  assert.equal(storedConversationId("o/r"), second);
+  assert.equal(storedConversationId("o/other"), otherRepo);
 });
 
 test("tool list is cached and custom GitHub fetches are counted per turn", async () => {
@@ -100,15 +100,25 @@ test("three consecutive sends remain in one conversation", async () => {
 });
 
 test("deleted conversation ids can be cleared without affecting other repositories", () => {
-  const first = conversationFor("o/clear").conversationId;
-  const other = conversationFor("o/keep").conversationId;
+  const first = startNewConversation("o/clear");
+  const other = startNewConversation("o/keep");
   clearStoredConversationId("o/clear");
   assert.equal(storedConversationId("o/clear"), null);
   assert.equal(storedConversationId("o/keep"), other);
-  assert.notEqual(conversationFor("o/clear").conversationId, first);
+  assert.notEqual(startNewConversation("o/clear"), first);
 });
 
-
+test("withConversation writes stored id only when the caller confirms it is still current", async () => {
+  const id = startNewConversation("o/epoch");
+  clearStoredConversationId("o/epoch");
+  const send = async (payload) => ({ threadId: payload.threadId });
+  await withConversation("o/epoch", null, { threadId: id, conversationId: id }, send);
+  assert.equal(storedConversationId("o/epoch"), null, "no confirmation, no stored-id rewrite");
+  await withConversation("o/epoch", null, { threadId: id, conversationId: id, isCurrent: () => false }, send);
+  assert.equal(storedConversationId("o/epoch"), null, "stale epoch must not rewrite stored id");
+  await withConversation("o/epoch", null, { threadId: id, conversationId: id, isCurrent: () => true }, send);
+  assert.equal(storedConversationId("o/epoch"), id);
+});
 
 test("task continuation also requires a valid conversation ID before invoking the request", async () => {
   let invoked = false;

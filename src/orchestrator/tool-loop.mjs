@@ -1,27 +1,22 @@
 import { callGithubMcpTool } from "../tools/github.mjs";
 import {
-  assertWriteCompletionEvidence,
   buildTerminalToolSpec,
-  classifyMcpTool,
   mountMcpTools,
   normalizePrArgs,
   parseMcpToolObject,
   requiredCapabilityForTool,
   summarizeToolPayload,
-  verifyMcpWriteReadback,
 } from "../tools/mcp-catalog.mjs";
 import { updateTaskRecord, getTaskRecord } from "../workflow/task-store.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
 import { isReadOnlyCommandBatch, validateCommandBatch } from "../workspace/command-policy.mjs";
 import { executeWorkspaceTool } from "../workspace/executor.mjs";
 import { authorize } from "./principal.mjs";
-import { githubAppAccess } from "./github-app.mjs";
 import { buildPendingAction } from "./pending-action.mjs";
 import { commandNeedsImpactConfirmation, isDeploymentCommand } from "./command-confirmation.mjs";
 import { buildApprovalCard } from "./approval-card.mjs";
 import { json } from "../shared/http.mjs";
 import {
-  READBACK_TOOL_MAP,
   emitThreadEvents,
   extractReadOutcome,
   extractTargetMeta,
@@ -32,6 +27,7 @@ import {
 } from "./tool-loop-helpers.mjs";
 import { getLatestEventSeq, enforceExecutionEvidence } from "./evidence-gate.mjs";
 import { raceWithCancel } from "./cancel-race.mjs";
+import { ensureCallIds, foldToolCalls, TurnReadCache } from "./tool-loop-dedup.mjs";
 export { emitThreadEvents };
 const MAX_TOOL_ROUNDS = 6;
 // Single agent loop: mount all allowed tools on every turn and let the model decide.
@@ -93,7 +89,7 @@ export async function runChatToolLoop({
   await safeAudit(env, targetTask, "mcp.tools.mounted", { count: allTools.length, cache: toolCache.status, diagnostics: mountDiagnostics });
   const sysPrompt = [
     "你是 OpenManus 工程助手，已挂载 my-github-mcp 工具与 workspace_exec。当前仓库：" + (repo || "未选择") + (boundBranch ? "；分支：" + boundBranch : "；默认分支：main") + "。",
-    "规则：1.闲聊/通用问答直接答，不调工具。2.查 PR/分支/文件/Issue/CI 直接调工具取真实数据，勿编造。3.只读命令（git branch/status/diff、ls、cat）直接调 workspace_exec，无需批准。4.写操作/部署/变更命令直接调工具触发批准卡片，未经批准与执行结果勿称已完成。5.仅存在真歧义时简短自然追问，不用菜单话术。",
+    "规则：1.闲聊/通用问答直接答，不调工具。2.查 PR/分支/文件/Issue/CI 直接调工具取真实数据，勿编造。3.只读查询优先用 direct 工具（list_branches/get_branch/list_commits/get_commit/compare_commits/list_directory/get_file_range 等），不要为 git branch/log/show/diff/ls/cat 这类只读命令调 workspace_exec；仅当 direct 工具覆盖不了（如 git status、grep、测试）才用 workspace_exec 只读命令，无需批准。相同只读调用不要重复发。4.写操作/部署/变更命令直接调工具触发批准卡片，未经批准与执行结果勿称已完成。5.仅存在真歧义时简短自然追问，不用菜单话术。",
     "6.全程说人话：动手前先简短说打算做什么，关键节点插一句进展，干完用自然语言汇报结果和判断；严禁模板复述句式，严禁把原始输出/大段日志/ANSI 贴进正文（完整日志收在折叠摘要行里）。7.生成文档/文件时只用自然语言概述，严禁把整篇文档正文贴进回复（文件以附件卡挂正文下方）。",
     continuityBlock ? "\n上下文：\n" + continuityBlock : "",
   ].filter(Boolean).join("\n");
@@ -104,6 +100,31 @@ export async function runChatToolLoop({
   ];
   const turnStartSeq = await getLatestEventSeq(env, targetTask);
   const executedCalls = [], generatedFiles = [];
+  const readCache = new TurnReadCache();
+  let staleRounds = 0;
+  const augmentContent = (content, extra) => {
+    try {
+      const parsed = JSON.parse(content);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return JSON.stringify({ ...parsed, ...extra });
+      return JSON.stringify({ ...extra, result: parsed });
+    } catch { return JSON.stringify({ ...extra, output: String(content || "") }); }
+  };
+  // Fan a folded group's single result out to each duplicate tool_call_id.
+  const fanoutDuplicates = async (group, msgStart, execStart, modelMs) => {
+    if (!group.duplicates.length) return;
+    const primaryMsg = messages.slice(msgStart).find((m) => m.role === "tool" && m.tool_call_id === group.call.id);
+    const primaryEntry = executedCalls.slice(execStart).find((e) => e.toolCallId === group.call.id);
+    if (!primaryMsg || !primaryEntry) return;
+    for (const dup of group.duplicates) {
+      messages.push({ role: "tool", tool_call_id: dup.id, name: primaryMsg.name, content: augmentContent(primaryMsg.content, { deduplicated: true, note: "与本轮相同调用已折叠，未重复执行，复用其结果。" }) });
+      executedCalls.push({ ...primaryEntry, toolCallId: dup.id, deduplicated: true, durationMs: 0, modelMs });
+      await emitThreadEvents(env, targetTask, [
+        { type: "tool.call.deduplicated", data: { toolCallId: dup.id, tool: primaryMsg.name, ok: primaryEntry.ok, deduplicated: true, sourceToolCallId: group.call.id, durationMs: 0, model_ms: modelMs } },
+        { type: "tool.call.finished", data: { toolCallId: dup.id, tool: primaryMsg.name, ok: primaryEntry.ok, deduplicated: true, durationMs: 0, model_ms: modelMs } },
+      ]);
+      await safeAudit(env, targetTask, "tool.call.deduplicated", { tool_call_id: dup.id, tool_name: primaryMsg.name, source_tool_call_id: group.call.id, deduplicated: true });
+    }
+  };
   let finalReply = "";
   let modelUsed = null;
   let lastPrResult = null;
@@ -111,6 +132,7 @@ export async function runChatToolLoop({
   let terminalFailure = null, mountEventEmitted = false;
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
     if (await checkCancelled()) break; let detail;
+    const modelStartedMs = Date.now();
     try {
       if (typeof provider?.completeDetailed === "function") {
         let roundOffset = 0;
@@ -128,8 +150,9 @@ export async function runChatToolLoop({
       if (err instanceof Error && err.message === "task_cancelled") { cancelled = true; break; }
       throw err;
     }
+    const modelMs = Date.now() - modelStartedMs;
     modelUsed = provider?.lastUsed || modelUsed || (detail?.provider ? { provider: detail.provider, model: detail.model } : null);
-    const toolCalls = Array.isArray(detail?.tool_calls) ? detail.tool_calls : [];
+    const toolCalls = ensureCallIds(detail?.tool_calls, { turnId: turnId || targetTask.taskId, round });
 
     if (!toolCalls.length) {
       const candidateReply = String(detail?.text || "").trim();
@@ -141,12 +164,44 @@ export async function runChatToolLoop({
 
     if (!mountEventEmitted && toolCache.status !== "hit") { mountEventEmitted = true; await emitThreadEvents(env, targetTask, [{ type: "tool.mounted", data: { count: allTools.length, tools: allTools.slice(0, 40).map((t) => t.name), cache: toolCache.status, advertisedCount: mountDiagnostics.advertisedCount, mountedCount: mountDiagnostics.mountedCount, duplicateTools: mountDiagnostics.duplicateTools, filteredTools: mountDiagnostics.filteredTools, missingRequired: mountDiagnostics.missingRequired } }]); }
     messages.push({ role: "assistant", content: detail?.text || "", tool_calls: toolCalls });
-
-    for (const call of toolCalls) {
+    const groups = foldToolCalls(toolCalls);
+    let roundCacheHits = 0;
+    for (const group of groups) {
+      const call = group.call;
+      const msgStart = messages.length, execStart = executedCalls.length;
+      let cacheKey = null;
+      try {
       if (await checkCancelled()) break;
       const toolName = String(call?.name || "").trim();
-      const callId = String(call?.id || ("tc-" + crypto.randomUUID().slice(0, 8)));
+      const callId = String(call?.id || "");
       const spec = toolMap.get(toolName);
+      // Turn read-cache lookup (read MCP tools + read-only workspace_exec).
+      if (spec) {
+        let readArgs = null;
+        if (toolName === "workspace_exec") {
+          const cmds0 = (Array.isArray(call.arguments?.commands) ? call.arguments.commands : (call.arguments?.command ? [call.arguments.command] : [])).map(String).filter(Boolean);
+          const check0 = validateCommandBatch(cmds0);
+          if (check0.ok && !isDeploymentCommand(cmds0[0] || "") && isReadOnlyCommandBatch(check0.commands)) readArgs = { commands: cmds0 };
+        } else if (spec.access === "read") {
+          readArgs = normalizePrArgs(toolName, call.arguments, repo);
+        }
+        if (readArgs) {
+          cacheKey = readCache.key({ userId: user.userId, repo, branch: boundBranch || "main", tool: toolName, args: readArgs });
+          const hit = readCache.get(cacheKey);
+          if (hit) {
+            roundCacheHits += 1;
+            const noProgress = hit.hits >= 2;
+            messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: augmentContent(hit.content, { deduplicated: true, cached: true, ...(noProgress ? { noProgress: true } : {}), note: "复用本轮先前相同只读调用的结果，未重新执行。" + (noProgress ? "重复请求无新信息，请基于已有结果作答，不要再调用相同工具。" : "") }) });
+            executedCalls.push({ ...hit.entry, toolCallId: callId, deduplicated: true, cached: true, durationMs: 0, modelMs });
+            await emitThreadEvents(env, targetTask, [
+              { type: "tool.call.deduplicated", data: { toolCallId: callId, tool: toolName, ok: true, deduplicated: true, cached: true, sourceToolCallId: hit.entry.toolCallId, durationMs: 0, model_ms: modelMs } },
+              { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: true, deduplicated: true, cached: true, durationMs: 0, model_ms: modelMs } },
+            ]);
+            await safeAudit(env, targetTask, "tool.call.deduplicated", { tool_call_id: callId, tool_name: toolName, source_tool_call_id: hit.entry.toolCallId, deduplicated: true, cached: true });
+            continue;
+          }
+        }
+      }
       if (!spec) {
         const errText = "tool_not_mounted:" + toolName;
         await emitThreadEvents(env, targetTask, [
@@ -173,14 +228,14 @@ export async function runChatToolLoop({
         }
         if (!deployCmd && isReadOnlyCommandBatch(cmdCheck.commands)) {
           try {
-            const { res, execBranch, output } = await raceCancel(runReadOnlyWorkspaceExec({
-              env, user, repo, targetTask, boundBranch, callId, commands: cmds, executeWorkspace, runnerDispatch, signal: abortController.signal,
+            const { res, execBranch, output, executionPath, durationMs } = await raceCancel(runReadOnlyWorkspaceExec({
+              env, user, repo, targetTask, boundBranch, callId, commands: cmds, executeWorkspace, callTool, runnerDispatch, signal: abortController.signal, turnId, modelMs,
             }));
-            executedCalls.push({ toolCallId: callId, tool: toolName, args: { commands: cmds }, ok: Boolean(res?.ok), readOnly: true, result: output.slice(0, 500), access: "read" });
+            executedCalls.push({ toolCallId: callId, tool: toolName, args: { commands: cmds }, ok: Boolean(res?.ok), readOnly: true, result: output.slice(0, 500), access: "read", executionPath, durationMs, modelMs, ...(res?.deduplicated ? { deduplicated: true } : {}) });
             const toolError = res?.error || res?.status || "exec_failed";
             messages.push({
               role: "tool", tool_call_id: callId, name: toolName,
-              content: JSON.stringify({ ok: Boolean(res?.ok), terminal: !res?.ok, retryable: false, readOnly: true, branch: execBranch, status: res?.status || "", output, run_url: res?.run_url || null, error: toolError, ...(res?.branch_fallback ? { branchFallback: res.branch_fallback } : {}) }),
+              content: JSON.stringify({ ok: Boolean(res?.ok), terminal: !res?.ok, retryable: false, readOnly: true, branch: execBranch, status: res?.status || "", output, run_url: res?.run_url || null, error: res?.ok ? null : toolError, executionPath, durationMs, ...(res?.deduplicated ? { deduplicated: true } : {}), ...(res?.branch_fallback ? { branchFallback: res.branch_fallback } : {}) }),
             });
             if (!res?.ok) {
               terminalFailure = "workspace_exec 执行失败（" + String(toolError).slice(0, 240) + "）。";
@@ -200,6 +255,7 @@ export async function runChatToolLoop({
           if (terminalFailure) break;
           continue;
         }
+        readCache.invalidate();
         const highImpact = deployCmd || commandNeedsImpactConfirmation(firstCmd);
         const pendingAction = buildPendingAction({
           actionType: "command_confirmation",
@@ -234,6 +290,7 @@ export async function runChatToolLoop({
 
       const normalizedArgs = normalizePrArgs(toolName, call.arguments, repo);
       if (spec.access === "write_gated") {
+        readCache.invalidate();
         const pendingAction = buildPendingAction({
           actionType: "mcp_write_approval",
           knownParams: { toolName, args: normalizedArgs, repo: normalizedArgs.repo || repo, prNumber: normalizedArgs.pr_number || null, branch: boundBranch },
@@ -267,8 +324,9 @@ export async function runChatToolLoop({
       }
 
       // Read-only MCP tool execution with full event stream trail.
+      const readStartedMs = Date.now();
       await emitThreadEvents(env, targetTask, [
-        { type: "tool.call.started", data: { toolCallId: callId, tool: toolName, args: summarizeToolPayload(normalizedArgs, 400) } },
+        { type: "tool.call.started", data: { toolCallId: callId, tool: toolName, read_only: true, execution_path: "direct_api", args: summarizeToolPayload(normalizedArgs, 400) } },
       ]);
       try {
         const cap = requiredCapabilityForTool(toolName);
@@ -284,10 +342,10 @@ export async function runChatToolLoop({
         const readTarget = extractTargetMeta(normalizedArgs, repo);
         const readOutcome = extractReadOutcome(toolName, parsed, readTarget.pr_number);
         await emitThreadEvents(env, targetTask, [
-          { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: true, target: readTarget, ...(readOutcome ? { outcome: readOutcome } : {}), result: preview } },
+          { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: true, read_only: true, execution_path: "direct_api", durationMs: Date.now() - readStartedMs, model_ms: modelMs, target: readTarget, ...(readOutcome ? { outcome: readOutcome } : {}), result: preview } },
         ]);
         if (/^(?:write_file|create_file|update_file|patch_file|edit_file)$/i.test(toolName) && (normalizedArgs?.path || parsed?.path) && (normalizedArgs?.content || parsed?.content)) generatedFiles.push({ path: String(parsed?.path || normalizedArgs?.path), name: String(parsed?.path || normalizedArgs?.path).split("/").pop(), content: String(parsed?.content || normalizedArgs?.content).slice(0, 50000), ...(typeof parsed?.additions === "number" ? { additions: parsed.additions } : {}), ...(typeof parsed?.deletions === "number" ? { deletions: parsed.deletions } : {}) });
-        executedCalls.push({ toolCallId: callId, tool: toolName, args: normalizedArgs, ok: true, result: preview, access: "read" });
+        executedCalls.push({ toolCallId: callId, tool: toolName, args: normalizedArgs, ok: true, result: preview, access: "read", executionPath: "direct_api", durationMs: Date.now() - readStartedMs, modelMs });
         messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify(parsed) });
       } catch (err) {
         if (err instanceof Error && err.message === "task_cancelled") { cancelled = true; break; }
@@ -299,7 +357,19 @@ export async function runChatToolLoop({
         executedCalls.push({ toolCallId: callId, tool: toolName, args: normalizedArgs, ok: false, error: safeErr, access: "read" });
         messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ error: safeErr }) });
       }
+      } finally {
+        // Cache successful reads; fan folded duplicates out to their ids.
+        const entry = executedCalls.slice(execStart).find((e) => e.toolCallId === call.id);
+        const msg = messages.slice(msgStart).find((m) => m.role === "tool" && m.tool_call_id === call.id);
+        if (cacheKey && entry?.ok && msg) readCache.set(cacheKey, { content: msg.content, entry });
+        await fanoutDuplicates(group, msgStart, execStart, modelMs);
+      }
     }
+    if (groups.length && roundCacheHits === groups.length) {
+      staleRounds += 1;
+      if (staleRounds === 1) messages.push({ role: "user", content: "[系统] 上述只读结果与本轮先前完全相同，无新进展。请直接基于已有结果作答，不要再调用相同工具。" });
+      if (staleRounds >= 2 && !terminalFailure && !cancelled) { finalReply = "相同只读调用已重复多次且无新信息，已停止重复执行；请基于已返回的结果判断，或换一个查询方式。"; break; }
+    } else staleRounds = 0;
     if (cancelled || finalReply) break; if (terminalFailure) {
       finalReply = terminalFailure;
       break;
@@ -359,142 +429,4 @@ export async function runChatToolLoop({
   });
 }
 
-export async function executeApprovedMcpWrite({
-  env,
-  user,
-  repo,
-  task,
-  conversationThread,
-  pendingAction,
-  provider,
-  boundPayload = {},
-  persist,
-  callTool = callGithubMcpTool,
-}) {
-  const targetTask = conversationThread || task;
-  const toolName = String(pendingAction?.knownParams?.toolName || "").trim();
-  const args = normalizePrArgs(toolName, pendingAction?.knownParams?.args || {}, repo);
-  const targetRepo = args.repo || repo;
-  if (!toolName || classifyMcpTool(toolName) === "forbidden") {
-    return json({ error: "tool_forbidden", message: "该工具不允许在对话中执行。" }, 403);
-  }
-  const access = await githubAppAccess(env, user, targetRepo);
-  if (!access.ok) return json({ error: access.reason, message: access.message || "仓库授权校验未通过。" }, access.status || 403);
-  const cap = requiredCapabilityForTool(toolName);
-  const resource = { tenantId: user.userId, projectId: targetRepo, resourceId: targetTask.taskId };
-  if (!authorize(user, cap, resource).allowed) {
-    return json({ error: "policy_denied", message: "当前账号没有执行该写操作的权限。" }, 403);
-  }
-
-  const execCallId = "write-" + crypto.randomUUID().slice(0, 8);
-  const writeTarget = extractTargetMeta(args, targetRepo);
-  await emitThreadEvents(env, targetTask, [
-    { type: "tool.approval.approved", data: { toolCallId: execCallId, tool: toolName, target: writeTarget, args: summarizeToolPayload(args, 400) } },
-    { type: "tool.call.started", data: { toolCallId: execCallId, tool: toolName, target: writeTarget, args: summarizeToolPayload(args, 400) } },
-  ]);
-
-  let execResult;
-  try {
-    execResult = await callTool(env, toolName, args, { user });
-    const parsedExec = parseMcpToolObject(execResult);
-    await emitThreadEvents(env, targetTask, [
-      { type: "tool.call.finished", data: { toolCallId: execCallId, tool: toolName, ok: true, target: writeTarget, result: summarizeToolPayload(parsedExec, 500) } },
-    ]);
-  } catch (err) {
-    const safeErr = redactAllSecrets(err instanceof Error ? err.message : String(err), env).slice(0, 240);
-    await emitThreadEvents(env, targetTask, [
-      { type: "tool.call.finished", data: { toolCallId: execCallId, tool: toolName, ok: false, target: writeTarget, error: safeErr } },
-    ]);
-    const failReply = "写操作「" + toolName + "」执行失败，未完成：" + safeErr;
-    const saved = await persist({ reply: failReply, kind: "chat", thread: targetTask, modelUsed: null, pendingAction: null });
-    return json({
-      kind: "chat", reply: failReply, verified: false, pendingAction: null, pendingActionCleared: true,
-      ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
-    }, 502);
-  }
-
-  const verifyCallId = "verify-" + crypto.randomUUID().slice(0, 8);
-  let verification;
-  try {
-    const expectedVerifyTool = READBACK_TOOL_MAP[toolName] || null;
-    if (expectedVerifyTool) {
-      await emitThreadEvents(env, targetTask, [
-        { type: "tool.call.started", data: { toolCallId: verifyCallId, parentToolCallId: execCallId, tool: expectedVerifyTool, target: writeTarget, args: summarizeToolPayload(args, 400) } },
-      ]);
-    }
-    verification = await verifyMcpWriteReadback({ env, toolName, args, scope: { user }, callTool });
-    if (verification.verifyTool) {
-      const readOutcome = extractReadOutcome(verification.verifyTool, verification.data, writeTarget.pr_number);
-      await emitThreadEvents(env, targetTask, [
-        { type: "tool.call.finished", data: { toolCallId: verifyCallId, parentToolCallId: execCallId, tool: verification.verifyTool, ok: verification.verified, target: writeTarget, ...(readOutcome ? { outcome: readOutcome } : {}), result: summarizeToolPayload(verification.data, 500) } },
-      ]);
-    }
-  } catch (err) {
-    const safeErr = redactAllSecrets(err instanceof Error ? err.message : String(err), env).slice(0, 240);
-    verification = { verified: false, verifyTool: "readback", data: null, summary: "回读验证异常：" + safeErr };
-    await emitThreadEvents(env, targetTask, [
-      { type: "tool.call.finished", data: { toolCallId: verifyCallId, parentToolCallId: execCallId, tool: "readback", ok: false, target: writeTarget, error: safeErr } },
-    ]);
-  }
-
-  const gate = assertWriteCompletionEvidence({ toolName, execResult, verification });
-  if (!gate.ok) {
-    const reply = "写操作已调用但未通过回读验证，不能报告完成：" + verification.summary;
-    const saved = await persist({ reply, kind: "chat", thread: targetTask, modelUsed: null, pendingAction: null });
-    return json({
-      kind: "chat", reply, verified: false, verificationError: gate.reason, pendingAction: null, pendingActionCleared: true,
-      ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
-    }, 502);
-  }
-
-  const readbackPr = toolName === "close_pr" || toolName === "merge_pr"
-    ? prObjectFromReadback(verification.data, args.pr_number)
-    : null;
-  let reply = "";
-  if (provider?.complete) {
-    try {
-      const drafted = await provider.complete([
-        { role: "system", content: "根据真实执行和回读验证证据，用简短自然中文告知用户结果。若 verified 为 false 必须明确说明未回读，不得编造或宣称已验证通过。" },
-        { role: "user", content: JSON.stringify({ toolName, args, executionOk: true, verified: Boolean(verification?.verified), verification: verification.summary, pr: readbackPr }) },
-      ], { timeoutMs: 20000 });
-      reply = String(drafted || "").trim();
-    } catch { /* fall back to deterministic evidence reply */ }
-  }
-  if (!reply) reply = "已执行「" + toolName + "」。" + verification.summary;
-
-  const clearedPr = toolName === "close_pr" && readbackPr?.state === "closed";
-  if (clearedPr && targetTask?.taskId && env?.TASKS) {
-    await updateTaskRecord(env, targetTask, null, { boundPr: null, inheritPr: null, pendingAction: null }).catch(() => {});
-  }
-  const isVerified = Boolean(verification?.verified);
-  if (!isVerified && !reply.includes("未回读")) reply = reply + "（未回读）";
-  await safeAudit(env, targetTask, isVerified ? "mcp.write.verified" : "mcp.write.unverified", { toolName, repo: targetRepo, prNumber: args.pr_number || null, verified: isVerified, unverifiedReason: verification?.unverifiedReason || null });
-
-  const latestThread = targetTask?.taskId
-    ? await getTaskRecord(env, user.userId, repo, targetTask.taskId).catch(() => targetTask)
-    : targetTask;
-  const saved = await persist({
-    reply,
-    kind: "chat",
-    thread: latestThread,
-    modelUsed: provider?.lastUsed || null,
-    pendingAction: null,
-    boundPr: clearedPr ? null : (readbackPr || undefined),
-  });
-  return json({
-    kind: "chat",
-    reply,
-    verified: isVerified,
-    ...(!isVerified ? { unverified: true, unverifiedReason: verification?.unverifiedReason || "readback_not_verified" } : {}),
-    verification: { tool: verification.verifyTool, summary: verification.summary },
-    pendingAction: null,
-    pendingActionCleared: true,
-    toolCalls: [
-      { toolCallId: execCallId, tool: toolName, args, ok: true, access: "write_gated" },
-      ...(verification.verifyTool ? [{ toolCallId: verifyCallId, tool: verification.verifyTool, ok: true, access: "read" }] : []),
-    ],
-    ...boundPayload,
-    ...(clearedPr ? { boundPr: null, boundPrCleared: true } : readbackPr ? { boundPr: readbackPr } : {}),
-    ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
-  });
-}
+export { executeApprovedMcpWrite } from "./tool-loop-write.mjs";

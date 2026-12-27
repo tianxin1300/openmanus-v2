@@ -51,7 +51,7 @@ test("task card stream stays open during awaiting-approval CI pending and repain
   assert.equal(streamFinished({ status: "AWAITING_APPROVAL", ci: { status: "completed", conclusion: "success" } }), true);
   assert.doesNotMatch(source, /setTimeout\(resolve, 2500\)|async function poll\(/);
   assert.match(source, /onTaskEvent: \(taskId, taskRepo, event\) => \{[\s\S]*event\?\.type === "assistant\.delta"/);
-  assert.match(source, /api\.task\(taskId, taskRepo\)\.then\(\(task\) => \{ if \(currentTask\?\.taskId === taskId\) paint\(task, \{ notify: true \}\)/);
+  assert.match(source, /api\.task\(taskId, taskRepo\)\.then\(\(task\) => \{ if \(switcher\.isCurrent\(epoch\) && currentTask\?\.taskId === taskId\) paint\(task, \{ notify: true \}\)/);
   assert.match(progress, /approve\.disabled = awaiting && !ciReady/);
   assert.match(progress, /setVisible\(approve, awaiting && !approved && ciReady\)/);
 });

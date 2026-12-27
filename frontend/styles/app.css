@@ -1275,6 +1275,22 @@ html, body { font-size: var(--base-font-size); background: var(--bg); }
 }
 .plugin-item strong { font-size: 13.5px; font-weight: 500; }
 
+/* Conversation loading skeleton: solid blocks, no translucent overlay */
+.conversation-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 12px 2px;
+}
+.skeleton-bar {
+  height: 16px;
+  border-radius: 6px;
+  background: var(--surface-elevated);
+}
+.skeleton-bar-wide { width: 82%; }
+.skeleton-bar-mid { width: 58%; }
+.skeleton-bar-narrow { width: 38%; align-self: flex-end; background: var(--surface-user); }
+
 /* Blank welcome empty state */
 .welcome.welcome-blank { min-height: 20dvh; padding: 0; margin: 0; }
 

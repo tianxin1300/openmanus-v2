@@ -26,9 +26,9 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
   if (body.actionId && String(body.actionId) !== String(pendingAction.actionId || "")) {
     return json({ error: "approval_action_mismatch", message: "审批卡片已过期或与当前待办不匹配，请刷新对话后重试。" }, 409);
   }
-  const now = new Date().toISOString();
   const baseCard = pendingAction.approvalCard || null;
   const persistDecision = async ({ reply, kind = "chat", thread, modelUsed = null, pendingAction: nextPending = null, boundPr }) => {
+    const now = new Date().toISOString();
     const target = thread || task;
     const messages = [...(Array.isArray(target.messages) ? target.messages : []), { role: "assistant", content: reply, kind, modelUsed, at: now }];
     const patch = {
@@ -46,7 +46,7 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
       { type: "tool.approval.rejected", data: { actionId: pendingAction.actionId, tool: toolLabel } },
     ]);
     const reply = "已拒绝执行「" + toolLabel + "」，未对仓库或 PR 做任何修改。";
-    const resolvedCard = baseCard ? { ...baseCard, status: "rejected", resolvedAt: now } : null;
+    const resolvedCard = baseCard ? { ...baseCard, status: "rejected", resolvedAt: new Date().toISOString() } : null;
     const saved = await persistDecision({ reply, kind: "chat", pendingAction: null });
     return json({
       kind: "chat",
@@ -84,7 +84,7 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
       conversationThread: task,
       pendingAction,
       provider,
-      boundPayload: { approvalCard: baseCard ? { ...baseCard, status: "approved", resolvedAt: now } : null, decision: "approve" },
+      boundPayload: { approvalCard: baseCard ? { ...baseCard, status: "approved", resolvedAt: new Date().toISOString() } : null, decision: "approve" },
       persist: persistDecision,
       callTool: options.callTool,
     });
@@ -118,7 +118,7 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
       ok: execResult.status < 400,
       decision: "approve",
       reply: execResult.reply,
-      approvalCard: baseCard ? { ...baseCard, status: "approved", resolvedAt: now } : null,
+      approvalCard: baseCard ? { ...baseCard, status: "approved", resolvedAt: new Date().toISOString() } : null,
       pendingAction: null,
       pendingActionCleared: true,
       ...(exec ? { commandExecution: { status: exec.status, runId: exec.run_id, runUrl: exec.run_url, changedPaths: exec.changed_paths || [], output: outputLines.join("\n") } } : {}),

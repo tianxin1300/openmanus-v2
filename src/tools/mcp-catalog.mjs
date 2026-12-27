@@ -158,7 +158,7 @@ export async function mountMcpTools(env, { listSpecs = listMcpToolSpecs } = {}) 
 export function buildTerminalToolSpec() {
   return {
     name: "workspace_exec",
-    description: "Run an allowlisted command via workspace-runner and stream output to the terminal panel. Read-only commands (e.g. git branch --show-current, git status, git diff, ls, cat) execute directly without approval or creating a branch. Mutating or deployment commands open an approval card.",
+    description: "Run an allowlisted command and stream output to the terminal panel. Prefer direct read tools (list_branches, get_branch, list_commits, get_commit, compare_commits, list_directory, get_file_range) for branch/log/show/diff/ls/cat queries; do not use workspace_exec for those. Use workspace_exec only for commands direct tools cannot cover (e.g. git status, grep, tests). Read-only commands execute without approval; mutating or deployment commands open an approval card. Never repeat an identical read call in the same turn.",
     inputSchema: {
       type: "object",
       properties: {

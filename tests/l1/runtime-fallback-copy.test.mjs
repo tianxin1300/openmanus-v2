@@ -86,3 +86,26 @@ test("task cancellation receipt remains derived from the actual task state and c
   assert.match(receipt, /code\/runtime-intent-longdoc-unification/);
   assert.match(receipt, /src\/orchestrator\/running-message\.mjs/);
 });
+
+test("task_cancelled and task_update_conflict never reach the UI as raw codes", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const [code, pattern] of [
+      ["task_cancelled", /任务已取消/],
+      ["task_update_conflict", /任务状态刚刚被更新/],
+    ]) {
+      globalThis.fetch = async () => new Response(
+        JSON.stringify({ error: code, message: code }),
+        { status: 409, headers: { "content-type": "application/json" } },
+      );
+      await assert.rejects(api.task("t-1", "o/r"), (error) => {
+        assert.match(error.message, pattern);
+        assert.doesNotMatch(error.message, /task_cancelled|task_update_conflict/);
+        assert.equal(error.code, code);
+        return true;
+      });
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

@@ -52,7 +52,7 @@ function mergeHistory(chainNewestFirst) {
       combined.push({ role: m.role === "assistant" ? "assistant" : "user", content: m.content.slice(0, 4000), at: m.at || "", order: order++ });
     }
   }
-  combined.sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0) || a.order - b.order);
+  combined.sort((a, b) => a.order - b.order);
   const picked = [];
   let chars = 0;
   for (let i = combined.length - 1; i >= 0 && picked.length < MAX_HISTORY_MESSAGES; i--) {

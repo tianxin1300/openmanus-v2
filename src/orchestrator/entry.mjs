@@ -258,8 +258,7 @@ async function persistChatTurn({ env, user, repo, chatTask, existingThread, inst
   if (existingThread) {
     const mergedAtt = [...(existingThread.attachments || []), ...attachments].slice(-8);
     const currentMessages = (existingThread.messages || []).map((item) => turnId && item?.turnId === turnId ? { ...item, deliveryState: "synced" } : item);
-    const isChatReset = existingThread.status === "CANCELLED" && (existingThread.threadType === "chat" || String(existingThread.taskId || "").startsWith("chat-")) && Boolean(turnId) && turnId !== existingThread.cancelledTurnId;
-    return updateTaskRecord(env, existingThread, isChatReset ? "CHAT" : null, { messages: [...currentMessages, ...nextTurns], instruction: userPrompt.slice(0, 140), attachments: mergedAtt, modelUsed, lastTurnId: turnId || null, lastTurnStatus: "complete", lastError: null, ...(isChatReset ? { turnReset: true } : {}), ...metaPatch, updatedAt: now });
+    return updateTaskRecord(env, existingThread, null, { messages: [...currentMessages, ...nextTurns], instruction: userPrompt.slice(0, 140), attachments: mergedAtt, modelUsed, ...(modelUsed?.rotation ? { rotationNoticeKey: `${modelUsed.rotation.from}->${modelUsed.rotation.to}` } : {}), lastTurnId: turnId || null, lastTurnStatus: "complete", lastError: null, ...metaPatch, updatedAt: now });
   }
   return createTaskRecord(env, {
     taskId: chatTask.taskId, parentTaskId: turnMeta.parentTaskId ?? null, threadType: "chat", userId: user.userId, repo, ref: turnMeta.boundBranch || "main",
