@@ -21,17 +21,22 @@ async function deriveAesKey(secret) {
   const material = await crypto.subtle.importKey("raw", enc.encode(secret), "HKDF", false, ["deriveKey"]);
   return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: enc.encode("openmanus-blob-installation-token-v1"), info: enc.encode("my-github-mcp-context-token") }, material, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
 }
-export async function signedBlobHeaders(env, name, args, scope) {
-  if (!["blob_upload_start", "blob_upload_append", "blob_upload_finalize"].includes(name)) return {};
+const SIGNED_MCP_TOOLS = new Set(["blob_upload_start", "blob_upload_append", "blob_upload_finalize", "direct_main_write"]);
+export async function signedMcpHeaders(env, name, args, scope) {
+  if (!SIGNED_MCP_TOOLS.has(name)) return {};
+  if (scope?.directMainWriteSmokeTest === true && name !== "direct_main_write") fail("direct_main_write_smoke_scope_invalid");
   const task = scope?.task;
   const repo = String(args?.repo || "");
   if (!task || typeof task !== "object" || typeof task.userId !== "string" || !task.userId ||
       task.userId !== scope?.user?.userId || typeof task.taskId !== "string" || !task.taskId ||
-      task.repo !== repo || scope.repo !== repo) fail("blob_upload_task_scope_required");
+      task.repo !== repo || scope.repo !== repo) fail("signed_mcp_task_scope_required");
   const access = await githubAppAccessForTask(env, task, repo);
-  return signAuthorizedBlobContext(env, task, repo, access, name, args);
+  return signAuthorizedMcpContext(env, task, repo, access, name, args, scope);
 }
-export async function signAuthorizedBlobContext(env, task, repo, access, name = "blob_upload_start", args = { repo }) {
+export async function signAuthorizedMcpContext(env, task, repo, access, name = "blob_upload_start", args = { repo }, scope = {}) {
+  if (!SIGNED_MCP_TOOLS.has(name)) fail("signed_mcp_tool_not_allowlisted");
+  const smokeFailureInjection = scope?.directMainWriteSmokeTest === true;
+  if (smokeFailureInjection && (name !== "direct_main_write" || env?.DIRECT_MAIN_WRITE_SMOKE_TEST_ENABLED !== "true")) fail("direct_main_write_smoke_test_disabled");
   if (typeof env?.MCP_DISPATCH_TOKEN !== "string" || !env.MCP_DISPATCH_TOKEN) fail("github_mcp_service_token_missing");
   if (!task || typeof task.userId !== "string" || !task.userId || typeof task.taskId !== "string" || !task.taskId || typeof repo !== "string" || task.repo !== repo) fail("blob_upload_task_scope_required");
   if (!access?.ok || typeof access.token !== "string" || !access.token || access.installationId === undefined || access.installationId === null || !String(access.installationId)) fail(access?.reason || "blob_upload_installation_authorization_required");
