@@ -66,10 +66,19 @@ function makeAuditBinding() {
 }
 
 function makeEnv(options = {}) {
-  const env = { ...githubAppTestBindings([REPO]), ...options };
+  const env = { ...githubAppTestBindings([REPO]), GROQ_API_KEY: "fixture-groq-key", ...options };
   env.TASKS = makeTasksBinding(options);
   env.AUDIT = makeAuditBinding();
   return env;
+}
+
+async function withFakeModel(run) {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    if (String(input).includes("api.groq.com")) return Response.json({ choices: [{ message: { content: "继续在原对话中。" } }] });
+    return originalFetch(input, init);
+  };
+  try { return await run(); } finally { globalThis.fetch = originalFetch; }
 }
 
 function chatRecord(taskId, userId = USER.userId) {
@@ -86,15 +95,17 @@ function chatRecord(taskId, userId = USER.userId) {
 test("repro: open an existing conversation, send a turn, and keep the same conversation_id after refresh", async () => {
   const env = makeEnv();
   await createTaskRecord(env, chatRecord(CHAT_ID));
-  const response = await handleChatTurn(new Request("https://v2.example.com/api/chat", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ message: "continue this conversation", repo: REPO, conversationId: CHAT_ID, threadId: CHAT_ID }),
-  }), env, USER);
-  const payload = await response.json();
-  assert.equal(payload.threadId || payload.task?.taskId, CHAT_ID, "server must continue the opened conversation");
-  assert.ok(await getTaskRecord(env, USER.userId, REPO, CHAT_ID), "the original TaskRecord must remain authoritative");
-  assert.equal((await listTaskRecords(env, USER.userId, REPO)).filter((item) => item.taskId === CHAT_ID).length, 1);
+  await withFakeModel(async () => {
+    const response = await handleChatTurn(new Request("https://v2.example.com/api/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "continue this conversation", repo: REPO, conversationId: CHAT_ID, threadId: CHAT_ID }),
+    }), env, USER);
+    const payload = await response.json();
+    assert.equal(payload.threadId || payload.task?.taskId, CHAT_ID, "server must continue the opened conversation");
+    assert.ok(await getTaskRecord(env, USER.userId, REPO, CHAT_ID), "the original TaskRecord must remain authoritative");
+    assert.equal((await listTaskRecords(env, USER.userId, REPO)).filter((item) => item.taskId === CHAT_ID).length, 1);
+  });
 });
 
 test("repro: refresh the conversation list after an index write failure and recover every stored conversation", async () => {
@@ -107,13 +118,15 @@ test("repro: refresh the conversation list after an index write failure and reco
 
 test("repro: missing or invalid conversation_id must not silently create a new conversation", async () => {
   const env = makeEnv();
-  const response = await handleChatTurn(new Request("https://v2.example.com/api/chat", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ message: "continue existing conversation", repo: REPO }),
-  }), env, USER);
-  const payload = await response.json();
-  assert.equal(response.status, 400);
-  assert.equal(payload.error, "conversation_id_required");
-  assert.deepEqual(await listTaskRecords(env, USER.userId, REPO), [], "invalid identity must be rejected before creating a TaskRecord");
+  await withFakeModel(async () => {
+    const response = await handleChatTurn(new Request("https://v2.example.com/api/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "continue existing conversation", repo: REPO }),
+    }), env, USER);
+    const payload = await response.json();
+    assert.equal(response.status, 400);
+    assert.equal(payload.error, "conversation_id_required");
+    assert.deepEqual(await listTaskRecords(env, USER.userId, REPO), [], "invalid identity must be rejected before creating a TaskRecord");
+  });
 });
