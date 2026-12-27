@@ -62,6 +62,15 @@ test("a failed send keeps the conversation id for the retry", async () => {
   assert.equal(sent[0], sent[1]);
 });
 
+test("send rejects a missing conversation ID before invoking the request", async () => {
+  let invoked = false;
+  await assert.rejects(
+    withConversation("o/missing", null, {}, async () => { invoked = true; }),
+    (error) => error.code === "conversation_id_required"
+  );
+  assert.equal(invoked, false);
+});
+
 test("three consecutive sends remain in one conversation", async () => {
   const sent = [], id = startNewConversation("o/three"), options = { threadId: id, conversationId: id };
   const send = async (payload) => { sent.push(payload.conversationId); return { threadId: payload.threadId }; };
