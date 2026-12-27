@@ -247,7 +247,7 @@ jobs:
           const endpoint = process.env.WORKER_URL + "/api/runner/events";
           const identity = { repo: process.env.INPUT_REPO, task_id: process.env.TASK_ID, branch: process.env.TARGET_BRANCH, tool_call_id: process.env.TOOL_CALL_ID, claim_id: process.env.CLAIM_ID, tenant_key: process.env.TENANT_KEY };
           const headers = { "content-type": "application/json", authorization: "Bearer " + token, "CF-Access-Client-Id": process.env.CF_ACCESS_CLIENT_ID || "", "CF-Access-Client-Secret": process.env.CF_ACCESS_CLIENT_SECRET || "" };
-          let queue = [], seq = 0, failures = 0, sending = Promise.resolve();
+          let queue = [], seq = 0, failures = 0, sending = Promise.resolve(), lastHeartbeat = Date.now();
           const flush = () => {
             if (!token || failures >= 5) { queue = []; return sending; }
             const events = queue.splice(0, 100), batchSeq = ++seq;
