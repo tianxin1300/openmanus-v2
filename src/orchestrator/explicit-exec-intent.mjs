@@ -20,7 +20,7 @@ import { ALLOWED_BINARIES, validateCommandBatch } from "../workspace/command-pol
 import { isDeploymentCommand } from "./command-confirmation.mjs";
 
 const BINARY_RE = new RegExp("^(?:" + [...ALLOWED_BINARIES, "wrangler", "npx"].join("|") + ")(?:\\s|$)");
-const DISCUSSION_RE = /(?:为什么|什么意思|解释|说明一下|讲讲|怎么|如何|怎样|区别|原理|不要|别执行|别跑|不用|不需要|禁止|如果|假如|假设|what|why|how|explain|meaning)/i;
+const DISCUSSION_RE = /(?:为什么|什么意思|解释|说明一下|讲讲|怎么|如何|怎样|区别|原理|不要|别执行|别跑|不用|不需要|禁止|如果|假如|假设|\b(?:what|why|how|explain|meaning)\b)/i;
 const RUN_VERB_RE = /^(?:请|帮我|麻烦你?|劳驾)?\s*(?:执行|运行|跑一下|跑一遍|跑|run|execute)\s*(?:一下|一遍|命令|command)?\s*[:：]?\s*/i;
 const TRAILING_RE = /\s*(?:看看|一下|吧|。|！|!|\.)?\s*$/;
 

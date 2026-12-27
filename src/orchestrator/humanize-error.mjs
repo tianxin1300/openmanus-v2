@@ -62,7 +62,7 @@ export function humanizeToolError(rawError, context = {}) {
       ? "当前模型步骤等待超过 60 秒，系统已尝试切换可用模型，但仍未完成；本步骤没有确认成功。请检查模型供应商状态后重试。"
       : "当前模型步骤等待超过 60 秒，尚未切换其他模型；本步骤没有确认成功。请检查模型供应商状态后重试。" };
   }
-  if (/provider_timeout|provider_all_unavailable|provider_http_\d{3}|provider_network_error|provider_rate_limited|provider_upstream_http_|provider_invalid_/i.test(msg)) {
+  if (/provider_timeout|provider_all_unavailable|provider_network_error|provider_rate_limited|provider_upstream_http_|provider_invalid_/i.test(msg)) {
     return { machineCode, humanMessage: "模型服务暂时不可用或触发限流，请稍后重试或切换模型供应商。" };
   }
   if (/ci_failed:|ci_jobs_not_all_success|ci_run_timeout_or_not_found/i.test(msg)) {
