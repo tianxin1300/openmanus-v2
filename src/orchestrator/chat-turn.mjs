@@ -49,8 +49,7 @@ async function keepFailedTurn(env, user, repo, id, message, reply, modelUsed = n
   if (!record || record.userId !== user.userId || record.repo !== repo) return null;
   const at = new Date().toISOString();
   const messages = [...(record.messages || [])];
-  if (!turnId || !messages.some((item) => item?.turnId === turnId && item.role === "user")) messages.push({ role: "user", content: message, at, ...(turnId ? { turnId } : {}), deliveryState: "failed" });
-  else for (let i = 0; i < messages.length; i++) if (messages[i]?.turnId === turnId && messages[i].role === "user") messages[i] = { ...messages[i], deliveryState: "failed" };
+  if (!turnId || !messages.some((item) => item?.turnId === turnId && item.role === "user")) messages.push({ role: "user", content: message, at, ...(turnId ? { turnId } : {}), deliveryState: "pending" });
   if (!turnId || !messages.some((item) => item?.turnId === turnId && item.role === "assistant")) messages.push({ role: "assistant", content: reply, kind: "chat", ...(turnId ? { turnId } : {}), deliveryState: "failed", ...(modelUsed ? { modelUsed } : {}), at });
   return updateTaskRecord(env, record, null, { messages, lastTurnId: turnId || null, lastTurnStatus: "failed", lastError: reply, ...(modelUsed ? { modelUsed } : {}), updatedAt: at });
 }
