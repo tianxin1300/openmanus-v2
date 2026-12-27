@@ -111,10 +111,12 @@ test("branch owner lease has a bounded TTL, heartbeat extends it, and an expired
     Date.now = () => renewed.expiresAt + 1;
     const staleHeartbeat = await post("/branch-lock/heartbeat", owner);
     assert.equal(staleHeartbeat.status, 409);
-    const takeover = await post("/branch-lock/acquire", {
-      ...owner, userId: "user-2", taskId: "task-owner-2", branch: owner.branch, leaseId: "lease-owner-2",
-    });
+    const takeoverOwner = { ...owner, userId: "user-2", taskId: "task-owner-2", branch: owner.branch, leaseId: "lease-owner-2" };
+    const takeover = await post("/branch-lock/acquire", takeoverOwner);
     assert.equal(takeover.status, 200);
+    const release = await post("/branch-lock/release", takeoverOwner);
+    assert.equal(release.status, 200);
+    assert.equal(await storage.get("branchOwnerLease"), undefined);
   } finally {
     Date.now = originalNow;
   }
