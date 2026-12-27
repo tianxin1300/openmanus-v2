@@ -2,6 +2,8 @@ import { syncConversationCache } from "./conversation-cache.mjs";
 const CONVERSATION_KEY = "v2_conversations";
 const CONVERSATION_ID = /^chat-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 let conversationMemory = {};
+const conversationStreams = new Map();
+export function closeConversationStream(id) { const source = conversationStreams.get(id); source?.close(); conversationStreams.delete(id); }
 function loadConversations() {
   try { conversationMemory = JSON.parse(localStorage.getItem(CONVERSATION_KEY)) || {}; } catch {}
   return conversationMemory;
@@ -149,14 +151,16 @@ export const api = {
     });
     requestOptions.onRequestStart?.();
     const Source = globalThis.EventSource;
+    closeConversationStream(conversationId);
     const source = typeof Source === "function" && conversationId
       ? new Source("/api/tasks/" + encodeURIComponent(conversationId) + "/events?repo=" + encodeURIComponent(repo))
       : null;
+    if (source) conversationStreams.set(conversationId, source);
     source?.addEventListener("task", (messageEvent) => {
       try { requestOptions.onStreamEvent?.(JSON.parse(messageEvent.data)); } catch {}
     });
-    source?.addEventListener("end", () => source.close());
-    return pending.finally(() => source?.close());
+    source?.addEventListener("end", () => closeConversationStream(conversationId));
+    return pending.finally(() => { if (conversationStreams.get(conversationId) === source) closeConversationStream(conversationId); else source?.close(); });
   }),
   task: (id, repo) =>
     request("/api/tasks/" + encodeURIComponent(id) + "?repo=" + encodeURIComponent(repo)),

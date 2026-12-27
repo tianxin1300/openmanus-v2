@@ -439,7 +439,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     track, refresh, event: receiveEvent, resetTurn, mount, createHost, clearFinishedTasks, clearLabel: () => t("bgClearFinishedBtn"),
     has: (taskId) => states.has(taskId), state: (taskId) => states.get(taskId),
     hasWork: (taskId) => Boolean(states.get(taskId)?.steps?.length),
-    close: (taskId) => streams.close?.(taskId), discover: async () => {},
+    close: (taskId) => streams.close?.(taskId), closeAll: () => streams.closeAll?.(), discover: async () => {},
   };
 }
 

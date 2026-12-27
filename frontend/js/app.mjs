@@ -1,4 +1,4 @@
-import { api, clearStoredConversationId, startNewConversation, storedConversationId } from "./api.mjs"; import { cacheConversationMessage, syncConversationCache, readConversationCache } from "./conversation-cache.mjs";
+import { api, clearStoredConversationId, closeConversationStream, startNewConversation, storedConversationId } from "./api.mjs"; import { cacheConversationMessage, syncConversationCache, readConversationCache } from "./conversation-cache.mjs";
 import { t } from "./i18n.mjs";
 import { showDiff } from "./diff.mjs";
 import { isTerminalStatus, renderIdleProgress, renderProgress } from "./progress.mjs";
@@ -25,6 +25,7 @@ let activeChatThread = null, rootThreadId = null, lastWorkTaskId = null, boundBr
 const getActiveThread = () => currentTask || activeChatThread;
 let lastDiffData = null;
 let sending = false;
+let conversationLoading = false;
 let expanded = false;
 let loadSeq = 0;
 let confirmApproveArmed = false;
@@ -198,8 +199,27 @@ function clearConversation() {
 function followTask(task, targetRepo) { workSummary.track({ ...task, repo: targetRepo }); }
 async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
   const seq = ++loadSeq;
+  activeChatThreadId = id;
+  activeChatThread = null; currentTask = null; rootThreadId = id; lastWorkTaskId = null;
+  boundBranch = ""; boundPr = null; boundBranchState = "none"; lastDiffData = null; expanded = false;
+  conversationLoading = true;
   showChatView();
   setRepo(targetRepo);
+  closeConversationStream(id);
+  workSummary.closeAll();
+  const cachedAtOpen = readConversationCache(id, targetRepo);
+  const conv = $("#conversation");
+  conv.replaceChildren();
+  if (cachedAtOpen?.msgs?.length) {
+    for (const msg of cachedAtOpen.msgs) addMessage(msg.role, msg.content ?? msg.text ?? "", { ...(msg.meta || {}), modelUsed: msg.modelUsed || msg.meta?.modelUsed, at: msg.at });
+  } else {
+    const skeleton = document.createElement("div");
+    skeleton.className = "conversation-loading";
+    skeleton.setAttribute("role", "status");
+    skeleton.textContent = "正在加载对话…";
+    conv.append(skeleton);
+  }
+  renderIdleProgress(panel); syncComposerMode(); syncTopbar(); syncThreadBindingBar(); syncThreadUrl(targetRepo, id);
   let task, conversationThreadId = id;
   try {
     task = await api.task(id, targetRepo);
@@ -214,16 +234,19 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
     }
   } catch (error) {
     if (seq !== loadSeq) return;
-    if (error?.status === 404) { const cached = readConversationCache(id, targetRepo); if (cached?.msgs?.length) { currentTask = null; activeChatThreadId = id; activeChatThread = { taskId: id, repo: targetRepo, status: "CHAT", threadType: "chat", messages: cached.msgs }; rootThreadId = id; $("#conversation").replaceChildren(); renderIdleProgress(panel); for (const msg of cached.msgs) addMessage(msg.role, msg.content ?? msg.text ?? "", { ...(msg.meta || {}), modelUsed: msg.modelUsed || msg.meta?.modelUsed, at: msg.at }); showToast("服务端记录未找到，已恢复本地缓存；本地消息尚未同步。"); syncThreadUrl(targetRepo, id); return; } } renderConversationLoadError(error, { targetRepo, clearStoredConversationId, reset: () => { currentTask = null; activeChatThread = null; activeChatThreadId = null; syncThreadUrl(targetRepo, ""); }, showHomeView, refreshHome: () => homeView.refresh(), showToast, addMessage, conversation: $("#conversation"), retry: () => loadTaskById(id, targetRepo, { markRead }) });
+    conversationLoading = false;
+    if (error?.status === 404) { const cached = readConversationCache(id, targetRepo); if (cached?.msgs?.length) { currentTask = null; activeChatThreadId = id; activeChatThread = { taskId: id, repo: targetRepo, status: "CHAT", threadType: "chat", messages: cached.msgs }; rootThreadId = id; $("#conversation").replaceChildren(); renderIdleProgress(panel); for (const msg of cached.msgs) addMessage(msg.role, msg.content ?? msg.text ?? "", { ...(msg.meta || {}), modelUsed: msg.modelUsed || msg.meta?.modelUsed, at: msg.at }); showToast("服务端记录未找到，已恢复本地缓存；本地消息尚未同步。"); syncThreadUrl(targetRepo, id); syncComposerMode(); return; } }
+    renderConversationLoadError(error, { targetRepo, clearStoredConversationId, reset: () => { currentTask = null; activeChatThread = null; activeChatThreadId = null; syncThreadUrl(targetRepo, ""); }, showHomeView, refreshHome: () => homeView.refresh(), showToast, addMessage, conversation: $("#conversation"), retry: () => loadTaskById(id, targetRepo, { markRead }) });
     return;
   }
-  if (seq !== loadSeq) return;
+  if (seq !== loadSeq || activeChatThreadId !== id) return;
   if (markRead && task.unread) {
     task.unread = false;
     homeView.patchTaskCache?.(id, { unread: false });
     await api.updateTask(id, targetRepo, { unread: false }).catch(() => {});
   }
-  if (seq !== loadSeq) return;
+  if (seq !== loadSeq || activeChatThreadId !== id) return;
+  conversationLoading = false;
   if (!syncConversationCache({ id: conversationThreadId, repo: targetRepo, messages: task.messages || [] })) showToast("本地消息缓存同步失败；服务端记录仍为准。"); currentTask = null;
   activeChatThread = null;
   lastDiffData = null;
@@ -332,7 +355,7 @@ $("#chat-more-btn")?.addEventListener("click", () => {
 $("#chat-tools-btn").addEventListener("click", () => toolsSheet.open("main"));
 $("#nav-back").addEventListener("click", showHomeView);
 async function submitPrompt(text, explicitRepo) {
-  if (sending || !text) return;
+  if (sending || conversationLoading || !text) return;
   const targetRepo = explicitRepo || repo() || allowedRepos[0] || "";
   const activeRepo = currentTask?.repo || activeChatThread?.repo || "";
   if (activeRepo && targetRepo && activeRepo !== targetRepo) clearConversation();
@@ -356,9 +379,10 @@ async function submitPrompt(text, explicitRepo) {
       preferredProvider: selectedModel.provider || undefined, preferredModel: selectedModel.model || undefined,
       approvalMode: userSettings.approvalMode, attachments: sentAttachments,
       onRequestStart: () => { workSummary.resetTurn(conversationId); workSummary.track({ taskId: conversationId, repo: targetRepo, status: "RUNNING", lastTurnStatus: "running", createdAt: new Date().toISOString(), instruction: text }, { subscribe: false }); },
-      onStreamEvent: (event) => { if (event?.type === "assistant.delta" && event?.data?.turnId === turnId && typeof event?.data?.text === "string") assistantStream.append(event.data.text); workSummary.event(conversationId, event); if (workSummary.hasWork(conversationId)) assistantStream.attachSummary(assistantStream.getSummaryHost() || workSummary.createHost(conversationId)); },
+      onStreamEvent: (event) => { if (activeChatThreadId !== conversationId) return; if (event?.type === "assistant.delta" && event?.data?.turnId === turnId && typeof event?.data?.text === "string") assistantStream.append(event.data.text); workSummary.event(conversationId, event); if (workSummary.hasWork(conversationId)) assistantStream.attachSummary(assistantStream.getSummaryHost() || workSummary.createHost(conversationId)); },
     });
     const result = await chatRequest;
+    if (activeChatThreadId !== conversationId) return;
     const liveSummaryHost = assistantStream.finish({ keepSummary: false });
     void liveSummaryHost;
     if (result.task) workSummary.refresh({ ...result.task, lastTurnStatus: result.task.lastTurnStatus || "complete" });
@@ -398,6 +422,7 @@ async function submitPrompt(text, explicitRepo) {
     }
   } catch (error) {
     assistantStream.finish();
+    if (activeChatThreadId !== conversationId) return;
     workSummary.refresh({ taskId: conversationId, repo: targetRepo, status: "FAILED", updatedAt: new Date().toISOString() });
     addMessage("assistant", "请求失败：" + error.message, { retryText: text, turnId });
   } finally { sending = false; sendBtn.disabled = false; if (homeSendBtn) homeSendBtn.disabled = false; syncComposerMode(); }
