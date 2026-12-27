@@ -46,15 +46,22 @@ export const LONGDOC_FAILOVER_ORDER = Object.freeze([
   "anthropic",
 ]);
 
+// Probe-decided task ranking (docs/model-probe-results.md, probed
+// 2026-12-27T18:57Z on 788480e): only five-check passers rank at the
+// front. GLM 5.3 and Particle-1 both 429'd in the probe, so they stay
+// in the pool (ordinary order, task tail) but do not lead task turns
+// until a re-probe passes them.
 export const TASK_PRIORITY_MODELS = Object.freeze([
-  Object.freeze({ provider: "openrouter", model: "z-ai/glm-5.3:free" }),
-  Object.freeze({ provider: "openrouter", model: "particle-ai/particle-1:free" }),
+  Object.freeze({ provider: "groq", model: "openai/gpt-oss-120b" }),
+  Object.freeze({ provider: "groq", model: "openai/gpt-oss-20b" }),
+  Object.freeze({ provider: "openrouter", model: "openai/gpt-4o-mini" }),
+  Object.freeze({ provider: "zhipu", model: "glm-4.5" }),
+  Object.freeze({ provider: "gemini", model: "gemini-3.5-flash-lite" }),
+  Object.freeze({ provider: "zhipu", model: "glm-5.4" }),
+  Object.freeze({ provider: "nvidia", model: "nvidia/nemotron-3.5-lightning-30b-a3b" }),
 ]);
 
-export const TASK_FAILOVER_ORDER = Object.freeze([
-  "openrouter",
-  ...FAILOVER_ORDER.filter((name) => name !== "openrouter"),
-]);
+export const TASK_FAILOVER_ORDER = FAILOVER_ORDER;
 
 // Coding / terminal / task turns route to the task model ranking;
 // ordinary chat keeps the existing order. Conservative keyword gate:
@@ -67,8 +74,8 @@ export function isTaskLikeMessage(message) {
 const MODEL_CANDIDATES = Object.freeze({
   groq: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
   // Ordinary chat keeps the paid/stable model first; task mode reorders
-  // this same pool (GLM 5.3, Particle-1, then the rest) in
-  // modelsForProvider below. No model is removed in either mode.
+  // this same pool by probe results in modelsForProvider below.
+  // No model is removed in either mode.
   openrouter: ["openai/gpt-4o-mini", "z-ai/glm-5.3:free", "particle-ai/particle-1:free"],
   // gemini-2.5-flash / 2.0-flash are shut down upstream (404).
   gemini: ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
@@ -146,9 +153,10 @@ function modelsForProvider(env, provider, primaryProvider, longDoc = false, task
   }
   pool.push(...(MODEL_CANDIDATES[provider] || []));
   const models = unique(pool);
-  if (taskMode && provider === "openrouter") {
-    const priority = TASK_PRIORITY_MODELS.map((entry) => entry.model).filter((model) => models.includes(model));
-    return unique([...priority, ...models]);
+  if (taskMode) {
+    const priority = TASK_PRIORITY_MODELS.filter((entry) => entry.provider === provider)
+      .map((entry) => entry.model).filter((model) => models.includes(model));
+    if (priority.length) return unique([...priority, ...models]);
   }
   return models;
 }
@@ -177,8 +185,8 @@ export function buildProviderGroups(env = {}, options = {}) {
     : [];
   const baseOrder = longDoc ? LONGDOC_FAILOVER_ORDER : taskMode ? TASK_FAILOVER_ORDER : FAILOVER_ORDER;
   // Task ranking is a product rule, not a user-order preference: the
-  // stored default providerOrder must not push GLM/Particle back behind
-  // the ordinary-chat head. An explicit preferredProvider still wins.
+  // stored default providerOrder must not demote the probe ranking.
+  // An explicit preferredProvider still wins.
   const order = longDoc
     ? unique([...customOrder, ...baseOrder, preferredProvider, primary].filter(Boolean))
     : taskMode

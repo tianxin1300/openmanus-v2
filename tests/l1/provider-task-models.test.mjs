@@ -1,4 +1,5 @@
-// Task model ranking: GLM 5.3 > Particle-1 > existing pool.
+// Task model ranking is probe-decided: GLM 5.3 / Particle-1 429 in
+// the 2026-12-27 probe, so groq gpt-oss leads task turns.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildProviderGroups, getProvider, isTaskLikeMessage, MODEL_CANDIDATES } from "../../src/providers/index.mjs";
@@ -33,16 +34,17 @@ test("pool keeps every existing model and adds particle-1", () => {
   assert.deepEqual(MODEL_CANDIDATES.anthropic, ["claude-3-5-haiku-latest"]);
 });
 
-test("ordinary order unchanged; task order is GLM, Particle, then existing pool", () => {
+test("ordinary order unchanged; task order follows probe passers, GLM/Particle demoted to tail", () => {
   const ordinary = buildProviderGroups(ENV, { providerOrder: ["groq", "openrouter"] }).groups;
   assert.equal(ordinary[0].provider, "groq");
   assert.deepEqual(ordinary.find((g) => g.provider === "openrouter").models,
     ["openai/gpt-4o-mini", "z-ai/glm-5.3:free", "particle-ai/particle-1:free"]);
   // Stored default providerOrder must not demote the task ranking.
   const task = buildProviderGroups(ENV, { taskMode: true, providerOrder: ["groq", "openrouter", "gemini"] }).groups;
-  assert.equal(task[0].provider, "openrouter");
-  assert.deepEqual(task[0].models, ["z-ai/glm-5.3:free", "particle-ai/particle-1:free", "openai/gpt-4o-mini"]);
-  assert.equal(task[1].provider, "groq");
+  assert.equal(task[0].provider, "groq");
+  assert.deepEqual(task[0].models, ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]);
+  const taskOpenrouter = task.find((g) => g.provider === "openrouter");
+  assert.deepEqual(taskOpenrouter.models, ["openai/gpt-4o-mini", "z-ai/glm-5.3:free", "particle-ai/particle-1:free"]);
 });
 
 test("task-like classification: greeting is ordinary, trigger is task", () => {
@@ -52,7 +54,7 @@ test("task-like classification: greeting is ordinary, trigger is task", () => {
   assert.equal(isTaskLikeMessage("帮我修这个 bug 并跑测试"), true);
 });
 
-test("task attempts hit GLM first, Particle second, with high reasoning effort", async () => {
+test("task attempts hit probe winner first, then next passer", async () => {
   clearProviderNegativeCache();
   const originalFetch = globalThis.fetch;
   const bodies = [];
@@ -60,16 +62,14 @@ test("task attempts hit GLM first, Particle second, with high reasoning effort",
     globalThis.fetch = async (url, init) => {
       const body = JSON.parse(init.body);
       bodies.push(body);
-      if (body.model === "z-ai/glm-5.3:free") return new Response("limited", { status: 429 });
+      if (body.model === "openai/gpt-oss-120b") return new Response("limited", { status: 429 });
       return Response.json({ choices: [{ message: { content: "ok" } }] });
     };
     const provider = getProvider(ENV, { taskMode: true, sleep: async () => {} });
     const out = await provider.complete([{ role: "user", content: "修 bug" }]);
     assert.equal(out, "ok");
-    assert.deepEqual(bodies.map((b) => b.model), ["z-ai/glm-5.3:free", "particle-ai/particle-1:free"]);
-    assert.deepEqual(bodies[0].reasoning, { effort: "high", exclude: true });
-    assert.deepEqual(bodies[1].reasoning, { effort: "high", exclude: true });
-    assert.deepEqual(provider.lastUsed, { provider: "openrouter", model: "particle-ai/particle-1:free" });
+    assert.deepEqual(bodies.map((b) => b.model), ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]);
+    assert.deepEqual(provider.lastUsed, { provider: "groq", model: "openai/gpt-oss-20b" });
   } finally {
     globalThis.fetch = originalFetch;
     clearProviderNegativeCache();
