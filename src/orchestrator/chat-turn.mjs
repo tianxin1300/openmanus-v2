@@ -34,6 +34,7 @@ async function ensureConversation(env, user, repo, id, message, turnId) {
         lastTurnId: turnId, lastTurnStatus: "pending", createdAt: now, updatedAt: now,
       });
     } catch (error) {
+      if (/^task_index_upsert_http_/.test(error instanceof Error ? error.message : String(error))) throw error;
       existing = await getTaskRecord(env, user.userId, repo, id);
       if (!existing || existing.userId !== user.userId || existing.repo !== repo || existing.taskId !== id) throw error;
     }
