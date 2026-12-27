@@ -198,16 +198,17 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
   document.body.append(toggle, panel);
 
   const notifyList = debounce(() => onListChanged?.(), 800);
+  function receiveEvent(taskId, event) {
+    const state = states.get(taskId);
+    if (!state) return;
+    reduceTaskEvent(state, event);
+    if (REFRESH_TYPES.has(event.type)) { onTaskEvent?.(taskId, state.repo, event); notifyList(); }
+    scheduleRender();
+  }
   const streams = createTaskStreams({
     urlFor: (taskId, repo) => api.taskEventsUrl(taskId, repo),
     EventSourceImpl,
-    onEvent: (taskId, event) => {
-      const state = states.get(taskId);
-      if (!state) return;
-      reduceTaskEvent(state, event);
-      if (REFRESH_TYPES.has(event.type)) { onTaskEvent?.(taskId, state.repo, event); notifyList(); }
-      scheduleRender();
-    },
+    onEvent: receiveEvent,
     onEnd: (taskId) => {
       const state = states.get(taskId);
       if (state && !state.finishedAt && isPanelFinished(state.status, state.deployStatus)) state.finishedAt = new Date().toISOString();
@@ -225,11 +226,11 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
     renderQueued = true;
     requestAnimationFrame(() => { renderQueued = false; render(); });
   }
-  function track(summary, { focus = false, resubscribe = false, open: openPanel = false } = {}) {
+  function track(summary, { focus = false, resubscribe = false, open: openPanel = false, subscribe = true } = {}) {
     if (!summary?.taskId || !summary.repo) return;
     if (!states.has(summary.taskId)) states.set(summary.taskId, applyTaskSummary(createTaskState(summary), summary));
     else applyTaskSummary(states.get(summary.taskId), summary);
-    streams.open(summary.taskId, summary.repo, { restart: resubscribe });
+    if (subscribe) streams.open(summary.taskId, summary.repo, { restart: resubscribe });
     if (focus || !activeId) activeId = summary.taskId;
     if (openPanel) open = true;
     scheduleRender();
@@ -345,5 +346,5 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
     }
   }, 1000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { discover(); notifyList(); } });
-  return { track, refresh, discover, has: (taskId) => states.has(taskId), state: (taskId) => states.get(taskId) };
+  return { track, refresh, discover, event: (taskId, event) => receiveEvent(taskId, event), has: (taskId) => states.has(taskId), state: (taskId) => states.get(taskId) };
 }

@@ -355,8 +355,9 @@ async function submitPrompt(text, explicitRepo) {
       ref: boundBranch || currentTask?.branch || undefined,
       preferredProvider: selectedModel.provider || undefined, preferredModel: selectedModel.model || undefined,
       approvalMode: userSettings.approvalMode, attachments: sentAttachments,
+      onRequestStart: () => taskPanel.track({ taskId: conversationId, repo: targetRepo, status: "RUNNING", instruction: text, phase: "thinking" }, { focus: true, open: true, subscribe: false }),
+      onStreamEvent: (event) => taskPanel.event(conversationId, event),
     });
-    taskPanel.track({ taskId: conversationId, repo: targetRepo, status: "RUNNING", instruction: text, phase: "thinking" }, { focus: true, open: true });
     const result = await chatRequest;
     assistantStream.finish();
     if (result.task) taskPanel.refresh(result.task);
