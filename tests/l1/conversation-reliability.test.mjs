@@ -83,7 +83,7 @@ function chatRecord(taskId, userId = USER.userId) {
   };
 }
 
-test("repro: open an existing conversation, send a turn, and keep the same conversation_id", async () => {
+test("repro: open an existing conversation, send a turn, and keep the same conversation_id after refresh", async () => {
   const env = makeEnv();
   await createTaskRecord(env, chatRecord(CHAT_ID));
   const response = await handleChatTurn(new Request("https://v2.example.com/api/chat", {
