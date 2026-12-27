@@ -62,7 +62,7 @@ test("self-check runs approved-write path, records segments, cleans branch", asy
     if (name === "delete_branch") return { deleted: true, verified_absent: true };
     throw new Error("unexpected probe " + name);
   };
-  const response = await handleWriteLoopSelfCheck(signedRequest(), env, { executeImpl, callTool, probeImpl, createTaskImpl: async () => ({}), updateTaskImpl: async () => ({}), providerImpl: { completeDetailed: async () => { const e = new Error("provider_all_unavailable"); e.code = "provider_all_unavailable"; e.attemptCount = 2; e.attempts = [{ provider: "groq", model: "m", ok: false, status: 429, errorCode: "429" }]; throw e; } } });
+  const response = await handleWriteLoopSelfCheck(signedRequest(), env, { executeImpl, callTool, probeImpl, createTaskImpl: async () => ({}), updateTaskImpl: async () => ({}), probeSummaryImpl: async () => ({ ok: true, healthyCount: 1, taskEligible: ["openrouter/z-ai/glm-5.3:free"], priority: [], results: [] }), providerImpl: { completeDetailed: async () => { const e = new Error("provider_all_unavailable"); e.code = "provider_all_unavailable"; e.attemptCount = 2; e.attempts = [{ provider: "groq", model: "m", ok: false, status: 429, errorCode: "429" }]; throw e; } } });
   assert.equal(response.status, 200);
   const body = await response.json();
   assert.equal(body.ok, true);
@@ -71,6 +71,7 @@ test("self-check runs approved-write path, records segments, cleans branch", asy
   assert.match(seen[0].task.taskId, /^chat-[0-9a-f-]{36}$/);
   assert.equal(body.after_sha, "b".repeat(40));
   assert.deepEqual(body.segments.map((s) => s.segment), [
+    "model_probe_summary",
     "create_task_record", "explicit_template_parse", "approval_card_generation",
     "model_tool_call_generation",
     "blob_upload_start", "blob_upload_append", "blob_upload_finalize",
@@ -105,7 +106,7 @@ test("self-check failure still cleans up and reports segment error", async () =>
     if (name === "delete_branch") { deleted = true; return { deleted: true, verified_absent: true }; }
     throw new Error("unexpected probe " + name);
   };
-  const response = await handleWriteLoopSelfCheck(signedRequest(), env, { executeImpl, callTool, probeImpl, createTaskImpl: async () => ({}), updateTaskImpl: async () => ({}), providerImpl: { completeDetailed: async () => { const e = new Error("provider_all_unavailable"); e.code = "provider_all_unavailable"; e.attemptCount = 2; e.attempts = [{ provider: "groq", model: "m", ok: false, status: 429, errorCode: "429" }]; throw e; } } });
+  const response = await handleWriteLoopSelfCheck(signedRequest(), env, { executeImpl, callTool, probeImpl, createTaskImpl: async () => ({}), updateTaskImpl: async () => ({}), probeSummaryImpl: async () => ({ ok: true, healthyCount: 1, taskEligible: ["openrouter/z-ai/glm-5.3:free"], priority: [], results: [] }), providerImpl: { completeDetailed: async () => { const e = new Error("provider_all_unavailable"); e.code = "provider_all_unavailable"; e.attemptCount = 2; e.attempts = [{ provider: "groq", model: "m", ok: false, status: 429, errorCode: "429" }]; throw e; } } });
   assert.equal(response.status, 502);
   const body = await response.json();
   assert.equal(body.ok, false);

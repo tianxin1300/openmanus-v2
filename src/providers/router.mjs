@@ -34,6 +34,11 @@ function providerError(code, detail, attemptCount, status = null, attempts = [])
 // never key material.
 const negativeCache = new Map();
 export function clearProviderNegativeCache() { negativeCache.clear(); }
+// Probe verdicts feed the same cooldown: a model that just failed the
+// probe is skipped by rotation instead of being retried every turn.
+export function markModelUnhealthy(provider, model, ttlMs = NEGATIVE_CACHE_TTL_MS) {
+  negativePut(modelCacheId(provider, model), Date.now(), ttlMs);
+}
 function negativeHit(id, nowMs) {
   const until = negativeCache.get(id);
   if (!until) return false;

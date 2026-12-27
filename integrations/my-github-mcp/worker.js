@@ -1704,7 +1704,7 @@ export { BlobUploadSession };
 // Cloudflare Access, so operators reach its self-check endpoint through
 // this Worker's dispatch-token auth + GATEWAY service binding, minting
 // the same short-lived HMAC service context as get_task_status.
-async function forwardWriteLoopSelfCheck(request, env) {
+async function forwardInternal(request, env, internalPath) {
   const authorization = request.headers.get("Authorization") || "";
   const supplied = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
   const primary = typeof env?.MCP_DISPATCH_TOKEN === "string" ? env.MCP_DISPATCH_TOKEN : "";
@@ -1717,12 +1717,12 @@ async function forwardWriteLoopSelfCheck(request, env) {
   const now = Math.floor(Date.now() / 1000);
   const payload = encodeB64url(enc.encode(JSON.stringify({
     iss: "my-github-mcp", aud: "self-check", scope: "write_loop.selfcheck",
-    method: "POST", path: "/api/internal/self-check/write-loop",
+    method: "POST", path: internalPath,
     iat: now, exp: now + 60, nonce: crypto.randomUUID(),
   })));
   const key = await crypto.subtle.importKey("raw", enc.encode(matched[0]), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const signature = encodeB64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(payload))));
-  return env.GATEWAY.fetch(new Request("https://gateway.internal/api/internal/self-check/write-loop", {
+  return env.GATEWAY.fetch(new Request("https://gateway.internal" + internalPath, {
     method: "POST", redirect: "error", cache: "no-store",
     headers: {
       Authorization: "Bearer " + matched[0],
@@ -1737,9 +1737,9 @@ async function forwardWriteLoopSelfCheck(request, env) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname === "/internal/self-check/write-loop") {
+    if (url.pathname === "/internal/self-check/write-loop" || url.pathname === "/internal/model-probe") {
       if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { "Cache-Control": "no-store" } });
-      return forwardWriteLoopSelfCheck(request, env);
+      return forwardInternal(request, env, url.pathname === "/internal/model-probe" ? "/api/internal/model-probe" : "/api/internal/self-check/write-loop");
     }
     if (url.pathname !== "/mcp") return new Response("Not found", { status: 404 });
     if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });

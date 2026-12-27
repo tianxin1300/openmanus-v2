@@ -49,7 +49,7 @@ export class GeminiProvider {
         secrets: [this.key],
         onEvent: async (event) => {
           const candidate = event.candidates?.[0] || {};
-          for (const part of candidate.content?.parts || []) {
+          for (const part of candidate.content?.parts || []) { await options.onActivity?.();
             if (typeof part.text === "string" && part.text) { text += part.text; await options.onToken?.(part.text); }
             if (part.functionCall) parts.push(part);
           }

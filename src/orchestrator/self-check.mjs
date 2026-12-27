@@ -22,6 +22,7 @@ import { parseExplicitExecIntent, parseEchoFileWrite } from "./explicit-exec-int
 import { buildWriteBatchApproval } from "./write-batch.mjs";
 import { buildTerminalToolSpec } from "../tools/mcp-catalog.mjs";
 import { getProvider } from "../providers/index.mjs";
+import { probeSummary } from "../providers/model-probe.mjs";
 
 export const SELF_CHECK_PATH = "/api/internal/self-check/write-loop";
 
@@ -56,6 +57,25 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
   const task = { userId: user.userId, taskId, repo, branch, selfCheck: true };
   const segments = [];
   const record = (segment, ok, detail = {}) => segments.push({ segment, ok: Boolean(ok), ...detail });
+
+  // Probe first: with no healthy model in the pool the self-check is
+  // red up front instead of pretending the turn is retestable.
+  const runProbeSummary = options.probeSummaryImpl || probeSummary;
+  try {
+    const summary = await runProbeSummary(env, options.probeOptions || {});
+    record("model_probe_summary", summary.ok, {
+      healthyCount: summary.healthyCount,
+      taskEligible: summary.taskEligible,
+      priority: summary.priority,
+      results: summary.results,
+    });
+    if (!summary.ok) {
+      return json({ ok: false, code: "no_healthy_model", repo, segments }, 502);
+    }
+  } catch (error) {
+    record("model_probe_summary", false, { error: String(error?.message || error).slice(0, 160) });
+    return json({ ok: false, code: "model_probe_failed", repo, segments }, 502);
+  }
 
   // Record every MCP tool the blob-upload leg calls, with its outcome, so
   // the report shows each segment's real status instead of one verdict.
