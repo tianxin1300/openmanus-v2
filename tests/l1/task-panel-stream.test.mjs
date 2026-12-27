@@ -109,7 +109,7 @@ test("workspace runner emits command output line by line and the streamer forwar
   try {
     const targetBranch = "code/test-task-panel";
     const env = { PATH: process.env.PATH, TIMEOUT_SEC: "30", TASK_ID: "task-1", TOOL_CALL_ID: "tc-1", TARGET_BRANCH: targetBranch, RUNNER_TEMP: dir,
-      COMMANDS_JSON: JSON.stringify([{ command: "echo first", binary: "echo", args: ["first"] }, { command: "ls missing-dir", binary: "ls", args: ["missing-dir-xyz"] }]), RUNNER_LOG_POLICY_PATH: join(workspace, "scripts", "runner-log-policy.mjs"), RUNNER_WORKSPACE: workspace };
+      COMMANDS_JSON: JSON.stringify([{ command: "echo first", binary: "echo", args: ["first"] }, { command: "ls missing-dir", binary: "ls", args: ["missing-dir-xyz"] }]), RUNNER_LOG_POLICY_PATH: join(workspace, "scripts", "runner-log-policy.mjs") };
     const exec = spawn(process.execPath, ["--input-type=module", "-e", command], { cwd: workspace, env, stdio: ["ignore", "pipe", "inherit"] });
     const pipe = spawn(process.execPath, [join(dir, "streamer.mjs")], {
       env: { PATH: process.env.PATH, STREAM_DIR: dir, WORKER_URL: "http://127.0.0.1:" + server.address().port, INPUT_REPO: "o/r", TASK_ID: "task-1", TARGET_BRANCH: targetBranch, TOOL_CALL_ID: "tc-1", CLAIM_ID: "c".repeat(32), TENANT_KEY: "a".repeat(64), CF_ACCESS_CLIENT_ID: "id", CF_ACCESS_CLIENT_SECRET: "secret" },
