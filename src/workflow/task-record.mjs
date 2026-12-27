@@ -164,7 +164,7 @@ export class TaskRecord {
       if (!Number.isSafeInteger(ttlMs) || ttlMs < 10000 || ttlMs > 120000) return Response.json({ error: "branch_lock_ttl_invalid" }, { status: 400 });
       const lease = { userId: body.userId, repo: body.repo, taskId: body.taskId, branch: body.branch, leaseId: body.leaseId, expiresAt: now + ttlMs };
       await this.state.storage.put("branchOwnerLease", lease);
-      if (typeof this.state.storage.setAlarm === "function") await scheduleTaskAlarm(this.state.storage, "branch-lease", lease.expiresAt);
+      await scheduleTaskAlarm(this.state.storage, "branch-lease", lease.expiresAt);
       return Response.json({ ok: true, ...lease });
     }
     if (url.pathname.endsWith("/claim/pointer")) {
