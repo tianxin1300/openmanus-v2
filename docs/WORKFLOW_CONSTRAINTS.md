@@ -777,6 +777,63 @@
 
 **正文维护规则：** 第 1–14 节为本次审计原始记录，后续只追加更正/证据，不得删除、缩写或改写原文。当前状态栏可更新，但必须在状态更新记录中保留旧值、新值及证据链。
 
+## 17. 第 13 项：执行链完整性（追加，不改写前文）
+
+### 13. 约束原文（用户原文照录）
+
+- 对话、任务、执行共用同一 ID 链和状态源，
+  禁止平行状态副本；
+- 每段交接必须可追溯：消息→任务→派发→回传→交付，
+  任一环节断链即失败，不静默新建；
+- 前端显示状态必须能由服务端事件流重放得到。
+
+### 当前判定
+
+**部分实现（PARTIAL）；跟踪状态：OPEN。** 本判定只针对本节列出的代码和测试证据，不把既有架构目标或模型承诺当成已实现。现有实现已具备 task 维度的持久化记录、执行上下文关联字段、任务事件日志及 SSE 断点回放；但尚无充分证据证明从聊天消息入口到最终交付的所有交接均强制沿用同一 ID 链、断链必定 fail-closed，也未证明前端全部状态展示可仅由服务端事件流完整重建。
+
+### 证据链（当前审计基准）
+
+- 审计分支 Head：`fe2c12817f0e5ff5ca993e5939e94cc78ab0afc4`；PR #118，基底 `acd6a90853aef2683ce3d0cc81941397718130a1`。本节追加提交后必须以新 Head 重跑检查，旧 Head 的 CI 不得移用。
+- ID 隔离和权威 task 存储：`src/workflow/task-store.mjs:3-16` 以 userId、repo、taskId 组合 Durable Object key；`src/workflow/task-store.mjs:119-120` 通过该 key 创建记录；`src/workflow/task-store.mjs:189-202` 按同一 task key 读取版本并更新。
+- 任务记录携带关联标识：`src/workflow/task-store.mjs:48-52` 摘要 parentTaskId、upgradedFromThreadId、correlationId；`src/contracts/v1/execution-context.mjs:47-56,64-97,131-149,179-206` 定义 correlationId、taskId、parentTaskId 和执行信封；`src/workflow/task-record.mjs:103-104,209-216` 返回/生成关联字段。
+- 事件源及回放：`src/workflow/task-events.mjs:5,55-83,125` 定义允许的事件类型、单调 seq、持久化、游标读取和 SSE 帧；`src/workflow/task-record.mjs:25-30,51-65,80-82` 追加事件并按游标回放/推送；`src/orchestrator/task-stream.mjs:4-9` 从 Last-Event-ID 或 after 游标恢复。
+- 前端订阅：`frontend/js/task-stream.mjs:1-21,27-35` 按 taskId 维护 EventSource、过滤重复 seq 并交付事件回调；`frontend/js/app.mjs:342,366-399` 使用 taskId/threadId/rootThreadId/parentTaskId 并在任务响应后跟踪任务。
+- 现有自动化证据：`tests/l1/task-event-stream.test.mjs:72-82,90-106` 覆盖事件顺序、游标读取、SSE Last-Event-ID 回放和终态结束；`tests/l1/task-isolation.test.mjs:10-29` 覆盖 task 存储隔离；`tests/l1/conversation-continuity.test.mjs:90-171,302-345` 覆盖 conversationId、threadId、taskId、rootThreadId 和 parentTaskId 的连续性场景。
+- 本次追加前可见的 Actions Run `52036807244`（Head `fe2c12817f0e5ff5ca993e5939e94cc78ab0afc4`）：L1 Guardrails SUCCESS；UI Screenshots 当时 IN_PROGRESS；Credential Preflight、Production Smoke、Rollback 为 SKIPPED。该 Run 不是本节追加提交的验证证据，且 SKIPPED 不计 PASS。
+
+### 缺口与绕过能力分析
+
+1. **ID 链尚未证明全链强制。** 现有代码可见 taskId、conversationThreadId、rootThreadId、parentTaskId、correlationId 等关联字段；它们在不同阶段可能具有不同语义。当前证据没有证明每个 message、router 决策、task 创建、runner dispatch、claim 回传、最终交付都必须携带并校验同一组关联标识。若某条入口允许缺少关联 ID 后创建新的 chat/task，可能形成平行链。
+2. **事件流与状态快照并存。** TaskRecord 持久化事件并支持 SSE 回放，但任务读取接口仍返回 task 快照；前端 `app.mjs` 在收到事件时还会重新读取 task API 并 paint。现有证据证明“事件可回放”和“前端订阅事件”，不等于证明“前端全部可见状态仅由事件流重放产生”。必须验证快照与事件序列的一致性、重连/事件缺口/保留期截断的处理。
+3. **断链 fail-closed 未被端到端证明。** 现有连续性测试覆盖若干 follow-up 路径，但尚未看到针对 message→task、task→dispatch、dispatch→claim、claim→result、result→delivery 每个边界的缺 ID、错 ID、跨 task ID、重复交接和中途丢失的完整负向矩阵。不能仅凭存在 correlationId 或测试名称判定阻断了静默新建。
+4. **前端本地状态不等于权威状态。** 本地 conversation cache 可用于刷新后显示内容，但必须与服务端权威 task 状态区分；缓存恢复不得在服务端链不存在时伪装成已同步的 task/执行状态。
+5. **事件保留与序列缺口。** 事件日志有保留上限；读取返回 truncated 标志。前端当前订阅代码检查 seq 单调和重复，但此处未证明检测 seq 跳号后必定重新同步或明确报错，不能把断点续传等同无损重放。
+
+### 最小补充（只补本约束，不扩展架构）
+
+- 在现有 execution envelope / task record / event schema 中明确并贯穿 `conversation_id`（或现有 thread/root 标识）、`task_id`、`correlation_id`、`parent_task_id`、`tool_call_id` / dispatch claim 标识的映射规则；复用现有字段，不新建第二套 ID 系统。
+- 在每个现有交接边界增加服务端校验：上游 ID 必须存在且与目标 task/claim/result 一致；缺失、错配或无法读取上游记录时返回明确错误并写审计事件，禁止 fallback 创建新 conversation/task。
+- 将服务端事件流定义为前端运行状态的权威重放源。快照只作为初始化/加速，并必须以事件游标核对；seq 跳号、truncated 或事件存储不可用时暂停显示为实时成功状态，触发受控全量同步或显示明确不可验证状态。
+- 复用现有测试和事件系统，补充端到端正向链路、每段断链/错 ID/重复回传的负向测试，以及前端从空白状态重放事件后得到与服务端最终状态相同的断言。不得引入新框架或平行状态存储。
+
+### 验收方法
+
+- 正向：从真实聊天消息创建对话，派生任务，派发 workspace/runner，接收 claim 与结果，形成交付；断言各事件和记录的 conversation/thread、task、correlation、parent、dispatch/claim 标识可关联追溯，且没有额外 task/conversation。
+- 负向：逐段删除 ID、替换为其他 task 的 ID、伪造 parent/correlation、丢失 claim/result、重复派发或回传；每种情况均应 fail-closed，返回明确错误，写入可审计失败事件，不创建新 task、不产生孤儿交付。
+- 重放：清空前端内存状态，仅从服务端事件流按游标重放，断开并重连、重复事件、seq 跳号、事件保留截断、事件服务失败均需覆盖；可重放时最终 UI 状态必须与服务端 task 权威状态一致，不可重放时 UI 必须明确显示未验证/同步失败。
+- 当前 Head 上运行 L1、MCP、UI 测试及新增的链路一致性检查；保存完整 Actions Run URL/ID、日志和测试名称。涉及真实生产用户路径时另行执行获授权的生产验收；CI/mock 不替代生产验收。未执行项标记 NOT_RUN，不得报 PASS。
+
+### 状态栏
+
+- 当前判定：**部分实现（PARTIAL）**
+- 跟踪状态：**OPEN**
+- 实现状态：已有 task 维度持久化、execution envelope 关联字段、事件日志和 SSE 回放；全链一致性与前端纯事件重放尚未证明。
+- 证据状态：代码与 L1 测试证据已定位；本次追加提交的新 Head CI：**待运行**。
+- 生产复现：**NOT_RUN**（本次仅追加审计文档，没有进行生产路径操作）。
+- 状态变更规则：只有当前 Head 上新增的正/负向自动化证据、事件重放一致性证据及必要的生产证据全部满足验收方法，方可将 OPEN 更新为 VERIFIED；更新必须另行追加证据，不得覆盖本节历史内容。
+
+---
+
 ## 16. 本次文档 PR 的 CI 治理证据（追加记录）
 
 - PR：[#118](https://github.com/tianxin1300/openmanus-v2/pull/118)
