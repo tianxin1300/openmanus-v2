@@ -65,7 +65,7 @@ export async function registerRunnerClaim(env, task, toolCallId) {
     }
     const reg = await post(taskRecordStub(env, task.userId, task.repo, task.taskId), "/claim/register", { toolCallId, claimId, userId: task.userId });
     if (!reg.ok) {
-      return { ok: false, reason: "claim_register_http_" + reg.status, message: "Runner 认领注册失败（HTTP " + reg.status + "），实时输出不可用。" };
+      return { ok: false, leaseAcquired: branchLeaseAcquired, reason: "claim_register_http_" + reg.status, message: "Runner 认领注册失败（HTTP " + reg.status + "），实时输出不可用。" };
     }
     return { ok: true, claimId, tenantKey };
   } catch (err) {
