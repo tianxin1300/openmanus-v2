@@ -250,7 +250,9 @@ jobs:
           let queue = [], seq = 0, failures = 0, sending = Promise.resolve(), lastHeartbeat = Date.now();
           const flush = () => {
             if (!token || failures >= 5) { queue = []; return sending; }
+            if (!queue.length && Date.now() - lastHeartbeat < 15000) return sending;
             const events = queue.splice(0, 100), batchSeq = ++seq;
+            lastHeartbeat = Date.now();
             sending = sending.then(async () => {
               for (let attempt = 0; attempt < 3; attempt++) {
                 try {
