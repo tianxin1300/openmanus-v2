@@ -183,9 +183,10 @@ export const RUNNER_EVENT_TYPES = new Set(["command.started", "output", "command
 
 export async function closeClaim(storage, toolCallId) {
   const claim = await storage.get("claim:" + toolCallId);
-  if (!claim) return { received: 0, tokenExpired: false, degraded: false, streamComplete: false };
+  if (!claim) return { claimed: false, received: 0, tokenExpired: false, degraded: false, streamComplete: false };
   await storage.put("claim:" + toolCallId, { ...claim, closed: true, tokenHash: null });
   return {
+    claimed: Boolean(claim.claimed),
     received: claim.received || 0,
     tokenExpired: Boolean(claim.tokenExpired),
     degraded: Boolean(claim.degraded),

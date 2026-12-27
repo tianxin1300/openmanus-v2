@@ -65,8 +65,9 @@ function isSubrequestLimit(error) {
   return /worker_subrequest_limit_exceeded|too many subrequests|subrequest limit exceeded/i.test(value);
 }
 
-function nextDelay(attempt) {
-  return Math.min(30000, 1000 * (2 ** Math.min(5, Math.max(0, attempt))));
+function nextDelay(attempt, backoff = false) {
+  const cap = backoff ? 30000 : 4000;
+  return Math.min(cap, 1000 * (2 ** Math.min(backoff ? 5 : 2, Math.max(0, attempt))));
 }
 
 async function save(storage, state) {
@@ -115,7 +116,7 @@ export async function advanceWorkspaceExecAlarm({ env, task, storage, setAlarm, 
         catch (error) {
           const attempts = (state.attempts || 0) + 1;
           await save(storage, { ...state, attempts, lastErrorCode: isSubrequestLimit(error) ? "worker_subrequest_limit_exceeded" : String(error?.code || error?.message || "workspace_alarm_error").slice(0, 120), lastCheckedAt: now });
-          await setAlarm(now + nextDelay(attempts));
+          await setAlarm(now + nextDelay(attempts, true));
           return true;
         }
         const runs = Array.isArray(listing) ? listing : listing?.workflow_runs || listing?.runs || [];
@@ -176,7 +177,7 @@ export async function advanceWorkspaceExecAlarm({ env, task, storage, setAlarm, 
     const subrequestLimit = isSubrequestLimit(error);
     if (attempts <= 5 && now + nextDelay(attempts) < state.deadlineAt) {
       await save(storage, { ...state, attempts, lastErrorCode: subrequestLimit ? "worker_subrequest_limit_exceeded" : String(error?.code || error?.message || "workspace_alarm_error").slice(0, 120), lastCheckedAt: now });
-      await setAlarm(now + nextDelay(attempts));
+      await setAlarm(now + nextDelay(attempts, true));
       return true;
     }
     await finalizeWorkspaceExec({ storage, state, status: "failed", now, error: subrequestLimit ? "worker_subrequest_limit_exceeded" : String(error?.code || error?.message || "workspace_alarm_error").slice(0, 200) });

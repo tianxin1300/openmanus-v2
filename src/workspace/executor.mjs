@@ -376,7 +376,7 @@ export async function executeWorkspaceTool({
         };
       }
       await new Promise((resolve) => setTimeout(resolve, delayMs));
-      delayMs = Math.min(10000, delayMs * 2);
+      delayMs = Math.min(2000, delayMs * 2);
     }
     const runId = Number(state?.runId || 0);
     return { status: "timed_out", afterSha: payload.snapshotSha, changedPaths: [], logs: ["Workspace Runner DO alarm did not reach a terminal state before timeout."], runId: runId || null, runUrl: state?.runUrl || null };
@@ -413,10 +413,7 @@ export async function executeWorkspaceTool({
     }).catch(() => {});
     return { ok: false, status: "failed", error: reason, branch: execBranch, request_id: requestId, logs: [claim?.message || reason] };
   }
-  const startEvents = [
-    ...(warnings.length ? [{ type: "stream.warning", data: { toolCallId: callId, code: warnings[0].code, message: warnings[0].message } }] : []),
-    { type: "exec.started", data: { toolCallId: callId, branch: execBranch, readOnly: isReadOnlyExec, commands: cmdCheck.commands.map((c) => c.command) } },
-  ];
+  const startEvents = [{ type: "exec.started", data: { toolCallId: callId, branch: execBranch, readOnly: isReadOnlyExec, commands: cmdCheck.commands.map((c) => c.command) } }];
   const startPersist = await appendTaskEvents(env, task, startEvents);
   if (startPersist && startPersist.ok === false) warnings.push({ code: startPersist.error || "event_persist_failed", message: startPersist.message || "事件日志持久化失败。" });
   let execResult;
@@ -462,17 +459,18 @@ export async function executeWorkspaceTool({
   if (execResult?.streamWarning) warnings.push({ code: "stream_warning", message: execResult.streamWarning });
   if (streamed.tokenExpired) warnings.push({ code: "stream_token_expired", message: "实时推送令牌已过期，已补齐最终日志尾部。" });
   else if (streamed.degraded) warnings.push({ code: "stream_delivery_degraded", message: "实时推送中断或降级，已补齐最终日志尾部。" });
-  else if (!streamed.received && !warnings.length) warnings.push({ code: "stream_token_missing_or_no_events", message: "未收到实时推送输出（可能推送令牌缺失），已回退为最终日志尾部兜底。" });
+  else if (!streamed.claimed && !streamed.received && !execResult?.claimReason && !warnings.length && execStatus === "failed") warnings.push({ code: "stream_token_missing_or_no_events", message: "未收到实时推送输出（可能推送令牌缺失），已回退为最终日志尾部兜底。" });
   const streamIncomplete = !streamed.received || streamed.tokenExpired || streamed.degraded || !streamed.streamComplete || execStatus === "timed_out";
   const fallbackLines = streamIncomplete ? (Array.isArray(execResult?.logs) ? execResult.logs : [])
     .flatMap((item) => (typeof item === "string" ? item : JSON.stringify(item)).split(/\r?\n/)).slice(-200) : [];
+  const realWarnings = warnings.filter((w) => w.code !== "branch_fallback" && !(streamed.claimed && w.code === "stream_warning"));
   const endPersist = await appendTaskEvents(env, task, [
-    ...warnings.map((w) => ({ type: "stream.warning", data: { toolCallId: callId, code: w.code, message: w.message } })),
+    ...realWarnings.map((w) => ({ type: "stream.warning", data: { toolCallId: callId, code: w.code, message: w.message } })),
     ...(fallbackLines.length ? [{ type: "output", data: { toolCallId: callId, stream: "log", tail: true, partialRecovery: streamed.received > 0, lines: fallbackLines } }] : []),
     { type: "exec.finished", data: { toolCallId: callId, requestId, status: execStatus, durationMs: Date.now() - execStartedMs, afterSha, changedPaths, streamBatches: Number(execResult?.streamBatches) || 0, runId: execResult?.runId || null, runUrl: execResult?.runUrl || null } },
   ]);
-  if (endPersist && endPersist.ok === false) warnings.push({ code: endPersist.error || "event_persist_failed", message: endPersist.message || "事件日志持久化失败。" });
-  const streamWarningText = warnings.length ? [...new Set(warnings.map((w) => w.message))].join("；") : null;
+  if (endPersist && endPersist.ok === false) { const w = { code: endPersist.error || "event_persist_failed", message: endPersist.message || "事件日志持久化失败。" }; warnings.push(w); realWarnings.push(w); }
+  const streamWarningText = realWarnings.length ? [...new Set(realWarnings.map((w) => w.message))].join("；") : null;
   if (streamWarningText) {
     task.streamWarning = streamWarningText;
     await updateTaskRecord(env, task, null, { streamWarning: streamWarningText }).catch((err) => console.error("stream_warning_snapshot_persist_failed", task?.taskId || "", err instanceof Error ? err.message : String(err)));
