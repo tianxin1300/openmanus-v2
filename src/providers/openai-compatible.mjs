@@ -22,23 +22,13 @@ const ENDPOINTS = {
   huggingface: "https://router.huggingface.co/v1",
 };
 
-const DEFAULT_MODELS = {
-  openai: "gpt-4.1-mini",
-  deepseek: "deepseek-chat",
-  qwen: "qwen-plus",
-  openrouter: "openai/gpt-4o-mini",
-  groq: "openai/gpt-oss-120b",
-  nvidia: "meta/llama-3.3-70b-instruct",
-  volcano: "doubao-seed-1-6-251015",
-  zhipu: "glm-4.5",
-  huggingface: "openai/gpt-oss-120b",
-};
-
 export class OpenAICompatibleProvider {
   constructor(provider, key, model, options = {}) {
     this.provider = provider;
     this.key = key;
-    this.model = model || DEFAULT_MODELS[provider];
+    // Model candidates live in index.mjs only; no second default table.
+    if (!model) throw new Error("provider_model_required:" + provider);
+    this.model = model;
     this.endpoint = ENDPOINTS[provider];
     this.jsonMode = options.jsonMode !== false;
     this.defaultMaxTokens = Number.isFinite(Number(options.maxTokens)) && Number(options.maxTokens) > 0 ? Math.trunc(Number(options.maxTokens)) : undefined;
@@ -161,4 +151,3 @@ export class OpenAICompatibleProvider {
   }
 }
 
-export { DEFAULT_MODELS as COMPATIBLE_DEFAULT_MODELS };

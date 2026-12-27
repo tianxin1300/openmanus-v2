@@ -86,16 +86,20 @@ export async function completeWithStepHeartbeat({
     return await run(firstSwitch);
   } catch (error) {
     if (error?.message === "task_cancelled" || error?.message === "step_heartbeat_failed") throw error;
-    if (!/timeout|provider_all_unavailable|provider_http_\d{3}|provider_network_error/i.test(String(error?.message || ""))) throw error;
+    if (!/timeout|provider_/i.test(String(error?.code || error?.message || ""))) throw error;
     const shouldSwitch = options.allowSwitch !== false;
     if (!shouldSwitch) {
-      throw new Error("模型在当前步骤连续 " + timeoutSec + " 秒无进展，尚未切换其他模型：" + String(error?.message || "模型无响应"));
+      const failure = new Error("模型在当前步骤连续 " + timeoutSec + " 秒无进展，尚未切换其他模型。");
+      failure.code = "step_timeout"; failure.detail = String(error?.detail || error?.message || ""); failure.attemptCount = error?.attemptCount || 0; failure.switched = false;
+      throw failure;
     }
     try {
       return await run(true);
     } catch (retryError) {
       if (retryError?.message === "task_cancelled") throw retryError;
-      throw new Error("模型在当前步骤连续 " + timeoutSec + " 秒无进展，已尝试切换可用模型重试但仍失败：" + String(retryError?.message || "模型无响应"));
+      const failure = new Error("模型在当前步骤连续 " + timeoutSec + " 秒无进展，已尝试切换可用模型重试但仍失败。");
+      failure.code = "step_timeout"; failure.detail = String(retryError?.detail || retryError?.message || ""); failure.attemptCount = retryError?.attemptCount || 0; failure.switched = true;
+      throw failure;
     }
   }
 }

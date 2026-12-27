@@ -48,15 +48,16 @@ export const LONGDOC_FAILOVER_ORDER = Object.freeze([
 
 const MODEL_CANDIDATES = Object.freeze({
   groq: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
-  openrouter: [
-    "z-ai/glm-5.3:free",
-    "meta/muse-ember-1.1:free",
-    "google/gemma-4-31b:free",
-    "openai/gpt-4o-mini",
-  ],
-  gemini: ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
+  // Paid/stable first: :free models 429 on upstream congestion and daily
+  // caps, so they are a last resort, not the front door.
+  openrouter: ["openai/gpt-4o-mini", "z-ai/glm-5.3:free"],
+  // gemini-2.5-flash / 2.0-flash are shut down upstream (404).
+  gemini: ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
   zhipu: ["glm-4.7-flash", "glm-5.4", "glm-4.5"],
-  nvidia: ["meta/llama-3.3-70b-instruct", "nvidia/nemotron-3-ultra-550b-a55b", "moonshotai/kimi-k3.1-pro"],
+  // meta/llama-3.3-70b-instruct is EOL on hosted NIM (410);
+  // nemotron-3-ultra-550b 404s for this key. Fast models first so the
+  // first-token budget has a chance.
+  nvidia: ["nvidia/nemotron-3.5-lightning-30b-a3b", "openai/gpt-oss-20b", "moonshotai/kimi-k3.1-pro"],
   volcano: ["doubao-seed-1.6-flash", "doubao-seed-1-6-251015"],
   deepseek: ["deepseek-chat"],
   qwen: ["qwen-plus"],
@@ -66,15 +67,10 @@ const MODEL_CANDIDATES = Object.freeze({
 });
 
 const LONGDOC_MODEL_CANDIDATES = Object.freeze({
-  openrouter: [
-    "z-ai/glm-5.3:free",
-    "meta/muse-ember-1.1:free",
-    "google/gemma-4-31b:free",
-    "openai/gpt-4o-mini",
-  ],
+  openrouter: ["openai/gpt-4o-mini", "z-ai/glm-5.3:free"],
   groq: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
-  gemini: ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"],
-  nvidia: ["nvidia/nemotron-3-ultra-550b-a55b", "meta/llama-3.3-70b-instruct", "moonshotai/kimi-k3.1-pro"],
+  gemini: ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
+  nvidia: ["nvidia/nemotron-3.5-lightning-30b-a3b", "openai/gpt-oss-120b", "moonshotai/kimi-k3.1-pro"],
   zhipu: ["glm-5.4", "glm-4.7-flash", "glm-4.5"],
 });
 

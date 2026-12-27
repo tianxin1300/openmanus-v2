@@ -175,6 +175,7 @@ export function buildPendingAction({ actionType = "modify_file", knownParams = {
       ...(typeof knownParams.command === "string" ? { command: knownParams.command.slice(0, 512) } : {}), ...(Array.isArray(knownParams.commands) ? { commands: knownParams.commands.slice(0, 20).map((c) => String(c).slice(0, 512)) } : {}),
       ...(typeof knownParams.patchBlobSha === "string" && knownParams.patchBlobSha ? { patchBlobSha: knownParams.patchBlobSha.slice(0, 40) } : {}), ...(Number.isFinite(knownParams.timeoutMs) ? { timeoutMs: Math.trunc(knownParams.timeoutMs) } : {}), ...(typeof knownParams.toolCallId === "string" && knownParams.toolCallId ? { toolCallId: knownParams.toolCallId.slice(0, 160) } : {}), ...(Array.isArray(knownParams.toolCallIds) && knownParams.toolCallIds.length ? { toolCallIds: [...new Set(knownParams.toolCallIds.map((id) => String(id).slice(0, 160)).filter(Boolean))].slice(0, 20) } : {}),
       ...(typeof knownParams.toolName === "string" ? { toolName: knownParams.toolName.slice(0, 80) } : {}), ...(knownParams.args && typeof knownParams.args === "object" ? { args: knownParams.args } : {}),
+      ...(Array.isArray(knownParams.fileWrites) && knownParams.fileWrites.length ? { fileWrites: knownParams.fileWrites.slice(0, 1).map((w) => ({ path: String(w?.path || "").slice(0, 200), content: String(w?.content || "").slice(0, 200) })) } : {}), ...(knownParams.source === "explicit_write_batch" ? { source: "explicit_write_batch" } : {}),
     },
     missingSlots: Array.isArray(missingSlots) && missingSlots.length ? [...new Set(missingSlots)] : ["targetPath"],
     candidateOptions: (Array.isArray(candidateOptions) ? candidateOptions : []).slice(0, 20).map((o) => ({
@@ -316,7 +317,7 @@ export function resolvePendingActionTurn({ pendingAction, message, repo, continu
     return {
       matched: true, decision: "execute", clearPendingAction: true, skipReplayHistory: true,
       instruction: "在任务工作区执行已确认命令：" + command,
-      resolvedAction: { actionType: commands.length === 1 && isDeploymentCommand(commands[0]) ? "deployment_command" : "workspace_exec", command, commands, patchBlobSha: pendingAction.knownParams?.patchBlobSha || null, timeoutMs: pendingAction.knownParams?.timeoutMs || null, toolCallId: pendingAction.knownParams?.toolCallId || null, branch: pendingAction.knownParams?.branch || continuity?.boundBranch || resolvedPrCtx?.branch || null, impactConfirmed: true },
+      resolvedAction: { actionType: commands.length === 1 && isDeploymentCommand(commands[0]) ? "deployment_command" : "workspace_exec", command, commands, patchBlobSha: pendingAction.knownParams?.patchBlobSha || null, timeoutMs: pendingAction.knownParams?.timeoutMs || null, toolCallId: pendingAction.knownParams?.toolCallId || null, branch: pendingAction.knownParams?.branch || continuity?.boundBranch || resolvedPrCtx?.branch || null, impactConfirmed: true, ...(pendingAction.knownParams?.fileWrites?.length ? { fileWrites: pendingAction.knownParams.fileWrites } : {}), ...(pendingAction.knownParams?.source ? { source: pendingAction.knownParams.source } : {}) },
       auditType: "task.command.confirmed",
     };
   }

@@ -14,9 +14,11 @@ import { LONGDOC_SYSTEM_RULES, extractLongDocSpec } from "./longdoc.mjs";
 import { resolveAncestorContext, buildContinuityPromptBlock, extractPrNumberHint, isChatOrClarify, normalizeAttachments, formatAttachmentSummary } from "./continuity.mjs";
 import { extractPrReferences, resolvePrTargetContext, looksLikeDeleteIntent } from "./pending-action.mjs";
 import { shouldMountChatTools, runChatToolLoop } from "./tool-loop.mjs";
+import { parseExplicitExecIntent } from "./explicit-exec-intent.mjs";
 import { completeWithStepHeartbeat } from "./step-heartbeat.mjs";
 import { handleRunningTaskMessage } from "./running-message.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
+import { upsertTurnMessage } from "./turn-messages.mjs";
 import { resolveLiveBoundBranch } from "./branch-fallback.mjs";
 
 async function audit(env, task, type, payload) {
@@ -60,6 +62,7 @@ export async function handleChat(request, env, user, options = {}) {
     if (/^chat-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestedThreadId) && typeof options.ensureConversation === "function") {
       const ensured = await options.ensureConversation(requestedThreadId, message, body.turnId);
       if (ensured?.kind === "queued") return json({ kind: "queued", queued: true, threadId: requestedThreadId, turnId: body.turnId || null, pendingTurnId: ensured.pendingTurnId || null, reply: "还在跑，你这条已排队，跑完接着回。" }, 202);
+      if (ensured?.kind === "complete") return json({ kind: "chat", deduplicated: true, threadId: requestedThreadId, turnId: body.turnId || null, reply: ensured.reply, modelUsed: ensured.record?.modelUsed || null, task: ensured.record });
       if (ensured !== true) return json({ error: ensured?.error || "policy_denied" }, ensured?.status || 403);
     }
     const loaded = await getTaskRecord(env, user.userId, repo, requestedThreadId);
@@ -119,12 +122,21 @@ export async function handleChat(request, env, user, options = {}) {
     ? await resolvePrTargetContext({ env, repo, prNumbers: prSearchNumbers, scope: { user }, continuity })
     : null;
 
-  const provider = options.provider || getProvider(env, {
-    ...(preferredProvider ? { preferredProvider } : {}),
-    ...(preferredModel ? { preferredModel } : {}),
-    ...(providerOrder ? { providerOrder } : {}),
-    rotateKeysOn429,
-  });
+  let provider = options.provider || null;
+  if (!provider) {
+    try {
+      provider = getProvider(env, {
+        ...(preferredProvider ? { preferredProvider } : {}),
+        ...(preferredModel ? { preferredModel } : {}),
+        ...(providerOrder ? { providerOrder } : {}),
+        rotateKeysOn429,
+      });
+    } catch (error) {
+      // Explicit commands/write batches synthesize server-side with zero
+      // model calls, so a missing/dead provider must not block the card.
+      if (!parseExplicitExecIntent(message)) throw error;
+    }
+  }
   const userPrompt = message + formatAttachmentSummary(parsedAtt.items);
   const historySource = continuity?.historyMessages?.length ? continuity.historyMessages : (canonicalThread?.messages || []);
   const historyMsgs = formatHistoryMessages(historySource.filter((item) => !body.turnId || item?.turnId !== body.turnId));
@@ -240,11 +252,11 @@ function formatConversationContext(messages) {
 async function persistChatTurn({ env, user, repo, chatTask, existingThread, instruction, userPrompt, reply, kind, attachments, modelUsed, canPersistChat, turnId = "", turnMeta = {} }) {
   if (!canPersistChat) throw new Error("chat_persistence_unavailable");
   const now = new Date().toISOString();
-  const userAlreadyStored = Boolean(turnId && (existingThread?.messages || []).some((item) => item?.turnId === turnId && item.role === "user"));
-  const nextTurns = [
-    ...(!userAlreadyStored ? [{ role: "user", content: userPrompt, at: now, ...(turnId ? { turnId } : {}), deliveryState: "synced" }] : []),
-    { role: "assistant", content: reply, kind, ...(turnId ? { turnId } : {}), deliveryState: "synced", modelUsed, at: now },
-  ];
+  // Symmetric upsert: one user + one assistant per turnId, however many
+  // times this turn is replayed or its approval is decided.
+  let nextMessages = upsertTurnMessage(existingThread?.messages || [], { role: "user", content: userPrompt, at: now, ...(turnId ? { turnId } : {}), deliveryState: "synced" });
+  nextMessages = upsertTurnMessage(nextMessages, { role: "assistant", content: reply, kind, ...(turnId ? { turnId } : {}), deliveryState: "synced", modelUsed, at: now });
+  const nextTurns = nextMessages;
   const metaPatch = {
     rootThreadId: turnMeta.rootThreadId || existingThread?.rootThreadId || chatTask.taskId,
     ...(turnMeta.lastWorkTaskId ? { lastWorkTaskId: turnMeta.lastWorkTaskId } : {}),
@@ -260,8 +272,7 @@ async function persistChatTurn({ env, user, repo, chatTask, existingThread, inst
   };
   if (existingThread) {
     const mergedAtt = [...(existingThread.attachments || []), ...attachments].slice(-8);
-    const currentMessages = (existingThread.messages || []).map((item) => turnId && item?.turnId === turnId ? { ...item, deliveryState: "synced" } : item);
-    return updateTaskRecord(env, existingThread, null, { messages: [...currentMessages, ...nextTurns], instruction: userPrompt.slice(0, 140), attachments: mergedAtt, modelUsed, ...(modelUsed?.rotation ? { rotationNoticeKey: `${modelUsed.rotation.from}->${modelUsed.rotation.to}` } : {}), lastTurnId: turnId || null, lastTurnStatus: "complete", lastError: null, ...metaPatch, updatedAt: now });
+    return updateTaskRecord(env, existingThread, null, { messages: nextTurns, instruction: userPrompt.slice(0, 140), attachments: mergedAtt, modelUsed, ...(modelUsed?.rotation ? { rotationNoticeKey: `${modelUsed.rotation.from}->${modelUsed.rotation.to}` } : {}), lastTurnId: turnId || null, lastTurnStatus: "complete", lastError: null, ...metaPatch, updatedAt: now });
   }
   return createTaskRecord(env, {
     taskId: chatTask.taskId, parentTaskId: turnMeta.parentTaskId ?? null, threadType: "chat", userId: user.userId, repo, ref: turnMeta.boundBranch || "main",
@@ -318,7 +329,7 @@ export async function startTask(instruction, repo, env, user, provider, options 
     status: "RECEIVED",
     version: 1,
     instruction,
-    messages: [...priorMessages, { role: "user", content: userTurnContent, at: new Date().toISOString() }],
+    messages: upsertTurnMessage(priorMessages, { role: "user", content: userTurnContent, ...(options.turnId ? { turnId: options.turnId } : {}), at: new Date().toISOString() }),
     turnMessageStartIndex: priorMessages.length,
     ...(skipReplayHistory ? { skipReplayHistory: true } : {}),
     ...(resolvedAction ? { resolvedAction } : {}),

@@ -2,8 +2,13 @@
 
 // Human one-liner the server streams before running an explicit command, so
 // the user sees intent immediately instead of waiting on a forced model round.
-export function explicitNarration(commands = []) {
+export function explicitNarration(commands = [], fileWrites = []) {
   const list = (Array.isArray(commands) ? commands : []).map((c) => String(c).trim()).filter(Boolean);
+  const writes = (Array.isArray(fileWrites) ? fileWrites : []).filter((w) => w?.path);
+  if (writes.length) {
+    const w = writes[0];
+    return "好，我把创建文件 " + w.path + "（内容一行「" + w.content + "」）和 " + list.join("、") + " 打成一批，先弹批准卡，你批准后我再在任务分支执行。";
+  }
   if (list.length === 1) {
     const cmd = list[0];
     if (/^git\s+branch(\s|$)/.test(cmd) && !/\s-[dD]\b|\s--delete\b/.test(cmd)) return "好，我查一下当前分支。";

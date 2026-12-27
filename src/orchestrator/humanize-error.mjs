@@ -5,7 +5,8 @@ function embeddedMachineCode(message) {
 }
 
 export function extractMachineCode(raw) {
-  const msg = String(raw instanceof Error ? raw.message : raw || "").trim();
+  if (raw && typeof raw === "object" && typeof raw.code === "string" && /^[a-z][a-z0-9_]+$/i.test(raw.code.trim())) return raw.code.trim();
+  const msg = String(raw instanceof Error ? raw.message : raw?.message ?? raw ?? "").trim();
   if (!msg) return "unknown_error";
   const embedded = embeddedMachineCode(msg);
   if (embedded) return embedded;
@@ -13,13 +14,30 @@ export function extractMachineCode(raw) {
   return prefix ? prefix[1] : "unknown_error";
 }
 
+export function isProviderError(raw) {
+  const code = extractMachineCode(raw);
+  const msg = String(raw instanceof Error ? raw.message : raw?.message ?? raw ?? "");
+  return /^provider_/i.test(code) || /provider_(?:all_unavailable|timeout|network_error|rate_limited|http_\d{3}|first_token_timeout|upstream|invalid)/i.test(msg);
+}
+
 export function humanizeToolError(rawError, context = {}) {
-  const msg = String(rawError instanceof Error ? rawError.message : rawError || "").trim();
-  const machineCode = extractMachineCode(msg);
+  const msg = String(rawError instanceof Error ? rawError.message : rawError?.message ?? rawError ?? "").trim();
+  const machineCode = extractMachineCode(rawError);
+  const attemptCount = Number.isSafeInteger(rawError?.attemptCount) ? rawError.attemptCount
+    : Number.isSafeInteger(context.attemptCount) ? context.attemptCount : 0;
   const pathMatch = msg.match(/:([^:\s]+)$/);
   const pathHint = context.path || (pathMatch ? pathMatch[1] : "");
 
   if (!msg) return { machineCode, humanMessage: "当前步骤没有返回错误详情，任务尚未交付；请查看任务审计记录和失败步骤后重试。" };
+  // Provider failures always map below, even when a caller wrapped the raw
+  // composite string in Chinese prose; raw codes never pass through.
+  if (isProviderError(rawError) || /provider_[a-z0-9_]+/i.test(msg)) {
+    const retried = attemptCount > 0 ? `我已重试 ${attemptCount} 次还是没接通，` : "";
+    return { machineCode, humanMessage: `模型服务暂时不可用，${retried}建议稍后再发一次；你这条消息已经保留。` };
+  }
+  if (/task_cancelled|turn_cancelled/i.test(machineCode)) return { machineCode, humanMessage: "这一轮已停止，请重新发送。" };
+  if (/task_update_conflict/i.test(machineCode)) return { machineCode, humanMessage: "对话状态刚刚更新，请重新发送。" };
+  if (/turn_id_required|turn_id_invalid/i.test(machineCode)) return { machineCode, humanMessage: "这条消息缺少有效的发送标识，未发送；请重新发送一次。" };
   if (/[\u4e00-\u9fa5]/.test(msg) && !/^[a-z][a-z0-9_]+:/i.test(msg) && !embeddedMachineCode(msg)) {
     return { machineCode, humanMessage: msg };
   }
@@ -57,13 +75,10 @@ export function humanizeToolError(rawError, context = {}) {
     return { machineCode, humanMessage: "检测到疑似密钥或敏感凭证内容，已拦截写入，请移除后重试。" };
   }
   if (/step_timeout/i.test(msg)) {
-    const switched = /已尝试切换|已切换|switched/i.test(msg);
+    const switched = context.switched === true || rawError?.switched === true || /已尝试切换|已切换|switched/i.test(msg);
     return { machineCode, humanMessage: switched
       ? "当前模型步骤等待超过 60 秒，系统已尝试切换可用模型，但仍未完成；本步骤没有确认成功。请检查模型供应商状态后重试。"
       : "当前模型步骤等待超过 60 秒，尚未切换其他模型；本步骤没有确认成功。请检查模型供应商状态后重试。" };
-  }
-  if (/provider_timeout|provider_all_unavailable|provider_network_error|provider_rate_limited|provider_upstream_http_|provider_invalid_/i.test(msg)) {
-    return { machineCode, humanMessage: "模型服务暂时不可用或触发限流，请稍后重试或切换模型供应商。" };
   }
   if (/ci_failed:|ci_jobs_not_all_success|ci_run_timeout_or_not_found/i.test(msg)) {
     const urlMatch = msg.match(/https?:\/\/\S+/);
@@ -105,7 +120,8 @@ export function humanizeToolError(rawError, context = {}) {
   if (/^[a-z][a-z0-9_.:-]+$/i.test(msg)) {
     return { machineCode, humanMessage: "当前步骤未能完成，任务尚未交付；系统没有确认本次操作成功。请打开任务详情查看失败步骤和审计记录，修正目标或权限后重试。" };
   }
-  const detail = /[\u3400-\u9fff]/u.test(msg) ? msg : "系统未能完成当前操作";
+  const cleaned = msg.replace(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/gi, "").replace(/[:：]\s*$/u, "").replace(/\s{2,}/g, " ").trim();
+  const detail = /[\u3400-\u9fff]/u.test(cleaned) ? cleaned : "系统未能完成当前操作";
   const guidance = /请|建议|重试|检查|确认|查看/u.test(detail)
     ? ""
     : "本次步骤未完成，任务尚未交付；请查看失败步骤和审计记录，确认目标文件、仓库授权及当前分支后重试。";

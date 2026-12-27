@@ -6,7 +6,11 @@
 //      e.g. `git branch`;
 //   2. several bare command lines, one per line;
 //   3. an explicit run verb immediately followed by one such command,
-//      e.g. `执行 git branch`, `帮我跑一下 \`git status\``, `run git log -5`.
+//      e.g. `执行 git branch`, `帮我跑一下 \`git status\``, `run git log -5`;
+//   4. an explicit write batch creating exactly one new text file with a
+//      single quoted line of content, optionally followed by one fixed
+//      read-only git tail command, e.g.
+//      `执行 workspace_exec 写批：在任务分支创建文件 docs/a.md，内容一行 "hi"，然后 git status`.
 // The command must start with an allowlisted binary (or the wrangler deploy /
 // rollback form, which the approval gate handles) and pass the same batch
 // validation workspace_exec applies, except deployment commands.
@@ -15,7 +19,11 @@
 // explanation requests (为什么/什么意思/解释/how/why, trailing ?/？),
 // negations (不要/别/不用), hypotheticals (如果/假设), commands merely
 // mentioned inside prose, and run verbs without an identifiable command
-// (运行测试) all return null. When in doubt, do not force.
+// (运行测试) all return null. The write-batch template is fully anchored:
+// multiple files, overwriting, deleting, extra clauses, a non-fixed tail
+// command, an unsafe path, or content carrying quotes/backslash/$/backtick/
+// semicolon all return null and fall back to the model. When in doubt, do
+// not force.
 import { ALLOWED_BINARIES, validateCommandBatch } from "../workspace/command-policy.mjs";
 import { isDeploymentCommand } from "./command-confirmation.mjs";
 
@@ -23,6 +31,54 @@ const BINARY_RE = new RegExp("^(?:" + [...ALLOWED_BINARIES, "wrangler", "npx"].j
 const DISCUSSION_RE = /(?:为什么|什么意思|解释|说明一下|讲讲|怎么|如何|怎样|区别|原理|不要|别执行|别跑|不用|不需要|禁止|如果|假如|假设|\b(?:what|why|how|explain|meaning)\b)/i;
 const RUN_VERB_RE = /^(?:请|帮我|麻烦你?|劳驾)?\s*(?:执行|运行|跑一下|跑一遍|跑|run|execute)\s*(?:一下|一遍|命令|command)?\s*[:：]?\s*/i;
 const TRAILING_RE = /\s*(?:看看|一下|吧|。|！|!|\.)?\s*$/;
+
+// Text-file extensions a synthesized new-file write may target. Anything
+// else (binaries, extensionless files, dotfiles) goes back to the model.
+const TEXT_EXT_RE = /\.(?:md|markdown|mdx|txt|json|ya?ml|toml|csv|log|html|css|mjs|cjs|js|ts|tsx|jsx|py|sh|sql)$/i;
+const WRITE_BATCH_TAIL_COMMANDS = new Set(["git status", "git diff", "git branch", "git branch --show-current"]);
+// Fully anchored: optional run/write-batch prefix, 创建文件 <path>, 内容一行
+// "<content>", optional ，然后 <fixed tail>. No other clause can ride along.
+const WRITE_BATCH_RE = /^(?:请|帮我|麻烦你?)?\s*(?:(?:执行|运行)\s*)?(?:workspace_exec\s*)?(?:写批\s*[:：]\s*)?(?:在任务分支(?:上)?\s*)?(?:创建|新建)文件\s+`?([A-Za-z0-9_.\-/]+)`?\s*[，,、]?\s*内容(?:一行|是|为)?\s*[:：]?\s*(?:"([^"\n]*)"|“([^”\n]*)”|'([^'\n]*)')\s*(?:[，,、]\s*然后\s+(git\s+(?:status|diff|branch)(?:\s+--show-current)?))?\s*[。！!]?\s*$/;
+
+export function isValidExplicitFileWrite(write) {
+  const path = typeof write?.path === "string" ? write.path : "";
+  const content = typeof write?.content === "string" ? write.content : null;
+  if (!path || path.length > 200 || path.startsWith("/") || path.includes("\\")) return false;
+  if (!TEXT_EXT_RE.test(path)) return false;
+  // Relative path only: no dot segments (covers .., ., and dotfiles /
+  // .github-style hidden directories), no empty segments.
+  if (path.split("/").some((seg) => !seg || seg.startsWith("."))) return false;
+  if (content === null || !content.length || content.length > 200) return false;
+  if (/["'“”‘’\\$`;]/.test(content) || /[\r\n\0]/.test(content)) return false;
+  return true;
+}
+
+export function validateExplicitFileWrites(fileWrites) {
+  if (!Array.isArray(fileWrites) || fileWrites.length !== 1) return null;
+  const [write] = fileWrites;
+  if (!write || typeof write !== "object" || Object.keys(write).some((k) => !["path", "content"].includes(k))) return null;
+  if (!isValidExplicitFileWrite(write)) return null;
+  return [{ path: write.path, content: write.content }];
+}
+
+// Parse the anchored write-batch template. Returns the synthesized
+// workspace_exec shape { commands, fileWrites, source } or null. The file
+// content itself never becomes a shell command (commands cannot write file
+// content: redirection/printf are policy-blocked); it rides as fileWrites
+// and is turned into a patch blob only after approval. With no explicit
+// tail command, `git status` carries the batch so the approved patch has a
+// command batch to execute with.
+function parseExplicitWriteBatch(raw) {
+  const match = raw.match(WRITE_BATCH_RE);
+  if (!match) return null;
+  const path = match[1].replace(/^`+|`+$/g, "");
+  const content = match[2] ?? match[3] ?? match[4] ?? "";
+  const fileWrites = validateExplicitFileWrites([{ path, content }]);
+  if (!fileWrites) return null;
+  const tail = match[5] ? match[5].replace(/\s+/g, " ") : "git status";
+  if (!WRITE_BATCH_TAIL_COMMANDS.has(tail)) return null;
+  return { commands: [tail], fileWrites, source: "explicit_write_batch" };
+}
 
 function cleanCommand(raw) {
   let text = String(raw || "").trim();
@@ -38,11 +94,19 @@ function isRunnableCommand(command) {
   return validateCommandBatch([command]).ok;
 }
 
-// Returns { commands: [...] } for an explicit execution instruction, else null.
+// Returns { commands: [...] } (plus fileWrites/source for a write batch)
+// for an explicit execution instruction, else null.
 export function parseExplicitExecIntent(message) {
   const raw = String(message || "").trim();
   if (!raw || raw.length > 4096) return null;
-  if (/[?？]\s*$/.test(raw) || DISCUSSION_RE.test(raw)) return null;
+  if (/[?？]\s*$/.test(raw)) return null;
+  // The anchored write-batch template is checked before the discussion
+  // filter: its anchor already excludes negations, conditionals, questions
+  // and extra clauses outside the quoted content, and the content is a
+  // literal file line, never an instruction.
+  const writeBatch = parseExplicitWriteBatch(raw);
+  if (writeBatch) return writeBatch;
+  if (DISCUSSION_RE.test(raw)) return null;
 
   const verbMatch = raw.match(RUN_VERB_RE);
   if (verbMatch && verbMatch[0].trim()) {

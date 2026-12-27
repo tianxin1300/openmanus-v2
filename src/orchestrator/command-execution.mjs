@@ -7,11 +7,12 @@ import { json } from "../shared/http.mjs";
 import { batchHasDeploymentCommand, extractRollbackVersionId, isDeploymentCommand } from "./command-confirmation.mjs";
 import { deployRuntimeManual, rollbackRuntimeManual } from "./deploy.mjs";
 import { ensureWriteBranch, resolveWriteBranch, taskBranchName } from "./branch-fallback.mjs";
+import { EXPLICIT_WRITE_BATCH_SOURCE, uploadExplicitPatchBlob } from "./explicit-write-batch.mjs";
 
 // Executes the whole approved batch exactly as shown on the approval card:
 // every command, the patch blob, and the timeout are carried through, and
 // the original tool_call_id is preserved so the summary row updates in place.
-export async function executeConfirmedCommand({ env, user, repo, task, commands, patchBlobSha = null, timeoutMs = null, toolCallId = null, branch, provider, principal, executeWorkspace = executeWorkspaceTool, ensureWriteBranchImpl = ensureWriteBranch }) {
+export async function executeConfirmedCommand({ env, user, repo, task, commands, patchBlobSha = null, fileWrites = null, source = null, callTool = undefined, timeoutMs = null, toolCallId = null, branch, provider, principal, executeWorkspace = executeWorkspaceTool, ensureWriteBranchImpl = ensureWriteBranch }) {
   const batch = (Array.isArray(commands) ? commands : []).map((c) => String(c)).filter(Boolean);
   const command = batch.join(" && ");
   if (batchHasDeploymentCommand(batch) && (batch.length !== 1 || patchBlobSha)) {
@@ -24,15 +25,18 @@ export async function executeConfirmedCommand({ env, user, repo, task, commands,
       }), env, user);
       const data = await response.json().catch(() => ({}));
       const link = data.runUrl ? "\n\n执行记录：" + data.runUrl : "";
-      return { kind: "chat", status: response.status, reply: String(data.message || data.error || "部署请求已交由生产部署通道处理。") + link, data };
+      const deployReply = response.ok ? String(data.message || "部署请求已交由生产部署通道处理。") : humanizeToolError({ code: data.error, message: data.message || data.error || "" }, { repo }).humanMessage;
+      return { kind: "chat", status: response.status, reply: deployReply + link, data };
     }
     const targetVersionId = extractRollbackVersionId(command);
     if (!targetVersionId) {
-      const reply = String(await provider.complete([
+      let reply;
+      try { reply = String(await provider.complete([
         { role: "system", content: "用户要求回滚生产 Worker，但命令没有目标 Version ID。只询问目标 Version ID，并说明回滚会走生产部署通道；不要执行回滚。" },
         { role: "user", content: JSON.stringify({ command, repo }) },
-      ], { timeoutMs: 30000 })).trim();
-      if (!reply) throw new Error("rollback_version_clarification_empty");
+      ], { timeoutMs: 30000 })).trim(); }
+      catch (error) { return { kind: "chat", status: 502, reply: humanizeToolError(error, { repo }).humanMessage }; }
+      if (!reply) return { kind: "chat", status: 502, reply: "我没能确认回滚目标，请把目标 Version ID 发给我再试。" };
       return { kind: "clarify", status: 200, reply };
     }
     const response = await rollbackRuntimeManual(new Request("https://app.internal/api/runtime/rollback", {
@@ -57,6 +61,21 @@ export async function executeConfirmedCommand({ env, user, repo, task, commands,
       reply: "任务分支「" + branch + "」准备失败，命令没有执行：" + humanized.humanMessage,
       execution: { ok: false, status: "blocked", error: humanized.machineCode, logs: [], run_id: null, run_url: null, changed_paths: [], branch },
     };
+  }
+  // Explicit write batch: only now, after approval, materialize the file
+  // writes as a new-file patch and upload it through the signed blob
+  // channel; before approval no repository object was written. The batch
+  // then runs through the existing patch_blob_sha execution chain.
+  if (Array.isArray(fileWrites) && fileWrites.length) {
+    if (patchBlobSha) {
+      return { kind: "chat", status: 400, reply: "这一批同时带了文件写入和 patch_blob_sha，无法确定要应用哪份改动；本次未执行任何命令。", execution: { ok: false, status: "blocked", error: "file_writes_patch_blob_conflict", logs: [], run_id: null, run_url: null, changed_paths: [], branch } };
+    }
+    try {
+      patchBlobSha = await uploadExplicitPatchBlob({ env, user, repo, task, fileWrites, ...(callTool ? { callTool } : {}) });
+    } catch (error) {
+      const humanized = humanizeToolError(error, { repo });
+      return { kind: "chat", status: 502, reply: "文件改动准备失败，命令没有执行：" + humanized.humanMessage, execution: { ok: false, status: "blocked", error: humanized.machineCode, logs: [], run_id: null, run_url: null, changed_paths: [], branch } };
+    }
   }
   const commandPrincipal = {
     ...principal,
@@ -89,22 +108,29 @@ export async function executeConfirmedCommand({ env, user, repo, task, commands,
   const output = (execution.logs || []).map((line) => redactAllSecrets(String(line), env)).join("\n").trim();
   const link = execution.run_url ? "\n\n执行记录：" + execution.run_url : "";
   const afterSha = execution.after_sha || execution.afterSha || null;
-  const summarized = provider?.complete ? String(await provider.complete([
+  const explicitWriteBatch = source === EXPLICIT_WRITE_BATCH_SOURCE;
+  const summarized = !explicitWriteBatch && provider?.complete ? String(await provider.complete([
     { role: "system", content: "用一两句自然中文向用户说明命令执行结果和判断，必须写清实际执行分支和 commit SHA（有 afterSha 时）。不要使用以“命令已完成”开头引出原始输出的模板句式，不要贴原始终端输出或大段日志（完整日志已收进折叠摘要行）。" },
     { role: "user", content: JSON.stringify({ repo, branch, afterSha, commands: batch, patch_blob_sha: patchBlobSha, ok: Boolean(execution.ok), status: execution.status, error: execution.error || null, outputPreview: output.slice(0, 1200) }) },
   ], { timeoutMs: 20000 }).catch(() => "")).trim() : "";
-  const fallback = execution.ok
-    ? "命令已经在分支「" + branch + "」跑完了" + (afterSha ? "，最新 commit " + String(afterSha).slice(0, 12) : "") + "，完整日志收在上面的折叠摘要里。"
-    : "这条命令没跑成功：" + humanizeToolError(execution.error || execution.status || "unknown_error", { repo }).humanMessage + "，详细日志收在上面的折叠摘要里。";
+  const writePaths = (Array.isArray(fileWrites) ? fileWrites : []).map((w) => w?.path).filter(Boolean);
+  const fallback = explicitWriteBatch
+    ? (execution.ok
+      ? "已在分支「" + branch + "」创建文件 " + (writePaths.join("、") || "（见批准卡）") + (afterSha ? "，最新 commit " + afterSha : "") + "，" + batch.join("、") + " 也跑完了，完整日志收在上面的折叠摘要里。"
+      : "这批没跑成功：" + humanizeToolError(execution.error || execution.status || "unknown_error", { repo }).humanMessage + "（分支「" + branch + "」" + (afterSha ? "，最新 commit " + afterSha : "") + "），详细日志收在上面的折叠摘要里。")
+    : execution.ok
+      ? "命令已经在分支「" + branch + "」跑完了" + (afterSha ? "，最新 commit " + String(afterSha).slice(0, 12) : "") + "，完整日志收在上面的折叠摘要里。"
+      : "这条命令没跑成功：" + humanizeToolError(execution.error || execution.status || "unknown_error", { repo }).humanMessage + "，详细日志收在上面的折叠摘要里。";
   const reply = summarized || fallback;
-  return { kind: "chat", status: execution.ok ? 200 : 502, reply: reply + link, execution: { ...execution, branch, after_sha: afterSha } };
+  return { kind: "chat", status: execution.ok ? 200 : 502, reply: reply + link, patchBlobSha, execution: { ...execution, branch, after_sha: afterSha, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } };
 }
 
 export async function handleConfirmedChatCommand({
-  env, user, repo, task, conversationThread = task, commands, patchBlobSha = null, timeoutMs = null, toolCallId = null, branch, provider, principal, boundPayload, persist, executeWorkspace, ensureWriteBranchImpl,
+  env, user, repo, task, conversationThread = task, commands, patchBlobSha = null, fileWrites = null, source = null, callTool = undefined, timeoutMs = null, toolCallId = null, branch, provider, principal, boundPayload, persist, executeWorkspace, ensureWriteBranchImpl,
 }) {
   const batch = (Array.isArray(commands) ? commands : []).map((c) => String(c)).filter(Boolean);
-  const result = await executeConfirmedCommand({ env, user, repo, task, commands: batch, patchBlobSha, timeoutMs, toolCallId, branch, provider, principal, executeWorkspace, ...(ensureWriteBranchImpl ? { ensureWriteBranchImpl } : {}) });
+  const result = await executeConfirmedCommand({ env, user, repo, task, commands: batch, patchBlobSha, fileWrites, source, callTool, timeoutMs, toolCallId, branch, provider, principal, executeWorkspace, ...(ensureWriteBranchImpl ? { ensureWriteBranchImpl } : {}) });
+  patchBlobSha = result.patchBlobSha || patchBlobSha;
   const refreshedThread = conversationThread?.taskId
     ? await getTaskRecord(env, user.userId, repo, conversationThread.taskId).catch(() => conversationThread)
     : conversationThread;

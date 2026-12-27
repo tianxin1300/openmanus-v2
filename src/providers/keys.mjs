@@ -122,6 +122,8 @@ export class ProviderHttpError extends Error {
     // Sanitized upstream error code/message (never the raw body, never a key).
     this.upstreamCode = upstream?.code || null;
     this.upstreamMessage = upstream?.message || null;
+    this.upstreamMeta = upstream?.meta || null;
+    this.rateLimit = upstream?.rateLimit || null;
   }
 }
 
@@ -132,7 +134,20 @@ export function sanitizeUpstreamText(raw, secrets = []) {
   }
   out = out.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]");
   out = out.replace(/\b(?:sk|gsk|xai)-[A-Za-z0-9_-]{8,}\b/g, "[redacted]");
-  return out.replace(/\s+/g, " ").trim().slice(0, 200);
+  return out.replace(/\s+/g, " ").trim().slice(0, 400);
+}
+
+export function readRateLimitHeaders(response) {
+  const get = (name) => {
+    try { const v = response?.headers?.get?.(name); return typeof v === "string" && v.trim() ? v.trim().slice(0, 64) : null; } catch { return null; }
+  };
+  const out = {
+    retryAfter: get("retry-after"),
+    remainingRequests: get("x-ratelimit-remaining-requests"),
+    remainingTokens: get("x-ratelimit-remaining-tokens"),
+    reset: get("x-ratelimit-reset"),
+  };
+  return Object.values(out).some(Boolean) ? out : null;
 }
 
 // Read an upstream error body once and reduce it to {code, message}, each
@@ -146,10 +161,19 @@ export async function readUpstreamError(response, secrets = []) {
       const err = parsed?.error && typeof parsed.error === "object" ? parsed.error : parsed;
       const code = sanitizeUpstreamText(err?.code ?? err?.type ?? err?.status ?? "", secrets).slice(0, 64);
       const message = sanitizeUpstreamText(err?.message ?? "", secrets);
-      if (code || message) return { code: code || null, message: message || null };
+      // OpenRouter-style metadata distinguishes upstream congestion from
+      // account quota; keep only fixed credential-free fields.
+      const md = err?.metadata && typeof err.metadata === "object" ? err.metadata : null;
+      const meta = md ? {
+        providerCode: sanitizeUpstreamText(md.provider_code ?? "", secrets).slice(0, 64) || null,
+        limitSource: sanitizeUpstreamText(md.limit_source ?? "", secrets).slice(0, 64) || null,
+      } : null;
+      const rateLimit = readRateLimitHeaders(response);
+      if (code || message || meta || rateLimit) return { code: code || null, message: message || null, meta, rateLimit };
     } catch { /* fall through to plain text */ }
     const message = sanitizeUpstreamText(text, secrets);
-    return message ? { code: null, message } : null;
+    const rateLimit = readRateLimitHeaders(response);
+    return message || rateLimit ? { code: null, message: message || null, rateLimit } : null;
   } catch {
     return null;
   }

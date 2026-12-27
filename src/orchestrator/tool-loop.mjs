@@ -16,7 +16,8 @@ import { executeWorkspaceTool } from "../workspace/executor.mjs";
 import { authorize } from "./principal.mjs";
 import { buildPendingAction } from "./pending-action.mjs";
 import { batchHasDeploymentCommand, commandBatchNeedsImpactConfirmation, isDeploymentCommand } from "./command-confirmation.mjs";
-import { parseExplicitExecIntent } from "./explicit-exec-intent.mjs";
+import { parseExplicitExecIntent, validateExplicitFileWrites } from "./explicit-exec-intent.mjs";
+import { explicitFileAlreadyExists } from "./explicit-write-batch.mjs";
 import { buildApprovalCard } from "./approval-card.mjs";
 import { json } from "../shared/http.mjs";
 import {
@@ -33,9 +34,10 @@ import { raceWithCancel } from "./cancel-race.mjs";
 import { ensureCallIds, foldToolCalls } from "./tool-loop-dedup.mjs";
 import { createDeltaQueue } from "./delta-queue.mjs";
 import { explicitNarration, isSlimReportRound, buildReportMessages, fallbackReplyAfterTools } from "./tool-loop-report.mjs";
+import { humanizeToolError, isProviderError } from "./humanize-error.mjs";
+import { upsertTurnMessage } from "./turn-messages.mjs";
 export { emitThreadEvents };
 const MAX_TOOL_ROUNDS = 6;
-// Single agent loop: mount all allowed tools on every turn and let the model decide.
 export function shouldMountChatTools() {
   return true;
 }
@@ -70,11 +72,14 @@ export async function runChatToolLoop({
   const raceCancel = (promise) => raceWithCancel(promise, checkCancelled);
   const turnStartedMs = Date.now();
   const timing = { mountMs: 0, modelMs: [], toolMs: 0 };
-  const mounted = await mountMcpTools(env, listSpecs ? { listSpecs } : undefined);
+  const explicitExec = parseExplicitExecIntent(explicitMessage || message);
+  const mounted = explicitExec
+    ? { ok: true, tools: [], toolMap: new Map(), diagnostics: { advertisedCount: 0, mountedCount: 0, duplicateTools: [], filteredTools: [], missingRequired: [] } }
+    : await mountMcpTools(env, listSpecs ? { listSpecs } : undefined);
   timing.mountMs = Date.now() - turnStartedMs;
   if (!mounted.ok) {
     await emitThreadEvents(env, targetTask, [
-      { type: "tool.mount.failed", data: { error: mounted.error, message: mounted.message } },
+      { type: "tool.mount.failed", data: { error: mounted.error, detail: mounted.detail || "", message: mounted.message } },
     ]);
     await safeAudit(env, targetTask, "mcp.tools.mount_failed", { error: mounted.error });
     const saved = await persist({ reply: mounted.message, kind: "chat", thread: canonicalThread, modelUsed: null, pendingAction: null });
@@ -95,7 +100,7 @@ export async function runChatToolLoop({
   const toolMap = new Map(mounted.toolMap);
   toolMap.set("workspace_exec", allTools[allTools.length - 1]);
   const mountDiagnostics = mounted.diagnostics || { advertisedCount: mounted.tools.length, mountedCount: mounted.tools.length, duplicateTools: [], filteredTools: [], missingRequired: [] };
-  await safeAudit(env, targetTask, "mcp.tools.mounted", { count: allTools.length, cache: toolCache.status, diagnostics: mountDiagnostics });
+  if (!explicitExec) await safeAudit(env, targetTask, "mcp.tools.mounted", { count: allTools.length, cache: toolCache.status, diagnostics: mountDiagnostics });
   const sysPrompt = [
     "你是 OpenManus 工程助手，已挂载 my-github-mcp 工具与 workspace_exec。当前仓库：" + (repo || "未选择") + (boundBranch ? "；分支：" + boundBranch : "；默认分支：main") + "。",
     "先说人话，再干活：动手前用一句话说清打算做什么（例如「我先看一下这个 PR 的状态。」），关键节点插一句进展，干完直接说结果和判断（例如「当前在 main 分支，工作区是干净的。」）。严禁「执行完成」「输出结果是」或以「命令已完成」开头引出原始输出这类模板复述句式，严禁把原始输出/大段日志/ANSI 贴进正文（完整日志收在折叠摘要行里）。生成文档/文件时只用自然语言概述，严禁把整篇文档正文贴进回复（文件以附件卡挂正文下方）。",
@@ -109,26 +114,23 @@ export async function runChatToolLoop({
   ];
   const turnStartSeq = await getLatestEventSeq(env, targetTask);
   const executedCalls = [], generatedFiles = [];
-  // Explicit execution instruction: the user named the exact command(s), so
-  // round 0 never calls the model. The server streams a human narration
-  // delta first, then synthesizes the workspace_exec call directly (write
-  // batches still hit the approval gate below).
-  // Intent is parsed from the user's own words, not the prompt augmented
-  // with attachment summaries, so "跑一下 git branch --show-current" still
-  // hits the explicit path (and its slim report round) with attachments.
-  const explicitExec = parseExplicitExecIntent(explicitMessage || message);
   const deltaQueue = createDeltaQueue({ emit: (events) => emitThreadEvents(env, targetTask, events), turnId });
-  const narration = explicitExec ? explicitNarration(explicitExec.commands) : "";
+  const narration = explicitExec ? explicitNarration(explicitExec.commands, explicitExec.fileWrites) : "";
   let explicitCall = null;
   if (explicitExec) {
     explicitCall = {
       id: "tc-explicit-" + String(turnId || targetTask.taskId).replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 48),
       name: "workspace_exec",
-      arguments: { commands: explicitExec.commands },
+      arguments: { commands: explicitExec.commands, ...(explicitExec.fileWrites ? { fileWrites: explicitExec.fileWrites, source: explicitExec.source } : {}) },
       forcedExplicit: true,
     };
+    if (explicitExec.fileWrites?.length && await explicitFileAlreadyExists({ env, user, repo, task: targetTask, branch: boundBranch && boundBranch !== "main" ? boundBranch : "main", fileWrites: explicitExec.fileWrites, callTool })) {
+      const reply = "文件 " + explicitExec.fileWrites[0].path + " 已经存在，我没有合成这批写操作，也没有改动仓库；换个新路径再发，或者直接说要怎么改这个已有文件。";
+      const saved = await persist({ reply, kind: "chat", thread: canonicalThread, modelUsed: null, pendingAction: null });
+      return json({ kind: "chat", reply, toolsMounted: false, hasToolCalls: false, toolCalls: [], modelUsed: null, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
+    }
     await deltaQueue.narrate(narration, 0);
-    await safeAudit(env, targetTask, "tool.call.forced_explicit", { tool_call_id: explicitCall.id, tool_name: "workspace_exec", commands: explicitExec.commands });
+    await safeAudit(env, targetTask, "tool.call.forced_explicit", { tool_call_id: explicitCall.id, tool_name: "workspace_exec", commands: explicitExec.commands, ...(explicitExec.fileWrites ? { fileWrites: explicitExec.fileWrites, source: explicitExec.source } : {}) });
   }
   const augmentContent = (content, extra) => {
     try {
@@ -137,7 +139,6 @@ export async function runChatToolLoop({
       return JSON.stringify({ ...extra, result: parsed });
     } catch { return JSON.stringify({ ...extra, output: String(content || "") }); }
   };
-  // Fan a folded group's single result out to each duplicate tool_call_id.
   const fanoutDuplicates = async (group, msgStart, execStart, modelMs) => {
     if (!group.duplicates.length) return;
     const primaryMsg = messages.slice(msgStart).find((m) => m.role === "tool" && m.tool_call_id === group.call.id);
@@ -161,14 +162,15 @@ export async function runChatToolLoop({
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
     if (await checkCancelled()) break; let detail;
     const modelStartedMs = Date.now();
-    // Slim report round: only after a completed explicit-command batch the
-    // next call only writes the human summary — no tool schemas, capped
     // tokens, truncated history. Non-explicit tasks (read-only batches
     // included) keep tools mounted for multi-step follow-up.
     const slimRound = round > 0 && isSlimReportRound({ explicitExec, executedCalls });
     try {
       if (explicitExec && round === 0) {
         detail = { text: "", tool_calls: [explicitCall] };
+      } else if (explicitExec && !provider) {
+        // Zero-model path: deterministic fallback below reports what ran.
+        detail = { text: "", tool_calls: [] };
       } else if (typeof provider?.completeDetailed === "function") {
         detail = await raceCancel(provider.completeDetailed(
           slimRound ? buildReportMessages(messages) : messages,
@@ -186,6 +188,15 @@ export async function runChatToolLoop({
     } catch (err) {
       await deltaQueue.flush();
       if (err instanceof Error && err.message === "task_cancelled") { cancelled = true; break; }
+      // Report round (or any later round) provider failure must not discard
+      // work already executed this turn: answer from the executed record
+      // plus the human provider note instead of throwing the turn away.
+      const doneCalls = executedCalls.filter((call) => !call.awaitingApproval);
+      if (doneCalls.length && isProviderError(err)) {
+        console.error("provider_report_failed", JSON.stringify({ code: err.code || "", detail: String(err.detail || err.message || "").slice(0, 300), attemptCount: err.attemptCount || 0 }));
+        finalReply = fallbackReplyAfterTools({ executedCalls, narration }) + "\n\n" + humanizeToolError(err).humanMessage;
+        break;
+      }
       throw err;
     }
     // Narration/model text must be durable before any tool event of this round.
@@ -237,13 +248,17 @@ export async function runChatToolLoop({
         // Single schema (buildTerminalToolSpec): commands[] only, no legacy
         // singular `command` compatibility; unknown fields are rejected
         // instead of silently dropped.
-        const unknownKeys = Object.keys(rawArgs).filter((k) => !["commands", "patch_blob_sha", "timeout_ms"].includes(k));
+        const allowedKeys = call.forcedExplicit ? ["commands", "patch_blob_sha", "timeout_ms", "fileWrites", "source"] : ["commands", "patch_blob_sha", "timeout_ms"];
+        const unknownKeys = Object.keys(rawArgs).filter((k) => !allowedKeys.includes(k));
+        const fileWrites = rawArgs.fileWrites === undefined ? null : validateExplicitFileWrites(rawArgs.fileWrites);
+        const source = rawArgs.source === "explicit_write_batch" && fileWrites ? "explicit_write_batch" : null;
         const cmds = (Array.isArray(rawArgs.commands) ? rawArgs.commands : []).map((c) => String(c)).filter(Boolean);
         const patchBlobSha = typeof rawArgs.patch_blob_sha === "string" && rawArgs.patch_blob_sha ? rawArgs.patch_blob_sha : null;
         const timeoutMs = rawArgs.timeout_ms === undefined ? null : Number(rawArgs.timeout_ms);
-        const execArgs = { commands: cmds, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}), ...(timeoutMs !== null ? { timeout_ms: timeoutMs } : {}) };
+        const execArgs = { commands: cmds, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}), ...(fileWrites ? { fileWrites, source } : {}), ...(timeoutMs !== null ? { timeout_ms: timeoutMs } : {}) };
         const argError = unknownKeys.length ? "workspace_exec_unknown_argument:" + unknownKeys.join(",")
           : !Array.isArray(rawArgs.commands) || !cmds.length ? "workspace_exec_commands_required"
+          : rawArgs.fileWrites !== undefined && !fileWrites ? "invalid_explicit_file_writes"
           : patchBlobSha && !/^[0-9a-f]{40}$/.test(patchBlobSha) ? "invalid_patch_blob_sha"
           : timeoutMs !== null && (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 300000) ? "invalid_timeout_ms"
           : null;
@@ -268,7 +283,7 @@ export async function runChatToolLoop({
         const execCmds = cmdCheck.commandStrings || cmds;
         execArgs.commands = execCmds;
         // A patch always forces write approval, even with read-only commands.
-        if (!patchBlobSha && !soleDeploy && isReadOnlyCommandBatch(cmdCheck.commands)) {
+        if (!patchBlobSha && !fileWrites && !soleDeploy && isReadOnlyCommandBatch(cmdCheck.commands)) {
           try {
             const { res, execBranch, output, executionPath, durationMs } = await raceCancel(runReadOnlyWorkspaceExec({
               env, user, repo, targetTask, boundBranch, callId, commands: execCmds, executeWorkspace, callTool, runnerDispatch, signal: abortController.signal, turnId, modelMs, timeoutMs,
@@ -280,7 +295,7 @@ export async function runChatToolLoop({
               content: JSON.stringify({ ok: Boolean(res?.ok), terminal: !res?.ok, retryable: false, readOnly: true, branch: execBranch, status: res?.status || "", output, run_url: res?.run_url || null, error: res?.ok ? null : toolError, executionPath, durationMs, ...(res?.deduplicated ? { deduplicated: true } : {}), ...(res?.branch_fallback ? { branchFallback: res.branch_fallback } : {}) }),
             });
             if (!res?.ok) {
-              terminalFailure = "workspace_exec 执行失败（" + String(toolError).slice(0, 240) + "）。";
+              terminalFailure = "这条命令没跑成功：" + humanizeToolError(toolError, { repo }).humanMessage;
               break;
             }
             // Let the model summarize tool output naturally instead of dumping raw stdout templates.
@@ -292,7 +307,7 @@ export async function runChatToolLoop({
             ]);
             executedCalls.push({ toolCallId: callId, tool: toolName, args: execArgs, ok: false, readOnly: true, error: safeErr, access: "read", durationMs: Date.now() - execStartedMs, modelMs });
             messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ ok: false, terminal: true, retryable: false, error: safeErr }) });
-            terminalFailure = "workspace_exec 执行失败（" + safeErr + "）。";
+            terminalFailure = "这条命令没跑成功：" + humanizeToolError(err, { repo }).humanMessage;
           }
           if (terminalFailure) break;
           continue;
@@ -303,7 +318,7 @@ export async function runChatToolLoop({
         // model that splits mkdir / write / git status across calls
         // still gets a single full-batch approval.
         writeFragments.push({
-          callId, commands: execCmds, patchBlobSha, timeoutMs,
+          callId, commands: execCmds, patchBlobSha, fileWrites, source, timeoutMs,
           highImpact: batchHasDeploymentCommand(execCmds) || commandBatchNeedsImpactConfirmation(execCmds),
           startedMs: execStartedMs,
         });
@@ -432,7 +447,7 @@ export async function runChatToolLoop({
     let saved = null;
     try { saved = await persist({ reply, kind: "chat", thread: canonicalThread, modelUsed, pendingAction: null }); }
     catch { // DO rejects non-CANCELLED updates on a cancelled record; persist explicitly.
-      try { const fresh = await getTaskRecord(env, user.userId, repo, targetTask.taskId).catch(() => null); if (fresh) saved = await updateTaskRecord(env, fresh, "CANCELLED", { messages: [...(fresh.messages || []), { role: "assistant", content: reply, at: new Date().toISOString() }], pendingAction: null }); }
+      try { const fresh = await getTaskRecord(env, user.userId, repo, targetTask.taskId).catch(() => null); if (fresh) saved = await updateTaskRecord(env, fresh, "CANCELLED", { messages: upsertTurnMessage(fresh.messages || [], { role: "assistant", content: reply, ...(turnId ? { turnId } : {}), at: new Date().toISOString() }), pendingAction: null }); }
       catch { /* record already terminal; the cancel itself is persisted */ }
     }
     return json({ kind: "chat", cancelled: true,

@@ -15,6 +15,19 @@ import { resolveWriteBranch } from "./branch-fallback.mjs";
 // into per-fragment approval cards.
 export function mergeWriteFragments(fragments = []) {
   const commands = fragments.flatMap((f) => f.commands || []);
+  // Explicit write batches carry fileWrites (server-synthesized, never
+  // model-supplied): merge them through so the card and knownParams show
+  // exactly the file the approval covers. Conflicting writes to one path
+  // reject like conflicting patch blobs.
+  const fileWrites = [];
+  for (const write of fragments.flatMap((f) => f.fileWrites || [])) {
+    const existing = fileWrites.find((w) => w.path === write.path);
+    if (existing && existing.content !== write.content) {
+      return { ok: false, reason: "file_writes_conflict", message: "这一批写命令对文件 " + write.path + " 给了两份不同的内容，无法合并成一次批准；没有执行任何命令。" };
+    }
+    if (!existing) fileWrites.push({ path: write.path, content: write.content });
+  }
+  const source = fragments.some((f) => f.source === "explicit_write_batch") ? "explicit_write_batch" : null;
   const patchShas = [...new Set(fragments.map((f) => f.patchBlobSha).filter(Boolean))];
   if (patchShas.length > 1) {
     return { ok: false, reason: "patch_blob_sha_conflict", message: "这一批写命令带了 " + patchShas.length + " 个不同的 patch_blob_sha，无法合并成一次批准；没有执行任何命令。请把全部命令和唯一一个 patch_blob_sha 放进一次 workspace_exec 调用重试。" };
@@ -30,6 +43,8 @@ export function mergeWriteFragments(fragments = []) {
   return {
     ok: true,
     commands,
+    fileWrites,
+    source,
     patchBlobSha: patchShas[0] || null,
     timeoutMs: timeouts.length ? Math.max(...timeouts) : null,
     soleDeploy,
@@ -59,6 +74,8 @@ export function buildWriteBatchApproval({ env, repo, taskId, boundBranch = null,
       command: redactedCmds[0] || "",
       commands: redactedCmds,
       patchBlobSha: merged.patchBlobSha,
+      ...(merged.fileWrites.length ? { fileWrites: merged.fileWrites } : {}),
+      ...(merged.source ? { source: merged.source } : {}),
       timeoutMs: merged.timeoutMs,
       toolCallId: merged.toolCallIds[0] || null,
       toolCallIds: merged.toolCallIds,
@@ -73,12 +90,13 @@ export function buildWriteBatchApproval({ env, repo, taskId, boundBranch = null,
     branch,
     commands: redactedCmds,
     patchBlobSha: merged.patchBlobSha || "",
+    fileWrites: merged.fileWrites,
     timeoutMs: merged.timeoutMs,
     highImpact,
   });
   pendingAction.highImpact = highImpact;
   pendingAction.approvalCard = approvalCard;
-  return { ok: true, pendingAction, approvalCard, branch, commands: redactedCmds, patchBlobSha: merged.patchBlobSha, timeoutMs: merged.timeoutMs, toolCallIds: merged.toolCallIds };
+  return { ok: true, pendingAction, approvalCard, branch, commands: redactedCmds, fileWrites: merged.fileWrites, source: merged.source, patchBlobSha: merged.patchBlobSha, timeoutMs: merged.timeoutMs, toolCallIds: merged.toolCallIds };
 }
 
 // Resolve one round's collected write fragments. Returns the clarify
@@ -107,7 +125,7 @@ export async function resolveWriteBatchRound({
   const { pendingAction, approvalCard } = batch;
   await emitThreadEvents(env, targetTask, fragments.map((fragment) => ({
     type: "tool.approval.requested",
-    data: { toolCallId: fragment.callId, tool: "workspace_exec", commands: fragment.commands.map((c) => redactAllSecrets(c, env)), branch: batch.branch, ...(batch.patchBlobSha ? { patch_blob_sha: batch.patchBlobSha } : {}), approvalCard },
+    data: { toolCallId: fragment.callId, tool: "workspace_exec", commands: fragment.commands.map((c) => redactAllSecrets(c, env)), branch: batch.branch, ...(batch.fileWrites?.length ? { fileWrites: batch.fileWrites } : {}), ...(batch.source ? { source: batch.source } : {}), ...(batch.patchBlobSha ? { patch_blob_sha: batch.patchBlobSha } : {}), approvalCard },
   })));
   const saved = await persist({ reply: approvalCard.summary, kind: "clarify", thread: canonicalThread, modelUsed, pendingAction });
   return json({

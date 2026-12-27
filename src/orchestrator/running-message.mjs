@@ -5,6 +5,7 @@ import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
 import { evaluatePolicy } from "../policy/index.mjs";
 import { getProvider } from "../providers/index.mjs";
 import { looksLikeCancelIntent } from "./pending-action.mjs";
+import { parseExplicitExecIntent } from "./explicit-exec-intent.mjs";
 import { commandBatchNeedsImpactConfirmation, isCommandExplainIntent, isCommandExecuteIntent, isExplicitHighImpactConfirmation } from "./command-confirmation.mjs";
 import { executeConfirmedCommand } from "./command-execution.mjs";
 import { inferApprovalDecision } from "./running-semantic-router.mjs";
@@ -12,6 +13,7 @@ import { executeApprovedMcpWrite, emitThreadEvents, runChatToolLoop } from "./to
 import { actor } from "./principal.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
 import { json } from "../shared/http.mjs";
+import { upsertTurnMessage } from "./turn-messages.mjs";
 
 const ACTIVE_TASK_STATES = new Set(["RECEIVED", "CONTEXT_BOUND", "PLANNED", "AUTHORIZED", "ASSIGNED", "EXECUTING", "VERIFYING"]);
 
@@ -107,7 +109,13 @@ function formatHistory(messages) {
     .map((item) => ({ role: item.role === "assistant" ? "assistant" : "user", content: item.content.slice(0, 2500) }));
 }
 
-async function resolveCommandPending({ env, user, repo, task, message, progress, provider, executeWorkspace }) {
+function appendTurn(task, turnId, message, reply) {
+  let messages = upsertTurnMessage(task.messages || [], { role: "user", content: message, ...(turnId ? { turnId } : {}), deliveryState: "synced", at: new Date().toISOString() });
+  if (reply) messages = upsertTurnMessage(messages, { role: "assistant", content: reply, ...(turnId ? { turnId } : {}), deliveryState: "synced", at: new Date().toISOString() });
+  return messages;
+}
+
+async function resolveCommandPending({ env, user, repo, task, message, progress, provider, executeWorkspace, callTool, turnId = null }) {
   const commands = (Array.isArray(task.pendingAction.knownParams?.commands) && task.pendingAction.knownParams.commands.length
     ? task.pendingAction.knownParams.commands
     : [task.pendingAction.knownParams?.command || ""]).map((c) => String(c)).filter(Boolean);
@@ -122,14 +130,17 @@ async function resolveCommandPending({ env, user, repo, task, message, progress,
     } catch (error) {
       explanation = humanizeToolError(error, { repo }).humanMessage;
     }
-    return json({ kind: "running_chat", taskId: task.taskId, status: task.status, task, progress, pendingAction: task.pendingAction, reply: String(explanation || "").trim() + "\n\n" + formatProgress(progress) });
+    const reply = String(explanation || "").trim() + "\n\n" + formatProgress(progress);
+    const next = await updateTaskRecord(env, task, null, { messages: appendTurn(task, turnId, message, reply), lastTurnId: turnId, lastTurnStatus: "complete" }).catch(() => task);
+    return json({ kind: "running_chat", taskId: task.taskId, status: task.status, task: next, turnId, progress, pendingAction: task.pendingAction, reply });
   }
   if (commandBatchNeedsImpactConfirmation(commands) && (!task.pendingAction.impactConfirmed || !isExplicitHighImpactConfirmation(message))) {
     const pendingAction = { ...task.pendingAction, impactConfirmed: true };
-    const next = await updateTaskRecord(env, task, null, { pendingAction });
+    const clarifyReply = "该命令涉及删除、覆盖、权限变更或生产影响。目标仓库「" + repo + "」、分支「" + (task.branch || "未创建") + "」。请再次明确回复「确认影响并执行」或通过审批卡片批准；未收到确认前不会执行。\n\n" + formatProgress(progress);
+    const next = await updateTaskRecord(env, task, null, { pendingAction, messages: appendTurn(task, turnId, message, clarifyReply), lastTurnId: turnId, lastTurnStatus: "complete" });
     return json({
       kind: "running_clarify", taskId: task.taskId, status: next.status, task: next, progress, pendingAction,
-      reply: "该命令涉及删除、覆盖、权限变更或生产影响。目标仓库「" + repo + "」、分支「" + (task.branch || "未创建") + "」。请再次明确回复「确认影响并执行」或通过审批卡片批准；未收到确认前不会执行。\n\n" + formatProgress(progress),
+      reply: clarifyReply, turnId,
     });
   }
   const toolCallId = task.pendingAction.knownParams?.toolCallId || null;
@@ -141,17 +152,20 @@ async function resolveCommandPending({ env, user, repo, task, message, progress,
   const executionResult = await executeConfirmedCommand({
     env, user, repo, task, commands,
     patchBlobSha: task.pendingAction.knownParams?.patchBlobSha || null,
+    fileWrites: task.pendingAction.knownParams?.fileWrites?.length ? task.pendingAction.knownParams.fileWrites : null,
+    source: task.pendingAction.knownParams?.source || null, callTool,
     timeoutMs: task.pendingAction.knownParams?.timeoutMs ?? null,
     toolCallId, branch: task.branch, provider, principal: actor(user), executeWorkspace,
   });
   await emitThreadEvents(env, task, [
     { type: "tool.call.finished", data: { toolCallId: executionResult.execution?.tool_call_id || toolCallId, tool: "workspace_exec", ok: executionResult.status < 400, commands, durationMs: executionResult.execution?.duration_ms ?? (Date.now() - startedMs) } },
   ]).catch(() => {});
-  const next = await updateTaskRecord(env, task, null, { pendingAction: null });
+  const reply = executionResult.reply + "\n\n" + formatProgress(progress);
+  const next = await updateTaskRecord(env, task, null, { pendingAction: null, messages: appendTurn(task, turnId, message, reply), lastTurnId: turnId, lastTurnStatus: "complete" });
   const kind = executionResult.kind === "clarify" ? "running_clarify" : "running_chat";
   return json({
-    kind, taskId: task.taskId, status: next.status, task: next, progress, hasEvents: Boolean(executionResult.execution),
-    reply: executionResult.reply + "\n\n" + formatProgress(progress),
+    kind, taskId: task.taskId, status: next.status, task: next, turnId, progress, hasEvents: Boolean(executionResult.execution),
+    reply,
   }, executionResult.status || 200);
 }
 
@@ -159,6 +173,7 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
   const repo = typeof body.repo === "string" ? body.repo.trim() : "";
   const taskId = typeof body.taskId === "string" ? body.taskId.trim() : "";
   const message = typeof body.message === "string" ? body.message.trim() : "";
+  const turnId = typeof body.turnId === "string" && body.turnId.trim() ? body.turnId.trim() : null;
   if (!repo || !taskId || !message) return json({ error: "task_message_invalid", message: "缺少仓库、任务编号或消息内容。" }, 400);
   const access = await githubAppAccess(env, user, repo);
   if (!access.ok) return json({ error: access.reason, message: access.message || "无法确认当前账号仍有权访问这个仓库，请检查 GitHub App 授权范围后重试。" }, access.status || 403);
@@ -169,12 +184,20 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
   if (!allowed(user, "audit:append", resource)) return json({ error: "policy_denied", message: "当前账号没有记录任务操作的权限，任务未被修改。" }, 403);
 
   const progress = progressFor(task);
-  const provider = options.provider || getProvider(env, {
-    preferredProvider: task.preferredProvider || undefined,
-    preferredModel: task.preferredModel || undefined,
-    providerOrder: Array.isArray(task.providerOrder) ? task.providerOrder : undefined,
-    rotateKeysOn429: typeof task.rotateKeysOn429 === "boolean" ? task.rotateKeysOn429 : true,
-  });
+  let provider = options.provider || null;
+  if (!provider) {
+    try {
+      provider = getProvider(env, {
+        preferredProvider: task.preferredProvider || undefined,
+        preferredModel: task.preferredModel || undefined,
+        providerOrder: Array.isArray(task.providerOrder) ? task.providerOrder : undefined,
+        rotateKeysOn429: typeof task.rotateKeysOn429 === "boolean" ? task.rotateKeysOn429 : true,
+      });
+    } catch (error) {
+      // An explicit write batch approval/report needs no model at all.
+      if (task.pendingAction?.knownParams?.source !== "explicit_write_batch" && !parseExplicitExecIntent(message)) throw error;
+    }
+  }
 
   // 1) Resolve an existing pending tool/command approval if the user replied explicitly.
   const pending = task.pendingAction;
@@ -182,13 +205,14 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     const decision = inferApprovalDecision(message);
     if (pending.actionType === "command_confirmation" && !looksLikeCancelIntent(message) && (isCommandExplainIntent(message) || isCommandExecuteIntent(message) || decision === "approve")) {
       if (!allowed(user, "task:advance", resource)) return json({ error: "policy_denied" }, 403);
-      return resolveCommandPending({ env, user, repo, task, message, progress, provider, executeWorkspace: options.executeWorkspace });
+      return resolveCommandPending({ env, user, repo, task, message, progress, provider, executeWorkspace: options.executeWorkspace, callTool: options.callTool, turnId });
     }
     if (pending.actionType === "mcp_write_approval" && (decision === "approve" || decision === "reject")) {
       if (decision === "reject") {
         await emitThreadEvents(env, task, [{ type: "tool.approval.rejected", data: { toolCallId: pending.knownParams?.toolCallId || null, tool: pending.knownParams?.toolName || "" } }]);
-        const next = await updateTaskRecord(env, task, null, { pendingAction: null });
-        return json({ kind: "running_chat", taskId, status: next.status, route: "approval", task: next, progress, pendingAction: null, pendingActionCleared: true, reply: "已拒绝该写操作，未对仓库做任何修改。\n\n" + formatProgress(progress) });
+        const reply = "已拒绝该写操作，未对仓库做任何修改。\n\n" + formatProgress(progress);
+        const next = await updateTaskRecord(env, task, null, { pendingAction: null, messages: appendTurn(task, turnId, message, reply), lastTurnId: turnId, lastTurnStatus: "complete" });
+        return json({ kind: "running_chat", taskId, status: next.status, route: "approval", task: next, turnId, progress, pendingAction: null, pendingActionCleared: true, reply });
       }
       if (!allowed(user, "task:advance", resource)) return json({ error: "policy_denied" }, 403);
       return executeApprovedMcpWrite({
@@ -197,15 +221,17 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
         persist: async ({ reply, pendingAction, boundPr }) => updateTaskRecord(env, task, null, {
           pendingAction,
           ...(boundPr !== undefined ? { boundPr } : {}),
-          messages: [...(Array.isArray(task.messages) ? task.messages : []), { role: "assistant", content: reply, at: new Date().toISOString() }],
+          messages: appendTurn(task, turnId, message, reply),
+          lastTurnId: turnId, lastTurnStatus: "complete",
         }),
         callTool: options.callTool,
       });
     }
     if (pending.actionType === "command_confirmation" && decision === "reject") {
       await emitThreadEvents(env, task, [{ type: "tool.approval.rejected", data: { toolCallId: pending.knownParams?.toolCallId || null, tool: "workspace_exec", commands: pending.knownParams?.commands || [] } }]);
-      const next = await updateTaskRecord(env, task, null, { pendingAction: null });
-      return json({ kind: "running_chat", taskId, status: next.status, route: "approval", task: next, progress, pendingAction: null, pendingActionCleared: true, reply: "已拒绝执行待确认命令。\n\n" + formatProgress(progress) });
+      const reply = "已拒绝执行待确认命令。\n\n" + formatProgress(progress);
+      const next = await updateTaskRecord(env, task, null, { pendingAction: null, messages: appendTurn(task, turnId, message, reply), lastTurnId: turnId, lastTurnStatus: "complete" });
+      return json({ kind: "running_chat", taskId, status: next.status, route: "approval", task: next, turnId, progress, pendingAction: null, pendingActionCleared: true, reply });
     }
   }
 
@@ -215,8 +241,9 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     await auditFor(env, task).write(buildEventEnvelope(task, "task.cancel.requested", {
       completedSteps: progress.completedSteps, files: filesOnBranch(task),
     }));
-    const next = await updateTaskRecord(env, task, "CANCELLED", { cancelRequestedAt: new Date().toISOString(), pendingAction: null });
-    return json({ kind: "running_cancelled", taskId, status: next.status, route: "cancel", reply: buildCancelReply(task, progress), task: next, progress });
+    const reply = buildCancelReply(task, progress);
+    const next = await updateTaskRecord(env, task, "CANCELLED", { cancelRequestedAt: new Date().toISOString(), pendingAction: null, messages: appendTurn(task, turnId, message, reply), lastTurnId: turnId, lastTurnStatus: "complete" });
+    return json({ kind: "running_cancelled", taskId, status: next.status, route: "cancel", reply, task: next, turnId, progress });
   }
 
   // 3) Unified Single Agent Loop: EVERY task-bound conversation (active, AWAITING_APPROVAL,
@@ -231,13 +258,11 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     const latest = await getTaskRecord(env, user.userId, repo, taskId).catch(() => task);
     const base = latest || task;
     const mergedAtt = [...(Array.isArray(base.attachments) ? base.attachments : []), ...attachments].slice(-8);
-    const nextMessages = [
-      ...(Array.isArray(base.messages) ? base.messages : []),
-      { role: "user", content: message, at: now },
-      { role: "assistant", content: reply, kind, modelUsed, at: now },
-    ];
+    let nextMessages = upsertTurnMessage(base.messages || [], { role: "user", content: message, ...(turnId ? { turnId } : {}), deliveryState: "synced", at: now });
+    nextMessages = upsertTurnMessage(nextMessages, { role: "assistant", content: reply, kind, modelUsed, ...(turnId ? { turnId } : {}), deliveryState: "synced", at: now });
     return updateTaskRecord(env, base, null, {
       messages: nextMessages,
+      lastTurnId: turnId, lastTurnStatus: "complete",
       attachments: mergedAtt,
       modelUsed,
       pendingAction,
@@ -252,7 +277,7 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     canonicalThread: task,
     provider,
     message,
-    historyMsgs: formatHistory(task.messages),
+    historyMsgs: formatHistory((task.messages || []).filter((item) => !turnId || item?.turnId !== turnId)),
     continuityBlock: buildTaskContextBlock(task, progress),
     boundBranch: task.branch || task.boundBranch || null,
     boundPayload: { taskId, status: task.status, progress, taskBound: true },
@@ -261,6 +286,7 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     callTool: options.callTool,
     executeWorkspace: options.executeWorkspace,
     runnerDispatch: options.runnerDispatch,
+    turnId,
   });
 
   const payload = await loopRes.json().catch(() => ({}));

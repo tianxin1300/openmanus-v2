@@ -11,7 +11,7 @@ import {
 } from "./keys.mjs";
 
 export class GeminiProvider {
-  constructor(key, model = "gemini-2.5-flash", options = {}) {
+  constructor(key, model = "gemini-3.8-flash", options = {}) {
     this.provider = "gemini";
     this.key = key;
     this.model = model;
@@ -26,7 +26,7 @@ export class GeminiProvider {
     const system = messages.filter(item => item.role === "system").map(item => item.content).join("\n");
     const contents = messages.filter(item => item.role !== "system").map(item => {
       if (item.role === "tool") return { role: "user", parts: [{ functionResponse: { name: item.name || "tool", response: { result: item.content } } }] };
-      if (item.role === "assistant" && Array.isArray(item.tool_calls) && item.tool_calls.length) return { role: "model", parts: item.tool_calls.map(c => ({ functionCall: { name: c.name, args: c.arguments || {} } })) };
+      if (item.role === "assistant" && Array.isArray(item.tool_calls) && item.tool_calls.length) return { role: "model", parts: item.tool_calls.map(c => ({ functionCall: { name: c.name, args: c.arguments || {} }, ...(c.thought_signature || c.thoughtSignature ? { thoughtSignature: c.thought_signature || c.thoughtSignature } : {}) })) };
       return { role: item.role === "assistant" ? "model" : "user", parts: [{ text: String(item.content ?? "") }] };
     });
     const hasTools = Array.isArray(options.tools) && options.tools.length > 0;
@@ -76,7 +76,7 @@ export class GeminiProvider {
       .map((item) => {
         if (item.role === "tool") return { role: "user", parts: [{ functionResponse: { name: item.name || "tool", response: { result: item.content } } }] };
         if (item.role === "assistant" && Array.isArray(item.tool_calls) && item.tool_calls.length) {
-          return { role: "model", parts: item.tool_calls.map((c) => ({ functionCall: { name: c.name, args: c.arguments || {} } })) };
+          return { role: "model", parts: item.tool_calls.map((c) => ({ functionCall: { name: c.name, args: c.arguments || {} }, ...(c.thought_signature || c.thoughtSignature ? { thoughtSignature: c.thought_signature || c.thoughtSignature } : {}) })) };
         }
         return { role: item.role === "assistant" ? "model" : "user", parts: [{ text: String(item.content ?? "") }] };
       });
