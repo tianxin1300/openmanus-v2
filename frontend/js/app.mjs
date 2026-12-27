@@ -18,24 +18,7 @@ function renderApprovalCard(card, targetRepo, taskId) { const conv = $("#convers
 function mergeConversationMessages(rootMessages, taskMessages) { const merged = new Map(); for (const message of [...(Array.isArray(rootMessages) ? rootMessages : []), ...(Array.isArray(taskMessages) ? taskMessages : [])]) if (message && typeof message.content === "string") merged.set([message.role, message.content, message.at || ""].join("\\u0000"), message); return [...merged.values()].sort((a, b) => (Date.parse(a.at || "") || 0) - (Date.parse(b.at || "") || 0)); }
 import { isChatThread, syncThreadUrl, restoreTaskThread, notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove, runTaskDeploy, runAuditRecover, renderConversationLoadError, showToast } from "./task-actions.mjs";
 const $ = (s) => document.querySelector(s);
-const homeViewEl = $("#home-view");
-const chatViewEl = $("#chat-view");
-const panel = $("#progress-panel");
-const input = $("#message");
-const sendBtn = $("#send");
-const approveBtn = $("#approve-task");
-const approveCancelBtn = $("#approve-cancel");
-const deployBtn = $("#deploy-task");
-const approvalModeBtn = $("#approval-mode-btn");
-const approvalModeMenu = $("#approval-mode-menu");
-const homeApprovalBtn = $("#home-approval-mode-btn");
-const homeApprovalMenu = $("#home-approval-mode-menu");
-const attachmentChipsEl = $("#attachment-chips");
-const homeAttachmentChipsEl = $("#home-attachment-chips");
-const homeInput = $("#home-message");
-const homeSendBtn = $("#home-send");
-const topbarTitleEl = $("#topbar-title");
-const topbarDotEl = $("#topbar-dot");
+const homeViewEl = $("#home-view"); const chatViewEl = $("#chat-view"); const panel = $("#progress-panel"); const input = $("#message"); const sendBtn = $("#send"); const approveBtn = $("#approve-task"); const approveCancelBtn = $("#approve-cancel"); const deployBtn = $("#deploy-task"); const approvalModeBtn = $("#approval-mode-btn"); const approvalModeMenu = $("#approval-mode-menu"); const homeApprovalBtn = $("#home-approval-mode-btn"); const homeApprovalMenu = $("#home-approval-mode-menu"); const attachmentChipsEl = $("#attachment-chips"); const homeAttachmentChipsEl = $("#home-attachment-chips"); const homeInput = $("#home-message"); const homeSendBtn = $("#home-send"); const topbarTitleEl = $("#topbar-title"); const topbarDotEl = $("#topbar-dot");
 let currentTask = null;
 let activeChatThreadId = null;
 let activeChatThread = null, rootThreadId = null, lastWorkTaskId = null, boundBranch = "", boundPr = null, boundBranchState = "none";
