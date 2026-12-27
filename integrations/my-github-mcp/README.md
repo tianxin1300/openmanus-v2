@@ -86,6 +86,12 @@ The Worker declaration is the schema and risk-label source of truth; V2 policy a
 | Governance | `merge_guard` (read-only by default) | `direct_main_write`, `git_ops` | `direct_main_write` requires scoped approval credential + expected main SHA; `git_ops` is constrained to an open same-repository PR source branch. |
 | V2 workspace task tools (internal; not part of the 79 GitHub MCP tools) | `workspace_read_range` | `workspace_exec`, `workspace_snapshot`, `workspace_edit`, `workspace_delete`, `workspace_rollback` | Server-derived principal/task/repository/branch scope; `workspace:exec` and `workspace:rollback` capabilities; command allowlist and task-branch-only Runner; pre-edit snapshots, audit events, expected-SHA checks, and fail-closed claim/lease validation. |
 
+## Workspace Runner sandbox contract
+
+The internal V2 workspace tools are not part of the 79 GitHub MCP tools. A task-bound `workspace_exec` call registers its Runner claim in the TaskRecord Durable Object before the controlled Relay dispatches `workspace-runner.yml`. The workflow runs the allowlisted command batch as `nobody` with an explicit workspace `cwd`, Git `safe.directory`, and temporary `o+rx` traversal on workspace ancestors; the original ancestor modes are restored on exit. The executor uses process `cwd` rather than Git `-C` path re-resolution. The Runner then returns ownership to the Actions user, commits and pushes only the task branch, and collects stdout, stderr, exit code, and result metadata even on failure.
+
+The stream-claim step accepts only the Cloudflare Access Service Token named `openmanus-runner`. The Actions secrets `RUNNER_ACCESS_CLIENT_ID` and `RUNNER_ACCESS_CLIENT_SECRET` must hold the matching token pair. A different Service Token name is rejected; write execution fails closed instead of silently running without a claim token. Secret values are never read into logs or documented here.
+
 ## Request authentication and execution paths
 
 The public Connector remains connected directly to:
