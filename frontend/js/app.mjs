@@ -1,4 +1,4 @@
-import { api, clearStoredConversationId, startNewConversation, storedConversationId } from "./api.mjs";
+import { api, clearStoredConversationId, startNewConversation, storedConversationId } from "./api.mjs"; import { cacheConversationMessage, syncConversationCache, readConversationCache } from "./conversation-cache.mjs";
 import { t } from "./i18n.mjs";
 import { showDiff } from "./diff.mjs";
 import { isTerminalStatus, renderIdleProgress, renderProgress } from "./progress.mjs";
@@ -173,7 +173,7 @@ function addMessage(role, text, meta = {}) {
     repo: repo(),
     prStatuses: currentTask?.pr?.number ? { [currentTask.pr.number]: (currentTask.pr.state === "closed" && !currentTask.pr.merged) ? "closed" : (currentTask.pr.state === "open" || currentTask.pr.merged === false || currentTask.status === "AWAITING_APPROVAL") ? "awaiting" : (currentTask.status === "DELIVERED" && (currentTask.mergeSha || currentTask.pr.merged)) ? "merged" : currentTask.status === "CANCELLED" ? "closed" : "awaiting" } : {},
   });
-  conv.append(el);
+  conv.append(el); if (!cacheConversationMessage({ id: activeChatThreadId || activeChatThread?.taskId || currentTask?.conversationThreadId || currentTask?.taskId || storedConversationId(repo()), repo: repo(), message: { role, content: String(text ?? ""), at: meta.at || new Date().toISOString(), turnId: meta.turnId, meta } })) showToast("本地消息缓存失败；当前消息仅在页面内可见，请勿刷新或关闭页面。");
   conv.scrollTop = conv.scrollHeight;
   return el;
 }
@@ -231,7 +231,7 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
     }
   } catch (error) {
     if (seq !== loadSeq) return;
-    renderConversationLoadError(error, { targetRepo, clearStoredConversationId, reset: () => { currentTask = null; activeChatThread = null; activeChatThreadId = null; syncThreadUrl(targetRepo, ""); }, showHomeView, refreshHome: () => homeView.refresh(), showToast, addMessage, conversation: $("#conversation"), retry: () => loadTaskById(id, targetRepo, { markRead }) });
+    if (error?.status === 404) { const cached = readConversationCache(id, targetRepo); if (cached?.msgs?.length) { currentTask = null; activeChatThreadId = id; activeChatThread = { taskId: id, repo: targetRepo, status: "CHAT", threadType: "chat", messages: cached.msgs }; rootThreadId = id; $("#conversation").replaceChildren(); renderIdleProgress(panel); for (const msg of cached.msgs) addMessage(msg.role, msg.content ?? msg.text ?? "", { ...(msg.meta || {}), modelUsed: msg.modelUsed || msg.meta?.modelUsed, at: msg.at }); showToast("服务端记录未找到，已恢复本地缓存；本地消息尚未同步。"); syncThreadUrl(targetRepo, id); return; } } renderConversationLoadError(error, { targetRepo, clearStoredConversationId, reset: () => { currentTask = null; activeChatThread = null; activeChatThreadId = null; syncThreadUrl(targetRepo, ""); }, showHomeView, refreshHome: () => homeView.refresh(), showToast, addMessage, conversation: $("#conversation"), retry: () => loadTaskById(id, targetRepo, { markRead }) });
     return;
   }
   if (seq !== loadSeq) return;
@@ -241,7 +241,7 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
     await api.updateTask(id, targetRepo, { unread: false }).catch(() => {});
   }
   if (seq !== loadSeq) return;
-  currentTask = null;
+  if (!syncConversationCache({ id: conversationThreadId, repo: targetRepo, messages: task.messages || [] })) showToast("本地消息缓存同步失败；服务端记录仍为准。"); currentTask = null;
   activeChatThread = null;
   lastDiffData = null;
   $("#conversation").replaceChildren();
@@ -274,7 +274,7 @@ const contextSheet = createContextSheet({
   onSelectTask: (item) => loadTaskById(item.taskId, item.repo || repo(), { markRead: true }),
   onShowDiff: handleShowDiff,
   onCancelTask: handleCancel,
-  onClearChat: clearConversation,
+  onClearChat: () => { startNewConversation(repo()); clearConversation(); },
   onNotice: (msg) => addMessage("assistant", msg),
 });
 const toolsSheet = createToolsSheet({
@@ -358,10 +358,11 @@ async function submitPrompt(text, explicitRepo) {
   const sentAttachments = [...attachments]; attachments = []; renderAttachments();
   const mentions = sentAttachments.filter((a) => a.kind === "mention" && !text.includes(a.path || a.name))
     .map((a) => "@" + (a.path || a.name)).join(" ");
-  addMessage("user", mentions ? text + "\n" + mentions : text);
+  const turnId = crypto.randomUUID(); if (!activeTaskId && !activeChatThreadId) activeChatThreadId = storedConversationId(targetRepo) || startNewConversation(targetRepo); addMessage("user", mentions ? text + "\n" + mentions : text, { turnId });
   sending = true; sendBtn.disabled = true; if (homeSendBtn) homeSendBtn.disabled = true;
   try {
     const result = await api.chat(text, targetRepo, activeTaskId, {
+      turnId,
       threadId: !activeTaskId ? (activeChatThreadId || currentTask?.taskId || undefined) : undefined,
       rootThreadId: !activeTaskId ? (rootThreadId || activeChatThreadId || currentTask?.taskId || undefined) : undefined,
       parentTaskId: !activeTaskId ? (currentTask?.taskId || lastWorkTaskId || activeChatThreadId || undefined) : undefined,
@@ -389,7 +390,7 @@ async function submitPrompt(text, explicitRepo) {
       syncThreadBindingBar();
       renderIdleProgress(panel);
       if (!selectedModel.provider && result.modelUsed?.model) menus.renderModelLabel(result.modelUsed);
-      addMessage("assistant", result.reply || result.question || "", { modelUsed: result.modelUsed, retryText: text });
+      addMessage("assistant", result.reply || result.question || "", { modelUsed: result.modelUsed, retryText: text, turnId });
       if (result.approvalCard?.status === "pending") renderApprovalCard(result.approvalCard, targetRepo, result.threadId || result.task?.taskId);
     } else if (!activeTaskId) {
       activeChatThreadId = result.threadId || result.rootThreadId || result.taskId; if (result.rootThreadId) rootThreadId = result.rootThreadId; lastWorkTaskId = result.taskId; if (result.boundBranch) boundBranch = result.boundBranch; if (result.boundPr) boundPr = result.boundPr; if (result.branchState) boundBranchState = result.branchState; expanded = false;
@@ -403,11 +404,11 @@ async function submitPrompt(text, explicitRepo) {
       }
     }
   } catch (error) {
-    addMessage("assistant", "请求失败：" + error.message, { retryText: text });
+    addMessage("assistant", "请求失败：" + error.message, { retryText: text, turnId });
   } finally { sending = false; sendBtn.disabled = false; if (homeSendBtn) homeSendBtn.disabled = false; syncComposerMode(); }
 }
 bindComposerInputs({ form: $("#composer"), textarea: input, openContextBtn: $("#open-context"), onOpenContext: (t) => contextSheet.open(t), onSubmitText: (t) => submitPrompt(t) });
-function enterRepoThread(text, target) { if (currentTask || activeChatThreadId || activeChatThread) { showChatView(); submitPrompt(text, target); return; } clearConversation(); setRepo(target); showChatView(); submitPrompt(text, target); }
+function enterRepoThread(text, target) { if (currentTask || activeChatThreadId || activeChatThread) { showChatView(); submitPrompt(text, target); return; } clearConversation(); startNewConversation(target); setRepo(target); showChatView(); submitPrompt(text, target); }
 bindComposerInputs({
   form: $("#home-composer"),
   textarea: homeInput,

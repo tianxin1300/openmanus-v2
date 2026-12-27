@@ -14,35 +14,44 @@ import {
 
 const CONVERSATION_ID = /^chat-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-async function ensureConversation(env, user, repo, id, message) {
+async function ensureConversation(env, user, repo, id, message, turnId) {
   const scope = { tenantId: user.userId, projectId: repo, resourceId: id };
   if (!authorize(user, "chat:send", scope).allowed || !authorize(user, "task:read", scope).allowed) return false;
-  const existing = await getTaskRecord(env, user.userId, repo, id);
-  if (existing) return existing.userId === user.userId && existing.repo === repo && existing.taskId === id;
   const now = new Date().toISOString();
-  await auditFor(env, { userId: user.userId, repo, taskId: id }).write({
-    eventId: crypto.randomUUID(), type: "chat.conversation.created", occurredAt: now, tenantId: user.userId,
-    taskId: id, correlationId: crypto.randomUUID(), schemaVersion: "v1", payload: { threadType: "chat" },
-  });
-  try {
-    await createTaskRecord(env, {
-      taskId: id, parentTaskId: null, threadType: "chat", userId: user.userId, repo, ref: "main",
-      correlationId: crypto.randomUUID(), rootThreadId: id, status: "CHAT", version: 1, instruction: message.slice(0, 140),
-      messages: [], attachments: [], steps: [], diff: [], branch: null, pr: null, error: null, createdAt: now, updatedAt: now,
+  const userTurn = { role: "user", content: message, at: now, turnId, deliveryState: "pending" };
+  let existing = await getTaskRecord(env, user.userId, repo, id);
+  if (existing && (existing.userId !== user.userId || existing.repo !== repo || existing.taskId !== id)) return false;
+  if (!existing) {
+    await auditFor(env, { userId: user.userId, repo, taskId: id }).write({
+      eventId: crypto.randomUUID(), type: "chat.conversation.created", occurredAt: now, tenantId: user.userId,
+      taskId: id, correlationId: crypto.randomUUID(), schemaVersion: "v1", payload: { threadType: "chat" },
     });
-  } catch (error) {
-    const raced = await getTaskRecord(env, user.userId, repo, id);
-    if (!raced || raced.userId !== user.userId || raced.repo !== repo || raced.taskId !== id) throw error;
+    try {
+      existing = await createTaskRecord(env, {
+        taskId: id, parentTaskId: null, threadType: "chat", userId: user.userId, repo, ref: "main",
+        correlationId: crypto.randomUUID(), rootThreadId: id, status: "CHAT", version: 1, instruction: message.slice(0, 140),
+        messages: [userTurn], attachments: [], steps: [], diff: [], branch: null, pr: null, error: null,
+        lastTurnId: turnId, lastTurnStatus: "pending", createdAt: now, updatedAt: now,
+      });
+    } catch (error) {
+      existing = await getTaskRecord(env, user.userId, repo, id);
+      if (!existing || existing.userId !== user.userId || existing.repo !== repo || existing.taskId !== id) throw error;
+    }
+  }
+  if (!(existing.messages || []).some((item) => item?.turnId === turnId && item.role === "user")) {
+    await updateTaskRecord(env, existing, null, { messages: [...(existing.messages || []), userTurn], instruction: message.slice(0, 140), lastTurnId: turnId, lastTurnStatus: "pending", lastError: null, updatedAt: now });
   }
   return true;
 }
 
-async function keepFailedTurn(env, user, repo, id, message, reply, modelUsed = null) {
+async function keepFailedTurn(env, user, repo, id, message, reply, modelUsed = null, turnId = "") {
   const record = await getTaskRecord(env, user.userId, repo, id);
   if (!record || record.userId !== user.userId || record.repo !== repo) return null;
   const at = new Date().toISOString();
-  const turns = [{ role: "user", content: message, at }, { role: "assistant", content: reply, kind: "chat", ...(modelUsed ? { modelUsed } : {}), at }];
-  return updateTaskRecord(env, record, null, { messages: [...(record.messages || []), ...turns], ...(modelUsed ? { modelUsed } : {}), updatedAt: at });
+  const messages = [...(record.messages || [])];
+  if (!turnId || !messages.some((item) => item?.turnId === turnId && item.role === "user")) messages.push({ role: "user", content: message, at, ...(turnId ? { turnId } : {}), deliveryState: "pending" });
+  if (!turnId || !messages.some((item) => item?.turnId === turnId && item.role === "assistant")) messages.push({ role: "assistant", content: reply, kind: "chat", ...(turnId ? { turnId } : {}), deliveryState: "failed", ...(modelUsed ? { modelUsed } : {}), at });
+  return updateTaskRecord(env, record, null, { messages, lastTurnId: turnId || null, lastTurnStatus: "failed", lastError: reply, ...(modelUsed ? { modelUsed } : {}), updatedAt: at });
 }
 
 function guardProvider(provider, turn, preferredModel) {
@@ -95,11 +104,15 @@ async function runChat(request, env, user, turn) {
   const taskId = typeof body.taskId === "string" ? body.taskId.trim() : "";
   const task = taskId && repo ? await getTaskRecord(env, user.userId, repo, taskId).catch(() => null) : null;
   const suppliedId = body.conversationId || body.threadId || "";
-  const conversationId = CONVERSATION_ID.test(suppliedId) ? suppliedId : "";
-  if (!taskId && conversationId && repo && env.TASKS && (!body.threadId || body.threadId === conversationId)) {
-    if (await ensureConversation(env, user, repo, conversationId, message)) body.threadId = conversationId;
+  const conversationId = CONVERSATION_ID.test(suppliedId) ? suppliedId : (!taskId && repo && env.TASKS ? "chat-" + crypto.randomUUID() : "");
+  const turnId = typeof body.turnId === "string" && /^[0-9a-f-]{36}$/i.test(body.turnId) ? body.turnId : crypto.randomUUID();
+  body.turnId = turnId;
+  if (!taskId && conversationId) {
+    body.threadId = conversationId;
+    body.conversationId = conversationId;
   }
   const options = {};
+  options.ensureConversation = (id, prompt, idempotencyKey) => ensureConversation(env, user, repo, id, prompt, idempotencyKey);
   const chosen = await providerOptions(env, user, body, task);
   if (chosen.preferredModel) body.preferredModel = chosen.preferredModel;
   try { options.provider = guardProvider(getProvider(env, chosen), turn, chosen.preferredModel); }
@@ -116,13 +129,13 @@ async function runChat(request, env, user, turn) {
     const response = await handleChat(forwarded, env, user, options);
     if (response.status >= 400 && threadId && repo) {
       const data = await response.clone().json().catch(() => ({}));
-      if (!data.threadId) await keepFailedTurn(env, user, repo, threadId, message, "请求失败：" + (data.message || data.error || response.status)).catch(() => {});
+      if (!data.threadId) await keepFailedTurn(env, user, repo, threadId, message, "请求失败：" + (data.message || data.error || response.status), null, turnId).catch(() => {});
     }
     return response;
   } catch (error) {
     const reply = turn.stopped ? budgetMessage(turn) : "请求失败：服务处理本轮时出错，消息已保留在本对话中。";
     const lastSuccessfulModel = turn.lastSuccessfulModel && options.provider?.lastUsed ? options.provider.lastUsed : null;
-    const saved = threadId && repo ? await keepFailedTurn(env, user, repo, threadId, message, reply, lastSuccessfulModel).catch(() => null) : null;
+    const saved = threadId && repo ? await keepFailedTurn(env, user, repo, threadId, message, reply, lastSuccessfulModel, turnId).catch(() => null) : null;
     if (!turn.stopped) throw error;
     return json({ kind: "chat", error: "subrequest_budget_near_limit", reply, ...(lastSuccessfulModel ? { modelUsed: lastSuccessfulModel } : {}), ...(saved ? { threadId: saved.taskId, task: saved } : {}) });
   }

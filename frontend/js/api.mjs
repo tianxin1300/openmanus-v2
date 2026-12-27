@@ -1,3 +1,4 @@
+import { syncConversationCache } from "./conversation-cache.mjs";
 const CONVERSATION_KEY = "v2_conversations";
 let conversationMemory = {};
 function loadConversations() {
@@ -36,7 +37,8 @@ export function startNewConversation(repo = "") {
 export async function withConversation(repo, taskId, options, send) {
   if (taskId) return send(options);
   const conversation = conversationFor(repo, options.threadId);
-  const result = await send({ ...options, ...conversation });
+  const result = await send({ ...options, ...conversation, turnId: options.turnId || crypto.randomUUID() });
+  if (result?.threadId && Array.isArray(result.task?.messages)) syncConversationCache({ id: result.threadId, repo, messages: result.task.messages });
   saveConversations({ ...loadConversations(), [conversationStorageKey(repo)]: result.threadId || conversation.threadId });
   return result;
 }
@@ -117,6 +119,7 @@ export const api = {
         repo,
         ...(taskId ? { taskId } : {}),
         ...(options.threadId ? { threadId: options.threadId } : {}),
+        ...(options.turnId ? { turnId: options.turnId } : {}),
         ...(options.conversationId ? { conversationId: options.conversationId } : {}),
         ...(options.rootThreadId ? { rootThreadId: options.rootThreadId } : {}),
         ...(options.parentTaskId ? { parentTaskId: options.parentTaskId } : {}),

@@ -110,6 +110,7 @@ test("service principal remains restricted to AUTH_ALLOWED_REPOS when creating t
     ...env,
     PROVIDER: "groq",
     AI_API_KEY: "test-key",
+    TASKS: {},
     AUDIT: fakeAudit
   };
   const origFetch = globalThis.fetch;

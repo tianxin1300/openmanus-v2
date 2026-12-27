@@ -34,6 +34,8 @@ export async function handleChat(request, env, user, options = {}) {
   const parsedAtt = normalizeAttachments(body.attachments);
   if (!parsedAtt.ok) return json({ error: parsedAtt.error }, 400);
   const message = body.message.trim(), repo = typeof body.repo === "string" ? body.repo : "";
+  if (!repo) { const denied = !authorize(user, "chat:send", { tenantId: user.userId, projectId: "chat", resourceId: "chat" }).allowed; return json(denied ? { error: "policy_denied" } : { error: "repo_required", message: "选择目标仓库后才能创建可持久化对话。" }, denied ? 403 : 400); }
+  if (!env?.TASKS && user.actorType !== "service") return json({ error: "task_storage_unavailable", message: "对话持久化存储不可用，本轮未调用模型。" }, 503);
   if (body.taskId) return continueTask({ ...body, repo, message }, env, user, parsedAtt.items, options);
 
   const requestedThreadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
@@ -51,6 +53,9 @@ export async function handleChat(request, env, user, options = {}) {
     const tRes = { tenantId: user.userId, projectId: repo, resourceId: requestedThreadId };
     if (!authorize(user, "chat:send", tRes).allowed || !authorize(user, "task:read", tRes).allowed) {
       return json({ error: "policy_denied", message: "当前账号没有在此仓库执行这项操作的权限，任务未被修改。" }, 403);
+    }
+    if (/^chat-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestedThreadId) && typeof options.ensureConversation === "function") {
+      if (!(await options.ensureConversation(requestedThreadId, message, body.turnId))) return json({ error: "policy_denied" }, 403);
     }
     const loaded = await getTaskRecord(env, user.userId, repo, requestedThreadId);
     if (!loaded || loaded.userId !== user.userId || loaded.repo !== repo) return json({ error: "thread_not_found" }, 404);
@@ -115,7 +120,8 @@ export async function handleChat(request, env, user, options = {}) {
     rotateKeysOn429,
   });
   const userPrompt = message + formatAttachmentSummary(parsedAtt.items);
-  const historyMsgs = continuity?.historyMessages?.length ? continuity.historyMessages : formatHistoryMessages(canonicalThread?.messages);
+  const historySource = continuity?.historyMessages?.length ? continuity.historyMessages : (canonicalThread?.messages || []);
+  const historyMsgs = formatHistoryMessages(historySource.filter((item) => !body.turnId || item?.turnId !== body.turnId));
   let continuityBlock = buildContinuityPromptBlock(continuity, message, resolvedPrCtx);
   const effectivePr = resolvedPrCtx?.pr || continuity?.boundPr || null;
   const effectivePrNums = [...new Set([...(continuity?.associatedPrNumbers || []), ...(resolvedPrCtx?.resolvedPrs || []).map((p) => p.number)])];
@@ -162,7 +168,7 @@ export async function handleChat(request, env, user, options = {}) {
     persistChatTurn({
       env, user, repo, chatTask, existingThread: thread || canonicalThread,
       instruction: message, userPrompt, reply, kind, attachments: parsedAtt.items,
-      modelUsed, canPersistChat,
+      modelUsed, canPersistChat, turnId: body.turnId,
       turnMeta: { ...turnMeta, pendingAction, ...(boundPr !== undefined ? { boundPr } : {}) },
     });
 
@@ -192,7 +198,7 @@ export async function handleChat(request, env, user, options = {}) {
   const saved = await persistChatTurn({
     env, user, repo, chatTask, existingThread: canonicalThread,
     instruction: message, userPrompt, reply, kind: "chat",
-    attachments: parsedAtt.items, modelUsed, canPersistChat,
+    attachments: parsedAtt.items, modelUsed, canPersistChat, turnId: body.turnId,
     turnMeta: { ...turnMeta, pendingAction: null },
   });
   return json({ kind: "chat", reply, modelUsed, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
@@ -219,10 +225,14 @@ function formatConversationContext(messages) {
   return "\n\nPrior conversation context:\n" + hist.map((m) => (m.role === "assistant" ? "Assistant: " : "User: ") + m.content).join("\n");
 }
 
-async function persistChatTurn({ env, user, repo, chatTask, existingThread, instruction, userPrompt, reply, kind, attachments, modelUsed, canPersistChat, turnMeta = {} }) {
-  if (!canPersistChat) return null;
+async function persistChatTurn({ env, user, repo, chatTask, existingThread, instruction, userPrompt, reply, kind, attachments, modelUsed, canPersistChat, turnId = "", turnMeta = {} }) {
+  if (!canPersistChat) throw new Error("chat_persistence_unavailable");
   const now = new Date().toISOString();
-  const nextTurns = [{ role: "user", content: userPrompt, at: now }, { role: "assistant", content: reply, kind, modelUsed, at: now }];
+  const userAlreadyStored = Boolean(turnId && (existingThread?.messages || []).some((item) => item?.turnId === turnId && item.role === "user"));
+  const nextTurns = [
+    ...(!userAlreadyStored ? [{ role: "user", content: userPrompt, at: now, ...(turnId ? { turnId } : {}), deliveryState: "synced" }] : []),
+    { role: "assistant", content: reply, kind, ...(turnId ? { turnId } : {}), deliveryState: "synced", modelUsed, at: now },
+  ];
   const metaPatch = {
     rootThreadId: turnMeta.rootThreadId || existingThread?.rootThreadId || chatTask.taskId,
     ...(turnMeta.lastWorkTaskId ? { lastWorkTaskId: turnMeta.lastWorkTaskId } : {}),
@@ -238,12 +248,13 @@ async function persistChatTurn({ env, user, repo, chatTask, existingThread, inst
   };
   if (existingThread) {
     const mergedAtt = [...(existingThread.attachments || []), ...attachments].slice(-8);
-    return updateTaskRecord(env, existingThread, null, { messages: [...(existingThread.messages || []), ...nextTurns], instruction: userPrompt.slice(0, 140), attachments: mergedAtt, modelUsed, ...metaPatch, updatedAt: now });
+    const currentMessages = (existingThread.messages || []).map((item) => turnId && item?.turnId === turnId ? { ...item, deliveryState: "synced" } : item);
+    return updateTaskRecord(env, existingThread, null, { messages: [...currentMessages, ...nextTurns], instruction: userPrompt.slice(0, 140), attachments: mergedAtt, modelUsed, lastTurnId: turnId || null, lastTurnStatus: "complete", lastError: null, ...metaPatch, updatedAt: now });
   }
   return createTaskRecord(env, {
     taskId: chatTask.taskId, parentTaskId: turnMeta.parentTaskId ?? null, threadType: "chat", userId: user.userId, repo, ref: turnMeta.boundBranch || "main",
     correlationId: chatTask.correlationId, status: "CHAT", version: 1, instruction: instruction.slice(0, 140),
-    messages: nextTurns, attachments, steps: [], diff: [], branch: null, pr: null, error: null, modelUsed, ...metaPatch, createdAt: now, updatedAt: now,
+    messages: nextTurns, attachments, steps: [], diff: [], branch: null, pr: null, error: null, modelUsed, lastTurnId: turnId || null, lastTurnStatus: "complete", ...metaPatch, createdAt: now, updatedAt: now,
   });
 }
 
