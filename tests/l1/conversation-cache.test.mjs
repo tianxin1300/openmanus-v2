@@ -39,6 +39,21 @@ test("local cache write failures return false when browser storage throws", () =
   } finally { globalThis.localStorage = previous; }
 });
 
+test("QuotaExceededError leaves the previous complete cache byte-for-byte readable", () => withStorage((values) => {
+  const id = "chat-quota", repo = "owner/repo";
+  assert.equal(cacheConversationMessage({ id, repo, message: { role: "user", content: "previous durable message", at: "2026-12-27T00:00:00.000Z" } }), true);
+  const previousBytes = values.get("openmanus_chats_v2");
+  assert.equal(typeof previousBytes, "string");
+
+  const originalSetItem = globalThis.localStorage.setItem;
+  globalThis.localStorage.setItem = () => { throw new DOMException("quota exceeded", "QuotaExceededError"); };
+  try {
+    assert.equal(cacheConversationMessage({ id, repo, message: { role: "assistant", content: "new message cannot fit" } }), false);
+    assert.equal(values.get("openmanus_chats_v2"), previousBytes);
+    assert.deepEqual(readConversationCache(id, repo).msgs.map((message) => message.content), ["previous durable message"]);
+  } finally { globalThis.localStorage.setItem = originalSetItem; }
+}));
+
 test("server sync reconciles optimistic messages by turn ID even when server timestamps differ", () => withStorage(() => {
   const id = "chat-789", repo = "owner/repo", turnId = "12345678-1234-4123-8123-123456789abc";
   cacheConversationMessage({ id, repo, message: { role: "user", content: "same turn", turnId, at: "2026-12-27T00:00:00.000Z" } });
