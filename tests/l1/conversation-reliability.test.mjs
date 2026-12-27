@@ -303,6 +303,8 @@ test("cancelled chat thread accepts a brand-new turnId while cancelled work task
   assert.match(store, /allowChatTurnReset.*turnReset === true.*cancelledTurnId/s);
   assert.match(entry, /isChatReset.*turnReset: true/s);
   assert.match(app, /closeAllConversationStreams\(\)/);
-  assert.match(app, /setStoredConversationId\(targetRepo, id\)/);
+  assert.match(app, /setStoredConversationId\(targetRepo, conversationThreadId\)/);
+  assert.match(app, /#nav-back"\)\.addEventListener\("click", \(\) => \{ clearStoredConversationId/);
+  assert.doesNotMatch(app, /closeAllConversationStreams\(\); workSummary\.closeAll\(\); setStoredConversationId/);
   assert.match(app, /const accepted = workSummary\.event\(conversationId, event\); if \(!accepted\) return;/);
 });

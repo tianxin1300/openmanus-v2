@@ -195,7 +195,7 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
   conversationLoading = true;
   showChatView();
   setRepo(targetRepo);
-  assistantStream.finish({ keepSummary: false }); closeAllConversationStreams(); workSummary.closeAll(); setStoredConversationId(targetRepo, id);
+  assistantStream.finish({ keepSummary: false }); closeAllConversationStreams(); workSummary.closeAll();
   const cachedAtOpen = readConversationCache(id, targetRepo); const conv = $("#conversation");
   conv.replaceChildren();
   if (cachedAtOpen?.msgs?.length) {
@@ -236,7 +236,7 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
     if (!selectedModel.provider && task.modelUsed?.model) menus.renderModelLabel(task.modelUsed);
     restoreTaskThread({ task, notifiedStates, addMessage, api });
     if (task.pendingAction?.approvalCard?.status === "pending") renderApprovalCard(task.pendingAction.approvalCard, targetRepo, task.taskId);
-    syncThreadUrl(targetRepo, conversationThreadId);
+    setStoredConversationId(targetRepo, conversationThreadId); syncThreadUrl(targetRepo, conversationThreadId);
     return;
   }
   activeChatThreadId = conversationThreadId;
@@ -291,7 +291,7 @@ const itemSheet = createItemSheet({
     if (currentTask?.taskId === updated.taskId) currentTask = { ...currentTask, ...updated };
     if (activeChatThread?.taskId === updated.taskId) activeChatThread = { ...activeChatThread, ...updated };
   },
-  onDeleted: (item) => { homeView.removeTaskCache(item.taskId); if (currentTask?.taskId === item.taskId || activeChatThread?.taskId === item.taskId) { currentTask = null; activeChatThread = null; showHomeView({ skipRefresh: true }); } },
+  onDeleted: (item) => { homeView.removeTaskCache(item.taskId); if (currentTask?.taskId === item.taskId || activeChatThread?.taskId === item.taskId) { clearStoredConversationId(item.repo || repo()); currentTask = null; activeChatThread = null; showHomeView({ skipRefresh: true }); } },
   onMoved: ({ taskId, repo: nextRepo, task }) => {
     if (currentTask?.taskId === taskId || activeChatThread?.taskId === taskId) {
       if (currentTask?.taskId === taskId) currentTask = { ...currentTask, ...(task || {}), repo: nextRepo };
@@ -331,7 +331,7 @@ $("#chat-more-btn")?.addEventListener("click", () => {
   else showToast("当前暂无可操作的对话记录");
 });
 $("#chat-tools-btn").addEventListener("click", () => toolsSheet.open("main"));
-$("#nav-back").addEventListener("click", showHomeView);
+$("#nav-back").addEventListener("click", () => { clearStoredConversationId(activeChatThread?.repo || repo()); clearStoredConversationId(repo()); showHomeView(); });
 async function submitPrompt(text, explicitRepo) {
   if (sending || conversationLoading || !text) return;
   const targetRepo = explicitRepo || repo() || allowedRepos[0] || ""; const activeRepo = currentTask?.repo || activeChatThread?.repo || "";
