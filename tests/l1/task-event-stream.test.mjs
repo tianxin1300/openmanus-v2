@@ -167,7 +167,22 @@ test("Runner claim denial returns only non-secret service-principal diagnostics"
   await createTaskRecord(env, task);
   const response = await handleRunnerClaim(claimRequest({ repo: REPO, task_id: task.taskId, tool_call_id: "tc-diagnostic", claim_id: "a".repeat(32), tenant_key: "b".repeat(64), run_id: 4242, run_attempt: 1 }), env, USER);
   assert.equal(response.status, 403);
-  assert.deepEqual(await response.json(), { error: "runner_principal_required", principalType: "user", actualServiceTokenName: null, serviceNameMatchesExpected: false, expectedServiceTokenName: "openmanus-runner" });
+  assert.deepEqual(await response.json(), { error: "runner_principal_required", principalType: "user", serviceNameMatchesExpected: false, serviceClientIdMatchesExpected: false, expectedServiceTokenName: "openmanus-runner" });
+});
+
+test("Runner Claim accepts only the configured Access service-token client ID", async () => {
+  const run = { id: 4242, path: ".github/workflows/workspace-runner.yml", event: "workflow_dispatch", head_branch: "main", status: "in_progress", run_attempt: 1, display_title: "Workspace Exec tc-client-id · mcp-0", created_at: new Date().toISOString(), html_url: "https://github.com/acme-org/test-repo/actions/runs/4242", repository: { full_name: REPO } };
+  const { env } = makeEnv({ run });
+  env.RUNNER_ACCESS_CLIENT_ID = "2fae566aff2518bf61bda9c74e67e7d3.access";
+  const task = baseTask("task-runner-client-id");
+  await createTaskRecord(env, task);
+  const registered = await registerRunnerClaim(env, task, "tc-client-id");
+  assert.equal(registered?.ok, true);
+  const response = await handleRunnerClaim(claimRequest({ repo: REPO, task_id: task.taskId, tool_call_id: "tc-client-id", claim_id: registered.claimId, tenant_key: registered.tenantKey, run_id: 4242, run_attempt: 1 }), env, { actorType: "service", serviceTokenName: "2fae566aff2518bf61bda9c74e67e7d3.access" });
+  assert.equal(response.status, 200);
+  assert.ok((await response.json()).token);
+  const rejected = await handleRunnerClaim(claimRequest({ repo: REPO, task_id: task.taskId, tool_call_id: "tc-client-id", claim_id: registered.claimId, tenant_key: registered.tenantKey, run_id: 4242, run_attempt: 1 }), env, { actorType: "service", serviceTokenName: "untrusted-client.access" });
+  assert.equal(rejected.status, 403);
 });
 
 test("runner claims a one-time token after run verification and streams deduplicated output batches", async () => {

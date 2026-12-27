@@ -140,7 +140,7 @@ jobs:
           if [ -z "$TOKEN" ]; then
             if [ "$READ_ONLY" != "true" ]; then echo "::error::runner_task_branch_claim_failed"; exit 1; fi
             CLAIM_ERR="$(printf '%s' "$RESPONSE" | jq -r '.error // "no_response"' 2>/dev/null | head -c 80 || echo "no_response")"
-            CLAIM_DIAGNOSTIC="$(printf '%s' "$RESPONSE" | jq -c '{principalType,serviceNameMatchesExpected,expectedServiceTokenName}' 2>/dev/null || echo "{}")"
+            CLAIM_DIAGNOSTIC="$(printf '%s' "$RESPONSE" | jq -c '{principalType,serviceNameMatchesExpected,serviceClientIdMatchesExpected,expectedServiceTokenName}' 2>/dev/null || echo "{}")"
             echo "STREAM_CLAIM_DIAGNOSTIC=${CLAIM_DIAGNOSTIC}"
             echo "STREAM_CLAIM_REASON=claim_rejected:${CLAIM_ERR}"
             echo "stream_claim_status=failed" >> "$GITHUB_OUTPUT"
