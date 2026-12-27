@@ -261,7 +261,7 @@ jobs:
             });
             return sending;
           };
-          const timer = setInterval(flush, 500);
+          const timer = setInterval(flush, 15000);
           const lines = createInterface({ input: process.stdin });
           lines.on("line", (line) => {
             try { const event = JSON.parse(line); if (event && typeof event.type === "string") queue.push({ ...event, at: new Date().toISOString() }); } catch { return; }
