@@ -355,6 +355,11 @@ export class TaskRecord {
   }
 
   async alarm() {
+    const branchLease = await this.state.storage.get("branchOwnerLease");
+    if (branchLease) {
+      if (branchLease.expiresAt <= Date.now()) await this.state.storage.delete("branchOwnerLease");
+      else await this.state.storage.setAlarm?.(branchLease.expiresAt);
+    }
     let task = await this.state.storage.get("task");
     if (!task) return;
     if (task.status === "CANCELLED") {
