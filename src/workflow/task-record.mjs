@@ -81,6 +81,9 @@ export class TaskRecord {
       if (url.searchParams.get("stream") === "1") return this.openStream(after);
       return Response.json(await readEvents(this.state.storage, after));
     }
+    if (request.method === "GET" && url.pathname.endsWith("/branch-lock/read")) {
+      return Response.json((await this.state.storage.get("branchOwnerLease")) ?? null);
+    }
     if (request.method === "GET" && url.pathname.endsWith("/claim/pointer")) {
       return Response.json((await this.state.storage.get("claimPointer")) ?? null);
     }
