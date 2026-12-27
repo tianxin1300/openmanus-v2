@@ -24,10 +24,16 @@ export async function appendTaskEvents(env, task, events) {
     console.error("appendTaskEvents_failed", task?.taskId || "", error);
     return { ok: false, error, message: "事件存储不可用，实时输出未持久化。" };
   }
+  // Stamp the owning turn on every event that does not already carry one,
+  // so the frontend summary line can group strictly per turn (one row per
+  // turn, timer from that turn) instead of accumulating the conversation.
+  const stamped = task.lastTurnId
+    ? events.map((event) => (event?.data?.turnId ? event : { ...event, data: { turnId: task.lastTurnId, ...(event?.data || {}) } }))
+    : events;
   try {
     const response = await stubFor(env, task.userId, task.repo, task.taskId).fetch("https://task.internal/events/append", {
       method: "POST",
-      body: JSON.stringify({ events }),
+      body: JSON.stringify({ events: stamped }),
     });
     if (!response.ok) {
       const error = "task_event_append_http_" + response.status;

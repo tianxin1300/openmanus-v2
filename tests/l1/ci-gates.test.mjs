@@ -206,6 +206,7 @@ test("repository governance baseline and hardcode allowlist match approved contr
     "frontend/js/messages.mjs",
     "frontend/js/progress.mjs",
     "frontend/js/send-queue.mjs",
+    "frontend/js/summary-format.mjs",
     "frontend/js/task-actions.mjs",
     "frontend/js/task-panel.mjs",
     "frontend/js/task-stream.mjs",

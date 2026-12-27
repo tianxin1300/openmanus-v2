@@ -6,6 +6,7 @@ import { actor, authorize } from "./principal.mjs";
 import { executeConfirmedCommand } from "./command-execution.mjs";
 import { executeApprovedMcpWrite, emitThreadEvents } from "./tool-loop.mjs";
 import { owned } from "./tasks.mjs";
+import { resolveWriteBranch } from "./branch-fallback.mjs";
 
 export async function decideTaskApproval(id, request, url, env, user, options = {}) {
   const r = await owned(id, url, env, user, "task:approve");
@@ -27,7 +28,7 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
     return json({ error: "approval_action_mismatch", message: "审批卡片已过期或与当前待办不匹配，请刷新对话后重试。" }, 409);
   }
   const baseCard = pendingAction.approvalCard || null;
-  const persistDecision = async ({ reply, kind = "chat", thread, modelUsed = null, pendingAction: nextPending = null, boundPr }) => {
+  const persistDecision = async ({ reply, kind = "chat", thread, modelUsed = null, pendingAction: nextPending = null, boundPr, boundBranch }) => {
     const now = new Date().toISOString();
     const target = thread || task;
     const messages = [...(Array.isArray(target.messages) ? target.messages : []), { role: "assistant", content: reply, kind, modelUsed, at: now }];
@@ -35,6 +36,7 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
       messages,
       pendingAction: nextPending,
       ...(boundPr !== undefined ? { boundPr } : {}),
+      ...(boundBranch !== undefined ? { boundBranch } : {}),
       updatedAt: now,
     };
     return updateTaskRecord(env, target, null, patch);
@@ -42,9 +44,10 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
 
   if (decision === "reject") {
     const toolLabel = pendingAction.knownParams?.toolName || (pendingAction.knownParams?.commands || []).join(" && ") || pendingAction.knownParams?.command || "操作";
-    await emitThreadEvents(env, task, [
-      { type: "tool.approval.rejected", data: { actionId: pendingAction.actionId, toolCallId: pendingAction.knownParams?.toolCallId || null, tool: pendingAction.knownParams?.toolName || "workspace_exec", commands: pendingAction.knownParams?.commands || [] } },
-    ]);
+    const rejectCallIds = pendingAction.knownParams?.toolCallIds?.length ? pendingAction.knownParams.toolCallIds : [pendingAction.knownParams?.toolCallId || null];
+    await emitThreadEvents(env, task, rejectCallIds.map((id) => (
+      { type: "tool.approval.rejected", data: { actionId: pendingAction.actionId, toolCallId: id, tool: pendingAction.knownParams?.toolName || "workspace_exec", commands: pendingAction.knownParams?.commands || [] } }
+    )));
     const reply = "已拒绝执行「" + toolLabel + "」，未对仓库或 PR 做任何修改。";
     const resolvedCard = baseCard ? { ...baseCard, status: "rejected", resolvedAt: new Date().toISOString() } : null;
     const saved = await persistDecision({ reply, kind: "chat", pendingAction: null });
@@ -97,29 +100,35 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
     const patchBlobSha = pendingAction.knownParams?.patchBlobSha || null;
     const timeoutMs = pendingAction.knownParams?.timeoutMs ?? null;
     const toolCallId = pendingAction.knownParams?.toolCallId || null;
-    const branch = (pendingAction.knownParams?.branch && pendingAction.knownParams.branch !== "main" ? pendingAction.knownParams.branch : null) || task.branch || task.boundBranch || pendingAction.knownParams?.branch || null;
+    const toolCallIds = pendingAction.knownParams?.toolCallIds?.length ? pendingAction.knownParams.toolCallIds : [toolCallId].filter(Boolean);
+    // The branch shown on the card is the branch that executes:
+    // knownParams.branch was resolved when the card was built (bound
+    // branch or auto code/task-<id>); legacy pending actions without one
+    // resolve the same way here. Never main, never ask the user.
+    const branch = resolveWriteBranch({ boundBranch: pendingAction.knownParams?.branch || task.branch || task.boundBranch, taskId: task.taskId });
     const startedMs = Date.now();
-    await emitThreadEvents(env, task, [
-      { type: "tool.approval.approved", data: { actionId: pendingAction.actionId, toolCallId, tool: "workspace_exec", commands, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } },
-      { type: "tool.call.started", data: { toolCallId, tool: "workspace_exec", commands, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } },
-    ]);
+    await emitThreadEvents(env, task, toolCallIds.flatMap((id) => [
+      { type: "tool.approval.approved", data: { actionId: pendingAction.actionId, toolCallId: id, tool: "workspace_exec", commands, branch, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } },
+      { type: "tool.call.started", data: { toolCallId: id, tool: "workspace_exec", commands, branch, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } },
+    ]));
     const execResult = await executeConfirmedCommand({
       env, user, repo: r.repo, task, commands, patchBlobSha, timeoutMs, toolCallId, branch, provider, principal: actor(user),
       executeWorkspace: options.executeWorkspace,
+      ...(options.ensureWriteBranch ? { ensureWriteBranchImpl: options.ensureWriteBranch } : {}),
     });
     const exec = execResult.execution;
     const outputLines = exec && Array.isArray(exec.logs)
       ? exec.logs.flatMap((line) => redactAllSecrets(String(line), env).split(/\r?\n/)).filter((l) => l.length > 0).slice(-200)
       : [];
     const refreshed = await getTaskRecord(env, user.userId, r.repo, task.taskId).catch(() => task);
-    const saved = await persistDecision({ reply: execResult.reply, kind: execResult.kind || "chat", thread: refreshed, pendingAction: null });
+    const saved = await persistDecision({ reply: execResult.reply, kind: execResult.kind || "chat", thread: refreshed, pendingAction: null, ...(exec ? { boundBranch: branch } : {}) });
     {
       const callId = exec?.tool_call_id || toolCallId || ("cmd-" + crypto.randomUUID().slice(0, 8));
       await appendTaskEvents(env, saved, [
         ...(exec ? commands.map((cmd, index) => ({ type: "command.started", data: { toolCallId: callId, index, command: cmd } })) : []),
         ...(outputLines.length ? [{ type: "output", data: { toolCallId: callId, index: 0, stream: "stdout", lines: outputLines } }] : []),
         ...(exec ? commands.map((cmd, index) => ({ type: "command.finished", data: { toolCallId: callId, index, command: cmd, exitCode: exec.ok ? 0 : 1 } })) : []),
-        { type: "tool.call.finished", data: { toolCallId: callId, tool: "workspace_exec", ok: execResult.status < 400, commands, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}), durationMs: exec?.duration_ms ?? (Date.now() - startedMs), ...(execResult.status >= 400 ? { error: String(execResult.reply || "exec_failed").slice(0, 240) } : { result: outputLines.join("\n").slice(0, 500) || "完成" }) } },
+        ...toolCallIds.map((id) => ({ type: "tool.call.finished", data: { toolCallId: id, tool: "workspace_exec", ok: execResult.status < 400, commands, branch, ...(exec?.after_sha ? { after_sha: exec.after_sha } : {}), ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}), durationMs: exec?.duration_ms ?? (Date.now() - startedMs), ...(execResult.status >= 400 ? { error: String(execResult.reply || "exec_failed").slice(0, 240) } : { result: outputLines.join("\n").slice(0, 500) || "完成" }) } })),
       ]).catch(() => {});
     }
     return json({
@@ -130,7 +139,7 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
       approvalCard: baseCard ? { ...baseCard, status: "approved", resolvedAt: new Date().toISOString() } : null,
       pendingAction: null,
       pendingActionCleared: true,
-      ...(exec ? { commandExecution: { status: exec.status, runId: exec.run_id, runUrl: exec.run_url, changedPaths: exec.changed_paths || [], output: outputLines.join("\n") } } : {}),
+      ...(exec ? { commandExecution: { status: exec.status, runId: exec.run_id, runUrl: exec.run_url, branch, afterSha: exec.after_sha || null, changedPaths: exec.changed_paths || [], output: outputLines.join("\n") } } : {}),
       threadId: saved.taskId,
       repo: saved.repo,
       task: saved,

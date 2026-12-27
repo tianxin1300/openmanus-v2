@@ -56,6 +56,7 @@ export function buildApprovalCard({
       ? "即将执行可能修改代码、文件或线上环境的命令"
       : "即将执行可能产生修改副作用的命令")
       + (batch.length > 1 ? "（共 " + batch.length + " 条，批准后整批执行）" : "")
+      + (targetBranch ? "，在分支 " + targetBranch + " 上执行" : "")
       + (patchSha ? "，并先应用 patch blob " + patchSha.slice(0, 12) + "…" : "")
       + "。";
     // The card shows every command in the batch; approval covers exactly

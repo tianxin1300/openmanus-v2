@@ -1,73 +1,24 @@
-// Single-line collapsible work summary embedded in the assistant message flow.
+// Single-line collapsible work summary embedded in the assistant message
+// flow: ONE row per turn. States and hosts are keyed by
+// conversationId+turnId; a new turn freezes the previous row in place and
+// starts a fresh row whose timer runs from that turn's first event.
+// Server events carry data.turnId; events without one (legacy rows,
+// runner command/output batches) route to the turn owning their
+// toolCallId, else the current turn.
 import { t } from "./i18n.mjs";
-import { isTerminalStatus, formatStepDuration } from "./progress.mjs";
+import { isTerminalStatus } from "./progress.mjs";
 import { createTaskStreams } from "./task-stream.mjs";
+import { classifyActionKind, diffStatsOf, formatWorkSummaryText, isAwaitingApproval, patchSummaryNode, renderWorkSummary, stripAnsi } from "./summary-format.mjs";
 export { createAssistantStream } from "./assistant-stream.mjs";
+export { aggregateFileDiff, classifyActionKind, formatActionLabel, formatTaskStepMeta, formatWorkDuration, formatWorkSummaryText, renderWorkSummary, runtimeLabel, stripAnsi } from "./summary-format.mjs";
 const MAX_LINES = 2000;
 // assistant.delta is deliberately absent: deltas only append text and must
 // never trigger a full panel rebuild or an api.task refetch.
 const REFRESH_TYPES = new Set(["status", "step", "ci", "deploy", "exec.started", "exec.finished", "command.started", "output", "command.finished", "tool.call.started", "tool.call.finished", "tool.call.deduplicated", "tool.mount.failed", "tool.approval.requested", "tool.approval.approved", "tool.approval.rejected", "task.spawned"]);
 const CI_LABELS = { pending: "进行中", queued: "排队中", in_progress: "进行中", completed: "已完成", success: "已通过", failure: "未通过", cancelled: "已取消", timed_out: "已超时", skipped: "已跳过", failed: "失败", unconfirmed: "未确认" };
-const isAwaitingApproval = (status) => status === "AWAITING_APPROVAL";
 const locCi = (s) => CI_LABELS[String(s || "").toLowerCase()] || "处理中";
 const isPanelFinished = (status, deployStatus = null, lastTurnStatus = null) => (status === "CHAT" && Boolean(lastTurnStatus && lastTurnStatus !== "pending")) || (isTerminalStatus(status) && !isAwaitingApproval(status) && deployStatus !== "pending");
 const isPanelRunning = (status, deployStatus = null, lastTurnStatus = null) => !isPanelFinished(status, deployStatus, lastTurnStatus) && !isAwaitingApproval(status);
-export const stripAnsi = (value) => String(value ?? "").replace(/\u001B\[[0-?]*[ -/]*[@-~]/g, "");
-const READ_TOOL_RE = /^(?:read_file|get_file|get_file_contents|view_file|cat_file|list_directory|list_files)$/i, SEARCH_TOOL_RE = /^(?:search(?:_.*)?|find_files|grep)$/i, EDIT_TOOL_RE = /^(?:write_file|create_file|update_file|patch_file|edit_file|workspace_edit)$/i;
-export function classifyActionKind({ type = "", tool = "", command = "", kind = "" } = {}) {
-  if (["thought", "command", "read", "search", "edit", "mcp"].includes(kind)) return kind;
-  if (type === "thought") return "thought";
-  if (type === "exec.started" || type === "command.started" || type === "command.finished" || command) return "command";
-  if (READ_TOOL_RE.test(tool)) return "read"; if (SEARCH_TOOL_RE.test(tool)) return "search"; if (EDIT_TOOL_RE.test(tool)) return "edit";
-  return tool ? "mcp" : "command";
-}
-export function formatActionLabel(step = {}) {
-  const title = stripAnsi(step.title || "").trim();
-  const path = stripAnsi(step.path || "").trim(), query = stripAnsi(step.query || "").trim();
-  const tool = stripAnsi(step.tool || "").trim(), branch = stripAnsi(step.branch || "").trim();
-  const kind = step.kind || "";
-  // Thought duration is only ever shown from a real durationMs; never invent 1s.
-  if (kind === "thought") { const ms = Number(step.durationMs); return Number.isFinite(ms) && ms > 0 ? `Thought for ${Math.max(1, Math.round(ms / 1000))}s` : "Thought"; }
-  if (kind === "command") return title ? `Ran ${title}` : "Ran command";
-  if (kind === "read") return `Read ${path || title || "file"}`;
-  if (kind === "search") return `Searched ${query || title || "query"}`;
-  if (kind === "edit") { const diff = (typeof step.additions === "number" || typeof step.deletions === "number") ? ` +${step.additions ?? 0} -${step.deletions ?? 0}` : ""; return `Edited ${path || title || "file"}${diff}`; }
-  if (kind === "mcp" && tool) return `Called ${tool} on MCP${path ? " · " + path : branch ? " · " + branch : ""}`;
-  return title || t("bgStepFallback");
-}
-export function formatWorkDuration(seconds) { const s = Math.max(0, Math.round(Number(seconds) || 0)); return s >= 60 ? `${Math.floor(s / 60)}分${s % 60}秒` : `${s}秒`; }
-export function aggregateFileDiff(state) {
-  // Task-level diff (summary.diff) is authoritative when present; summing
-  // step stats on top of it would double-count the same file edits.
-  if (state?.diffStats?.hasDiff) return state.diffStats;
-  let additions = 0, deletions = 0, hasDiff = false;
-  for (const step of state?.steps || []) { if (typeof step.additions === "number" && step.additions >= 0) { additions += step.additions; hasDiff = true; } if (typeof step.deletions === "number" && step.deletions >= 0) { deletions += step.deletions; hasDiff = true; } }
-  return { additions, deletions, hasDiff };
-}
-function diffStatsOf(summary = {}) {
-  let additions = 0, deletions = 0, hasDiff = false;
-  const add = (a, d) => { if (typeof a === "number" && a >= 0) { additions += a; hasDiff = true; } if (typeof d === "number" && d >= 0) { deletions += d; hasDiff = true; } };
-  if (Array.isArray(summary.diff)) for (const f of summary.diff) add(f?.additions, f?.deletions);
-  add(summary.additions, summary.deletions);
-  return hasDiff ? { additions, deletions, hasDiff } : null;
-}
-export function formatWorkSummaryText(state, nowMs = Date.now()) {
-  const firstStepMs = (state?.steps || []).reduce((m, st) => (Number.isFinite(st.startedAt) && st.startedAt < m ? st.startedAt : m), Infinity);
-  const startMs = Number.isFinite(state?.turnStartedAt) ? state.turnStartedAt : (Number.isFinite(firstStepMs) ? firstStepMs : nowMs);
-  const done = Boolean(state?.finishedAt && !isAwaitingApproval(state?.status));
-  const rawEnd = done ? (Number.isFinite(state?.turnFinishedAt) ? state.turnFinishedAt : (Date.parse(state.finishedAt) || nowMs)) : nowMs;
-  const endMs = Math.max(startMs, rawEnd);
-  const dur = formatWorkDuration((endMs - startMs) / 1000);
-  const diff = aggregateFileDiff(state);
-  const diffText = diff.hasDiff && (diff.additions > 0 || diff.deletions > 0) ? ` +${diff.additions} -${diff.deletions}` : "";
-  if (isAwaitingApproval(state?.status)) return { label: `等待批准 ${dur}`, diff, diffText, running: false };
-  if (done) return { label: `工作了${dur}`, diff, diffText, running: false };
-  const current = [...(state?.steps || [])].reverse().find((step) => step.status === "in_progress");
-  const rawAction = current ? formatActionLabel(current) : "";
-  const action = rawAction.length > 60 ? rawAction.slice(0, 59) + "…" : rawAction;
-  // Devin line: 正在工作 Xs first, current action only as a short suffix.
-  return { label: action ? `正在工作 ${dur} · ${action}` : `正在工作 ${dur}`, diff, diffText, running: true };
-}
 function pushUniqueLines(target, lines, seenSet = null) {
   for (const raw of lines) {
     const clean = stripAnsi(raw);
@@ -94,7 +45,11 @@ function upsertStep(state, key, patch) {
   if (!step) {
     step = {
       key, toolCallId: patch.toolCallId || "", kind: patch.kind || "", tool: patch.tool || "", query: patch.query || "", title: "", status: "pending",
-      durationMs: null, durationFromExec: false, startedAt: patch.startedAt || Date.now(), finishedAt: null,
+      durationMs: null, durationFromExec: false,
+      // A finished-only row (history replay) starts durationMs before its
+      // finish event, so the turn timer still origins at the real start.
+      startedAt: patch.startedAt || (Number.isFinite(patch.durationMs) && patch.finishedAt ? patch.finishedAt - patch.durationMs : state._eventAtMs || Date.now()),
+      finishedAt: null, error: "",
       lines: [], seenBatches: new Set(), seenLines: new Set(), branch: "", commitSha: "", path: "",
       additions: null, deletions: null, url: null, exitCode: undefined,
     };
@@ -133,14 +88,19 @@ function findStepForOutput(state, callId) {
     || upsertStep(state, stepKeyForCall(callId), { toolCallId: callId, kind: "command", title: "", status: "in_progress" });
 }
 export function createTaskState(summary = {}) {
-  const createdMs = Date.parse(summary.createdAt || "");
   const state = {
     taskId: summary.taskId, repo: summary.repo,
     title: summary.customTitle || summary.instruction || "",
     status: summary.status || "", deployStatus: summary.deployStatus || null,
     lastTurnStatus: summary.lastTurnStatus || null,
     createdAt: summary.createdAt || null, finishedAt: null,
-    turnStartedAt: Number.isFinite(createdMs) ? createdMs : null,
+    turnId: summary.turnId || summary.lastTurnId || "",
+    // Timer origin is this turn only: resetTurn time or first step event.
+    // Seeding from the conversation createdAt made the line accumulate
+    // every previous turn (the 84-minute summary bug), so createdAt only
+    // seeds turn-less single-run work tasks, never a chat turn.
+    turnStartedAt: Number.isFinite(summary.turnStartedAt) ? summary.turnStartedAt
+      : (!summary.turnId && !summary.lastTurnId && Number.isFinite(Date.parse(summary.createdAt || "")) ? Date.parse(summary.createdAt) : null),
     turnFinishedAt: null,
     lastSeq: 0, execCommandCounts: {}, startedCommandKeys: {}, toolMountCount: null,
     steps: [], lines: [], systemLogs: [], seenLogBatches: new Set(), streamWarning: null, streamingText: "", streamingOffset: 0,
@@ -152,6 +112,7 @@ export function reduceTaskEvent(state, event) {
   if (!event || event.seq <= state.lastSeq) return state;
   state.lastSeq = event.seq;
   const data = event.data || {}, call = toolCallIdOf(data), atMs = Date.parse(event.at || "") || Date.now();
+  state._eventAtMs = atMs;
   if (event.type === "exec.started") {
     const commands = Array.isArray(data.commands) ? data.commands : [];
     state.execCommandCounts[call] = commands.length;
@@ -252,6 +213,7 @@ export function reduceTaskEvent(state, event) {
     if (typeof parsed?.additions === "number") patch.additions = parsed.additions;
     if (typeof parsed?.deletions === "number") patch.deletions = parsed.deletions;
     if (data.target?.path && !existing?.path) patch.path = data.target.path;
+    if (!ok && data.error) patch.error = stripAnsi(data.error).slice(0, 160);
     const step = upsertStep(state, key, patch);
     if (!step.title) step.title = commands.length ? commands.join(" && ") : tool;
     pushUniqueLines(step.lines, [String(rawTxt).slice(0, 1200)], step.seenLines);
@@ -308,7 +270,6 @@ export function applyTaskSummary(state, summary = {}) {
   if (Object.hasOwn(summary, "lastTurnStatus")) state.lastTurnStatus = summary.lastTurnStatus || null;
   if (summary.customTitle || summary.instruction) state.title = summary.customTitle || summary.instruction;
   if (summary.createdAt && !state.createdAt) state.createdAt = summary.createdAt;
-  if (summary.turnId && state.turnId !== summary.turnId) state.turnId = summary.turnId;
   const stats = diffStatsOf(summary); if (stats) state.diffStats = stats;
   if (summary.streamWarning && state.streamWarning !== summary.streamWarning) {
     state.streamWarning = stripAnsi(summary.streamWarning);
@@ -323,92 +284,52 @@ export function applyTaskSummary(state, summary = {}) {
   }
   return state;
 }
-export function formatTaskStepMeta(step = {}, nowMs = Date.now()) {
-  const exit = step.exitCode !== undefined && step.exitCode !== 0 ? t("bgExit", { code: step.exitCode }) : "";
-  const dur = Number.isFinite(step.durationMs) && step.durationMs >= 0 && step.status !== "in_progress"
-    ? formatStepDuration(step.durationMs)
-    : (step.status === "in_progress" && Number.isFinite(step.startedAt) ? `${Math.max(0, Math.round((nowMs - step.startedAt) / 1000))}s` : "");
-  return [exit, dur].filter(Boolean).join(" · ");
-}
-export function runtimeLabel(state, nowMs = Date.now()) {
-  const start = Date.parse(state.createdAt || "");
-  if (!Number.isFinite(start)) return "";
-  const end = state.finishedAt && !isAwaitingApproval(state.status) ? Date.parse(state.finishedAt) : nowMs;
-  const seconds = Math.max(0, Math.round((end - start) / 1000));
-  const text = seconds >= 60 ? `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, "0")}s` : `${seconds}s`;
-  if (isAwaitingApproval(state.status)) return t("bgAwaitingApproval", { time: text });
-  return t(state.finishedAt ? "bgFinished" : "bgRuntime", { time: text });
-}
-function el(tag, className, text) { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; }
-function patchSummaryNode(node, state, { onStop, openSteps = null, nowMs = Date.now() } = {}) {
-  const info = formatWorkSummaryText(state, nowMs); node.dataset.state = info.running ? "running" : "done";
-  const line = node._summaryLine || node.querySelector?.(".work-summary-line"); if (!line) return node;
-  const textEl = node._summaryText || line.querySelector?.(".work-summary-text"); if (textEl) textEl.textContent = info.label;
-  let diffEl = node._summaryDiff || line.querySelector?.(".work-summary-diff");
-  if (info.diff.hasDiff && (info.diff.additions > 0 || info.diff.deletions > 0)) {
-    if (!diffEl) { diffEl = el("span", "work-summary-diff"); line.append(diffEl); node._summaryDiff = diffEl; }
-    diffEl.replaceChildren(el("span", "diff-add", `+${info.diff.additions}`), el("span", "diff-del", `-${info.diff.deletions}`));
-  } else if (diffEl) { diffEl.remove?.(); node._summaryDiff = null; }
-  const existingStop = line.querySelector?.(".work-summary-stop");
-  if (info.running && typeof onStop === "function" && !existingStop) { const stopBtn = el("button", "work-summary-stop", t("bgStopBtn")); stopBtn.type = "button"; stopBtn.addEventListener("click", (ev) => { ev.preventDefault?.(); ev.stopPropagation?.(); stopBtn.disabled = true; onStop(); }); line.append(stopBtn); } else if (!info.running || typeof onStop !== "function") existingStop?.remove?.();
-  const panel = node._summaryPanel || node.querySelector?.(".work-summary-panel");
-  if (panel) {
-    const children = [];
-    for (const step of state.steps || []) {
-      const row = el("details", "work-summary-step");
-      row.dataset.state = step.status || "pending"; row.dataset.callId = step.toolCallId || ""; row.dataset.kind = step.kind || "";
-      row.open = Boolean(openSteps?.has(step.key));
-      row.addEventListener?.("toggle", () => { if (!openSteps) return; if (row.open) openSteps.add(step.key); else openSteps.delete(step.key); });
-      const head = el("summary", "work-summary-step-head");
-      head.append(el("span", "work-summary-dot"), el("span", "work-summary-step-title", formatActionLabel(step)), el("span", "work-summary-step-meta", formatTaskStepMeta(step, nowMs)));
-      row.append(head);
-      const out = (step.lines || []).map(stripAnsi).join("\n");
-      if (out) row.append(el("pre", "work-summary-step-log", out));
-      if (step.url) { const a = el("a", "work-summary-link", step.url); a.href = step.url; a.target = "_blank"; a.rel = "noopener noreferrer"; row.append(a); }
-      children.push(row);
-    }
-    if (state.systemLogs?.length) {
-      const notes = el("details", "work-summary-notes"); notes.open = false;
-      notes.append(el("summary", "work-summary-notes-head", "系统备注"), el("pre", "work-summary-step-log", state.systemLogs.map(stripAnsi).join("\n")));
-      children.push(notes);
-    }
-    panel.replaceChildren(...children);
+// Group a replayed event log by owning turn, preserving seq order.
+// Events without turnId join the most recent turn seen (legacy logs), so
+// history rebuilds one summary row per turn instead of one cumulative row.
+export function groupEventsByTurn(events = []) {
+  const groups = new Map();
+  let lastTurnId = "";
+  for (const event of events) {
+    const turnId = String(event?.data?.turnId || lastTurnId || "");
+    if (turnId) lastTurnId = turnId;
+    if (!groups.has(turnId)) groups.set(turnId, []);
+    groups.get(turnId).push(event);
   }
-  return node;
-}
-export function renderWorkSummary(state, { onStop, open = false, nowMs = Date.now() } = {}) {
-  const details = el("details", "work-summary"); details.open = Boolean(open);
-  const summary = el("summary", "work-summary-line"), textEl = el("span", "work-summary-text", "");
-  summary.append(el("span", "work-summary-chevron", ">"), textEl);
-  const panel = el("div", "work-summary-panel"); details.append(summary, panel);
-  details._summaryLine = summary; details._summaryText = textEl; details._summaryPanel = panel;
-  return patchSummaryNode(details, state, { onStop, nowMs });
+  return groups;
 }
 export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, EventSourceImpl = globalThis.EventSource } = {}) {
-  const states = new Map(), hosts = new Map(), openState = new Map(), openStepsByTask = new Map();
+  // Keyed by taskId + turnId: each turn owns its state and host element.
+  const states = new Map(), hosts = new Map(), openState = new Map(), openStepsByKey = new Map();
+  const currentTurnByTask = new Map(), seqByTask = new Map(), repoByTask = new Map();
   let timer = null;
+  const keyOf = (taskId, turnId = "") => taskId + "\u0000" + (turnId || "");
+  const currentKey = (taskId) => keyOf(taskId, currentTurnByTask.get(taskId) || "");
+  const stateFor = (taskId, turnId) => states.get(turnId === undefined ? currentKey(taskId) : keyOf(taskId, turnId));
   const hasActiveWork = () => { for (const s of states.values()) if (s.steps.some((st) => st.status === "in_progress")) return true; return false; };
   function stopTimerIfIdle() { if (timer && !hasActiveWork()) { clearInterval(timer); timer = null; } }
-  function renderHost(taskId) {
-    const host = hosts.get(taskId), state = states.get(taskId);
+  function renderHost(taskId, turnId) {
+    const key = turnId === undefined ? currentKey(taskId) : keyOf(taskId, turnId);
+    const host = hosts.get(key), state = states.get(key);
     if (!host || !state) return;
     if (!state.steps.length) { host.hidden = true; return; }
     host.hidden = false;
-    const isRunning = isPanelRunning(state.status, state.deployStatus, state.lastTurnStatus);
+    const isCurrent = key === currentKey(taskId);
+    const isRunning = isCurrent && isPanelRunning(state.status, state.deployStatus, state.lastTurnStatus);
     const onStop = isRunning && api?.cancel ? () => api.cancel(taskId, state.repo).then(() => {
       applyTaskSummary(state, { status: "CANCELLED", updatedAt: new Date().toISOString() });
-      streams.close?.(taskId); renderHost(taskId); stopTimerIfIdle(); onListChanged?.();
+      streams.close?.(taskId); renderHost(taskId, state.turnId); stopTimerIfIdle(); onListChanged?.();
     }).catch(() => {}) : null;
-    let openSteps = openStepsByTask.get(taskId); if (!openSteps) { openSteps = new Set(); openStepsByTask.set(taskId, openSteps); }
+    let openSteps = openStepsByKey.get(key); if (!openSteps) { openSteps = new Set(); openStepsByKey.set(key, openSteps); }
     patchSummaryNode(host, state, { onStop, openSteps });
   }
   function ensureTimer() {
     if (timer || typeof setInterval !== "function" || !hasActiveWork()) return;
     timer = setInterval(() => {
       if (!hasActiveWork()) { stopTimerIfIdle(); return; }
-      for (const [taskId, state] of states) {
+      for (const [key, state] of states) {
         if (!state.steps.some((s) => s.status === "in_progress")) continue;
-        const host = hosts.get(taskId);
+        const host = hosts.get(key);
         if (host) {
           const info = formatWorkSummaryText(state);
           const textEl = host._summaryText || host.querySelector?.(".work-summary-text");
@@ -422,71 +343,126 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     urlFor: (taskId, repo) => api.taskEventsUrl(taskId, repo),
     EventSourceImpl,
     onEvent: (taskId, event) => receiveEvent(taskId, event),
-    onEnd: (taskId) => { const state = states.get(taskId); if (state) { applyTaskSummary(state, { updatedAt: new Date().toISOString() }); renderHost(taskId); stopTimerIfIdle(); } onListChanged?.(); },
+    onEnd: (taskId) => { const state = stateFor(taskId); if (state) { applyTaskSummary(state, { updatedAt: new Date().toISOString() }); renderHost(taskId, state.turnId); stopTimerIfIdle(); } onListChanged?.(); },
   });
+  function ensureState(taskId, turnId, summary = {}) {
+    const key = keyOf(taskId, turnId);
+    if (!states.has(key)) {
+      states.set(key, createTaskState({ taskId, repo: summary.repo || repoByTask.get(taskId) || "", turnId, ...summary }));
+    }
+    return states.get(key);
+  }
+  // Route an event to its owning turn: explicit data.turnId first, then
+  // the turn that already owns this toolCallId (runner command/output
+  // batches carry no turnId), else the current turn.
+  function routeState(taskId, event) {
+    const turnId = String(event?.data?.turnId || "");
+    if (turnId) return ensureState(taskId, turnId);
+    const call = toolCallIdOf(event?.data || {});
+    if (call) {
+      for (const state of states.values()) {
+        if (state.taskId === taskId && state.steps.some((st) => st.toolCallId === call)) return state;
+      }
+    }
+    return ensureState(taskId, currentTurnByTask.get(taskId) || "");
+  }
   function receiveEvent(taskId, event) {
-    const state = states.get(taskId);
-    if (!acceptTaskEvent(state, event)) return false;
+    if (!event || !Number.isSafeInteger(event.seq)) return false;
+    if (event.seq <= (seqByTask.get(taskId) || 0)) return false;
+    seqByTask.set(taskId, event.seq);
+    const state = routeState(taskId, event);
+    state.lastSeq = event.seq;
+    reduceTaskEvent(state, event);
     if (event.type === "assistant.delta") return true;
     if (REFRESH_TYPES.has(event.type)) onTaskEvent?.(taskId, state.repo, event);
-    renderHost(taskId);
-    if (state.steps.some((s) => s.status === "in_progress")) ensureTimer(); else stopTimerIfIdle();
+    renderHost(taskId, state.turnId);
+    if (hasActiveWork()) ensureTimer(); else stopTimerIfIdle();
     return true;
   }
+  // A new turn freezes the previous row exactly as rendered (its host and
+  // state stay keyed to the old turnId and only that turn's late events,
+  // e.g. an approval decision, may still update it) and starts a fresh
+  // state: no steps, no diff, timer from this turn's start.
   function resetTurn(taskId, opts = {}) {
     streams.close?.(taskId);
-    const state = states.get(taskId), nowMs = Number.isFinite(opts.startedAt) ? opts.startedAt : Date.now(), now = new Date(nowMs).toISOString();
-    if (state) {
-      state.steps = []; state.lines = []; state.systemLogs = []; state.streamWarning = null;
-      state.execCommandCounts = {}; state.startedCommandKeys = {}; state.seenLogBatches = new Set();
-      state.turnId = opts.turnId || ""; state.createdAt = now; state.turnStartedAt = nowMs; state.turnFinishedAt = null;
-      state.finishedAt = null; state.status = "RUNNING"; state.lastTurnStatus = "running"; state.streamingText = ""; state.streamingRound = 0; state.streamingOffset = 0; state.diffStats = null;
-    }
-    openState.delete(taskId); openStepsByTask.delete(taskId); hosts.delete(taskId); stopTimerIfIdle();
+    const turnId = String(opts.turnId || "");
+    const startedAt = Number.isFinite(opts.startedAt) ? opts.startedAt : Date.now();
+    const previous = stateFor(taskId);
+    if (previous && previous.turnId !== turnId) renderHost(taskId, previous.turnId);
+    currentTurnByTask.set(taskId, turnId);
+    const state = ensureState(taskId, turnId);
+    state.steps = []; state.lines = []; state.systemLogs = []; state.streamWarning = null;
+    state.execCommandCounts = {}; state.startedCommandKeys = {}; state.seenLogBatches = new Set();
+    state.turnStartedAt = startedAt; state.turnFinishedAt = null;
+    state.finishedAt = null; state.status = "RUNNING"; state.lastTurnStatus = "running";
+    state.streamingText = ""; state.streamingRound = 0; state.streamingOffset = 0; state.diffStats = null;
+    openState.delete(keyOf(taskId, turnId)); openStepsByKey.delete(keyOf(taskId, turnId));
+    hosts.delete(keyOf(taskId, turnId));
+    stopTimerIfIdle();
   }
-  function mount(taskId, hostEl) { if (!taskId || !hostEl) return null; hosts.set(taskId, hostEl); renderHost(taskId); return hostEl; }
-  function createHost(taskId) {
-    const state = states.get(taskId) || { steps: [] };
-    const host = renderWorkSummary(state, { open: Boolean(openState.get(taskId)) });
+  function mount(taskId, hostEl, turnId) {
+    if (!taskId || !hostEl) return null;
+    const key = turnId === undefined ? currentKey(taskId) : keyOf(taskId, turnId);
+    hosts.set(key, hostEl);
+    renderHost(taskId, turnId);
+    return hostEl;
+  }
+  function createHost(taskId, turnId) {
+    const key = turnId === undefined ? currentKey(taskId) : keyOf(taskId, turnId);
+    const existing = hosts.get(key);
+    if (existing) { renderHost(taskId, turnId); return existing; }
+    const state = states.get(key) || { steps: [] };
+    const host = renderWorkSummary(state, { open: Boolean(openState.get(key)) });
     host.hidden = !state.steps?.length;
-    host.addEventListener?.("toggle", () => openState.set(taskId, Boolean(host.open)));
-    mount(taskId, host);
+    host.addEventListener?.("toggle", () => openState.set(key, Boolean(host.open)));
+    mount(taskId, host, turnId);
     return host;
   }
   function track(summary, { resubscribe = false, subscribe = true } = {}) {
     if (!summary?.taskId || !summary.repo) return null;
-    if (!states.has(summary.taskId)) states.set(summary.taskId, createTaskState(summary));
-    else applyTaskSummary(states.get(summary.taskId), summary);
+    repoByTask.set(summary.taskId, summary.repo);
+    const turnId = String(summary.turnId || summary.lastTurnId || currentTurnByTask.get(summary.taskId) || "");
+    if (!currentTurnByTask.has(summary.taskId) || summary.turnId || summary.lastTurnId) currentTurnByTask.set(summary.taskId, turnId);
+    const state = ensureState(summary.taskId, turnId, summary);
+    applyTaskSummary(state, summary);
     if (subscribe && api?.taskEventsUrl) streams.open(summary.taskId, summary.repo, { restart: resubscribe });
-    renderHost(summary.taskId);
-    if (states.get(summary.taskId).steps.some((s) => s.status === "in_progress")) ensureTimer(); else stopTimerIfIdle();
-    return states.get(summary.taskId);
+    renderHost(summary.taskId, turnId);
+    if (hasActiveWork()) ensureTimer(); else stopTimerIfIdle();
+    return state;
   }
   function refresh(summary, { resubscribe = false } = {}) {
     if (!summary?.taskId || !summary.repo) return;
-    if (!states.has(summary.taskId)) { track(summary, { resubscribe }); return; }
-    applyTaskSummary(states.get(summary.taskId), summary);
+    const turnId = String(summary.turnId || summary.lastTurnId || currentTurnByTask.get(summary.taskId) || "");
+    if (!states.has(keyOf(summary.taskId, turnId))) { track(summary, { resubscribe }); return; }
+    repoByTask.set(summary.taskId, summary.repo);
+    applyTaskSummary(states.get(keyOf(summary.taskId, turnId)), summary);
     if (resubscribe && api?.taskEventsUrl) streams.open(summary.taskId, summary.repo, { restart: true });
-    renderHost(summary.taskId);
+    renderHost(summary.taskId, turnId);
     stopTimerIfIdle();
   }
   async function clearFinishedTasks(repo) {
     const target = repo || getRepo?.() || "";
     if (!target || !api?.clearFinishedTasks) return { deleted: 0 };
     const result = await api.clearFinishedTasks(target);
-    for (const [id, s] of states) {
-      if (s.repo === target && isPanelFinished(s.status, s.deployStatus, s.lastTurnStatus)) { streams.close?.(id); states.delete(id); hosts.delete(id); openState.delete(id); }
+    for (const [key, s] of states) {
+      if (s.repo === target && isPanelFinished(s.status, s.deployStatus, s.lastTurnStatus)) {
+        streams.close?.(s.taskId); states.delete(key); hosts.delete(key); openState.delete(key);
+      }
     }
     stopTimerIfIdle(); onListChanged?.();
     return result;
   }
   return {
     track, refresh, event: receiveEvent, resetTurn, mount, createHost, clearFinishedTasks, clearLabel: () => t("bgClearFinishedBtn"),
-    has: (taskId) => states.has(taskId), state: (taskId) => states.get(taskId),
+    has: (taskId, turnId) => Boolean(stateFor(taskId, turnId)),
+    state: (taskId, turnId) => stateFor(taskId, turnId),
+    currentTurnId: (taskId) => currentTurnByTask.get(taskId) || "",
     // Only real tool_call rows count as work; step/ci/deploy bookkeeping
     // rows alone must not summon the summary line in a chat turn.
-    hasWork: (taskId) => Boolean(states.get(taskId)?.steps?.some((step) => step.toolCallId)),
-    lastSeq: (taskId) => states.get(taskId)?.lastSeq || 0,
-    close: (taskId) => streams.close?.(taskId), closeAll: () => { streams.closeAll?.(); if (timer) { clearInterval(timer); timer = null; } openState.clear(); openStepsByTask.clear(); }, discover: async () => {},
+    hasWork: (taskId, turnId) => Boolean(stateFor(taskId, turnId)?.steps?.some((step) => step.toolCallId)),
+    lastSeq: (taskId) => seqByTask.get(taskId) || 0,
+    close: (taskId) => streams.close?.(taskId),
+    closeAll: () => { streams.closeAll?.(); if (timer) { clearInterval(timer); timer = null; } states.clear(); hosts.clear(); openState.clear(); openStepsByKey.clear(); currentTurnByTask.clear(); seqByTask.clear(); },
+    discover: async () => {},
   };
 }

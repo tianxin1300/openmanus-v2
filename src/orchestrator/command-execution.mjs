@@ -6,11 +6,12 @@ import { appendTaskEvents, getTaskRecord } from "../workflow/task-store.mjs";
 import { json } from "../shared/http.mjs";
 import { batchHasDeploymentCommand, extractRollbackVersionId, isDeploymentCommand } from "./command-confirmation.mjs";
 import { deployRuntimeManual, rollbackRuntimeManual } from "./deploy.mjs";
+import { ensureWriteBranch, resolveWriteBranch, taskBranchName } from "./branch-fallback.mjs";
 
 // Executes the whole approved batch exactly as shown on the approval card:
 // every command, the patch blob, and the timeout are carried through, and
 // the original tool_call_id is preserved so the summary row updates in place.
-export async function executeConfirmedCommand({ env, user, repo, task, commands, patchBlobSha = null, timeoutMs = null, toolCallId = null, branch, provider, principal, executeWorkspace = executeWorkspaceTool }) {
+export async function executeConfirmedCommand({ env, user, repo, task, commands, patchBlobSha = null, timeoutMs = null, toolCallId = null, branch, provider, principal, executeWorkspace = executeWorkspaceTool, ensureWriteBranchImpl = ensureWriteBranch }) {
   const batch = (Array.isArray(commands) ? commands : []).map((c) => String(c)).filter(Boolean);
   const command = batch.join(" && ");
   if (batchHasDeploymentCommand(batch) && (batch.length !== 1 || patchBlobSha)) {
@@ -41,13 +42,21 @@ export async function executeConfirmedCommand({ env, user, repo, task, commands,
     const link = data.runUrl ? "\n\nGitHub Actions 运行记录：" + data.runUrl : "";
     return { kind: "chat", status: response.status, reply: String(data.message || data.error || "回滚请求已交由生产部署通道处理。") + link, data };
   }
-  if (!branch || branch === "main") {
-    const reply = String(await provider.complete([
-      { role: "system", content: "当前聊天没有绑定可执行的任务分支。请简短询问用户是否先启动一个工作任务以创建临时分支，再运行已确认命令。不要在 main 上执行命令。" },
-      { role: "user", content: JSON.stringify({ commands: batch, patch_blob_sha: patchBlobSha, repo, branch: branch || null }) },
-    ], { timeoutMs: 30000 })).trim();
-    if (!reply) throw new Error("workspace_branch_clarification_empty");
-    return { kind: "clarify", status: 200, reply };
+  // Never ask the user to start a work task and never write on main: an
+  // unbound batch runs on the auto code/task-<id> branch (the same branch
+  // the approval card showed), created from main here when missing.
+  branch = resolveWriteBranch({ boundBranch: branch, taskId: task.taskId });
+  try {
+    // Only the auto task branch is created here; a genuinely bound branch
+    // that vanished keeps the existing fallback/protected handling.
+    if (branch === taskBranchName(task.taskId)) await ensureWriteBranchImpl({ env, repo, branch, task });
+  } catch (error) {
+    const humanized = humanizeToolError(error, { repo });
+    return {
+      kind: "chat", status: 502,
+      reply: "任务分支「" + branch + "」准备失败，命令没有执行：" + humanized.humanMessage,
+      execution: { ok: false, status: "blocked", error: humanized.machineCode, logs: [], run_id: null, run_url: null, changed_paths: [], branch },
+    };
   }
   const commandPrincipal = {
     ...principal,
@@ -79,22 +88,23 @@ export async function executeConfirmedCommand({ env, user, repo, task, commands,
   }
   const output = (execution.logs || []).map((line) => redactAllSecrets(String(line), env)).join("\n").trim();
   const link = execution.run_url ? "\n\n执行记录：" + execution.run_url : "";
+  const afterSha = execution.after_sha || execution.afterSha || null;
   const summarized = provider?.complete ? String(await provider.complete([
-    { role: "system", content: "用一两句自然中文向用户说明命令执行结果和判断。不要使用以“命令已完成”开头引出原始输出的模板句式，不要贴原始终端输出或大段日志（完整日志已收进折叠摘要行）。" },
-    { role: "user", content: JSON.stringify({ repo, branch, commands: batch, patch_blob_sha: patchBlobSha, ok: Boolean(execution.ok), status: execution.status, error: execution.error || null, outputPreview: output.slice(0, 1200) }) },
+    { role: "system", content: "用一两句自然中文向用户说明命令执行结果和判断，必须写清实际执行分支和 commit SHA（有 afterSha 时）。不要使用以“命令已完成”开头引出原始输出的模板句式，不要贴原始终端输出或大段日志（完整日志已收进折叠摘要行）。" },
+    { role: "user", content: JSON.stringify({ repo, branch, afterSha, commands: batch, patch_blob_sha: patchBlobSha, ok: Boolean(execution.ok), status: execution.status, error: execution.error || null, outputPreview: output.slice(0, 1200) }) },
   ], { timeoutMs: 20000 }).catch(() => "")).trim() : "";
   const fallback = execution.ok
-    ? "命令已经在分支「" + branch + "」跑完了，完整日志收在上面的折叠摘要里。"
+    ? "命令已经在分支「" + branch + "」跑完了" + (afterSha ? "，最新 commit " + String(afterSha).slice(0, 12) : "") + "，完整日志收在上面的折叠摘要里。"
     : "这条命令没跑成功：" + humanizeToolError(execution.error || execution.status || "unknown_error", { repo }).humanMessage + "，详细日志收在上面的折叠摘要里。";
   const reply = summarized || fallback;
-  return { kind: "chat", status: execution.ok ? 200 : 502, reply: reply + link, execution };
+  return { kind: "chat", status: execution.ok ? 200 : 502, reply: reply + link, execution: { ...execution, branch, after_sha: afterSha } };
 }
 
 export async function handleConfirmedChatCommand({
-  env, user, repo, task, conversationThread = task, commands, patchBlobSha = null, timeoutMs = null, toolCallId = null, branch, provider, principal, boundPayload, persist, executeWorkspace,
+  env, user, repo, task, conversationThread = task, commands, patchBlobSha = null, timeoutMs = null, toolCallId = null, branch, provider, principal, boundPayload, persist, executeWorkspace, ensureWriteBranchImpl,
 }) {
   const batch = (Array.isArray(commands) ? commands : []).map((c) => String(c)).filter(Boolean);
-  const result = await executeConfirmedCommand({ env, user, repo, task, commands: batch, patchBlobSha, timeoutMs, toolCallId, branch, provider, principal, executeWorkspace });
+  const result = await executeConfirmedCommand({ env, user, repo, task, commands: batch, patchBlobSha, timeoutMs, toolCallId, branch, provider, principal, executeWorkspace, ...(ensureWriteBranchImpl ? { ensureWriteBranchImpl } : {}) });
   const refreshedThread = conversationThread?.taskId
     ? await getTaskRecord(env, user.userId, repo, conversationThread.taskId).catch(() => conversationThread)
     : conversationThread;

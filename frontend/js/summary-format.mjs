@@ -1,0 +1,129 @@
+// Pure formatting for the single-line work summary: action labels, the
+// per-turn duration line, and file-diff aggregation. Split out of
+// task-panel.mjs (500-line budget); task-panel re-exports these names.
+import { t } from "./i18n.mjs";
+import { formatStepDuration } from "./progress.mjs";
+
+export const isAwaitingApproval = (status) => status === "AWAITING_APPROVAL";
+export const stripAnsi = (value) => String(value ?? "").replace(/\u001B\[[0-?]*[ -/]*[@-~]/g, "");
+const READ_TOOL_RE = /^(?:read_file|get_file|get_file_contents|view_file|cat_file|list_directory|list_files)$/i, SEARCH_TOOL_RE = /^(?:search(?:_.*)?|find_files|grep)$/i, EDIT_TOOL_RE = /^(?:write_file|create_file|update_file|patch_file|edit_file|workspace_edit)$/i;
+export function classifyActionKind({ type = "", tool = "", command = "", kind = "" } = {}) {
+  if (["thought", "command", "read", "search", "edit", "mcp"].includes(kind)) return kind;
+  if (type === "thought") return "thought";
+  if (type === "exec.started" || type === "command.started" || type === "command.finished" || command) return "command";
+  if (READ_TOOL_RE.test(tool)) return "read"; if (SEARCH_TOOL_RE.test(tool)) return "search"; if (EDIT_TOOL_RE.test(tool)) return "edit";
+  return tool ? "mcp" : "command";
+}
+export function formatActionLabel(step = {}) {
+  const title = stripAnsi(step.title || "").trim();
+  const path = stripAnsi(step.path || "").trim(), query = stripAnsi(step.query || "").trim();
+  const tool = stripAnsi(step.tool || "").trim(), branch = stripAnsi(step.branch || "").trim();
+  const kind = step.kind || "";
+  // Thought duration is only ever shown from a real durationMs; never invent 1s.
+  if (kind === "thought") { const ms = Number(step.durationMs); return Number.isFinite(ms) && ms > 0 ? `Thought for ${Math.max(1, Math.round(ms / 1000))}s` : "Thought"; }
+  if (kind === "command") return title ? `Ran ${title}` : "Ran command";
+  if (kind === "read") return `Read ${path || title || "file"}`;
+  if (kind === "search") return `Searched ${query || title || "query"}`;
+  if (kind === "edit") { const diff = (typeof step.additions === "number" || typeof step.deletions === "number") ? ` +${step.additions ?? 0} -${step.deletions ?? 0}` : ""; return `Edited ${path || title || "file"}${diff}`; }
+  if (kind === "mcp" && tool) return `Called ${tool} on MCP${path ? " · " + path : branch ? " · " + branch : ""}`;
+  return title || t("bgStepFallback");
+}
+export function formatWorkDuration(seconds) { const s = Math.max(0, Math.round(Number(seconds) || 0)); return s >= 60 ? `${Math.floor(s / 60)}分${s % 60}秒` : `${s}秒`; }
+export function aggregateFileDiff(state) {
+  // Task-level diff (summary.diff) is authoritative when present; summing
+  // step stats on top of it would double-count the same file edits.
+  if (state?.diffStats?.hasDiff) return state.diffStats;
+  let additions = 0, deletions = 0, hasDiff = false;
+  for (const step of state?.steps || []) { if (typeof step.additions === "number" && step.additions >= 0) { additions += step.additions; hasDiff = true; } if (typeof step.deletions === "number" && step.deletions >= 0) { deletions += step.deletions; hasDiff = true; } }
+  return { additions, deletions, hasDiff };
+}
+export function diffStatsOf(summary = {}) {
+  let additions = 0, deletions = 0, hasDiff = false;
+  const add = (a, d) => { if (typeof a === "number" && a >= 0) { additions += a; hasDiff = true; } if (typeof d === "number" && d >= 0) { deletions += d; hasDiff = true; } };
+  if (Array.isArray(summary.diff)) for (const f of summary.diff) add(f?.additions, f?.deletions);
+  add(summary.additions, summary.deletions);
+  return hasDiff ? { additions, deletions, hasDiff } : null;
+}
+// One turn's line: the timer starts at THIS turn's start (resetTurn time,
+// else the turn's first step) and only counts this turn's steps. It never
+// falls back to the conversation's createdAt.
+export function formatWorkSummaryText(state, nowMs = Date.now()) {
+  const firstStepMs = (state?.steps || []).reduce((m, st) => (Number.isFinite(st.startedAt) && st.startedAt < m ? st.startedAt : m), Infinity);
+  const startMs = Number.isFinite(state?.turnStartedAt) ? state.turnStartedAt : (Number.isFinite(firstStepMs) ? firstStepMs : nowMs);
+  const done = Boolean(state?.finishedAt && !isAwaitingApproval(state?.status));
+  const rawEnd = done ? (Number.isFinite(state?.turnFinishedAt) ? state.turnFinishedAt : (Date.parse(state.finishedAt) || nowMs)) : nowMs;
+  const endMs = Math.max(startMs, rawEnd);
+  const dur = formatWorkDuration((endMs - startMs) / 1000);
+  const diff = aggregateFileDiff(state);
+  const diffText = diff.hasDiff && (diff.additions > 0 || diff.deletions > 0) ? ` +${diff.additions} -${diff.deletions}` : "";
+  if (isAwaitingApproval(state?.status)) return { label: `等待批准 ${dur}`, diff, diffText, running: false };
+  if (done) return { label: `工作了${dur}`, diff, diffText, running: false };
+  const current = [...(state?.steps || [])].reverse().find((step) => step.status === "in_progress");
+  const rawAction = current ? formatActionLabel(current) : "";
+  const action = rawAction.length > 60 ? rawAction.slice(0, 59) + "…" : rawAction;
+  // Devin line: 正在工作 Xs first, current action only as a short suffix.
+  return { label: action ? `正在工作 ${dur} · ${action}` : `正在工作 ${dur}`, diff, diffText, running: true };
+}
+export function formatTaskStepMeta(step = {}, nowMs = Date.now()) {
+  const exit = step.exitCode !== undefined && step.exitCode !== 0 ? t("bgExit", { code: step.exitCode }) : "";
+  const failure = step.status === "failed" && step.error ? stripAnsi(step.error).slice(0, 60) : "";
+  const dur = Number.isFinite(step.durationMs) && step.durationMs >= 0 && step.status !== "in_progress"
+    ? formatStepDuration(step.durationMs)
+    : (step.status === "in_progress" && Number.isFinite(step.startedAt) ? `${Math.max(0, Math.round((nowMs - step.startedAt) / 1000))}s` : "");
+  return [failure, exit, dur].filter(Boolean).join(" · ");
+}
+export function runtimeLabel(state, nowMs = Date.now()) {
+  const firstStepMs = (state?.steps || []).reduce((m, st) => (Number.isFinite(st.startedAt) && st.startedAt < m ? st.startedAt : m), Infinity);
+  const start = Number.isFinite(state?.turnStartedAt) ? state.turnStartedAt : (Number.isFinite(firstStepMs) ? firstStepMs : Date.parse(state.createdAt || ""));
+  if (!Number.isFinite(start)) return "";
+  const end = state.finishedAt && !isAwaitingApproval(state.status) ? Date.parse(state.finishedAt) : nowMs;
+  const seconds = Math.max(0, Math.round((end - start) / 1000));
+  const text = seconds >= 60 ? `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, "0")}s` : `${seconds}s`;
+  if (isAwaitingApproval(state.status)) return t("bgAwaitingApproval", { time: text });
+  return t(state.finishedAt ? "bgFinished" : "bgRuntime", { time: text });
+}
+function el(tag, className, text) { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; }
+export function patchSummaryNode(node, state, { onStop, openSteps = null, nowMs = Date.now() } = {}) {
+  const info = formatWorkSummaryText(state, nowMs); node.dataset.state = info.running ? "running" : "done";
+  const line = node._summaryLine || node.querySelector?.(".work-summary-line"); if (!line) return node;
+  const textEl = node._summaryText || line.querySelector?.(".work-summary-text"); if (textEl) textEl.textContent = info.label;
+  let diffEl = node._summaryDiff || line.querySelector?.(".work-summary-diff");
+  if (info.diff.hasDiff && (info.diff.additions > 0 || info.diff.deletions > 0)) {
+    if (!diffEl) { diffEl = el("span", "work-summary-diff"); line.append(diffEl); node._summaryDiff = diffEl; }
+    diffEl.replaceChildren(el("span", "diff-add", `+${info.diff.additions}`), el("span", "diff-del", `-${info.diff.deletions}`));
+  } else if (diffEl) { diffEl.remove?.(); node._summaryDiff = null; }
+  const existingStop = line.querySelector?.(".work-summary-stop");
+  if (info.running && typeof onStop === "function" && !existingStop) { const stopBtn = el("button", "work-summary-stop", t("bgStopBtn")); stopBtn.type = "button"; stopBtn.addEventListener("click", (ev) => { ev.preventDefault?.(); ev.stopPropagation?.(); stopBtn.disabled = true; onStop(); }); line.append(stopBtn); } else if (!info.running || typeof onStop !== "function") existingStop?.remove?.();
+  const panel = node._summaryPanel || node.querySelector?.(".work-summary-panel");
+  if (panel) {
+    const children = [];
+    for (const step of state.steps || []) {
+      const row = el("details", "work-summary-step");
+      row.dataset.state = step.status || "pending"; row.dataset.callId = step.toolCallId || ""; row.dataset.kind = step.kind || "";
+      row.open = Boolean(openSteps?.has(step.key));
+      row.addEventListener?.("toggle", () => { if (!openSteps) return; if (row.open) openSteps.add(step.key); else openSteps.delete(step.key); });
+      const head = el("summary", "work-summary-step-head");
+      head.append(el("span", "work-summary-dot"), el("span", "work-summary-step-title", formatActionLabel(step)), el("span", "work-summary-step-meta", formatTaskStepMeta(step, nowMs)));
+      row.append(head);
+      const out = (step.lines || []).map(stripAnsi).join("\n");
+      if (out) row.append(el("pre", "work-summary-step-log", out));
+      if (step.url) { const a = el("a", "work-summary-link", step.url); a.href = step.url; a.target = "_blank"; a.rel = "noopener noreferrer"; row.append(a); }
+      children.push(row);
+    }
+    if (state.systemLogs?.length) {
+      const notes = el("details", "work-summary-notes"); notes.open = false;
+      notes.append(el("summary", "work-summary-notes-head", "系统备注"), el("pre", "work-summary-step-log", state.systemLogs.map(stripAnsi).join("\n")));
+      children.push(notes);
+    }
+    panel.replaceChildren(...children);
+  }
+  return node;
+}
+export function renderWorkSummary(state, { onStop, open = false, nowMs = Date.now() } = {}) {
+  const details = el("details", "work-summary"); details.open = Boolean(open);
+  const summary = el("summary", "work-summary-line"), textEl = el("span", "work-summary-text", "");
+  summary.append(el("span", "work-summary-chevron", ">"), textEl);
+  const panel = el("div", "work-summary-panel"); details.append(summary, panel);
+  details._summaryLine = summary; details._summaryText = textEl; details._summaryPanel = panel;
+  return patchSummaryNode(details, state, { onStop, nowMs });
+}

@@ -93,11 +93,12 @@ export async function handleChat(request, env, user, options = {}) {
     canonicalThread = root;
   }
 
+  if (canonicalThread && body.turnId) canonicalThread = { ...canonicalThread, lastTurnId: body.turnId };
   const continuitySeed = explicitParentTask || existingThread || requestedWorkTask || null;
   const continuity = continuitySeed ? await resolveAncestorContext(env, user.userId, repo, continuitySeed) : null;
   const rootThreadId = continuity?.rootThreadId || canonicalThread?.rootThreadId || canonicalThread?.taskId || null;
   const chatId = canonicalThread?.correlationId || continuity?.correlationId || crypto.randomUUID();
-  const chatTask = { taskId: canonicalThread?.taskId || ("chat-" + crypto.randomUUID()), userId: user.userId, repo: repo || "chat", correlationId: chatId };
+  const chatTask = { taskId: canonicalThread?.taskId || ("chat-" + crypto.randomUUID()), userId: user.userId, repo: repo || "chat", correlationId: chatId, lastTurnId: body.turnId || canonicalThread?.lastTurnId || null };
   const resource = { tenantId: user.userId, projectId: repo || "chat", resourceId: chatTask.taskId };
 
   if (!authorize(user, "chat:send", resource).allowed) return json({ error: "policy_denied", message: "当前账号没有创建或推进这项任务的权限。" }, 403);
@@ -130,7 +131,7 @@ export async function handleChat(request, env, user, options = {}) {
   let continuityBlock = buildContinuityPromptBlock(continuity, message, resolvedPrCtx);
   const effectivePr = resolvedPrCtx?.pr || continuity?.boundPr || null;
   const effectivePrNums = [...new Set([...(continuity?.associatedPrNumbers || []), ...(resolvedPrCtx?.resolvedPrs || []).map((p) => p.number)])];
-  const candidateBoundBranch = resolvedPrCtx?.branch || continuity?.boundBranch || canonicalThread?.branch || chatTask?.branch || null;
+  const candidateBoundBranch = resolvedPrCtx?.branch || continuity?.boundBranch || canonicalThread?.branch || canonicalThread?.boundBranch || chatTask?.branch || null;
   const liveBranch = repo && candidateBoundBranch && candidateBoundBranch !== "main"
     ? await resolveLiveBoundBranch({
         env, repo, boundBranch: candidateBoundBranch,

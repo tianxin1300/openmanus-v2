@@ -118,6 +118,11 @@
       "currentMainSha256": "e583609f043092953979e98dbe2fd083234eae146abc8313cfaec8cc2e91d2c1",
       "baselineSha256": null,
       "reason": "发送队列抽取：运行中提交的消息排队不丢、保留原 turnId 在本轮结束后自动发出，加载中未接受时保留输入文本"
+    },
+    "frontend/js/summary-format.mjs": {
+      "currentMainSha256": "429ab9dd332aa46f1ffe3f878c7177dc409b560ba22b2b2dd7ce848bd770c768",
+      "baselineSha256": null,
+      "reason": "Devin-style summary line formatting extracted from task-panel (per-turn summary rows)"
     }
   }
 }

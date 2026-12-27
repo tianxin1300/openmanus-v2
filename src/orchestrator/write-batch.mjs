@@ -1,0 +1,130 @@
+import { redactAllSecrets } from "../providers/keys.mjs";
+import { json } from "../shared/http.mjs";
+import { buildPendingAction } from "./pending-action.mjs";
+import { buildApprovalCard } from "./approval-card.mjs";
+import { batchHasDeploymentCommand } from "./command-confirmation.mjs";
+import { resolveWriteBranch } from "./branch-fallback.mjs";
+
+// One approval card per write batch per round. When the model splits a
+// write into several workspace_exec calls in the same round (mkdir in one
+// call, git status in the next), the fragments merge into a single
+// pendingAction: commands concatenated in call order, one card showing
+// every command, one approval executing the whole batch. Conflicting
+// patch blobs or a deployment command mixed into the batch are rejected
+// with a plain-language error the model can act on, never silently split
+// into per-fragment approval cards.
+export function mergeWriteFragments(fragments = []) {
+  const commands = fragments.flatMap((f) => f.commands || []);
+  const patchShas = [...new Set(fragments.map((f) => f.patchBlobSha).filter(Boolean))];
+  if (patchShas.length > 1) {
+    return { ok: false, reason: "patch_blob_sha_conflict", message: "这一批写命令带了 " + patchShas.length + " 个不同的 patch_blob_sha，无法合并成一次批准；没有执行任何命令。请把全部命令和唯一一个 patch_blob_sha 放进一次 workspace_exec 调用重试。" };
+  }
+  if (commands.length > 20) {
+    return { ok: false, reason: "commands_batch_limit_exceeded", message: "这一批共 " + commands.length + " 条命令，超过一次批准最多 20 条的上限；没有执行任何命令。请拆成更小的批次，每批一次 workspace_exec。" };
+  }
+  const soleDeploy = fragments.length === 1 && commands.length === 1 && batchHasDeploymentCommand(commands);
+  if (!soleDeploy && batchHasDeploymentCommand(commands)) {
+    return { ok: false, reason: "deployment_command_mixed_batch", message: "部署命令必须单独批准执行，不能和其它命令混在同一批；没有执行任何命令。请把部署命令单独发一次 workspace_exec。" };
+  }
+  const timeouts = fragments.map((f) => f.timeoutMs).filter((t) => Number.isFinite(t));
+  return {
+    ok: true,
+    commands,
+    patchBlobSha: patchShas[0] || null,
+    timeoutMs: timeouts.length ? Math.max(...timeouts) : null,
+    soleDeploy,
+    toolCallIds: fragments.map((f) => f.callId).filter(Boolean),
+  };
+}
+
+// Build the single pendingAction + approval card for a merged write batch.
+// The execution branch is resolved here, once: the bound branch when the
+// conversation has one, otherwise an auto code/task-<id> branch. Card,
+// pendingAction.knownParams.branch and the approved execution all carry
+// this same branch; writes never land on main.
+export function buildWriteBatchApproval({ env, repo, taskId, boundBranch = null, fragments = [] }) {
+  const merged = mergeWriteFragments(fragments);
+  if (!merged.ok) return merged;
+  const redactedCmds = merged.commands.map((c) => redactAllSecrets(c, env));
+  const branch = merged.soleDeploy
+    ? (boundBranch && boundBranch !== "main" ? boundBranch : null)
+    : resolveWriteBranch({ boundBranch, taskId });
+  const highImpact = batchHasDeploymentCommand(merged.commands)
+    || fragments.some((f) => f.highImpact);
+  const pendingAction = buildPendingAction({
+    actionType: "command_confirmation",
+    knownParams: {
+      repo,
+      branch,
+      command: redactedCmds[0] || "",
+      commands: redactedCmds,
+      patchBlobSha: merged.patchBlobSha,
+      timeoutMs: merged.timeoutMs,
+      toolCallId: merged.toolCallIds[0] || null,
+      toolCallIds: merged.toolCallIds,
+    },
+    missingSlots: ["approval"],
+    question: "请通过批准卡片确认是否执行该命令。",
+  });
+  const approvalCard = buildApprovalCard({
+    pendingAction,
+    toolName: "workspace_exec",
+    repo,
+    branch,
+    commands: redactedCmds,
+    patchBlobSha: merged.patchBlobSha || "",
+    timeoutMs: merged.timeoutMs,
+    highImpact,
+  });
+  pendingAction.highImpact = highImpact;
+  pendingAction.approvalCard = approvalCard;
+  return { ok: true, pendingAction, approvalCard, branch, commands: redactedCmds, patchBlobSha: merged.patchBlobSha, timeoutMs: merged.timeoutMs, toolCallIds: merged.toolCallIds };
+}
+
+// Resolve one round's collected write fragments. Returns the clarify
+// response carrying the single full-batch approval card, or null when the
+// batch cannot merge: then every fragment gets a plain-language
+// tool.call.finished error plus a tool message, and the model retries as
+// one workspace_exec call next round. Nothing executes either way here.
+export async function resolveWriteBatchRound({
+  env, repo, targetTask, canonicalThread, boundBranch = null, fragments = [],
+  executedCalls, messages, persist, emitThreadEvents, modelUsed, boundPayload,
+  timing, turnStartedMs, toolCount, toolCache,
+}) {
+  const batch = buildWriteBatchApproval({ env, repo, taskId: targetTask.taskId, boundBranch, fragments });
+  if (!batch.ok) {
+    for (const fragment of fragments) {
+      await emitThreadEvents(env, targetTask, [
+        { type: "tool.call.started", data: { toolCallId: fragment.callId, tool: "workspace_exec", commands: fragment.commands } },
+        { type: "tool.call.finished", data: { toolCallId: fragment.callId, tool: "workspace_exec", ok: false, commands: fragment.commands, durationMs: Date.now() - fragment.startedMs, error: batch.message, errorCode: batch.reason } },
+      ]);
+      const entry = executedCalls.find((e) => e.toolCallId === fragment.callId);
+      if (entry) { entry.awaitingApproval = false; entry.error = batch.reason; }
+      messages.push({ role: "tool", tool_call_id: fragment.callId, name: "workspace_exec", content: JSON.stringify({ error: batch.reason, message: batch.message }) });
+    }
+    return null;
+  }
+  const { pendingAction, approvalCard } = batch;
+  await emitThreadEvents(env, targetTask, fragments.map((fragment) => ({
+    type: "tool.approval.requested",
+    data: { toolCallId: fragment.callId, tool: "workspace_exec", commands: fragment.commands.map((c) => redactAllSecrets(c, env)), branch: batch.branch, ...(batch.patchBlobSha ? { patch_blob_sha: batch.patchBlobSha } : {}), approvalCard },
+  })));
+  const saved = await persist({ reply: approvalCard.summary, kind: "clarify", thread: canonicalThread, modelUsed, pendingAction });
+  return json({
+    kind: "clarify",
+    reply: approvalCard.summary,
+    question: approvalCard.summary,
+    approvalCard,
+    pendingAction,
+    awaitingToolApproval: true,
+    routeLane: "task",
+    hasToolCalls: true,
+    toolsMounted: true,
+    toolCount, toolCache,
+    toolCalls: executedCalls,
+    timing: { ...timing, totalMs: Date.now() - turnStartedMs },
+    modelUsed,
+    ...boundPayload,
+    ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
+  });
+}

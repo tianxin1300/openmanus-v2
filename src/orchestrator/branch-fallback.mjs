@@ -1,6 +1,36 @@
-import { getBranch } from "../tools/github.mjs";
+import { createBranch, findBranch, getBranch } from "../tools/github.mjs";
 
 export const DEFAULT_BRANCH = "main";
+
+// Write batches never run on main and never ask the user to start a work
+// task first: an unbound conversation gets the same code/task-<id> branch
+// naming the work-task runner uses (runner.mjs), resolved once when the
+// approval card is built so card, pendingAction and execution all agree.
+export function taskBranchName(taskId) {
+  const id = String(taskId || "").replace(/^chat-/, "").replace(/[^A-Za-z0-9._-]/g, "").slice(0, 12);
+  return "code/task-" + (id || "chat");
+}
+
+export function resolveWriteBranch({ boundBranch = null, taskId = "" } = {}) {
+  const bound = typeof boundBranch === "string" ? boundBranch.trim() : "";
+  if (bound && bound !== DEFAULT_BRANCH && bound !== "master") return bound;
+  return taskBranchName(taskId);
+}
+
+// Create the auto task branch from main when it does not exist yet, so the
+// approved batch executes on it instead of falling back to protected main.
+// An existing branch (bound or previously created) is reused as-is.
+export async function ensureWriteBranch({ env, repo, branch, task, findBranchImpl = null, getBranchImpl = null, createBranchImpl = null }) {
+  const scope = { task: { ...task, repo, branch } };
+  const find = findBranchImpl || ((e, r, b, s) => findBranch(e, r, b, s));
+  const existing = await find(env, repo, branch, scope);
+  if (existing?.commit?.sha) return { branch, headSha: existing.commit.sha, created: false };
+  const get = getBranchImpl || ((e, r, b, s) => getBranch(e, r, b, s));
+  const main = await get(env, repo, DEFAULT_BRANCH, scope);
+  const create = createBranchImpl || ((e, r, b, sha, s) => createBranch(e, r, b, sha, s));
+  const created = await create(env, repo, branch, main?.commit?.sha, scope);
+  return { branch, headSha: created?.headSha || main?.commit?.sha || null, created: true };
+}
 
 // A bound branch is dead when its PR was merged (the branch is typically
 // deleted right after merge) or when the branch no longer exists upstream.

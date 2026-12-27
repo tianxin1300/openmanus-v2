@@ -35,6 +35,7 @@ export function createMessageElement({ role, text, meta = {}, fallbackPrompt = "
   const raw = String(text ?? "");
   const wrap = document.createElement("article");
   wrap.className = "message " + role;
+  if (meta.turnId) wrap.dataset.turnId = String(meta.turnId);
 
   const body = document.createElement("div");
   body.className = "msg-body";

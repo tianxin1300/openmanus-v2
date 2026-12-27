@@ -173,7 +173,7 @@ export function buildPendingAction({ actionType = "modify_file", knownParams = {
       branch: knownParams.branch || null,
       targetPaths: Array.isArray(knownParams.targetPaths) ? [...new Set(knownParams.targetPaths)] : [],
       ...(typeof knownParams.command === "string" ? { command: knownParams.command.slice(0, 512) } : {}), ...(Array.isArray(knownParams.commands) ? { commands: knownParams.commands.slice(0, 20).map((c) => String(c).slice(0, 512)) } : {}),
-      ...(typeof knownParams.patchBlobSha === "string" && knownParams.patchBlobSha ? { patchBlobSha: knownParams.patchBlobSha.slice(0, 40) } : {}), ...(Number.isFinite(knownParams.timeoutMs) ? { timeoutMs: Math.trunc(knownParams.timeoutMs) } : {}), ...(typeof knownParams.toolCallId === "string" && knownParams.toolCallId ? { toolCallId: knownParams.toolCallId.slice(0, 160) } : {}),
+      ...(typeof knownParams.patchBlobSha === "string" && knownParams.patchBlobSha ? { patchBlobSha: knownParams.patchBlobSha.slice(0, 40) } : {}), ...(Number.isFinite(knownParams.timeoutMs) ? { timeoutMs: Math.trunc(knownParams.timeoutMs) } : {}), ...(typeof knownParams.toolCallId === "string" && knownParams.toolCallId ? { toolCallId: knownParams.toolCallId.slice(0, 160) } : {}), ...(Array.isArray(knownParams.toolCallIds) && knownParams.toolCallIds.length ? { toolCallIds: [...new Set(knownParams.toolCallIds.map((id) => String(id).slice(0, 160)).filter(Boolean))].slice(0, 20) } : {}),
       ...(typeof knownParams.toolName === "string" ? { toolName: knownParams.toolName.slice(0, 80) } : {}), ...(knownParams.args && typeof knownParams.args === "object" ? { args: knownParams.args } : {}),
     },
     missingSlots: Array.isArray(missingSlots) && missingSlots.length ? [...new Set(missingSlots)] : ["targetPath"],

@@ -122,20 +122,73 @@ export function validateWorkspaceCommand(rawCommand) {
   return { ok: true, command: cmd, binary: bin, args };
 }
 
+// Split one commands[] entry on top-level `&&` (outside quotes) so a model
+// that emits "mkdir -p docs && git status" gets two validated commands
+// instead of a hard rejection. Anything more complex (pipes, redirects,
+// `;`, `||`, command substitution, `&&` inside quotes) is NOT split: the
+// caller reports it in plain language and asks for a commands array.
+export function expandCompoundCommand(rawCommand) {
+  const cmd = String(rawCommand || "").trim();
+  if (!cmd) return { ok: false, reason: "command_empty", blockedCommand: cmd };
+  const segments = [];
+  let cur = "", quote = "";
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (quote) {
+      cur += ch;
+      if (ch === quote) quote = "";
+      else if (ch === "\\" && quote === "\"" && i + 1 < cmd.length) cur += cmd[++i];
+      continue;
+    }
+    if (ch === "'" || ch === "\"") { quote = ch; cur += ch; continue; }
+    if (ch === "&" && cmd[i + 1] === "&") { segments.push(cur); cur = ""; i++; continue; }
+    cur += ch;
+  }
+  if (quote) return { ok: false, reason: "unclosed_quote", blockedCommand: cmd.slice(0, 120) };
+  segments.push(cur);
+  const parts = segments.map((s) => s.trim()).filter(Boolean);
+  if (parts.length !== segments.length || !parts.length) {
+    return { ok: false, reason: "compound_command_unsupported", blockedCommand: cmd.slice(0, 120) };
+  }
+  for (const part of parts) {
+    const check = validateWorkspaceCommand(part);
+    if (!check.ok) return { ok: false, reason: check.reason, blockedCommand: part.slice(0, 120) };
+  }
+  return { ok: true, commands: parts };
+}
+
+export function commandPolicyHumanMessage(reason, blockedCommand = "") {
+  const cmd = String(blockedCommand || "").trim();
+  const shown = cmd ? "「" + cmd + "」" : "这条命令";
+  if (reason === "shell_metacharacter_blocked" || reason === "compound_command_unsupported") {
+    return "不支持复合命令" + shown + "：管道、重定向、; 和 || 不能用，&& 也只能连接简单命令。请把每条命令拆开、放进 commands 数组分别给出，不要用 shell 符号连接。";
+  }
+  if (String(reason || "").startsWith("binary_not_allowlisted:")) {
+    return "命令" + shown + "不在允许列表内（只允许 node/npm/git/ls/cat/grep/mkdir 等常用命令），没有执行。";
+  }
+  if (String(reason || "").startsWith("dangerous_command_blocked:")) {
+    return "命令" + shown + "被安全策略拦截（涉及删除、网络、权限或敏感路径），没有执行。";
+  }
+  if (reason === "commands_batch_limit_exceeded") return "一次最多执行 " + MAX_COMMANDS_PER_BATCH + " 条命令，请拆成更小的批次。";
+  if (reason === "command_too_long") return "命令" + shown + "太长了，请拆短后再发。";
+  return "命令" + shown + "没有通过校验（" + String(reason || "command_invalid") + "），没有执行；请检查后把每条命令放进 commands 数组重试。";
+}
+
 export function validateCommandBatch(commands) {
   if (!Array.isArray(commands) || commands.length < 1) {
     return { ok: false, reason: "commands_required" };
   }
-  if (commands.length > MAX_COMMANDS_PER_BATCH) {
+  const expanded = [];
+  for (const raw of commands) {
+    const split = expandCompoundCommand(raw);
+    if (!split.ok) return { ok: false, reason: split.reason, blockedCommand: split.blockedCommand || String(raw || "").slice(0, 120) };
+    expanded.push(...split.commands);
+  }
+  if (expanded.length > MAX_COMMANDS_PER_BATCH) {
     return { ok: false, reason: "commands_batch_limit_exceeded" };
   }
-  const validated = [];
-  for (const raw of commands) {
-    const check = validateWorkspaceCommand(raw);
-    if (!check.ok) return { ok: false, reason: check.reason, blockedCommand: String(raw || "").slice(0, 120) };
-    validated.push(check);
-  }
-  return { ok: true, commands: validated };
+  const validated = expanded.map((command) => validateWorkspaceCommand(command));
+  return { ok: true, commands: validated, commandStrings: expanded };
 }
 
 const READ_ONLY_BINARIES = new Set(["ls", "cat", "head", "tail", "wc", "grep", "rg", "pwd", "echo", "test"]);

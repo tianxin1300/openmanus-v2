@@ -6,7 +6,7 @@ import {
   isValidRepoFormat,
   callGithubMcpTool,
 } from "../tools/github.mjs";
-import { isReadOnlyCommandBatch, validateCommandBatch } from "./command-policy.mjs";
+import { expandCompoundCommand, isReadOnlyCommandBatch, validateCommandBatch } from "./command-policy.mjs";
 import { registerRunnerClaim, closeRunnerClaim } from "./runner-stream.mjs";
 import { appendTaskEvents, updateTaskRecord, taskRecordStub } from "../workflow/task-store.mjs";
 import { isBranchNotFoundError, buildBranchFallbackNotice } from "../orchestrator/branch-fallback.mjs";
@@ -190,7 +190,8 @@ async function executeWorkspaceToolInner({
     return { ok: false, error: "policy_binding_denied:" + bindCheck.reason, status: 403 };
   }
   const patchBlobSha = String(cleanArgs.patch_blob_sha || "").trim(); if (patchBlobSha && !/^[0-9a-f]{40}$/.test(patchBlobSha)) return { ok: false, error: "invalid_patch_blob_sha", status: 400 };
-  const isReadOnlyExec = !patchBlobSha && isReadOnlyCommandBatch(cleanArgs.commands); let execBranch = branch || execCtx.ref || "main"; let branchFallback = null;
+  const expandedCommands = (cleanArgs.commands || []).flatMap((c) => expandCompoundCommand(c).commands || [c]);
+  const isReadOnlyExec = !patchBlobSha && isReadOnlyCommandBatch(expandedCommands); let execBranch = branch || execCtx.ref || "main"; let branchFallback = null;
   if (execBranch && execBranch !== "main" && execBranch !== "master") { try { const live = await getBranch(env, repo, execBranch, { task }); if (!live?.commit?.sha) throw new Error("branch_not_found:" + execBranch); } catch (err) { if (isBranchNotFoundError(err)) { branchFallback = { from: execBranch, to: "main", reason: "branch_not_found", notice: buildBranchFallbackNotice({ branch: execBranch, reason: "branch_not_found" }) }; execBranch = "main"; } } }
   if (!isReadOnlyExec && isProtectedBranch(branch)) {
     await auditFor(env, task).writeBound("workspace.exec.blocked", {
