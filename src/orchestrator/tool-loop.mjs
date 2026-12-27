@@ -125,7 +125,17 @@ export async function runChatToolLoop({
     if (await checkCancelled()) break; let detail;
     try {
       if (typeof provider?.completeDetailed === "function") {
-        detail = await raceCancel(provider.completeDetailed(messages, { tools: allTools, timeoutMs: 30000, jsonMode: false, signal: abortController.signal }));
+        let deltaBuffer = "";
+        const onToken = async (delta) => {
+          deltaBuffer += String(delta || "");
+          if (deltaBuffer.length >= 24) {
+            const text = deltaBuffer;
+            deltaBuffer = "";
+            await emitThreadEvents(env, targetTask, [{ type: "assistant.delta", data: { text } }]);
+          }
+        };
+        detail = await raceCancel(provider.completeDetailed(messages, { tools: allTools, timeoutMs: 30000, jsonMode: false, signal: abortController.signal, onToken }));
+        if (deltaBuffer) await emitThreadEvents(env, targetTask, [{ type: "assistant.delta", data: { text: deltaBuffer } }]);
       } else {
         const text = await raceCancel(provider.complete(messages, { tools: allTools, timeoutMs: 30000, jsonMode: false, signal: abortController.signal }));
         detail = { text, tool_calls: [] };

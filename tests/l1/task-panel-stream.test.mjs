@@ -34,6 +34,14 @@ test("task streams deduplicate replayed events, close on end and cap open connec
   assert.equal(streams.has("c"), false);
 });
 
+test("chat panel shows the thinking phase immediately and records streamed assistant deltas", () => {
+  const state = createTaskState({ taskId: "chat-1", repo: "o/r", status: "RUNNING", phase: "thinking" });
+  assert.equal(state.steps[0].title, "思考中");
+  reduceTaskEvent(state, { seq: 1, type: "assistant.delta", data: { text: "main" } });
+  reduceTaskEvent(state, { seq: 2, type: "assistant.delta", data: { text: " branch" } });
+  assert.equal(state.streamingText, "main branch");
+});
+
 test("panel reducer groups command output into collapsible steps and tracks status/CI/deploy", () => {
   const state = createTaskState({ taskId: "t1", repo: "o/r", instruction: "run tests", status: "EXECUTING", createdAt: "2026-01-01T00:00:00.000Z" });
   const events = [

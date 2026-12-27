@@ -13,6 +13,7 @@ import { createMenuControllers, createApprovalMenus, normalizeMode } from "./men
 import { createFileViewer } from "./file-viewer.mjs";
 import { renderFixtureView } from "./fixture.mjs";
 import { createTaskPanel } from "./task-panel.mjs";
+import { createAssistantStream } from "./assistant-stream.mjs";
 import { createApprovalCardElement, resolveApprovalCardElement } from "./approval-card.mjs";
 function renderApprovalCard(card, targetRepo, taskId) { const conv = $("#conversation"); if (!conv || !card) return; const el = createApprovalCardElement({ card, onDecision: async ({ approvalCard, decision, cardEl, badgeEl, actionsEl }) => { const res = await api.approvalDecision(taskId, targetRepo, { actionId: approvalCard.actionId, decision }); resolveApprovalCardElement(cardEl, badgeEl, actionsEl, res.decision === "approve" ? "approved" : "rejected"); if (res.boundPrCleared || res.boundPr?.state === "closed") { boundPr = null; if (currentTask?.pr) currentTask.pr = null; } else if (res.boundPr) boundPr = res.boundPr; if (res.task) { activeChatThread = res.task; if (res.hasEvents || res.commandExecution) taskPanel.track(res.task, { focus: true, resubscribe: true }); } syncThreadBindingBar(); if (res.reply) addMessage("assistant", res.reply, { modelUsed: res.modelUsed }); } }); conv.append(el); conv.scrollTop = conv.scrollHeight; }
 function mergeConversationMessages(rootMessages, taskMessages) { const merged = new Map(); for (const message of [...(Array.isArray(rootMessages) ? rootMessages : []), ...(Array.isArray(taskMessages) ? taskMessages : [])]) if (message && typeof message.content === "string") merged.set([message.role, message.content, message.at || ""].join("\\u0000"), message); return [...merged.values()].sort((a, b) => (Date.parse(a.at || "") || 0) - (Date.parse(b.at || "") || 0)); }
@@ -339,7 +340,8 @@ const settingsSheet = createSettingsSheet({
   onChangeRepo: (next) => { setRepo(next); renderTopbarRepositories(); },
   onRefreshHome: () => homeView.renderGroups(),
 });
-const taskPanel = createTaskPanel({ api, getRepo: repo, onListChanged: () => homeView.refresh(), onTaskEvent: (taskId, taskRepo) => { if (currentTask?.taskId === taskId) api.task(taskId, taskRepo).then((task) => { if (currentTask?.taskId === taskId) paint(task, { notify: true }); }).catch(() => {}); } });
+const assistantStream = createAssistantStream({ container: $("#conversation"), createElement: createMessageElement });
+const taskPanel = createTaskPanel({ api, getRepo: repo, onListChanged: () => homeView.refresh(), onTaskEvent: (taskId, taskRepo, event) => { if (event?.type === "assistant.delta" && (taskId === activeChatThreadId || taskId === activeChatThread?.taskId || taskId === currentTask?.conversationThreadId)) assistantStream.append(event.data?.text || ""); if (currentTask?.taskId === taskId) api.task(taskId, taskRepo).then((task) => { if (currentTask?.taskId === taskId) paint(task, { notify: true }); }).catch(() => {}); } });
 $("#chat-more-btn")?.addEventListener("click", () => {
   const thread = getActiveThread();
   if (thread) itemSheet.open(thread);
@@ -361,7 +363,8 @@ async function submitPrompt(text, explicitRepo) {
   const conversationId = activeChatThreadId || activeChatThread?.taskId || currentTask?.conversationThreadId || currentTask?.rootThreadId || rootThreadId || currentTask?.taskId; if (!conversationId) { showToast("当前没有已打开的有效对话，请先从对话列表打开或新建一条。"); return; } const turnId = crypto.randomUUID(); addMessage("user", mentions ? text + "\n" + mentions : text, { turnId });
   sending = true; sendBtn.disabled = true; if (homeSendBtn) homeSendBtn.disabled = true;
   try {
-    const result = await api.chat(text, targetRepo, activeTaskId, {
+    assistantStream.begin();
+    const chatRequest = api.chat(text, targetRepo, activeTaskId, {
       turnId,
       threadId: conversationId,
       conversationId,
@@ -371,6 +374,10 @@ async function submitPrompt(text, explicitRepo) {
       preferredProvider: selectedModel.provider || undefined, preferredModel: selectedModel.model || undefined,
       approvalMode: userSettings.approvalMode, attachments: sentAttachments,
     });
+    taskPanel.track({ taskId: conversationId, repo: targetRepo, status: "RUNNING", instruction: text, phase: "thinking" }, { focus: true, open: true });
+    const result = await chatRequest;
+    assistantStream.finish();
+    if (result.task) taskPanel.refresh(result.task);
     if (activeTaskId && ["running_chat", "running_clarify", "running_correction", "running_cancelled", "running_new_task"].includes(result.kind)) {
       if (result.kind === "running_new_task" && result.spawnedTask?.taskId) taskPanel.track({ taskId: result.spawnedTask.taskId, repo: targetRepo, status: result.spawnedTask.status || "CONTEXT_BOUND", instruction: text }, { focus: false });
       if (typeof result.reply === "string" && result.reply.trim()) addMessage("assistant", result.reply);
@@ -405,6 +412,8 @@ async function submitPrompt(text, explicitRepo) {
       }
     }
   } catch (error) {
+    assistantStream.finish();
+    taskPanel.refresh({ taskId: conversationId, repo: targetRepo, status: "FAILED", updatedAt: new Date().toISOString() });
     addMessage("assistant", "请求失败：" + error.message, { retryText: text, turnId });
   } finally { sending = false; sendBtn.disabled = false; if (homeSendBtn) homeSendBtn.disabled = false; syncComposerMode(); }
 }

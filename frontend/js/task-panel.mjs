@@ -3,7 +3,7 @@ import { isTerminalStatus, formatStepDuration, localizeStatusLabel } from "./pro
 import { createTaskStreams } from "./task-stream.mjs";
 
 const MAX_LINES = 2000;
-const REFRESH_TYPES = new Set(["status", "step", "ci", "deploy", "exec.finished", "tool.call.finished", "tool.mount.failed", "tool.approval.requested", "task.spawned"]);
+const REFRESH_TYPES = new Set(["status", "step", "ci", "deploy", "exec.finished", "tool.call.finished", "tool.mount.failed", "tool.approval.requested", "task.spawned", "assistant.delta"]);
 const isAwaitingApproval = (status) => status === "AWAITING_APPROVAL";
 const KIND_LABELS = { exec: "命令执行", command: "命令输出", status: "状态变更", step: "执行步骤", ci: "自动检查", deploy: "生产部署", warning: "实时日志提醒", tool: "工具调用", approval: "操作审批", router: "语义路由", spawn: "独立任务" };
 const CI_LABELS = { pending: "进行中", queued: "排队中", in_progress: "进行中", completed: "已完成", success: "已通过", failure: "未通过", cancelled: "已取消", timed_out: "已超时", skipped: "已跳过", failed: "失败", unconfirmed: "未确认" };
@@ -18,7 +18,7 @@ export function createTaskState(summary = {}) {
     title: summary.customTitle || summary.instruction || "",
     status: summary.status || "", deployStatus: summary.deployStatus || null,
     createdAt: summary.createdAt || null, finishedAt: null,
-    lastSeq: 0, steps: [], lines: [], streamWarning: null,
+    lastSeq: 0, steps: summary.phase ? [{ key: "phase:" + summary.phase, kind: "status", title: summary.phaseLabel || "思考中", status: "in_progress", durationMs: null, lines: [] }] : [], lines: [], streamWarning: null,
   };
   return summary.streamWarning ? applyTaskSummary(state, { streamWarning: summary.streamWarning }) : state;
 }
@@ -99,6 +99,8 @@ export function reduceTaskEvent(state, event) {
   } else if (event.type === "router.classified") {
     const label = "语义路由：" + (data.label || data.route || "需澄清") + "（" + (data.confidence ?? 0) + "）";
     upsertStep(state, "router:" + event.seq, { kind: "router", title: label, status: "completed" });
+  } else if (event.type === "assistant.delta") {
+    state.streamingText = (state.streamingText || "") + String(data.text || "");
   } else if (event.type === "task.spawned") {
     const label = "已拆出独立任务：" + String(data.spawnedTaskId || "").slice(0, 12);
     pushLines(state.lines, ["↗ " + label]);
@@ -203,12 +205,13 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
     renderQueued = true;
     requestAnimationFrame(() => { renderQueued = false; render(); });
   }
-  function track(summary, { focus = false, resubscribe = false } = {}) {
+  function track(summary, { focus = false, resubscribe = false, open: openPanel = false } = {}) {
     if (!summary?.taskId || !summary.repo) return;
     if (!states.has(summary.taskId)) states.set(summary.taskId, applyTaskSummary(createTaskState(summary), summary));
     else applyTaskSummary(states.get(summary.taskId), summary);
     streams.open(summary.taskId, summary.repo, { restart: resubscribe });
     if (focus || !activeId) activeId = summary.taskId;
+    if (openPanel) open = true;
     scheduleRender();
   }
   function refresh(summary, { resubscribe = false, focus = false } = {}) {
