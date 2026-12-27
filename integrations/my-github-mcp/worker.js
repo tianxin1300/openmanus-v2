@@ -295,6 +295,8 @@ export function workspaceRunnerSourceContractValid(workflow, executor, logPolicy
     /^name:\s*Workspace Runner\s*$/m,
     /run-name:.*inputs\.tool_call_id/,
     /cd "\$WORKSPACE_DIR"/,
+    /sudo chmod o\+rx "\$WORKSPACE_PARENT"/,
+    /test -r "\$WORKSPACE_DIR" && test -x "\$WORKSPACE_DIR"/,
     /GIT_CONFIG_KEY_0=safe\.directory/,
     /git -c safe\.directory=/,
     /node "\$WORKSPACE_DIR\/scripts\/runner-execute-sandbox\.mjs"/,

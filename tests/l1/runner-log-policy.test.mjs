@@ -21,7 +21,11 @@ test("workspace runner executes the shared log policy from the checked-out sourc
   assert.match(executor, /runner_task_branch_mismatch/);
   assert.match(source, /WORKSPACE_PARENT_PATHS=\(\)/);
   assert.match(source, /while \[\[ "\$WORKSPACE_PARENT" != "\/" \]\]/);
-  assert.ok(source.includes('sudo chmod o+x "$WORKSPACE_PARENT"'));
+  assert.ok(source.includes('sudo chmod o+rx "$WORKSPACE_PARENT"'));
+  assert.ok(source.includes('test -r "$WORKSPACE_DIR" && test -x "$WORKSPACE_DIR"'));
+  assert.ok(source.includes('test -r "$WORKSPACE_DIR/.git/HEAD"'));
+  assert.ok(source.includes('git -c safe.directory="$WORKSPACE_DIR" branch --show-current'));
+  assert.ok(!source.includes('git -c safe.directory="$WORKSPACE_DIR" -C'));
   assert.ok(source.includes("trap restore_workspace_parent_modes EXIT"));
   assert.match(source, /GIT_CONFIG_KEY_0=safe\.directory/);
   assert.match(source, /cd "\$WORKSPACE_DIR"/);
