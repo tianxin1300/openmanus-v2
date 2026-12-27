@@ -358,15 +358,17 @@ async function submitPrompt(text, explicitRepo) {
   const sentAttachments = [...attachments]; attachments = []; renderAttachments();
   const mentions = sentAttachments.filter((a) => a.kind === "mention" && !text.includes(a.path || a.name))
     .map((a) => "@" + (a.path || a.name)).join(" ");
-  const turnId = crypto.randomUUID(); if (!activeTaskId && !activeChatThreadId) activeChatThreadId = storedConversationId(targetRepo) || startNewConversation(targetRepo); if (!activeTaskId && !activeChatThreadId) { showToast("当前没有有效对话，请先新建或打开一条对话。"); return; } addMessage("user", mentions ? text + "\n" + mentions : text, { turnId });
+  const conversationId = activeChatThreadId || activeChatThread?.taskId || currentTask?.conversationThreadId || currentTask?.rootThreadId || rootThreadId || currentTask?.taskId;
+  if (!conversationId) { showToast("当前没有已打开的有效对话，请先从对话列表打开或新建一条。"); return; }
+  const turnId = crypto.randomUUID(); addMessage("user", mentions ? text + "\n" + mentions : text, { turnId });
   sending = true; sendBtn.disabled = true; if (homeSendBtn) homeSendBtn.disabled = true;
   try {
     const result = await api.chat(text, targetRepo, activeTaskId, {
       turnId,
-      threadId: activeChatThreadId || activeChatThread?.taskId || currentTask?.conversationThreadId || currentTask?.rootThreadId || rootThreadId || currentTask?.taskId || undefined,
-      conversationId: activeChatThreadId || activeChatThread?.taskId || currentTask?.conversationThreadId || currentTask?.rootThreadId || rootThreadId || currentTask?.taskId || undefined,
-      rootThreadId: rootThreadId || activeChatThreadId || currentTask?.conversationThreadId || currentTask?.rootThreadId || undefined,
-      parentTaskId: currentTask?.taskId || lastWorkTaskId || activeChatThreadId || undefined,
+      threadId: conversationId,
+      conversationId,
+      rootThreadId: rootThreadId || conversationId,
+      parentTaskId: currentTask?.taskId || lastWorkTaskId || conversationId,
       ref: boundBranch || currentTask?.branch || undefined,
       preferredProvider: selectedModel.provider || undefined, preferredModel: selectedModel.model || undefined,
       approvalMode: userSettings.approvalMode, attachments: sentAttachments,

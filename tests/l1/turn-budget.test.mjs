@@ -108,3 +108,18 @@ test("deleted conversation ids can be cleared without affecting other repositori
   assert.notEqual(conversationFor("o/clear").conversationId, first);
 });
 
+
+
+test("task continuation also requires a valid conversation ID before invoking the request", async () => {
+  let invoked = false;
+  await assert.rejects(
+    withConversation("o/task", "work-task-1", {}, async () => { invoked = true; }),
+    (error) => error.code === "conversation_id_required"
+  );
+  const id = startNewConversation("o/task-conflict");
+  await assert.rejects(
+    withConversation("o/task-conflict", "work-task-2", { conversationId: id, threadId: "chat-00000000-0000-4000-8000-000000000999" }, async () => { invoked = true; }),
+    (error) => error.code === "conversation_id_invalid"
+  );
+  assert.equal(invoked, false);
+});

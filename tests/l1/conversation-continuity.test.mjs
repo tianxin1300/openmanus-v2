@@ -415,6 +415,8 @@ test("frontend renders #thread-binding-bar and forwards rootThreadId", () => {
   assert.ok(app.includes("toolCache"));
   assert.ok(entry.includes("instruction: userPrompt.slice(0, 140)"));
   assert.ok(app.includes("const activeRepo = currentTask?.repo || activeChatThread?.repo ||"));
+  assert.ok(app.includes("const conversationId = activeChatThreadId ||"));
+  assert.ok(!app.includes("activeChatThreadId = storedConversationId(targetRepo) || startNewConversation(targetRepo)"), "sending from a missing active thread must not silently create a replacement conversation");
   assert.ok(memory.includes("会话连续性不变量（PR #79）"));
   assert.ok(fixture.includes("【模拟验收画面】") && fixture.includes("不是实时 Runner 执行记录"));
   assert.ok(fixture.includes("后续执行要求已更新为：") && fixture.includes("执行器会在下一次读取任务要求时应用这条补充"));
