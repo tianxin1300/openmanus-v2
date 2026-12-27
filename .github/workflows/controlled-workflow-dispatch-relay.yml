@@ -96,7 +96,7 @@ jobs:
               patch_blob_sha = str(inputs.get("patch_blob_sha", ""))
               if patch_blob_sha and not re.fullmatch(r"[0-9a-f]{40}", patch_blob_sha):
                   raise SystemExit("relay_workspace_patch_blob_sha_invalid")
-              if not re.fullmatch(r"task-[A-Za-z0-9][A-Za-z0-9._:-]{7,100}", str(inputs["task_id"])):
+              if not (re.fullmatch(r"task-[A-Za-z0-9][A-Za-z0-9._:-]{7,100}", str(inputs["task_id"])) or re.fullmatch(r"chat-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", str(inputs["task_id"]), re.IGNORECASE)):
                   raise SystemExit("relay_task_id_invalid")
               if not re.fullmatch(r"[A-Za-z0-9._:-]{8,160}", str(inputs["tool_call_id"])):
                   raise SystemExit("relay_tool_call_id_invalid")

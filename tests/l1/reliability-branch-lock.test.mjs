@@ -156,6 +156,16 @@ test("empty Runner event batches renew an active claim without appending fake ou
   assert.equal(claim.received, 0);
 });
 
+test("Relay accepts canonical chat conversation IDs and still rejects malformed IDs", async () => {
+  const relay = await readFile(new URL("../../.github/workflows/controlled-workflow-dispatch-relay.yml", import.meta.url), "utf8");
+  const chatId = "chat-70a25190-0567-4c90-a5ad-d4b7ab27423f";
+  const accepted = relayValidator(relay, workspaceInputs({ task_id: chatId }));
+  assert.equal(accepted.ok, true, accepted.stderr);
+  const rejected = relayValidator(relay, workspaceInputs({ task_id: "chat-not-a-uuid" }));
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.stderr, /relay_task_id_invalid/);
+});
+
 test("Relay and Runner share main branch semantics: read-only main is allowed and main writes are denied", async () => {
   const relay = await readFile(new URL("../../.github/workflows/controlled-workflow-dispatch-relay.yml", import.meta.url), "utf8");
   const readOnlyMain = relayValidator(relay, workspaceInputs({ branch: "main", read_only: "true" }));
