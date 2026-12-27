@@ -271,7 +271,8 @@ export async function updateTaskRecord(env, task, status = null, patch = {}) {
   for (let attempt = 0; attempt < 12; attempt++) {
     const current = await (await stub.fetch("https://task.internal/read")).json();
     if (!current) throw new Error("task_not_found");
-    if (current.status === "CANCELLED" && status !== "CANCELLED" && status !== null) throw new Error("task_cancelled");
+    const allowChatTurnReset = (current.threadType === "chat" || String(current.taskId || "").startsWith("chat-")) && status === "CHAT" && patch?.turnReset === true && Boolean(patch?.lastTurnId) && patch.lastTurnId !== current.cancelledTurnId;
+    if (current.status === "CANCELLED" && status !== "CANCELLED" && status !== null && !allowChatTurnReset) throw new Error("task_cancelled");
     const nextPatch = { ...patch };
     if (Object.hasOwn(nextPatch, "messages")) {
       const mergedMessages = mergeAppendOnlyMessages(task.messages, nextPatch.messages, current.messages);

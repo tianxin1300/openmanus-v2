@@ -471,7 +471,7 @@ export async function cancelTask(id, url, env, user) {
   if (!authorize(user, "audit:append", r.resource).allowed || !authorize(user, "task:advance", r.resource).allowed) return json({ error: "policy_denied" }, 403);
   try { await auditFor(env, r.task).write(buildEventEnvelope(r.task, "task.cancel.requested", {})); }
   catch { return json({ error: "audit_unavailable", message: "取消前审计写入失败，已停止。" }, 503); }
-  const next = await updateTaskRecord(env, r.task, "CANCELLED", { cancelRequestedAt: new Date().toISOString(), pendingAction: null }); return json({ taskId: id, status: next.status });
+  const next = await updateTaskRecord(env, r.task, "CANCELLED", { cancelRequestedAt: new Date().toISOString(), cancelledTurnId: r.task.lastTurnId || "cancelled", lastTurnStatus: "cancelled", pendingAction: null }); return json({ taskId: id, status: next.status });
 }
 
 export { RUNNING_TASK_STATUSES, TERMINAL_TASK_STATUSES };

@@ -113,9 +113,11 @@ export async function runChatToolLoop({
     if (await checkCancelled()) break; let detail;
     try {
       if (typeof provider?.completeDetailed === "function") {
+        let roundOffset = 0;
         const onToken = async (delta) => {
-          const text = String(delta || "");
-          if (text) await emitThreadEvents(env, targetTask, [{ type: "assistant.delta", data: { text, turnId } }]);
+          const text = String(delta || ""); if (!text) return;
+          const offset = roundOffset; roundOffset += text.length;
+          await emitThreadEvents(env, targetTask, [{ type: "assistant.delta", data: { text, turnId, round, offset } }]);
         };
         detail = await raceCancel(provider.completeDetailed(messages, { tools: allTools, timeoutMs: 30000, jsonMode: false, signal: abortController.signal, onToken }));
       } else {

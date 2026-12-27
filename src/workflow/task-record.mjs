@@ -322,16 +322,17 @@ export class TaskRecord {
       const update = await request.json(), current = await this.state.storage.get("task");
       if (!current || current.taskId !== update.taskId) return Response.json({ error: "task_not_found" }, { status: 404 });
       if (current.version !== update.expectedVersion) return Response.json({ error: "version_conflict" }, { status: 409 });
-      if (current.status === "CANCELLED" && update.status !== "CANCELLED") return Response.json({ error: "task_cancelled" }, { status: 409 });
+      const allowChatTurnReset = (current.threadType === "chat" || String(current.taskId || "").startsWith("chat-")) && update.status === "CHAT" && update.patch?.turnReset === true && Boolean(update.patch?.lastTurnId) && update.patch.lastTurnId !== current.cancelledTurnId;
+      if (current.status === "CANCELLED" && update.status !== "CANCELLED" && !allowChatTurnReset) return Response.json({ error: "task_cancelled" }, { status: 409 });
       const immutableCheck = assertImmutableTaskPatch(current, update.patch || {});
       if (!immutableCheck.ok) {
         return Response.json({ error: "immutable_context_field", field: immutableCheck.field, reason: immutableCheck.reason }, { status: 409 });
       }
-      if (update.status && update.status !== current.status) assertTransition(current.status, update.status);
+      if (update.status && update.status !== current.status && !allowChatTurnReset) assertTransition(current.status, update.status);
       const nowIso = new Date().toISOString();
       const next = {
         ...current,
-        ...update.patch,
+        ...Object.fromEntries(Object.entries(update.patch || {}).filter(([k]) => k !== "turnReset")),
         status: update.status ?? current.status,
         version: current.version + 1,
         updatedAt: nowIso,

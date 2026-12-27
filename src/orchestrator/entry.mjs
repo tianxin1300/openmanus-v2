@@ -36,7 +36,10 @@ export async function handleChat(request, env, user, options = {}) {
   const message = body.message.trim(), repo = typeof body.repo === "string" ? body.repo : "";
   if (!repo) { const denied = !authorize(user, "chat:send", { tenantId: user.userId, projectId: "chat", resourceId: "chat" }).allowed; return json(denied ? { error: "policy_denied" } : { error: "repo_required", message: "选择目标仓库后才能创建可持久化对话。" }, denied ? 403 : 400); }
   if (!env?.TASKS && user.actorType !== "service") return json({ error: "task_storage_unavailable", message: "对话持久化存储不可用，本轮未调用模型。" }, 503);
-  if (body.taskId) return continueTask({ ...body, repo, message }, env, user, parsedAtt.items, options);
+  if (body.taskId) {
+    const tCheck = await getTaskRecord(env, user.userId, repo, body.taskId).catch(() => null);
+    if (!tCheck || !["DELIVERED", "FAILED", "BLOCKED", "CANCELLED", "TIMED_OUT", "PARTIALLY_DELIVERED", "EXPIRED"].includes(tCheck.status)) return continueTask({ ...body, repo, message }, env, user, parsedAtt.items, options);
+  }
 
   const requestedThreadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
   const bodyParentId = typeof body.parentTaskId === "string" ? body.parentTaskId.trim() : (typeof body.parent_task_id === "string" ? body.parent_task_id.trim() : "");
@@ -196,8 +199,9 @@ export async function handleChat(request, env, user, options = {}) {
     ...historyMsgs,
     { role: "user", content: userPrompt },
   ];
+  let plainOffset = 0;
   const reply = typeof provider.completeDetailed === "function"
-    ? (await provider.completeDetailed(plainMsgs, { timeoutMs: 30000, jsonMode: false, onToken: async (delta) => { const t = String(delta || ""); if (t) await auditFor(env, chatTask).write(buildEventEnvelope(chatTask, "assistant.delta", { text: t, turnId: body.turnId || null })).catch(() => {}); } })).text
+    ? (await provider.completeDetailed(plainMsgs, { timeoutMs: 30000, jsonMode: false, onToken: async (delta) => { const t = String(delta || ""); if (!t) return; const offset = plainOffset; plainOffset += t.length; await auditFor(env, chatTask).write(buildEventEnvelope(chatTask, "assistant.delta", { text: t, turnId: body.turnId || null, round: 0, offset })).catch(() => {}); } })).text
     : await provider.complete(plainMsgs);
   const modelUsed = provider.lastUsed || { provider: provider.provider, model: provider.model };
   const saved = await persistChatTurn({
@@ -254,7 +258,8 @@ async function persistChatTurn({ env, user, repo, chatTask, existingThread, inst
   if (existingThread) {
     const mergedAtt = [...(existingThread.attachments || []), ...attachments].slice(-8);
     const currentMessages = (existingThread.messages || []).map((item) => turnId && item?.turnId === turnId ? { ...item, deliveryState: "synced" } : item);
-    return updateTaskRecord(env, existingThread, null, { messages: [...currentMessages, ...nextTurns], instruction: userPrompt.slice(0, 140), attachments: mergedAtt, modelUsed, lastTurnId: turnId || null, lastTurnStatus: "complete", lastError: null, ...metaPatch, updatedAt: now });
+    const isChatReset = existingThread.status === "CANCELLED" && (existingThread.threadType === "chat" || String(existingThread.taskId || "").startsWith("chat-")) && Boolean(turnId) && turnId !== existingThread.cancelledTurnId;
+    return updateTaskRecord(env, existingThread, isChatReset ? "CHAT" : null, { messages: [...currentMessages, ...nextTurns], instruction: userPrompt.slice(0, 140), attachments: mergedAtt, modelUsed, lastTurnId: turnId || null, lastTurnStatus: "complete", lastError: null, ...(isChatReset ? { turnReset: true } : {}), ...metaPatch, updatedAt: now });
   }
   return createTaskRecord(env, {
     taskId: chatTask.taskId, parentTaskId: turnMeta.parentTaskId ?? null, threadType: "chat", userId: user.userId, repo, ref: turnMeta.boundBranch || "main",
