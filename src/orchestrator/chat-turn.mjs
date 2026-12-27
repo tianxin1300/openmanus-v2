@@ -41,6 +41,15 @@ async function ensureConversation(env, user, repo, id, message, turnId) {
     }
   }
   const isChatRecord = existing.threadType === "chat" || String(existing.taskId || "").startsWith("chat-");
+  // One live turn per conversation: a different turnId arriving while a turn
+  // is pending is queued, not started — it must not append its user message,
+  // overwrite lastTurnId, or launch a second loop. The caller resends the
+  // same turnId after the pending turn finishes and only then is it stored.
+  // A pending turn stale for 10+ minutes is treated as crashed and taken over.
+  const pendingAgeMs = Date.now() - (Date.parse(existing.updatedAt || "") || 0);
+  if (existing.lastTurnStatus === "pending" && existing.lastTurnId && turnId && existing.lastTurnId !== turnId && pendingAgeMs < 10 * 60 * 1000) {
+    return { kind: "queued", status: 202, pendingTurnId: existing.lastTurnId };
+  }
   if (existing.status === "CANCELLED" && isChatRecord && turnId === existing.cancelledTurnId) {
     return { error: "turn_cancelled", status: 409, message: "这一轮已停止，请重新发送。" };
   }
@@ -184,6 +193,6 @@ export async function handleChatTurn(request, env, user) {
   try {
     return await runTurn(turn, async () => scrubResponse(await runChat(request, counted, user, turn)));
   } finally {
-    console.log("turn_subrequests", JSON.stringify({ external: turn.external, internal: turn.internal, externalByKind: turn.externalByKind, internalByKind: turn.internalByKind, limits: turn.limits, modelAttempts: turn.attempts.length, stoppedEarly: turn.stopped }));
+    console.log("turn_subrequests", JSON.stringify({ external: turn.external, internal: turn.internal, externalByKind: turn.externalByKind, internalByKind: turn.internalByKind, limits: turn.limits, modelAttempts: turn.attempts.length, attempts: turn.attempts, timing: turn.timing || null, stoppedEarly: turn.stopped }));
   }
 }

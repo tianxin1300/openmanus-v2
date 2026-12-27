@@ -7,6 +7,7 @@ import {
   normalizeFinishReason,
   normalizeUsage,
   parseRetryAfterMs,
+  readUpstreamError,
 } from "./keys.mjs";
 
 const ENDPOINTS = {
@@ -94,6 +95,7 @@ export class OpenAICompatibleProvider {
     }, {
       timeoutMs: options.timeoutMs || this.defaultTimeoutMs,
       signal: options.signal,
+      secrets: [this.key],
       onEvent: async (chunk) => {
         if (chunk.usage) usage = chunk.usage;
         for (const choice of chunk.choices || []) {
@@ -135,7 +137,7 @@ export class OpenAICompatibleProvider {
     }
     if (!response.ok) {
       const retryAfterMs = parseRetryAfterMs(response, 0);
-      throw new ProviderHttpError(response.status, retryAfterMs);
+      throw new ProviderHttpError(response.status, retryAfterMs, null, await readUpstreamError(response, [this.key]));
     }
     const result = await response.json();
     const choice = result?.choices?.[0] || {};

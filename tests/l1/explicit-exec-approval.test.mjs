@@ -149,13 +149,17 @@ test("three consecutive 'git branch' turns each really call workspace_exec with 
   const task = thread("chat-11111111-1111-4111-8111-111111111111");
   await createTaskRecord(env, task);
   let listBranchesCalls = 0;
-  const forcedChoices = [];
-  // The model answers from memory with no tool_call every round (the 20:19
-  // failure); the server must still execute the command for real each turn.
-  const provider = summaryProvider((_messages, options) => {
-    forcedChoices.push(options.toolChoice);
-    return { text: "main", tool_calls: [] };
-  });
+  const modelCalls = [];
+  // Explicit commands skip the round-0 model call entirely: the server
+  // narrates, synthesizes workspace_exec, and the model only writes the
+  // slim report round (no tools, capped tokens).
+  const provider = {
+    async complete() { return "done"; },
+    async completeDetailed(messages, options = {}) {
+      modelCalls.push({ hasToolResult: messages.some((m) => m.role === "tool"), tools: options.tools, maxTokens: options.maxTokens, toolChoice: options.toolChoice });
+      return { text: "当前在 main 分支。", tool_calls: [] };
+    },
+  };
   const turnIds = [
     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2",
@@ -179,9 +183,21 @@ test("three consecutive 'git branch' turns each really call workspace_exec with 
     toolCallIds.push(body.toolCalls[0].toolCallId);
   }
   assert.equal(listBranchesCalls, 3, "list_branches really executed once per turn, never cached across turns");
-  assert.deepEqual(forcedChoices, turnIds.map(() => ({ name: "workspace_exec" })));
+  assert.equal(modelCalls.length, 3, "exactly one model call per turn: the report round, zero round-0 calls");
+  for (const call of modelCalls) {
+    assert.equal(call.hasToolResult, true);
+    assert.equal(call.tools, undefined, "report round mounts no tools");
+    assert.equal(call.maxTokens, 384);
+    assert.equal(call.toolChoice, undefined, "tool_choice forcing is gone");
+  }
   assert.equal(new Set(toolCallIds).size, 3);
+  for (const id of toolCallIds) assert.ok(id.startsWith("tc-explicit-"), id);
   const events = await listEvents(env, task);
+  // Server narration delta lands before the first tool event of each turn.
+  const firstDelta = events.findIndex((e) => e.type === "assistant.delta");
+  const firstTool = events.findIndex((e) => e.type.startsWith("tool.call."));
+  assert.ok(firstDelta >= 0 && firstDelta < firstTool, "narration delta precedes tool events");
+  assert.match(events[firstDelta].data.text, /当前分支/);
   const state = createTaskState({ taskId: task.taskId, repo: REPO, status: "CHAT" });
   for (const ev of events) reduceTaskEvent(state, ev);
   for (const id of toolCallIds) {

@@ -80,7 +80,7 @@ test("tools mount by default with no keyword gate even on chitchat", async () =>
   assert.doesNotMatch(loopSrc, /TOOL_TRIGGER_RE/);
 });
 
-test("assistant.delta is persisted for each provider token before the completion response", async () => {
+test("assistant.delta tokens coalesce without backpressure and flush in order before completion", async () => {
   const env = makeEnv();
   const thread = { taskId: "chat-token-stream", userId: USER.userId, repo: REPO, status: "CHAT", threadType: "chat", messages: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
   await createTaskRecord(env, thread);
@@ -88,10 +88,10 @@ test("assistant.delta is persisted for each provider token before the completion
   const provider = {
     provider: "stub", model: "stub-1", lastUsed: { provider: "stub", model: "stub-1" },
     async completeDetailed(_messages, options) {
-      await options.onToken("你");
+      // onToken enqueues and returns immediately; persistence is batched.
+      options.onToken("你");
       observed.push((await listTaskEvents(env, thread, 0)).events.filter((event) => event.type === "assistant.delta").map((event) => event.data.text));
-      await options.onToken("好");
-      observed.push((await listTaskEvents(env, thread, 0)).events.filter((event) => event.type === "assistant.delta").map((event) => event.data.text));
+      options.onToken("好");
       return { text: "你好", tool_calls: [] };
     },
   };
@@ -103,7 +103,10 @@ test("assistant.delta is persisted for each provider token before the completion
   });
   assert.equal(response.status, 200);
   assert.equal((await response.json()).reply, "你好");
-  assert.deepEqual(observed, [["你"], ["你", "好"]]);
+  assert.deepEqual(observed, [[]], "tokens are not persisted one-by-one on the model path");
+  const deltas = (await listTaskEvents(env, thread, 0)).events.filter((event) => event.type === "assistant.delta");
+  assert.equal(deltas.map((event) => event.data.text).join(""), "你好");
+  assert.equal(deltas[0].data.offset, 0);
 });
 
 test("write tools without readback return verified:false and never fake verified:true", async () => {
@@ -272,10 +275,14 @@ test("runChatToolLoop executes read tool closed loop and records events", async 
     provider: "stub", model: "stub-1", lastUsed: { provider: "stub", model: "stub-1" },
     async completeDetailed(messages, opts) {
       round++;
-      assert.ok(opts.tools.some((t) => t.name === "get_pr"));
       if (round === 1) {
+        assert.ok(opts.tools.some((t) => t.name === "get_pr"));
         return { text: "", tool_calls: [{ id: "tc-1", name: "get_pr", arguments: { repo: REPO, pr_number: 90 } }] };
       }
+      // Non-explicit read round: tools stay mounted (no slimming) so the
+      // model can continue a multi-step read-only investigation.
+      assert.ok(opts.tools.some((t) => t.name === "get_pr"), "non-explicit read round keeps tools mounted");
+      assert.equal(opts.maxTokens, undefined, "non-explicit read round is not token-capped");
       const toolMsg = messages.find((m) => m.role === "tool");
       assert.ok(toolMsg && toolMsg.content.includes("open"));
       return { text: "PR #90 当前状态为开启中。", tool_calls: [] };
@@ -408,7 +415,7 @@ test("workspace-runner.yml securely collects sandbox results into the single RES
   assert.match(yml, /"RUNNER_TEMP=\$SANDBOX_RESULT_DIR"/);
   const collector = readFileSync(new URL("../../scripts/runner-collect-results.mjs", import.meta.url), "utf8");
   assert.match(collector, /mkdirSync\(resultDir, \{ recursive: true \}\)/);
-  assert.match(yml, /"\$RUNNER_TEMP\/trusted-runner-scripts\/runner-collect-results\.mjs" "\$SANDBOX_RESULT_DIR" "\$RESULT_DIR" "\$COMMAND_COUNT" "\$EXEC_STATUS"/);
+  assert.match(yml, /scripts\/runner-collect-results\.mjs "\$SANDBOX_RESULT_DIR" "\$RESULT_DIR" "\$COMMAND_COUNT" "\$EXEC_STATUS"/);
   assert.doesNotMatch(yml, /compgen -G "\$SANDBOX_RESULT_DIR\/command-\*\.log"/);
   assert.doesNotMatch(yml, /sudo cp "\$SANDBOX_RESULT_DIR"\/command-\*\.log/);
   assert.match(yml, /name: Privileged collect sandbox execution artifacts/);

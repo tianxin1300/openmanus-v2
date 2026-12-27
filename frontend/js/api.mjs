@@ -133,6 +133,21 @@ export const api = {
   taskEventsUrl: (id, repo) => "/api/tasks/" + encodeURIComponent(id) + "/events?repo=" + encodeURIComponent(repo),
   chat: (message, repo, taskId, options = {}) => withConversation(repo, taskId, options, (requestOptions) => {
     const conversationId = requestOptions.conversationId || requestOptions.threadId;
+    // Open the event stream BEFORE the POST so early narration/tool events
+    // cannot race past an unopened EventSource; after=lastSeq resumes from
+    // what this client already applied instead of replaying the whole turn.
+    requestOptions.onRequestStart?.();
+    const Source = globalThis.EventSource;
+    closeConversationStream(conversationId);
+    const afterSeq = Number.isSafeInteger(requestOptions.afterSeq) && requestOptions.afterSeq > 0 ? requestOptions.afterSeq : 0;
+    const source = typeof Source === "function" && conversationId
+      ? new Source("/api/tasks/" + encodeURIComponent(conversationId) + "/events?repo=" + encodeURIComponent(repo) + (afterSeq ? "&after=" + afterSeq : ""))
+      : null;
+    if (source) conversationStreams.set(conversationId, source);
+    source?.addEventListener("task", (messageEvent) => {
+      try { requestOptions.onStreamEvent?.(JSON.parse(messageEvent.data)); } catch {}
+    });
+    source?.addEventListener("end", () => closeConversationStream(conversationId));
     const pending = request("/api/chat", {
       method: "POST",
       signal: AbortSignal.timeout(360000),
@@ -150,17 +165,6 @@ export const api = {
         ...(Array.isArray(requestOptions.attachments) && requestOptions.attachments.length ? { attachments: requestOptions.attachments } : {}),
       }),
     });
-    requestOptions.onRequestStart?.();
-    const Source = globalThis.EventSource;
-    closeConversationStream(conversationId);
-    const source = typeof Source === "function" && conversationId
-      ? new Source("/api/tasks/" + encodeURIComponent(conversationId) + "/events?repo=" + encodeURIComponent(repo))
-      : null;
-    if (source) conversationStreams.set(conversationId, source);
-    source?.addEventListener("task", (messageEvent) => {
-      try { requestOptions.onStreamEvent?.(JSON.parse(messageEvent.data)); } catch {}
-    });
-    source?.addEventListener("end", () => closeConversationStream(conversationId));
     return pending.finally(() => { if (conversationStreams.get(conversationId) === source) closeConversationStream(conversationId); else source?.close(); });
   }),
   task: (id, repo, options = {}) =>

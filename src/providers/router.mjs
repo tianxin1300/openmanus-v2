@@ -1,20 +1,96 @@
-import { isRetryableStatus } from "./keys.mjs";
+import { isRetryableStatus, sanitizeUpstreamText } from "./keys.mjs";
 
 function defaultSleep(ms) {
   return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
 }
 
-async function callClientDetailed(client, messages, options) {
+export const MAX_ATTEMPTS_PER_COMPLETE = 8;
+export const NEGATIVE_CACHE_TTL_MS = 5 * 60 * 1000;
+export const FIRST_TOKEN_TIMEOUT_MS = 4000;
+
+// Isolate-level negative cache: a model/key that just failed with a
+// deterministic status is skipped for 5 minutes instead of being retried
+// first on every turn. Keys record provider + model + key index only —
+// never key material.
+const negativeCache = new Map();
+export function clearProviderNegativeCache() { negativeCache.clear(); }
+function negativeHit(id, nowMs) {
+  const until = negativeCache.get(id);
+  if (!until) return false;
+  if (until <= nowMs) { negativeCache.delete(id); return false; }
+  return true;
+}
+function negativePut(id, nowMs) {
+  negativeCache.set(id, nowMs + NEGATIVE_CACHE_TTL_MS);
+  if (negativeCache.size > 512) {
+    for (const [key, until] of negativeCache) if (until <= nowMs) negativeCache.delete(key);
+  }
+}
+const modelCacheId = (provider, model) => "model|" + provider + "|" + model;
+const keyCacheId = (provider, kIdx) => "key|" + provider + "|" + kIdx;
+
+// One attempt. Streaming attempts get a first-token deadline: no delta
+// within the budget aborts the attempt (before anything was shown, so
+// failover cannot duplicate text) and the caller moves to the next
+// candidate. Once a token has been emitted, failures are partialStream
+// and never fail over.
+async function callClientDetailed(client, messages, options, stats) {
   if (typeof options?.onToken === "function" && typeof client.completeStreamDetailed === "function") {
+    const startedMs = Date.now();
+    const budgetMs = Number.isFinite(options.firstTokenTimeoutMs)
+      ? Math.max(0, options.firstTokenTimeoutMs)
+      : FIRST_TOKEN_TIMEOUT_MS;
+    const controller = new AbortController();
     let emitted = false;
+    let abandoned = false;
+    let firstTokenTimedOut = false;
+    const onExternalAbort = () => controller.abort(options.signal?.reason || new Error("provider_aborted"));
+    if (options.signal?.aborted) onExternalAbort();
+    else options.signal?.addEventListener?.("abort", onExternalAbort, { once: true });
+    let timer = null;
+    const deadline = budgetMs > 0
+      ? new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            if (emitted) return;
+            firstTokenTimedOut = true;
+            abandoned = true;
+            controller.abort(new Error("provider_first_token_timeout"));
+            const error = new Error("provider_first_token_timeout");
+            error.code = "provider_first_token_timeout";
+            reject(error);
+          }, budgetMs);
+          timer.unref?.();
+        })
+      : null;
     try {
-      return await client.completeStreamDetailed(messages, {
+      const attempt = client.completeStreamDetailed(messages, {
         ...options,
-        onToken: async (delta) => { emitted = true; await options.onToken(delta); },
+        signal: controller.signal,
+        onToken: async (delta) => {
+          if (abandoned) return;
+          if (!emitted) {
+            emitted = true;
+            stats.ttftMs = Date.now() - startedMs;
+            if (timer) clearTimeout(timer);
+          }
+          await options.onToken(delta);
+        },
       });
+      // An abandoned attempt may still settle later; swallow its outcome so
+      // it cannot surface as an unhandled rejection or emit late tokens.
+      attempt.catch(() => {});
+      return deadline ? await Promise.race([attempt, deadline]) : await attempt;
     } catch (error) {
+      if (firstTokenTimedOut && !emitted) {
+        const timeoutError = new Error("provider_first_token_timeout");
+        timeoutError.code = "provider_first_token_timeout";
+        throw timeoutError;
+      }
       if (emitted) error.partialStream = true;
       throw error;
+    } finally {
+      if (timer) clearTimeout(timer);
+      options.signal?.removeEventListener?.("abort", onExternalAbort);
     }
   }
   if (typeof client.completeDetailed === "function") {
@@ -41,10 +117,12 @@ export class ResilientProvider {
       ? Math.max(0, options.maxRetryWaitMs)
       : 4000;
     this.rotateKeysOn429 = options.rotateKeysOn429 !== false;
+    this.nowFn = typeof options.now === "function" ? options.now : () => Date.now();
     this.lastUsed = null;
     this.lastResult = null;
     this.lastAttempt = null;
     this.history = [];
+    this.attempts = [];
     this.provider = groups[0]?.provider || "unknown";
     this.model = groups[0]?.models?.[0] || "unknown";
   }
@@ -59,147 +137,102 @@ export class ResilientProvider {
     return this.lastResult;
   }
 
-  #switchedCandidates(last) {
-    const out = [];
-    const seen = new Set();
-    const push = (gIdx, mIdx, kIdx) => {
-      const id = gIdx + ":" + mIdx + ":" + kIdx;
-      if (!seen.has(id)) {
-        seen.add(id);
-        out.push({ gIdx, mIdx, kIdx });
-      }
-    };
-    const sameGroup = this.groups[last.gIdx];
-    if (sameGroup) {
-      for (let kIdx = 0; kIdx < sameGroup.keys.length; kIdx++) {
-        if (kIdx !== last.kIdx) push(last.gIdx, last.mIdx, kIdx);
-      }
-      for (let mIdx = 0; mIdx < sameGroup.models.length; mIdx++) {
-        for (let kIdx = 0; kIdx < sameGroup.keys.length; kIdx++) {
-          if (kIdx !== last.kIdx) push(last.gIdx, mIdx, kIdx);
-        }
-      }
-    }
+  // Candidate order: normally group/model/key order, but the candidate that
+  // last succeeded on this instance goes first (stickiness), so a healthy
+  // route is not re-probed from the head of the failover list every round.
+  // switchProviderOrKey inverts that: everything else first, last success
+  // only as the final fallback.
+  #candidates(switchAway) {
+    const all = [];
     for (let gIdx = 0; gIdx < this.groups.length; gIdx++) {
-      if (gIdx === last.gIdx) continue;
-      const g = this.groups[gIdx];
-      for (let mIdx = 0; mIdx < g.models.length; mIdx++) {
-        for (let kIdx = 0; kIdx < g.keys.length; kIdx++) push(gIdx, mIdx, kIdx);
+      const group = this.groups[gIdx];
+      for (let mIdx = 0; mIdx < group.models.length; mIdx++) {
+        for (let kIdx = 0; kIdx < group.keys.length; kIdx++) all.push({ gIdx, mIdx, kIdx });
       }
     }
-    if (sameGroup) {
-      for (let mIdx = 0; mIdx < sameGroup.models.length; mIdx++) {
-        if (mIdx !== last.mIdx) push(last.gIdx, mIdx, last.kIdx);
-      }
-      push(last.gIdx, last.mIdx, last.kIdx);
-    }
-    return out;
+    const last = this.lastAttempt;
+    if (!last) return all;
+    const isLast = (c) => c.gIdx === last.gIdx && c.mIdx === last.mIdx && c.kIdx === last.kIdx;
+    if (!switchAway) return [...all.filter(isLast), ...all.filter((c) => !isLast(c))];
+    const sameGroup = all.filter((c) => c.gIdx === last.gIdx && !isLast(c));
+    const otherGroups = all.filter((c) => c.gIdx !== last.gIdx);
+    return [...sameGroup, ...otherGroups, ...all.filter(isLast)];
   }
 
-  async #completeSwitched(messages, last, options = {}) {
-    const candidates = this.#switchedCandidates(last);
+  async completeDetailed(messages, options = {}) {
+    const switchAway = Boolean(options?.switchProviderOrKey && this.lastAttempt);
+    const candidates = this.#candidates(switchAway);
     const statusByProvider = new Map();
     const blockedProviders = new Set();
     const blockedModels = new Set();
     const blockedKeys = new Set();
+    let attemptCount = 0;
     for (let idx = 0; idx < candidates.length; idx++) {
+      if (attemptCount >= MAX_ATTEMPTS_PER_COMPLETE) break;
       const { gIdx, mIdx, kIdx } = candidates[idx];
-      if (blockedProviders.has(gIdx) || blockedModels.has(gIdx + ":" + mIdx) || blockedKeys.has(gIdx + ":" + kIdx)) continue;
       const group = this.groups[gIdx];
       const model = group.models[mIdx];
-      const key = group.keys[kIdx];
+      const nowMs = this.nowFn();
+      if (blockedProviders.has(gIdx) || blockedModels.has(gIdx + ":" + mIdx) || blockedKeys.has(gIdx + ":" + kIdx)) continue;
+      if (negativeHit(modelCacheId(group.provider, model), nowMs) || negativeHit(keyCacheId(group.provider, kIdx), nowMs)) {
+        const statuses = statusByProvider.get(group.provider) || [];
+        statuses.push("negative_cache");
+        statusByProvider.set(group.provider, statuses);
+        continue;
+      }
       const statuses = statusByProvider.get(group.provider) || [];
       statusByProvider.set(group.provider, statuses);
+      attemptCount += 1;
+      const stats = { ttftMs: null };
+      const attemptStartedMs = Date.now();
       try {
-        const detail = await callClientDetailed(group.createClient(key, model), messages, options);
+        const detail = await callClientDetailed(group.createClient(group.keys[kIdx], model), messages, options, stats);
+        const ms = Date.now() - attemptStartedMs;
         if ((typeof detail?.text === "string" && detail.text.trim()) || (Array.isArray(detail?.tool_calls) && detail.tool_calls.length > 0)) {
+          this.attempts.push({ provider: group.provider, model, keyIdx: kIdx, ok: true, status: 200, errorCode: null, ms, ttftMs: stats.ttftMs });
           return this.#recordSuccess(group, model, gIdx, mIdx, kIdx, detail);
         }
         statuses.push("empty");
+        this.attempts.push({ provider: group.provider, model, keyIdx: kIdx, ok: false, status: 200, errorCode: "empty", ms, ttftMs: stats.ttftMs });
       } catch (error) {
         if (error?.message === "provider_aborted" || error?.partialStream) throw error;
+        const ms = Date.now() - attemptStartedMs;
         const status = Number.isInteger(error?.status) ? error.status : null;
-        const code = status !== null ? String(status) : (error?.message === "provider_timeout" ? "timeout" : "network");
-        statuses.push(code);
+        const errorCode = error?.code === "provider_first_token_timeout"
+          ? "first_token_timeout"
+          : status !== null ? String(status)
+            : (error?.message === "provider_timeout" ? "timeout" : "network");
+        statuses.push(errorCode);
+        const upstreamCode = error?.upstreamCode ? sanitizeUpstreamText(error.upstreamCode).slice(0, 64) : null;
+        const upstreamMessage = error?.upstreamMessage ? sanitizeUpstreamText(error.upstreamMessage) : null;
+        this.attempts.push({ provider: group.provider, model, keyIdx: kIdx, ok: false, status, errorCode: upstreamCode || errorCode, ms, ttftMs: stats.ttftMs, ...(upstreamMessage ? { upstreamMessage } : {}) });
+        console.info("provider_attempt_failed", JSON.stringify({ provider: group.provider, model, keyIdx: kIdx, status, errorCode: upstreamCode || errorCode, ms, ttftMs: stats.ttftMs, ...(upstreamMessage ? { upstreamMessage } : {}) }));
         if (status !== null && isRetryableStatus(status)) {
           if (status === 429 && !this.rotateKeysOn429) {
             const summary = [...statusByProvider.entries()].map(([p, s]) => p + "=" + s.join(",")).join(";");
             throw new Error("provider_rate_limited_no_rotate:" + summary);
           }
           const waitMs = Math.min(this.maxRetryWaitMs, Number.isFinite(error.retryAfterMs) ? Math.max(0, error.retryAfterMs) : 0);
-          if (waitMs > 0 && idx + 1 < candidates.length) await this.sleepFn(waitMs);
+          if (waitMs > 0 && idx + 1 < candidates.length && attemptCount < MAX_ATTEMPTS_PER_COMPLETE) await this.sleepFn(waitMs);
           if (status === 429) blockedKeys.add(gIdx + ":" + kIdx);
           continue;
         }
-        if (status === 401 || status === 403) blockedKeys.add(gIdx + ":" + kIdx);
-        else if ([400, 402, 404, 422].includes(status)) blockedModels.add(gIdx + ":" + mIdx);
+        if (status === 413) {
+          // Payload too large for this provider: do not replay the same body
+          // against its other keys/models; move to the next provider.
+          blockedProviders.add(gIdx);
+          negativePut(modelCacheId(group.provider, model), this.nowFn());
+        } else if (status === 401 || status === 403) {
+          blockedKeys.add(gIdx + ":" + kIdx);
+          negativePut(keyCacheId(group.provider, kIdx), this.nowFn());
+        } else if ([400, 402, 404, 422].includes(status)) {
+          blockedModels.add(gIdx + ":" + mIdx);
+          if (status === 400 || status === 404) negativePut(modelCacheId(group.provider, model), this.nowFn());
+        }
       }
     }
     const summary = this.groups.map((g) => g.provider + "=" + ((statusByProvider.get(g.provider) || []).join(",") || "skipped")).join(";");
     throw new Error("provider_all_unavailable:" + summary);
-  }
-
-  async completeDetailed(messages, options = {}) {
-    if (options?.switchProviderOrKey && this.lastAttempt) {
-      return this.#completeSwitched(messages, this.lastAttempt, options);
-    }
-    const providerStatuses = [];
-    for (let gIdx = 0; gIdx < this.groups.length; gIdx++) {
-      const group = this.groups[gIdx];
-      const statuses = [];
-      let stopProvider = false;
-      for (let mIdx = 0; mIdx < group.models.length && !stopProvider; mIdx++) {
-        const model = group.models[mIdx];
-        for (let kIdx = 0; kIdx < group.keys.length; kIdx++) {
-          const key = group.keys[kIdx];
-          const client = group.createClient(key, model);
-          try {
-            const detail = await callClientDetailed(client, messages, options);
-            if ((typeof detail?.text === "string" && detail.text.trim()) || (Array.isArray(detail?.tool_calls) && detail.tool_calls.length > 0)) {
-              return this.#recordSuccess(group, model, gIdx, mIdx, kIdx, detail);
-            }
-            statuses.push("empty");
-          } catch (error) {
-            if (error?.message === "provider_aborted" || error?.partialStream) throw error;
-            const status = Number.isInteger(error?.status) ? error.status : null;
-            const code = status !== null ? String(status) : (error?.message === "provider_timeout" ? "timeout" : "network");
-            statuses.push(code);
-            const hasMoreKeysInModel = kIdx + 1 < group.keys.length;
-            const hasMoreModels = mIdx + 1 < group.models.length;
-            const hasMoreProviders = gIdx + 1 < this.groups.length;
-            if (status !== null && isRetryableStatus(status)) {
-              if (status === 429 && !this.rotateKeysOn429) {
-                providerStatuses.push(group.provider + "=" + statuses.join(","));
-                throw new Error("provider_rate_limited_no_rotate:" + providerStatuses.join(";"));
-              }
-              const waitMs = Math.min(
-                this.maxRetryWaitMs,
-                Number.isFinite(error.retryAfterMs) ? Math.max(0, error.retryAfterMs) : 0
-              );
-              if (waitMs > 0 && (hasMoreKeysInModel || hasMoreModels || hasMoreProviders)) {
-                await this.sleepFn(waitMs);
-              }
-              if (hasMoreKeysInModel) continue;
-              if (status === 429) {
-                stopProvider = true;
-                break;
-              }
-              continue;
-            }
-            if (status === null) continue;
-            if (status === 401 || status === 403) {
-              if (!hasMoreKeysInModel) stopProvider = true;
-              continue;
-            }
-            if ([400, 402, 404, 422].includes(status)) {
-              break;
-            }
-          }
-        }
-      }
-      providerStatuses.push(group.provider + "=" + (statuses.join(",") || "skipped"));
-    }
-    throw new Error("provider_all_unavailable:" + providerStatuses.join(";"));
   }
 
   async complete(messages, options = {}) {

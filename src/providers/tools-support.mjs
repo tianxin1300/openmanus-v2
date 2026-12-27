@@ -1,10 +1,30 @@
+// Wire-format schema slimming: constraint keywords the model does not need
+// (pattern/length/range/additionalProperties) are stripped recursively and
+// descriptions capped, shrinking every tool-mount request. This only shapes
+// what the model sees; argument validation still runs server-side in the
+// MCP/tool layer against the original schema, and the input spec objects
+// are never mutated.
+const STRIPPED_SCHEMA_KEYS = new Set(["pattern", "minLength", "maxLength", "minimum", "maximum", "additionalProperties"]);
+export function slimToolSchema(schema) {
+  if (!schema || typeof schema !== "object") return { type: "object", properties: {} };
+  if (Array.isArray(schema)) return schema.map((item) => (item && typeof item === "object" ? slimToolSchema(item) : item));
+  const out = {};
+  for (const [key, value] of Object.entries(schema)) {
+    if (STRIPPED_SCHEMA_KEYS.has(key)) continue;
+    if (key === "description") out.description = String(value || "").slice(0, 160);
+    else if (value && typeof value === "object") out[key] = slimToolSchema(value);
+    else out[key] = value;
+  }
+  return out;
+}
+
 export function toOpenAIToolDefs(specs = []) {
   return (Array.isArray(specs) ? specs : []).map((spec) => ({
     type: "function",
     function: {
       name: spec.name,
-      description: String(spec.description || "").slice(0, 320),
-      parameters: spec.inputSchema || spec.parameters || { type: "object", properties: {} },
+      description: String(spec.description || "").slice(0, 160),
+      parameters: slimToolSchema(spec.inputSchema || spec.parameters),
     },
   }));
 }
@@ -13,10 +33,10 @@ function toGeminiSchema(schema) {
   if (!schema || typeof schema !== "object") return { type: "OBJECT", properties: {} };
   const out = {};
   if (schema.type) out.type = String(schema.type).toUpperCase();
-  if (schema.description) out.description = String(schema.description).slice(0, 320);
+  if (schema.description) out.description = String(schema.description).slice(0, 160);
   if (Array.isArray(schema.enum)) out.enum = [...schema.enum];
   if (Array.isArray(schema.required)) out.required = [...schema.required];
-  for (const key of ["minItems", "maxItems", "minimum", "maximum", "minLength", "maxLength"]) {
+  for (const key of ["minItems", "maxItems"]) {
     if (Number.isFinite(schema[key])) out[key] = schema[key];
   }
   if (schema.items) out.items = toGeminiSchema(schema.items);
@@ -32,7 +52,7 @@ function toGeminiSchema(schema) {
 export function toGeminiToolDefs(specs = []) {
   const decls = (Array.isArray(specs) ? specs : []).map((spec) => ({
     name: spec.name,
-    description: String(spec.description || "").slice(0, 320),
+    description: String(spec.description || "").slice(0, 160),
     parameters: toGeminiSchema(spec.inputSchema || spec.parameters),
   }));
   return decls.length ? [{ functionDeclarations: decls }] : [];
@@ -41,8 +61,8 @@ export function toGeminiToolDefs(specs = []) {
 export function toAnthropicToolDefs(specs = []) {
   return (Array.isArray(specs) ? specs : []).map((spec) => ({
     name: spec.name,
-    description: String(spec.description || "").slice(0, 320),
-    input_schema: spec.inputSchema || spec.parameters || { type: "object", properties: {} },
+    description: String(spec.description || "").slice(0, 160),
+    input_schema: slimToolSchema(spec.inputSchema || spec.parameters),
   }));
 }
 

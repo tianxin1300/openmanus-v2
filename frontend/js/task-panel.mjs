@@ -2,8 +2,11 @@
 import { t } from "./i18n.mjs";
 import { isTerminalStatus, formatStepDuration } from "./progress.mjs";
 import { createTaskStreams } from "./task-stream.mjs";
+export { createAssistantStream } from "./assistant-stream.mjs";
 const MAX_LINES = 2000;
-const REFRESH_TYPES = new Set(["status", "step", "ci", "deploy", "exec.started", "exec.finished", "command.started", "output", "command.finished", "tool.call.started", "tool.call.finished", "tool.call.deduplicated", "tool.mount.failed", "tool.approval.requested", "tool.approval.approved", "tool.approval.rejected", "task.spawned", "assistant.delta"]);
+// assistant.delta is deliberately absent: deltas only append text and must
+// never trigger a full panel rebuild or an api.task refetch.
+const REFRESH_TYPES = new Set(["status", "step", "ci", "deploy", "exec.started", "exec.finished", "command.started", "output", "command.finished", "tool.call.started", "tool.call.finished", "tool.call.deduplicated", "tool.mount.failed", "tool.approval.requested", "tool.approval.approved", "tool.approval.rejected", "task.spawned"]);
 const CI_LABELS = { pending: "进行中", queued: "排队中", in_progress: "进行中", completed: "已完成", success: "已通过", failure: "未通过", cancelled: "已取消", timed_out: "已超时", skipped: "已跳过", failed: "失败", unconfirmed: "未确认" };
 const isAwaitingApproval = (status) => status === "AWAITING_APPROVAL";
 const locCi = (s) => CI_LABELS[String(s || "").toLowerCase()] || "处理中";
@@ -41,7 +44,10 @@ export function formatWorkSummaryText(state, nowMs = Date.now()) {
   const diff = aggregateFileDiff(state);
   const diffText = diff.hasDiff && (diff.additions > 0 || diff.deletions > 0) ? ` +${diff.additions} -${diff.deletions}` : "";
   if (isAwaitingApproval(state?.status)) return { label: `等待批准 ${dur}`, diff, diffText, running: false };
-  return done ? { label: `工作了${dur}`, diff, diffText, running: false } : { label: `正在工作 ${dur}`, diff, diffText, running: true };
+  if (done) return { label: `工作了${dur}`, diff, diffText, running: false };
+  const current = [...(state?.steps || [])].reverse().find((step) => step.status === "in_progress");
+  const action = current ? formatActionLabel(current) : "";
+  return { label: action ? `${action} · ${dur}` : `正在工作 ${dur}`, diff, diffText, running: true };
 }
 function pushUniqueLines(target, lines, seenSet = null) {
   for (const raw of lines) {
@@ -101,72 +107,6 @@ function findStepForOutput(state, callId) {
   if (!callId) return null;
   return state.steps.find((i) => i.key === stepKeyForCall(callId))
     || upsertStep(state, stepKeyForCall(callId), { toolCallId: callId, kind: "command", title: "", status: "in_progress" });
-}
-export function createAssistantStream({ container, createElement } = {}) {
-  let bubble = null, bodyEl = null, summaryHost = null, text = "", activeTurnId = "", activeRound = 0, appliedOffset = 0;
-  function ensureBubble() {
-    if (bubble) return bubble;
-    if (!container) return null;
-    if (typeof createElement === "function") {
-      bubble = createElement({ role: "assistant", text: "" });
-      bubble.classList?.add?.("streaming");
-      bodyEl = bubble.querySelector?.(".msg-body") || bubble;
-    } else if (typeof document !== "undefined") {
-      bubble = document.createElement("article");
-      bubble.className = "message assistant streaming";
-      bodyEl = document.createElement("div");
-      bodyEl.className = "msg-body msg-stream-body";
-      bubble.append(bodyEl);
-    }
-    container.querySelector?.("#welcome")?.remove?.();
-    if (bubble && container.append) container.append(bubble);
-    return bubble;
-  }
-  function begin(turnId = "") { finish(); activeTurnId = String(turnId || ""); activeRound = 0; appliedOffset = 0; text = ""; }
-  function applyDelta(data = {}) {
-    const chunk = typeof data === "string" ? data : String(data?.text ?? ""); if (!chunk) return false;
-    const dTurn = typeof data === "object" && data?.turnId ? String(data.turnId) : "";
-    if (activeTurnId && dTurn && dTurn !== activeTurnId) return false;
-    const dRound = typeof data === "object" && Number.isSafeInteger(data?.round) ? data.round : activeRound;
-    if (dRound < activeRound) return false;
-    if (dRound > activeRound) { activeRound = dRound; text = ""; appliedOffset = 0; }
-    const dOffset = typeof data === "object" && Number.isSafeInteger(data?.offset) ? data.offset : null;
-    let slice = chunk;
-    if (dOffset !== null) { if (dOffset + chunk.length <= appliedOffset) return false; if (dOffset < appliedOffset) slice = chunk.slice(appliedOffset - dOffset); appliedOffset = Math.max(appliedOffset, dOffset + chunk.length); }
-    else appliedOffset += chunk.length;
-    if (!slice) return false; append(slice); return true;
-  }
-  function append(delta) {
-    const chunk = String(delta || "");
-    if (!chunk) return;
-    ensureBubble();
-    text += chunk;
-    if (bodyEl) bodyEl.textContent = text;
-    if (container && typeof container.scrollTop === "number" && typeof container.scrollHeight === "number") container.scrollTop = container.scrollHeight;
-  }
-  function attachSummary(host) {
-    if (!host) return;
-    ensureBubble();
-    if (summaryHost !== host && bubble) {
-      summaryHost = host;
-      if (bodyEl?.before) bodyEl.before(host);
-      else if (bubble.prepend) bubble.prepend(host);
-      else bubble.append?.(host);
-    }
-  }
-  function finish({ keepSummary = false } = {}) {
-    if (!bubble) { summaryHost = null; text = ""; return null; }
-    if (keepSummary && summaryHost) {
-      bubble.classList?.remove?.("streaming");
-      const saved = summaryHost;
-      bubble = null; bodyEl = null; summaryHost = null; text = ""; activeTurnId = ""; activeRound = 0; appliedOffset = 0;
-      return saved;
-    }
-    bubble.remove?.();
-    bubble = null; bodyEl = null; summaryHost = null; text = "";
-    return null;
-  }
-  return { begin, append, applyDelta, ensureBubble, attachSummary, getSummaryHost: () => summaryHost, getText: () => text, finish, bubble: () => bubble };
 }
 export function createTaskState(summary = {}) {
   const createdMs = Date.parse(summary.createdAt || "");
@@ -305,6 +245,11 @@ export function reduceTaskEvent(state, event) {
   } else if (event.type === "thought") {
     upsertStep(state, `thought:${call || event.seq}`, { toolCallId: call, kind: "thought", title: stripAnsi(data.text || ""), status: "completed", durationMs: data.durationMs ?? 1000, durationSource: "thought", startedAt: atMs, finishedAt: atMs });
   } else if (event.type === "assistant.delta") {
+    const round = Number.isSafeInteger(data.round) ? data.round : (state.streamingRound || 0);
+    if (round > (state.streamingRound || 0) && state.streamingText && !state.streamingText.endsWith("\n\n")) {
+      state.streamingText += state.streamingText.endsWith("\n") ? "\n" : "\n\n";
+    }
+    state.streamingRound = Math.max(state.streamingRound || 0, round);
     state.streamingText = (state.streamingText || "") + String(data.text || "");
   } else if (event.type === "task.spawned") {
     upsertStep(state, `spawn:${event.seq}`, { toolCallId: call, title: `子任务 ${String(data.spawnedTaskId || "").slice(0, 12)}`, status: "completed", finishedAt: atMs });
@@ -437,6 +382,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
   function receiveEvent(taskId, event) {
     const state = states.get(taskId);
     if (!acceptTaskEvent(state, event)) return false;
+    if (event.type === "assistant.delta") return true;
     if (REFRESH_TYPES.has(event.type)) onTaskEvent?.(taskId, state.repo, event);
     renderHost(taskId);
     if (state.steps.some((s) => s.status === "in_progress")) ensureTimer(); else stopTimerIfIdle();
@@ -449,7 +395,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
       state.steps = []; state.lines = []; state.systemLogs = []; state.streamWarning = null;
       state.execCommandCounts = {}; state.startedCommandKeys = {}; state.seenLogBatches = new Set();
       state.turnId = opts.turnId || ""; state.createdAt = now; state.turnStartedAt = nowMs; state.turnFinishedAt = null;
-      state.finishedAt = null; state.status = "RUNNING"; state.lastTurnStatus = "running"; state.streamingText = "";
+      state.finishedAt = null; state.status = "RUNNING"; state.lastTurnStatus = "running"; state.streamingText = ""; state.streamingRound = 0;
     }
     openState.delete(taskId); openStepsByTask.delete(taskId); hosts.delete(taskId); stopTimerIfIdle();
   }
@@ -492,7 +438,10 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
   return {
     track, refresh, event: receiveEvent, resetTurn, mount, createHost, clearFinishedTasks, clearLabel: () => t("bgClearFinishedBtn"),
     has: (taskId) => states.has(taskId), state: (taskId) => states.get(taskId),
-    hasWork: (taskId) => Boolean(states.get(taskId)?.steps?.length),
+    // Only real tool_call rows count as work; step/ci/deploy bookkeeping
+    // rows alone must not summon the summary line in a chat turn.
+    hasWork: (taskId) => Boolean(states.get(taskId)?.steps?.some((step) => step.toolCallId)),
+    lastSeq: (taskId) => states.get(taskId)?.lastSeq || 0,
     close: (taskId) => streams.close?.(taskId), closeAll: () => { streams.closeAll?.(); if (timer) { clearInterval(timer); timer = null; } openState.clear(); openStepsByTask.clear(); }, discover: async () => {},
   };
 }

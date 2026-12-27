@@ -29,6 +29,8 @@ import {
 import { getLatestEventSeq, enforceExecutionEvidence } from "./evidence-gate.mjs";
 import { raceWithCancel } from "./cancel-race.mjs";
 import { ensureCallIds, foldToolCalls } from "./tool-loop-dedup.mjs";
+import { createDeltaQueue } from "./delta-queue.mjs";
+import { explicitNarration, isSlimReportRound, buildReportMessages } from "./tool-loop-report.mjs";
 export { emitThreadEvents };
 const MAX_TOOL_ROUNDS = 6;
 // Single agent loop: mount all allowed tools on every turn and let the model decide.
@@ -63,7 +65,10 @@ export async function runChatToolLoop({
     return cancelled;
   };
   const raceCancel = (promise) => raceWithCancel(promise, checkCancelled);
+  const turnStartedMs = Date.now();
+  const timing = { mountMs: 0, modelMs: [], toolMs: 0 };
   const mounted = await mountMcpTools(env, listSpecs ? { listSpecs } : undefined);
+  timing.mountMs = Date.now() - turnStartedMs;
   if (!mounted.ok) {
     await emitThreadEvents(env, targetTask, [
       { type: "tool.mount.failed", data: { error: mounted.error, message: mounted.message } },
@@ -90,8 +95,8 @@ export async function runChatToolLoop({
   await safeAudit(env, targetTask, "mcp.tools.mounted", { count: allTools.length, cache: toolCache.status, diagnostics: mountDiagnostics });
   const sysPrompt = [
     "你是 OpenManus 工程助手，已挂载 my-github-mcp 工具与 workspace_exec。当前仓库：" + (repo || "未选择") + (boundBranch ? "；分支：" + boundBranch : "；默认分支：main") + "。",
+    "先说人话，再干活：动手前用一句话说清打算做什么（例如「我先看一下这个 PR 的状态。」），关键节点插一句进展，干完直接说结果和判断（例如「当前在 main 分支，工作区是干净的。」）。严禁「执行完成」「输出结果是」「命令已完成，输出：」这类模板复述句式，严禁把原始输出/大段日志/ANSI 贴进正文（完整日志收在折叠摘要行里）。生成文档/文件时只用自然语言概述，严禁把整篇文档正文贴进回复（文件以附件卡挂正文下方）。",
     "规则：1.闲聊/通用问答直接答，不调工具。2.查 PR/分支/文件/Issue/CI 直接调工具取真实数据，勿编造。3.用户明确要求执行某条命令时（如直接发 git branch，或说执行/运行某命令），必须在本轮真实调用 workspace_exec 执行原命令，即使之前执行过、历史里有结果也必须重新执行，严禁凭记忆或历史结果作答；这条优先于 direct 工具偏好。4.非明确命令的只读查询优先用 direct 工具（list_branches/get_branch/list_commits/get_commit/compare_commits/list_directory/get_file_range 等）；direct 覆盖不了（如 git status、grep、测试）才用 workspace_exec 只读命令，无需批准。同一轮模型调用内不要重复发相同只读调用；跨轮重复请求必须重新真实执行。5.写操作/部署/变更命令、以及带 patch_blob_sha 的 workspace_exec，直接调工具触发批准卡片（卡面展示全部命令），未经批准与执行结果勿称已完成。6.仅存在真歧义时简短自然追问，不用菜单话术。",
-    "6.全程说人话：动手前先简短说打算做什么，关键节点插一句进展，干完用自然语言汇报结果和判断；严禁模板复述句式，严禁把原始输出/大段日志/ANSI 贴进正文（完整日志收在折叠摘要行里）。7.生成文档/文件时只用自然语言概述，严禁把整篇文档正文贴进回复（文件以附件卡挂正文下方）。",
     continuityBlock ? "\n上下文：\n" + continuityBlock : "",
   ].filter(Boolean).join("\n");
   const messages = [
@@ -101,10 +106,24 @@ export async function runChatToolLoop({
   ];
   const turnStartSeq = await getLatestEventSeq(env, targetTask);
   const executedCalls = [], generatedFiles = [];
-  // Explicit execution instruction: force workspace_exec on the first model
-  // round via tool_choice (translated per provider), and never let the turn
-  // end on a memory answer if the provider ignores the forcing.
+  // Explicit execution instruction: the user named the exact command(s), so
+  // round 0 never calls the model. The server streams a human narration
+  // delta first, then synthesizes the workspace_exec call directly (write
+  // batches still hit the approval gate below).
   const explicitExec = parseExplicitExecIntent(message);
+  const deltaQueue = createDeltaQueue({ emit: (events) => emitThreadEvents(env, targetTask, events), turnId });
+  const narration = explicitExec ? explicitNarration(explicitExec.commands) : "";
+  let explicitCall = null;
+  if (explicitExec) {
+    explicitCall = {
+      id: "tc-explicit-" + String(turnId || targetTask.taskId).replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 48),
+      name: "workspace_exec",
+      arguments: { commands: explicitExec.commands },
+      forcedExplicit: true,
+    };
+    await deltaQueue.narrate(narration, 0);
+    await safeAudit(env, targetTask, "tool.call.forced_explicit", { tool_call_id: explicitCall.id, tool_name: "workspace_exec", commands: explicitExec.commands });
+  }
   const augmentContent = (content, extra) => {
     try {
       const parsed = JSON.parse(content);
@@ -132,56 +151,59 @@ export async function runChatToolLoop({
   let modelUsed = null;
   let lastPrResult = null;
   let evidenceMeta = null;
-  let terminalFailure = null, mountEventEmitted = false;
+  let terminalFailure = null, mountEventEmitted = false, lastRoundCompleted = false;
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
     if (await checkCancelled()) break; let detail;
     const modelStartedMs = Date.now();
+    // Slim report round: only after a completed explicit-command batch the
+    // next call only writes the human summary — no tool schemas, capped
+    // tokens, truncated history. Non-explicit tasks (read-only batches
+    // included) keep tools mounted for multi-step follow-up.
+    const slimRound = round > 0 && isSlimReportRound({ explicitExec, executedCalls, lastRoundCompleted });
     try {
-      if (typeof provider?.completeDetailed === "function") {
-        let roundOffset = 0;
-        const onToken = async (delta) => {
-          const text = String(delta || ""); if (!text) return;
-          const offset = roundOffset; roundOffset += text.length;
-          await emitThreadEvents(env, targetTask, [{ type: "assistant.delta", data: { text, turnId, round, offset } }]);
-        };
-        detail = await raceCancel(provider.completeDetailed(messages, { tools: allTools, ...(explicitExec && round === 0 ? { toolChoice: { name: "workspace_exec" } } : {}), timeoutMs: 30000, jsonMode: false, signal: abortController.signal, onToken }));
+      if (explicitExec && round === 0) {
+        detail = { text: "", tool_calls: [explicitCall] };
+      } else if (typeof provider?.completeDetailed === "function") {
+        detail = await raceCancel(provider.completeDetailed(
+          slimRound ? buildReportMessages(messages) : messages,
+          slimRound
+            ? { maxTokens: 384, timeoutMs: 30000, jsonMode: false, signal: abortController.signal, onToken: deltaQueue.onToken(round) }
+            : { tools: allTools, timeoutMs: 30000, jsonMode: false, signal: abortController.signal, onToken: deltaQueue.onToken(round) },
+        ));
       } else {
-        const text = await raceCancel(provider.complete(messages, { tools: allTools, ...(explicitExec && round === 0 ? { toolChoice: { name: "workspace_exec" } } : {}), timeoutMs: 30000, jsonMode: false, signal: abortController.signal }));
+        const text = await raceCancel(provider.complete(
+          slimRound ? buildReportMessages(messages) : messages,
+          slimRound ? { maxTokens: 384, timeoutMs: 30000, jsonMode: false, signal: abortController.signal } : { tools: allTools, timeoutMs: 30000, jsonMode: false, signal: abortController.signal },
+        ));
         detail = { text, tool_calls: [] };
       }
     } catch (err) {
+      await deltaQueue.flush();
       if (err instanceof Error && err.message === "task_cancelled") { cancelled = true; break; }
       throw err;
     }
+    // Narration/model text must be durable before any tool event of this round.
+    await deltaQueue.flush();
     const modelMs = Date.now() - modelStartedMs;
+    timing.modelMs.push(modelMs);
     modelUsed = provider?.lastUsed || modelUsed || (detail?.provider ? { provider: detail.provider, model: detail.model } : null);
-    let toolCalls = ensureCallIds(detail?.tool_calls, { turnId: turnId || targetTask.taskId, round });
-    if (explicitExec && round === 0) {
-      // The user named the exact command(s): run exactly those this turn.
-      // If the model called workspace_exec, keep its tool_call_id but pin the
-      // arguments to the user's command; if it answered from memory or
-      // called something else despite tool_choice forcing, synthesize the
-      // workspace_exec call server-side (write batches still hit approval).
-      const modelExec = toolCalls.find((c) => String(c?.name || "").trim() === "workspace_exec");
-      toolCalls = [{
-        id: modelExec?.id || "tc-explicit-" + String(turnId || targetTask.taskId).replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 48),
-        name: "workspace_exec",
-        arguments: { commands: explicitExec.commands },
-        ...(modelExec ? {} : { forcedExplicit: true }),
-      }];
-      if (!modelExec) await safeAudit(env, targetTask, "tool.call.forced_explicit", { tool_call_id: toolCalls[0].id, tool_name: "workspace_exec", commands: explicitExec.commands });
-    }
+    // A slim report round mounts no tools; ignore any tool_calls a provider
+    // hallucinates anyway and finish on its text.
+    let toolCalls = slimRound ? [] : ensureCallIds(detail?.tool_calls, { turnId: turnId || targetTask.taskId, round });
 
     if (!toolCalls.length) {
       const candidateReply = String(detail?.text || "").trim();
       const gated = await enforceExecutionEvidence({ env, task: targetTask, reply: candidateReply, afterSeq: turnStartSeq });
-      finalReply = gated.reply;
+      finalReply = narration && gated.reply && !gated.reply.startsWith(narration)
+        ? narration + "\n\n" + gated.reply
+        : gated.reply;
       evidenceMeta = { blocked: gated.blocked, reason: gated.reason, evidence: gated.evidence };
       break;
     }
 
     if (!mountEventEmitted && toolCache.status !== "hit") { mountEventEmitted = true; await emitThreadEvents(env, targetTask, [{ type: "tool.mounted", data: { count: allTools.length, tools: allTools.slice(0, 40).map((t) => t.name), cache: toolCache.status, advertisedCount: mountDiagnostics.advertisedCount, mountedCount: mountDiagnostics.mountedCount, duplicateTools: mountDiagnostics.duplicateTools, filteredTools: mountDiagnostics.filteredTools, missingRequired: mountDiagnostics.missingRequired } }]); }
     messages.push({ role: "assistant", content: detail?.text || "", tool_calls: toolCalls });
+    const toolStartedMs = Date.now();
     const groups = foldToolCalls(toolCalls);
     for (const group of groups) {
       const call = group.call;
@@ -289,6 +311,7 @@ export async function runChatToolLoop({
           toolsMounted: true,
           toolCount: allTools.length, toolCache,
           toolCalls: executedCalls,
+          timing: { ...timing, totalMs: Date.now() - turnStartedMs },
           modelUsed,
           ...boundPayload,
           ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
@@ -327,6 +350,7 @@ export async function runChatToolLoop({
           toolsMounted: true,
           toolCount: allTools.length, toolCache,
           toolCalls: executedCalls,
+          timing: { ...timing, totalMs: Date.now() - turnStartedMs },
           modelUsed,
           ...boundPayload,
           ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
@@ -372,11 +396,16 @@ export async function runChatToolLoop({
         await fanoutDuplicates(group, msgStart, execStart, modelMs);
       }
     }
+    timing.toolMs += Date.now() - toolStartedMs;
+    lastRoundCompleted = !cancelled && !terminalFailure;
     if (cancelled || finalReply) break; if (terminalFailure) {
-      finalReply = terminalFailure;
+      finalReply = narration ? narration + "\n\n" + terminalFailure : terminalFailure;
       break;
     }
   }
+  await deltaQueue.flush();
+  timing.totalMs = Date.now() - turnStartedMs;
+  if (env.TURN_METRICS) env.TURN_METRICS.timing = timing;
 
   if (cancelled) {
     const reply = "任务已停止：Agent 循环与在途工具调用已终止，不再继续执行后续步骤。已有文件改动仍保留在分支中，可从任务面板删除该记录。";
@@ -421,6 +450,7 @@ export async function runChatToolLoop({
     toolCount: allTools.length, toolCache,
     toolCalls: executedCalls,
     ...(evidenceMeta?.blocked ? { evidenceBlocked: true, evidenceReason: evidenceMeta.reason } : {}),
+    timing,
     modelUsed,
     ...boundPayload,
     ...(nextBoundPr ? { boundPr: nextBoundPr } : {}),

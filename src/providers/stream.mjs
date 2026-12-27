@@ -1,6 +1,6 @@
-import { ProviderHttpError, parseRetryAfterMs } from "./keys.mjs";
+import { ProviderHttpError, parseRetryAfterMs, readUpstreamError } from "./keys.mjs";
 
-export async function consumeEventStream(url, init, { timeoutMs = 60000, signal, onEvent } = {}) {
+export async function consumeEventStream(url, init, { timeoutMs = 60000, signal, onEvent, secrets = [] } = {}) {
   const controller = new AbortController();
   const timeout = Math.min(180000, Math.max(1000, Number(timeoutMs) || 60000));
   let timedOut = false;
@@ -11,7 +11,7 @@ export async function consumeEventStream(url, init, { timeoutMs = 60000, signal,
   let reader;
   try {
     const response = await fetch(url, { ...init, signal: controller.signal });
-    if (!response.ok) throw new ProviderHttpError(response.status, parseRetryAfterMs(response, 0));
+    if (!response.ok) throw new ProviderHttpError(response.status, parseRetryAfterMs(response, 0), null, await readUpstreamError(response, secrets));
     if (!response.headers.get("content-type")?.includes("text/event-stream")) {
       const payload = await response.json();
       await onEvent?.(payload, "event: complete");

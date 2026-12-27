@@ -7,6 +7,7 @@ import {
   normalizeFinishReason,
   normalizeUsage,
   parseRetryAfterMs,
+  readUpstreamError,
 } from "./keys.mjs";
 
 export class GeminiProvider {
@@ -45,6 +46,7 @@ export class GeminiProvider {
       {
         timeoutMs: options.timeoutMs || this.defaultTimeoutMs,
         signal: options.signal,
+        secrets: [this.key],
         onEvent: async (event) => {
           const candidate = event.candidates?.[0] || {};
           for (const part of candidate.content?.parts || []) {
@@ -113,7 +115,7 @@ export class GeminiProvider {
     );
     if (!response.ok) {
       const retryAfterMs = parseRetryAfterMs(response, 0);
-      throw new ProviderHttpError(response.status, retryAfterMs);
+      throw new ProviderHttpError(response.status, retryAfterMs, null, await readUpstreamError(response, [this.key]));
     }
     const result = await response.json();
     const candidate = result?.candidates?.[0] || {};

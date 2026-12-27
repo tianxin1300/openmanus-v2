@@ -7,6 +7,7 @@ import {
   normalizeFinishReason,
   normalizeUsage,
   parseRetryAfterMs,
+  readUpstreamError,
 } from "./keys.mjs";
 
 export class AnthropicProvider {
@@ -42,6 +43,7 @@ export class AnthropicProvider {
     }, {
       timeoutMs: options.timeoutMs || this.defaultTimeoutMs,
       signal: options.signal,
+      secrets: [this.key],
       onEvent: async (event, frame) => {
         const type = frame.split("\n").find(line => line.startsWith("event:"))?.slice(6).trim() || "";
         if (type === "complete") { for (const [index, block] of (event.content || []).entries()) blocks.set(index, block); finishReason = event.stop_reason || finishReason; usage = event.usage || usage; }
@@ -113,7 +115,7 @@ export class AnthropicProvider {
     }, timeoutMs, options.signal || null);
     if (!response.ok) {
       const retryAfterMs = parseRetryAfterMs(response, 0);
-      throw new ProviderHttpError(response.status, retryAfterMs);
+      throw new ProviderHttpError(response.status, retryAfterMs, null, await readUpstreamError(response, [this.key]));
     }
     const result = await response.json();
     const text =

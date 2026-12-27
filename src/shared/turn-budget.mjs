@@ -50,11 +50,18 @@ async function countedFetch(input, init) {
   const model = llmModel(url, init);
   consumeExternal(turn, model ? "model_provider" : "fetch");
   if (model) {
-    const attempt = { model, outcome: "network" };
+    const attemptStartedMs = Date.now();
+    const attempt = { model, outcome: "network", status: null, errorCode: null, ms: null, ttftMs: null };
     turn.attempts.push(attempt);
     try {
       const response = await originalFetch.call(globalThis, input, init);
+      // Headers back = first-byte proxy at the fetch layer; the router
+      // records the true first-token time per attempt.
+      attempt.ttftMs = Date.now() - attemptStartedMs;
+      attempt.ms = attempt.ttftMs;
+      attempt.status = response.status;
       attempt.outcome = response.ok ? "ok" : String(response.status);
+      attempt.errorCode = response.ok ? null : String(response.status);
       if (response.ok) turn.lastSuccessfulModel = model;
       if (response.ok && model.startsWith("ep-")) {
         const data = await response.clone().json().catch(() => null);
@@ -62,7 +69,9 @@ async function countedFetch(input, init) {
       }
       return response;
     } catch (error) {
-      if (/timeout|abort/i.test(String(error?.name) + String(error?.message))) attempt.outcome = "timeout";
+      attempt.ms = Date.now() - attemptStartedMs;
+      if (/timeout|abort/i.test(String(error?.name) + String(error?.message))) { attempt.outcome = "timeout"; attempt.errorCode = "timeout"; }
+      else attempt.errorCode = "network";
       throw error;
     }
   }

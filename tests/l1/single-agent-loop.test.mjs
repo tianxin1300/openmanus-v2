@@ -102,9 +102,15 @@ test("acceptance 1: '查一下 PR #94 状态' calls get_pr directly with no clar
       provider: "stub", model: "s1", lastUsed: { provider: "stub", model: "s1" },
       async completeDetailed(messages, opts) {
         round++;
+        if (round === 1) {
+          assert.ok(opts.tools.some((t) => t.name === "get_pr"));
+          assert.ok(opts.tools.some((t) => t.name === "workspace_exec"));
+          return { text: "", tool_calls: [{ id: "tc-94", name: "get_pr", arguments: { repo: REPO, pr_number: 94 } }] };
+        }
+        // Non-explicit read-only round: no slimming — tools stay mounted and
+        // tokens are uncapped so multi-step investigation can continue.
         assert.ok(opts.tools.some((t) => t.name === "get_pr"));
-        assert.ok(opts.tools.some((t) => t.name === "workspace_exec"));
-        if (round === 1) return { text: "", tool_calls: [{ id: "tc-94", name: "get_pr", arguments: { repo: REPO, pr_number: 94 } }] };
+        assert.equal(opts.maxTokens, undefined);
         assert.ok(messages.some((m) => m.role === "tool" && m.content.includes("align log_search")));
         return { text: "PR #94 已合并关闭（align log_search）。", tool_calls: [] };
       },
@@ -144,9 +150,10 @@ test("acceptance 2: '跑一下 git branch --show-current' runs read-only on main
     },
     provider: {
       provider: "stub", model: "s1", lastUsed: { provider: "stub", model: "s1" },
-      async completeDetailed(messages) {
+      async completeDetailed(messages, opts) {
         round++;
-        if (round === 1) return { text: "", tool_calls: [{ id: "tc-br", name: "workspace_exec", arguments: { commands: ["git branch --show-current"] } }] };
+        // Explicit command: round 0 is server-synthesized, model only reports.
+        assert.equal(opts.tools, undefined);
         const toolMsg = messages.find((m) => m.role === "tool");
         assert.ok(toolMsg && toolMsg.content.includes("main"));
         return { text: "当前分支是 main。", tool_calls: [] };

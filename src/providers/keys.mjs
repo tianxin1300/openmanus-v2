@@ -114,11 +114,44 @@ export async function fetchWithTimeout(url, init = {}, timeoutMs = DEFAULT_PROVI
 }
 
 export class ProviderHttpError extends Error {
-  constructor(status, retryAfterMs = null, code = null) {
+  constructor(status, retryAfterMs = null, code = null, upstream = null) {
     super(code || "provider_http_" + status);
     this.name = "ProviderHttpError";
     this.status = status;
     this.retryAfterMs = retryAfterMs;
+    // Sanitized upstream error code/message (never the raw body, never a key).
+    this.upstreamCode = upstream?.code || null;
+    this.upstreamMessage = upstream?.message || null;
+  }
+}
+
+export function sanitizeUpstreamText(raw, secrets = []) {
+  let out = String(raw ?? "");
+  for (const secret of secrets) {
+    if (secret && String(secret).length >= 4) out = out.split(String(secret)).join("[redacted]");
+  }
+  out = out.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]");
+  out = out.replace(/\b(?:sk|gsk|xai)-[A-Za-z0-9_-]{8,}\b/g, "[redacted]");
+  return out.replace(/\s+/g, " ").trim().slice(0, 200);
+}
+
+// Read an upstream error body once and reduce it to {code, message}, each
+// sanitized and truncated. The raw body is never propagated.
+export async function readUpstreamError(response, secrets = []) {
+  try {
+    const text = await response.text();
+    if (!text) return null;
+    try {
+      const parsed = JSON.parse(text);
+      const err = parsed?.error && typeof parsed.error === "object" ? parsed.error : parsed;
+      const code = sanitizeUpstreamText(err?.code ?? err?.type ?? err?.status ?? "", secrets).slice(0, 64);
+      const message = sanitizeUpstreamText(err?.message ?? "", secrets);
+      if (code || message) return { code: code || null, message: message || null };
+    } catch { /* fall through to plain text */ }
+    const message = sanitizeUpstreamText(text, secrets);
+    return message ? { code: null, message } : null;
+  } catch {
+    return null;
   }
 }
 

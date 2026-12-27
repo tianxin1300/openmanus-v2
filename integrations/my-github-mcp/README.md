@@ -207,3 +207,4 @@ The Runner writes `STREAM_BATCHES_SENT` only for successfully delivered non-empt
 The terminal `exec.finished` event and `workspace_exec` result expose `streamBatches` / `stream_batches`; this is the count of successfully delivered non-empty event batches, not sequence numbers or empty heartbeats.
 
 Explicit exec enforcement: explicit command requests force a real workspace_exec call every turn; read-only results are never reused across turns.
+<!-- source_sha alignment 2026-12-27 devin-output -->

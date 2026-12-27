@@ -199,20 +199,10 @@ export function getProvider(env = {}, options = {}) {
   if (!groups.length) {
     throw new Error("provider_key_missing:" + primary + ":AI_API_KEY_required");
   }
-  const hasPoolEnv = FAILOVER_ORDER.some((name) =>
-    (PROVIDER_KEY_ENV_NAMES[name] || []).some((envName) => parseKeys(env[envName]).length > 0)
-  );
-  const singlePrimaryKey =
-    groups.length === 1 && groups[0].provider === primary && groups[0].keys.length === 1;
-  if (singlePrimaryKey && !hasPoolEnv && !options.forceRouter && !options.preferredProvider && options.rotateKeysOn429 !== false && !Array.isArray(options.providerOrder) && options.longDoc !== true) {
-    const model =
-      typeof options.preferredModel === "string" && options.preferredModel.trim()
-        ? options.preferredModel.trim()
-        : typeof env.AI_MODEL === "string" && env.AI_MODEL.trim()
-          ? env.AI_MODEL.trim()
-          : undefined;
-    return createClientFor(primary, groups[0].keys[0], model);
-  }
+  // Always route through ResilientProvider, even with a single key: its
+  // completeDetailed drives completeStreamDetailed + onToken, while a bare
+  // client short-circuited streaming (onToken never fired) and skipped
+  // stickiness / negative-cache / first-token failover.
   return new ResilientProvider(groups, options);
 }
 

@@ -59,6 +59,7 @@ export async function handleChat(request, env, user, options = {}) {
     }
     if (/^chat-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestedThreadId) && typeof options.ensureConversation === "function") {
       const ensured = await options.ensureConversation(requestedThreadId, message, body.turnId);
+      if (ensured?.kind === "queued") return json({ kind: "queued", queued: true, threadId: requestedThreadId, turnId: body.turnId || null, pendingTurnId: ensured.pendingTurnId || null, reply: "还在跑，你这条已排队，跑完接着回。" }, 202);
       if (ensured !== true) return json({ error: ensured?.error || "policy_denied" }, ensured?.status || 403);
     }
     const loaded = await getTaskRecord(env, user.userId, repo, requestedThreadId);
