@@ -87,7 +87,7 @@ test("tools/list declares 78 tools with strict schemas and includes blob upload 
   assert.equal(res.status, 200);
   const data = await res.json();
   const tools = data.result?.tools || [];
-  assert.equal(tools.length, 78, "must expose all 78 tools");
+  assert.equal(tools.length, 79, "must expose all 79 tools");
 
   const names = new Set(tools.map((t) => t.name));
   for (const required of [
