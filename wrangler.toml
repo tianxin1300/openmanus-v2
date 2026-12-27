@@ -49,8 +49,6 @@ GITHUB_APP_CALLBACK_URL = "https://openmanus-v2.tianxinyuan881.workers.dev/api/g
 
 RUNNER_ACCESS_SERVICE_NAME = "openmanus-runner"
 [observability]
-enabled = true
-head_sampling_rate = 1
 redact_query_string = true
 
 [observability.logs]
