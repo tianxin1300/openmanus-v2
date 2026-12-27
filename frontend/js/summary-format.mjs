@@ -76,7 +76,10 @@ export function runtimeLabel(state, nowMs = Date.now()) {
   const firstStepMs = (state?.steps || []).reduce((m, st) => (Number.isFinite(st.startedAt) && st.startedAt < m ? st.startedAt : m), Infinity);
   const start = Number.isFinite(state?.turnStartedAt) ? state.turnStartedAt : (Number.isFinite(firstStepMs) ? firstStepMs : Date.parse(state.createdAt || ""));
   if (!Number.isFinite(start)) return "";
-  const end = state.finishedAt && !isAwaitingApproval(state.status) ? Date.parse(state.finishedAt) : nowMs;
+  // Same per-turn end as formatWorkSummaryText: the turn's last event /
+  // completion (turnFinishedAt), not a provisional finishedAt seed.
+  const end = state.finishedAt && !isAwaitingApproval(state.status)
+    ? (Number.isFinite(state.turnFinishedAt) ? state.turnFinishedAt : Date.parse(state.finishedAt)) : nowMs;
   const seconds = Math.max(0, Math.round((end - start) / 1000));
   const text = seconds >= 60 ? `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, "0")}s` : `${seconds}s`;
   if (isAwaitingApproval(state.status)) return t("bgAwaitingApproval", { time: text });

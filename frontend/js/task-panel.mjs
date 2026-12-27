@@ -38,7 +38,8 @@ function finalizeRunningSteps(state, endMs) {
     s.finishedAt = endMs;
     if (s.durationMs === null && s.startedAt) s.durationMs = Math.max(0, endMs - s.startedAt);
   }
-  state.turnFinishedAt = endMs;
+  // Monotonic: stale summary ends never shrink below the last event.
+  state.turnFinishedAt = Number.isFinite(state.turnFinishedAt) ? Math.max(state.turnFinishedAt, endMs) : endMs;
 }
 function upsertStep(state, key, patch) {
   let step = state.steps.find((item) => item.key === key);
@@ -113,6 +114,10 @@ export function reduceTaskEvent(state, event) {
   state.lastSeq = event.seq;
   const data = event.data || {}, call = toolCallIdOf(data), atMs = Date.parse(event.at || "") || Date.now();
   state._eventAtMs = atMs;
+  // Turn bounds from this turn's own events (earlier resetTurn origin
+  // wins via min): replay rebuilds first-at -> last-at, never a stale seed.
+  state.turnStartedAt = Number.isFinite(state.turnStartedAt) ? Math.min(state.turnStartedAt, atMs) : atMs;
+  state.turnFinishedAt = Number.isFinite(state.turnFinishedAt) ? Math.max(state.turnFinishedAt, atMs) : atMs;
   if (event.type === "exec.started") {
     const commands = Array.isArray(data.commands) ? data.commands : [];
     state.execCommandCounts[call] = commands.length;
@@ -153,6 +158,7 @@ export function reduceTaskEvent(state, event) {
   } else if (event.type === "status") {
     state.status = data.to || state.status;
     state.finishedAt = isPanelFinished(state.status, state.deployStatus, state.lastTurnStatus) ? (event.at || new Date().toISOString()) : null;
+    state._finishedAtProvisional = !event.at && Boolean(state.finishedAt);
     if (state.finishedAt) finalizeRunningSteps(state, atMs);
   } else if (event.type === "step") {
     upsertStep(state, `step:${data.id}`, { toolCallId: call, title: data.title || t("bgStepFallback"), status: data.status || "pending", durationMs: data.durationMs ?? null, durationSource: "step", startedAt: atMs });
@@ -160,8 +166,11 @@ export function reduceTaskEvent(state, event) {
     const done = data.status === "completed" && (data.conclusion || "success") === "success";
     if (event.type === "deploy") {
       state.deployStatus = data.status || state.deployStatus;
-      if (state.deployStatus === "pending") state.finishedAt = null;
-      else if (isPanelFinished(state.status, state.deployStatus, state.lastTurnStatus)) state.finishedAt = event.at || state.finishedAt || new Date().toISOString();
+      if (state.deployStatus === "pending") { state.finishedAt = null; state._finishedAtProvisional = false; }
+      else if (isPanelFinished(state.status, state.deployStatus, state.lastTurnStatus)) {
+        if (event.at) { state.finishedAt = event.at; state._finishedAtProvisional = false; }
+        else if (!state.finishedAt) { state.finishedAt = new Date().toISOString(); state._finishedAtProvisional = true; }
+      }
     }
     upsertStep(state, event.type, {
       toolCallId: call, title: t(event.type === "ci" ? "bgCi" : "bgDeploy", { status: locCi(data.conclusion || data.status) }),
@@ -276,11 +285,21 @@ export function applyTaskSummary(state, summary = {}) {
     pushUniqueLines(state.systemLogs, [state.streamWarning]);
   }
   if (isPanelFinished(state.status, state.deployStatus, state.lastTurnStatus)) {
-    state.finishedAt = state.finishedAt || summary.updatedAt || new Date().toISOString();
-    const rawEnd = Date.parse(state.finishedAt) || Date.now(); finalizeRunningSteps(state, Number.isFinite(state.turnStartedAt) ? Math.max(state.turnStartedAt, rawEnd) : rawEnd);
+    // Only updatedAt / event-set finishedAt is a real completion time;
+    // an invented now (track before replay) must not seed the timer.
+    // Provisional finishedAt only marks done until events/updatedAt.
+    const authoritativeEndMs = Date.parse(summary.updatedAt || (state._finishedAtProvisional ? "" : state.finishedAt) || "");
+    if (Number.isFinite(authoritativeEndMs)) {
+      if (state._finishedAtProvisional || !state.finishedAt || authoritativeEndMs > Date.parse(state.finishedAt)) state.finishedAt = new Date(authoritativeEndMs).toISOString();
+      state._finishedAtProvisional = false;
+    } else if (!state.finishedAt) { state.finishedAt = new Date().toISOString(); state._finishedAtProvisional = true; }
+    const knownEndMs = Number.isFinite(authoritativeEndMs) ? authoritativeEndMs : state.turnFinishedAt;
+    finalizeRunningSteps(state, Math.max(state.turnStartedAt || 0, Number.isFinite(knownEndMs) ? knownEndMs : Date.now()));
+    if (!Number.isFinite(knownEndMs)) state.turnFinishedAt = null; // end still unknown; events will set it
   } else {
     state.finishedAt = null;
     state.turnFinishedAt = null;
+    state._finishedAtProvisional = false;
   }
   return state;
 }
@@ -396,7 +415,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     state.steps = []; state.lines = []; state.systemLogs = []; state.streamWarning = null;
     state.execCommandCounts = {}; state.startedCommandKeys = {}; state.seenLogBatches = new Set();
     state.turnStartedAt = startedAt; state.turnFinishedAt = null;
-    state.finishedAt = null; state.status = "RUNNING"; state.lastTurnStatus = "running";
+    state.finishedAt = null; state._finishedAtProvisional = false; state.status = "RUNNING"; state.lastTurnStatus = "running";
     state.streamingText = ""; state.streamingRound = 0; state.streamingOffset = 0; state.diffStats = null;
     openState.delete(keyOf(taskId, turnId)); openStepsByKey.delete(keyOf(taskId, turnId));
     hosts.delete(keyOf(taskId, turnId));

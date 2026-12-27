@@ -74,7 +74,7 @@
       "reason": "Instrument step duration display and task timing summary in task card progress view"
     },
     "frontend/js/task-panel.mjs": {
-      "currentMainSha256": "2f2b7725dba6ef9289d7635d40e642ed1389654bdd023c894bed7613043606d2",
+      "currentMainSha256": "10a5d84bd192454f437c2ab83b54f9a65ad41ad60bbb6d49763a4c9cec381218",
       "baselineSha256": "0a648431b1aa8047e4b9dde7083d6ccf8522ce9d70f0776f7ce7198ae8027057",
       "reason": "Approved deviation: running-task stop button wired to cancel API, clear-finished button, and stale-recovered tasks are tracked so their streamWarning remains visible"
     },
@@ -120,7 +120,7 @@
       "reason": "发送队列抽取：运行中提交的消息排队不丢、保留原 turnId 在本轮结束后自动发出，加载中未接受时保留输入文本"
     },
     "frontend/js/summary-format.mjs": {
-      "currentMainSha256": "429ab9dd332aa46f1ffe3f878c7177dc409b560ba22b2b2dd7ce848bd770c768",
+      "currentMainSha256": "94f9349412e2f89d1c71e8d8e0db10fc509823569afd6f54d668781903a85866",
       "baselineSha256": null,
       "reason": "Devin-style summary line formatting extracted from task-panel (per-turn summary rows)"
     }
