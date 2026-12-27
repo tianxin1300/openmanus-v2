@@ -35,7 +35,7 @@ function emit(type, data) {
   process.stdout.write(JSON.stringify({ type, data: JSON.parse(redactLogText(JSON.stringify(data))) }) + "\n");
 }
 function git(args) {
-  return spawnSync("git", ["-C", workspaceDir, ...args], {
+  return spawnSync("git", args, {
     cwd: workspaceDir,
     encoding: "utf8",
     env: process.env,

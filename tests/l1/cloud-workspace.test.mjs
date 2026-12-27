@@ -210,6 +210,13 @@ test("Workspace Runner consumes structured argv and isolates write credentials f
   assert.match(commandStep, /GITHUB_TOKEN: ""/);
   assert.match(commandStep, /ACTIONS_RUNTIME_TOKEN: ""/);
   assert.match(commandStep, /sudo -u nobody/);
+  assert.match(commandStep, /cd "\$WORKSPACE_DIR"/);
+  assert.match(commandStep, /test -r "\$WORKSPACE_DIR" && test -x "\$WORKSPACE_DIR"/);
+  assert.match(commandStep, /test -r "\$WORKSPACE_DIR\/\.git\/HEAD"/);
+  assert.match(commandStep, /GIT_CONFIG_KEY_0=safe\.directory/);
+  assert.match(commandStep, /git -c safe\.directory="\$WORKSPACE_DIR" branch --show-current/);
+  assert.doesNotMatch(commandStep, /git -c safe\.directory="\$WORKSPACE_DIR" -C/);
+  assert.match(commandStep, /sudo chmod o\+rx "\$WORKSPACE_PARENT"/);
   assert.doesNotMatch(commandStep, /split\(\/\\s\+\//);
   assert.match(workflow, /persist-credentials: false/);
   assert.match(workflow, /runner_repository_input_mismatch/);

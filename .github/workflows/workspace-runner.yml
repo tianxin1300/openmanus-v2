@@ -243,7 +243,7 @@ jobs:
           while [[ "$WORKSPACE_PARENT" != "/" ]]; do
             WORKSPACE_PARENT_PATHS+=("$WORKSPACE_PARENT")
             WORKSPACE_PARENT_MODES+=("$(stat -c '%a' "$WORKSPACE_PARENT")")
-            sudo chmod o+x "$WORKSPACE_PARENT"
+            sudo chmod o+rx "$WORKSPACE_PARENT"
             WORKSPACE_PARENT="$(dirname "$WORKSPACE_PARENT")"
           done
           restore_workspace_parent_modes() {
@@ -364,8 +364,10 @@ jobs:
             set -euo pipefail
             cd "$WORKSPACE_DIR"
             test "$(pwd -P)" = "$(realpath "$WORKSPACE_DIR")"
+            test -r "$WORKSPACE_DIR" && test -x "$WORKSPACE_DIR"
+            test -r "$WORKSPACE_DIR/.git/HEAD" && test -r "$WORKSPACE_DIR/.git/config"
             stat -c "workspace_access_ok mode=%a owner=%U:%G" "$WORKSPACE_DIR"
-            git -c safe.directory="$WORKSPACE_DIR" -C "$WORKSPACE_DIR" branch --show-current
+            git -c safe.directory="$WORKSPACE_DIR" branch --show-current
             exec node "$WORKSPACE_DIR/scripts/runner-execute-sandbox.mjs"
           ' 2>"$RUNNER_TEMP/workspace-exec-sandbox.stderr" | STREAM_DIR="$STREAM_DIR" node "$STREAM_DIR/streamer.mjs"
           EXEC_STATUS=${PIPESTATUS[0]}
