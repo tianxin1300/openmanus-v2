@@ -247,7 +247,6 @@ jobs:
           let queue = [], seq = 0, failures = 0, sending = Promise.resolve();
           const flush = () => {
             if (!token || failures >= 5) { queue = []; return sending; }
-            if (!queue.length) return sending;
             const events = queue.splice(0, 100), batchSeq = ++seq;
             sending = sending.then(async () => {
               for (let attempt = 0; attempt < 3; attempt++) {
