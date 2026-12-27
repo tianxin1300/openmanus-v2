@@ -1,4 +1,4 @@
-import { createTaskRecord, deleteTaskRecord, getTaskRecord, listTaskRecords, removeTaskIndexEntry, summarizeTask, updateTaskRecord, upsertTaskRecord } from "../workflow/task-store.mjs";
+import { createTaskRecord, deleteTaskRecord, diagnoseTaskRecords, getTaskRecord, listTaskRecords, removeTaskIndexEntry, summarizeTask, updateTaskRecord, upsertTaskRecord } from "../workflow/task-store.mjs";
 import { evaluatePolicy, assertPolicyBinding } from "../policy/index.mjs";
 import { bindExecutionContext, createExecutionEnvelope, deriveCorrelationId } from "../contracts/v1/execution-context.mjs";
 import { auditFor } from "../audit/index.mjs";
@@ -77,6 +77,21 @@ export async function owned(id, url, env, user, capability, { requireRepositoryA
     return { error: json({ error: "task_not_found" }, 404) };
   }
   return { task, repo, resource };
+}
+
+export async function diagnoseTaskIndex(url, env, user) {
+  const repo = url.searchParams.get("repo") || "";
+  if (!repo) return json({ error: "repo_required" }, 400);
+  if (user.actorType !== "user") return json({ error: "user_identity_required" }, 403);
+  const access = await threadListAccess(env, user, repo);
+  if (!access.ok) return json({ error: access.reason, message: access.message || "仓库历史记录读取权限校验未通过。" }, access.status || 403);
+  const resource = { tenantId: user.userId, projectId: repo, resourceId: "__index__" };
+  if (!authorize(user, "task:read", resource).allowed) return json({ error: "policy_denied" }, 403);
+  try {
+    return json({ repo, readOnly: true, ...(await diagnoseTaskRecords(env, user.userId, repo)) });
+  } catch (error) {
+    return json({ error: "task_diagnostics_unavailable", message: humanizeToolError(error, { repo }).humanMessage }, 503);
+  }
 }
 
 export async function listTasks(url, env, user) {
