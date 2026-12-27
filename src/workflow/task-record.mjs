@@ -142,6 +142,30 @@ export class TaskRecord {
       const stored = await this.publish(Array.isArray(body?.events) ? body.events : []);
       return Response.json({ appended: stored.length, lastSeq: stored.at(-1)?.seq ?? null });
     }
+    if (url.pathname.endsWith("/branch-lock/acquire") || url.pathname.endsWith("/branch-lock/heartbeat") || url.pathname.endsWith("/branch-lock/release")) {
+      const body = await request.json().catch(() => ({}));
+      const valid = typeof body.userId === "string" && body.userId && typeof body.repo === "string" && /^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$/.test(body.repo) && typeof body.taskId === "string" && body.taskId && typeof body.branch === "string" && /^code\\/[A-Za-z0-9._/-]{1,160}$/.test(body.branch) && !body.branch.split("/").some((part) => !part || part === "." || part === "..") && typeof body.leaseId === "string" && /^[A-Za-z0-9._:-]{8,160}$/.test(body.leaseId);
+      if (!valid) return Response.json({ error: "branch_lock_identity_invalid" }, { status: 400 });
+      const now = Date.now(), current = await this.state.storage.get("branchOwnerLease");
+      const sameOwner = current && current.userId === body.userId && current.repo === body.repo && current.taskId === body.taskId && current.branch === body.branch && current.leaseId === body.leaseId;
+      if (url.pathname.endsWith("/branch-lock/release")) {
+        if (!sameOwner) return Response.json({ error: "branch_lock_owner_mismatch" }, { status: 409 });
+        await this.state.storage.delete("branchOwnerLease");
+        await this.state.storage.deleteAlarm?.();
+        return Response.json({ ok: true, released: true });
+      }
+      if (url.pathname.endsWith("/branch-lock/heartbeat")) {
+        if (!sameOwner || !Number.isFinite(current.expiresAt) || current.expiresAt <= now) return Response.json({ error: "branch_lock_lease_expired" }, { status: 409 });
+      } else if (current && current.expiresAt > now && !sameOwner) {
+        return Response.json({ error: "branch_lock_owned_by_another_task" }, { status: 409 });
+      }
+      const ttlMs = Number(body.ttlMs);
+      if (!Number.isSafeInteger(ttlMs) || ttlMs < 10000 || ttlMs > 120000) return Response.json({ error: "branch_lock_ttl_invalid" }, { status: 400 });
+      const lease = { userId: body.userId, repo: body.repo, taskId: body.taskId, branch: body.branch, leaseId: body.leaseId, expiresAt: now + ttlMs };
+      await this.state.storage.put("branchOwnerLease", lease);
+      await this.state.storage.setAlarm?.(lease.expiresAt);
+      return Response.json({ ok: true, ...lease });
+    }
     if (url.pathname.endsWith("/claim/pointer")) {
       const body = await request.json().catch(() => ({}));
       if (!body?.userId || !body?.tenantKey || !body?.claimId || !body?.repo || !body?.taskId || !body?.toolCallId) {
