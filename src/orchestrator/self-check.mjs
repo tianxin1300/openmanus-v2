@@ -41,9 +41,11 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
     return json({ ok: false, code: "self_check_repo_unconfigured" }, 503);
   }
-  const suffix = [...crypto.getRandomValues(new Uint8Array(6))]
-    .map((b) => b.toString(16).padStart(2, "0")).join("");
-  const taskId = "sc" + suffix.slice(0, 10);
+  const uuid = crypto.randomUUID();
+  const suffix = uuid.replace(/-/g, "").slice(0, 12);
+  // Same chat-<uuid> shape as real conversations: the dispatch relay
+  // rejects any other task_id form (relay_task_id_invalid).
+  const taskId = "chat-" + uuid;
   const branch = taskBranchName(taskId);
   const path = "docs/self-check-" + suffix + ".md";
   const user = { userId: "self-check", actorId: "self-check", actorType: "service", authnMethod: "service-token" };

@@ -67,7 +67,8 @@ test("self-check runs approved-write path, records segments, cleans branch", asy
   const body = await response.json();
   assert.equal(body.ok, true);
   assert.equal(body.repo, REPO);
-  assert.match(body.branch, /^code\/task-sc[0-9a-f]{10}$/);
+  assert.match(body.branch, /^code\/task-[0-9a-f]{12}$/);
+  assert.match(seen[0].task.taskId, /^chat-[0-9a-f-]{36}$/);
   assert.equal(body.after_sha, "b".repeat(40));
   assert.deepEqual(body.segments.map((s) => s.segment), [
     "create_task_record",

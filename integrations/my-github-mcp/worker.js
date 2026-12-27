@@ -819,6 +819,13 @@ async function dispatchThroughRelay(env, context, targetWorkflow, targetRef, tar
       await new Promise(resolve => setTimeout(resolve, 750));
     }
   }
+  // Wait for the relay verdict before hunting for the target run: a relay
+  // rejection (bad task_id, scope denial) otherwise surfaces only as a
+  // three-minute runner-claim timeout on the caller side.
+  for (let i = 0; i < 40 && relayRun && relayRun.status !== "completed"; i++) {
+    await new Promise(resolve => setTimeout(resolve, 750));
+    relayRun = await findRun(context.installation_token, repo, RELAY, context.request_id, "main") || relayRun;
+  }
   const targetBranchFilter = /^[0-9a-f]{40}$/i.test(targetRef) ? "" : targetRef;
   for (let i = 0; i < 8; i++) {
     targetRun = await findRun(context.installation_token, repo, targetWorkflow, context.request_id, targetBranchFilter);
