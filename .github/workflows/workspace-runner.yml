@@ -161,6 +161,8 @@ jobs:
         if: inputs.patch_blob_sha != ''
         env:
           PATCH_BLOB_SHA: ${{ inputs.patch_blob_sha }}
+          TARGET_BRANCH: ${{ inputs.branch }}
+          READ_ONLY: ${{ inputs.read_only }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
