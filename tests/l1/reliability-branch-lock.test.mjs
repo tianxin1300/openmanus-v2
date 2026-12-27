@@ -127,6 +127,7 @@ test("branch owner lease has a bounded TTL, heartbeat extends it, and an expired
     const release = await post("/branch-lock/release", takeoverOwner);
     assert.equal(release.status, 200);
     assert.equal(await storage.get("branchOwnerLease"), undefined);
+    assert.equal(storage.getAlarm(), null, "explicit release must clear the expiry alarm");
   } finally {
     Date.now = originalNow;
   }
