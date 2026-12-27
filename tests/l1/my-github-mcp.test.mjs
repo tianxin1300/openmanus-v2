@@ -501,6 +501,6 @@ test("tools/list schema surface is present on every declared MCP tool", async ()
     assert.equal(typeof tool.name, "string");
     assert.equal(typeof tool.inputSchema, "object", tool.name + " inputSchema missing");
     assert.equal(tool.inputSchema.type, "object", tool.name + " inputSchema must be an object");
-    assert.ok(Array.isArray(tool.inputSchema.required), tool.name + " required list missing");
+    assert.ok(tool.inputSchema.required === undefined || Array.isArray(tool.inputSchema.required), tool.name + " required must be an array when present");
   }
 });

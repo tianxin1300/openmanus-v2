@@ -4,11 +4,14 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { verifyProductionTools, declaredToolNames } from "../verify-production-tools.mjs";
+import { TOOLS } from "../worker.js";
 import { inspectVerificationSecret } from "../manage-verify-secret.mjs";
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const workflow = await readFile(join(directory, "../../../.github/workflows/deploy-mcp-worker.yml"), "utf8");
 const worker = await readFile(join(directory, "../worker.js"), "utf8");
+const operational = await readFile(join(directory, "../operational-tools.js"), "utf8");
+const fullSource = worker + "\n" + operational;
 
 test("stale-secret preflight exposes presence only", async () => {
   const result = await inspectVerificationSecret({
@@ -63,10 +66,10 @@ test("production deployment orders code, stale-secret cleanup, fresh secret, ver
 });
 
 test("tools/list verifier retries transient 401 until the newly provisioned binding propagates", async () => {
-  const names = declaredToolNames(worker);
+  const names = declaredToolNames(fullSource);
   let attempts = 0;
   const report = await verifyProductionTools({
-    source: worker,
+    source: fullSource,
     endpoint: "https://mcp.example.test/mcp",
     token: "fixture-only-token",
     maxAttempts: 3,
@@ -77,13 +80,15 @@ test("tools/list verifier retries transient 401 until the newly provisioned bind
       return new Response(JSON.stringify({
         jsonrpc: "2.0",
         id: "production-tools-list",
-        result: { tools: names.map(name => ({ name })) }
+        result: { tools: TOOLS }
       }), { status: 200, headers: { "content-type": "application/json" } });
     }
   });
   assert.equal(attempts, 2);
-  assert.equal(report.declared_count, 74);
-  assert.equal(report.production_count, 74);
+  assert.equal(report.declared_count, 79);
+  assert.equal(report.production_count, 79);
+  assert.equal(report.schema_compared_count, 79);
+  assert.equal(report.schema_mismatch_count, 0);
 });
 
 test("tools/list verifier fails closed after propagation retry budget is exhausted", async () => {

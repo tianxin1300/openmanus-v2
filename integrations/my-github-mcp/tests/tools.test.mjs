@@ -43,9 +43,11 @@ async function withFetch(handler, fn) {
 test("trusted workflow blob anchor rejects executable tampering that preserves marker strings", async () => {
   const path = ".github/workflows/workspace-runner.yml";
   const source = readFileSync(new URL("../../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
-  const tampered = source.replace('args: ["apply", patchPath]', 'args: ["status"]');
+  const tampered = source.replace('cd "$WORKSPACE_DIR"', 'cd "$RUNNER_TEMP"');
   assert.notEqual(tampered, source);
-  assert.match(tampered, /git apply --check/);
+  assert.match(tampered, /request_id/);
+  const executor = readFileSync(new URL("../../../scripts/runner-execute-sandbox.mjs", import.meta.url), "utf8");
+  assert.match(executor, /git apply --check/);
   assert.match(tampered, /request_id/);
   const gitBlobSha = (content) => createHash("sha1").update("blob " + Buffer.byteLength(content) + "\0").update(content).digest("hex");
   const apiResponse = (content) => json({ encoding: "base64", content: Buffer.from(content).toString("base64"), sha: gitBlobSha(content) });
@@ -592,5 +594,25 @@ test("rerun_failed_jobs invokes the failed-jobs-only endpoint", async () => {
     const result = JSON.parse((await call("rerun_failed_jobs", { run_id: 123 })).result.content[0].text);
     assert.equal(result.requested, true);
     assert.equal(result.run_id, 123);
+  });
+});
+test("trusted Runner executor script anchor rejects executable tampering", async () => {
+  const path = "scripts/runner-execute-sandbox.mjs";
+  const source = readFileSync(new URL("../../../scripts/runner-execute-sandbox.mjs", import.meta.url), "utf8");
+  const tampered = source.replace("command_blocked_by_runner_policy", "command_policy_marker_modified");
+  assert.notEqual(tampered, source);
+  const blobSha = (content) => createHash("sha1").update("blob " + Buffer.byteLength(content) + "\0").update(content).digest("hex");
+  const apiResponse = (content) => json({ encoding: "base64", content: Buffer.from(content).toString("base64"), sha: blobSha(content) });
+  await withFetch(async (url) => {
+    assert.match(String(url), /contents\/scripts\/runner-execute-sandbox\.mjs\?ref=main$/);
+    return apiResponse(source);
+  }, async () => {
+    assert.equal(await repositoryFileSource(GH_TOKEN, REPO, path), source.replace(/\r\n/g, "\n").replace(/\\n/g, "\n"));
+  });
+  await withFetch(async (url) => {
+    assert.match(String(url), /contents\/scripts\/runner-execute-sandbox\.mjs\?ref=main$/);
+    return apiResponse(tampered);
+  }, async () => {
+    await assert.rejects(repositoryFileSource(GH_TOKEN, REPO, path), /trusted_workflow_anchor_mismatch/);
   });
 });
