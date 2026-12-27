@@ -3,7 +3,7 @@ import { validateGitOpsArtifact } from "./git-ops-evidence.mjs";
 import { verifyGitOpsArtifactWithRetry } from "./git-ops-worker-evidence.mjs";
 import { OPERATIONAL_TOOL_NAMES, OPERATIONAL_TOOLS, handleOperationalTool } from "./operational-tools.js";
 import { BlobUploadSession, MAX_BLOB_BYTES } from "./blob-upload-session.mjs";
-import { writeMainWithRecovery } from "./direct-main-write.mjs";
+import { writeMainWithRecovery, selectDirectMainWriteSmoke } from "./direct-main-write.mjs";
 
 const BLOB_UPLOAD_TOOL_NAMES = new Set(["blob_upload_start", "blob_upload_append", "blob_upload_finalize"]);
 function blobUploadOwner(context, repo) {
@@ -420,10 +420,6 @@ async function verifyContext(request, env, toolName, args) {
         (context.expected_branch_sha !== undefined && !/^[0-9a-f]{40}$/.test(String(context.expected_branch_sha))) ||
         (context.internal_workbench === true && context.repo !== configuredDefaultRepo(env)) ||
         (context.reconcile_only !== undefined && typeof context.reconcile_only !== "boolean") ||
-        (context.operation !== undefined && typeof context.operation !== "string") ||
-        (context.smoke_failure_injection !== undefined && typeof context.smoke_failure_injection !== "boolean") ||
-        (context.smoke_failure_injection === true && (toolName !== "direct_main_write" || env?.DIRECT_MAIN_WRITE_SMOKE_TEST_ENABLED !== "true")) ||
-        (toolName === "direct_main_write" && context.operation !== "direct_main_write") ||
         (context.dispatch_scope !== undefined && context.dispatch_scope !== "l4_main_only") ||
         (context.dispatch_scope === "l4_main_only" && (context.operation !== "dispatch_workflow" || context.repo !== configuredDefaultRepo(env)))) throw new Error("gateway_context_invalid");
     const aesKey = await deriveContextAesKey(matches[0], "decrypt");
@@ -1427,8 +1423,7 @@ async function callTool(name, args, context, env) {
           return value.data;
         }
       },
-      smoke: async commitSha => {
-        if (context.smoke_failure_injection === true) return { ok:false, reason:"authorized_smoke_failure_injection" };
+      smoke: selectDirectMainWriteSmoke(context, env, async commitSha => {
         const [ref, commit] = await Promise.all([
           gh("/repos/" + repo + "/git/ref/heads/main", token),
           gh("/repos/" + repo + "/git/commits/" + commitSha, token)
@@ -1439,7 +1434,7 @@ async function callTool(name, args, context, env) {
           return { ok:false, reason:"post_write_integrity_smoke_failed" };
         }
         return { ok:true, main_sha:commitSha, tree_sha:commit.data.tree.sha };
-      }
+      }),
     });
     return { content:[{type:"text",text:JSON.stringify(result)}] };
   }
