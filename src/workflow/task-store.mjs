@@ -183,6 +183,8 @@ export async function diagnoseTaskRecords(env, userId, repo) {
     difference: recordIds.length - indexIds.length,
     missingIndexCount: missingIndexIds.length,
     staleIndexCount: staleIndexIds.length,
+    recordCountComplete: false,
+    recordCountScope: "已登记的 TaskRecord；Worker 无法枚举 Durable Object Namespace，注册目录建立前已丢失索引的孤立记录无法从此接口发现。",
   };
 }
 
