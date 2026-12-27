@@ -48,10 +48,10 @@ function readFallbackStderr() {
 
 let sourceStat;
 try { sourceStat = lstatSync(sourceDir); }
-catch { fallback("runner_result_source_directory_missing", "", readFallbackStderr()); process.exit(0); }
+catch { fallback("runner_result_source_directory_missing", "", readFallbackStderr()); process.exit(1); }
 if (!sourceStat.isDirectory() || sourceStat.isSymbolicLink()) {
   fallback("runner_result_source_directory_invalid", "", readFallbackStderr());
-  process.exit(0);
+  process.exit(1);
 }
 const names = readdirSync(sourceDir);
 const allowed = /^(?:command-\d+-(?:stdout|stderr)\.log|workspace-exec-result\.json)$/;
@@ -75,7 +75,7 @@ try {
   if (!resultFile) throw new Error("runner_result_json_missing");
 } catch (error) {
   fallback(String(error?.message || "runner_result_collection_invalid"), "", readFallbackStderr());
-  process.exit(0);
+  process.exit(1);
 }
 for (const [name, bytes] of collected) {
   const path = join(resultDir, name);

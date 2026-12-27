@@ -228,9 +228,6 @@ jobs:
           RUNNER_USER="$(id -un)"
           RUNNER_GROUP="$(id -gn)"
           SANDBOX_HOME="$(mktemp -d /tmp/workspace-exec.XXXXXX)"
-          cp scripts/runner-log-policy.mjs "$SANDBOX_HOME/runner-log-policy.mjs"
-          chmod 644 "$SANDBOX_HOME/runner-log-policy.mjs"
-          sudo chown nobody:nogroup "$SANDBOX_HOME/runner-log-policy.mjs"
           SANDBOX_RESULT_DIR="$(mktemp -d /tmp/workspace-exec-result.XXXXXX)"
           RESULT_DIR="$RUNNER_TEMP/workspace-exec-result"
           mkdir -p "$RESULT_DIR"
@@ -355,8 +352,13 @@ jobs:
              "READ_ONLY=$READ_ONLY" \
              "TARGET_BRANCH=$TARGET_BRANCH" \
              "PATCH_FILE=$PATCH_FILE" \
-             "RUNNER_LOG_POLICY_PATH=$SANDBOX_HOME/runner-log-policy.mjs" \
-            "RUNNER_TEMP=$SANDBOX_RESULT_DIR"
+             "RUNNER_TEMP=$SANDBOX_RESULT_DIR" \
+            "WORKSPACE_DIR=$GITHUB_WORKSPACE" \
+            "GIT_CONFIG_COUNT=1" \
+            "GIT_CONFIG_KEY_0=safe.directory" \
+            "GIT_CONFIG_VALUE_0=$GITHUB_WORKSPACE" \
+            "GIT_CONFIG_GLOBAL=/dev/null" \
+            "GIT_CONFIG_NOSYSTEM=1"
           set +e
           sudo -u nobody -- /usr/bin/env -i "${SANDBOX_ENV_ARGS[@]}" bash -c '
             set -euo pipefail
