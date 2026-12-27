@@ -1,3 +1,4 @@
+// source_sha alignment: probe summary dedupe
 // source_sha alignment: probe ranking batch
 import { sealSecret } from "./sealed-box.js";
 import { validateGitOpsArtifact } from "./git-ops-evidence.mjs";

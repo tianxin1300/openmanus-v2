@@ -208,11 +208,11 @@ export async function probeModels(env = {}, options = {}) {
 // head. No healthy model means the self-check reports red up front
 // instead of pretending the turn is retestable.
 export async function probeSummary(env = {}, options = {}) {
-  const only = [
+  const only = [...new Map([
     ...TASK_PRIORITY_MODELS,
     { provider: "groq", model: "openai/gpt-oss-120b" },
     { provider: "openrouter", model: "openai/gpt-4o-mini" },
-  ];
+  ].map((entry) => [entry.provider + "/" + entry.model, entry])).values()];
   const report = await probeModels(env, { ...options, only, timeoutMs: options.timeoutMs || 30000 });
   return {
     ok: report.healthyCount > 0,

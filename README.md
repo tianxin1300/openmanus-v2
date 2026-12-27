@@ -1,6 +1,6 @@
 # OpenManus V2
 
-<!-- source_sha alignment: probe ranking batch -->
+<!-- source_sha alignment: probe summary dedupe -->
 
 ## Rollback Instructions
 
