@@ -104,7 +104,7 @@ test("chat and clarify threads persist in TaskRecord without branch, PR, taskId,
     const r1 = await worker.fetch(new Request("https://v2.example/api/chat", {
       method: "POST",
       headers: { "content-type": "application/json", "Cf-Access-Jwt-Assertion": access.jwt },
-      body: JSON.stringify({ message: "解释一下状态机", repo, conversationId: "chat-00000000-0000-4000-8000-000000000412", threadId: "chat-00000000-0000-4000-8000-000000000412" }),
+      body: JSON.stringify({ message: "解释一下状态机", repo, conversationId: "chat-00000000-0000-4000-8000-000000000412", threadId: "chat-00000000-0000-4000-8000-000000000412", turnId: "00000000-0000-4000-8000-000000000411" }),
     }), env);
     const t1 = await r1.clone().text(); assert.equal(r1.status, 200, t1);
     const d1 = await r1.json();
@@ -119,7 +119,7 @@ test("chat and clarify threads persist in TaskRecord without branch, PR, taskId,
     const r2 = await worker.fetch(new Request("https://v2.example/api/chat", {
       method: "POST",
       headers: { "content-type": "application/json", "Cf-Access-Jwt-Assertion": access.jwt },
-      body: JSON.stringify({ message: "再详细一点", repo, threadId: d1.threadId, conversationId: d1.threadId }),
+      body: JSON.stringify({ message: "再详细一点", repo, threadId: d1.threadId, conversationId: d1.threadId, turnId: "00000000-0000-4000-8000-000000000412" }),
     }), env);
     assert.equal(r2.status, 200);
     const d2 = await r2.json();
@@ -296,7 +296,7 @@ test("summarizeTask and restoreTaskThread keep chat threads clean with zero diff
   assert.equal(added[1].meta.modelUsed.model, "m1");
 });
 
-test("provider HTTP failure returns status/body and retains the prewritten user turn plus failed state", async () => {
+test("provider HTTP failure returns a human reply and retains the prewritten user turn plus failed state", async () => {
   const access = await makeAccessFixture();
   const { env, tasks } = makeEnv(access);
   const repo = "tianxin1300/openmanus-v2";
@@ -323,17 +323,21 @@ test("provider HTTP failure returns status/body and retains the prewritten user 
     }), env);
     const responseBody = await response.text();
     console.log("CHAT_DIAGNOSTIC", response.status, responseBody);
-    assert.equal(response.status, 500, responseBody);
-    // Entry layer humanizes machine codes (safeErrorMessage in src/index.mjs):
-    // the provider_http_401 code must not reach the user message. The raw
-    // provider status/errorCode stays in the turn_subrequests attempt log
-    // (turn-budget accounting), not in the reply or the persisted turn.
-    assert.deepEqual(JSON.parse(responseBody), { error: "internal_error", message: "请求失败，请重试。" });
+    assert.equal(response.status, 200, responseBody);
+    // Single humanize boundary in chat-turn: reply and persisted copy are
+    // the same human sentence; provider_http_401 stays in error/logs only.
+    const failure = JSON.parse(responseBody);
+    assert.equal(failure.error, "provider_http_401");
+    assert.match(failure.reply, /模型服务暂时不可用/);
+    assert.match(failure.reply, /已重试 1 次/);
+    assert.equal(failure.reply.includes("provider_"), false);
+    assert.equal(failure.message, failure.reply);
     assert.equal(userWasPersistedBeforeProviderCall, true);
     const record = tasks.objects.get(objectKey)?.storage.map.get("task");
     assert.equal(record.messages.filter((item) => item.turnId === turnId && item.role === "user").length, 1);
     assert.equal(record.messages.find((item) => item.turnId === turnId && item.role === "user")?.deliveryState, "pending");
     assert.equal(record.messages.find((item) => item.turnId === turnId && item.role === "assistant")?.deliveryState, "failed");
     assert.equal(record.lastTurnStatus, "failed");
+    assert.equal(record.messages.find((item) => item.turnId === turnId && item.role === "assistant")?.content, failure.reply);
   } finally { globalThis.fetch = originalFetch; }
 });

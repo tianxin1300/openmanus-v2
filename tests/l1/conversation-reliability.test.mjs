@@ -103,7 +103,7 @@ test("repro: open an existing conversation, send a turn, and keep the same conve
     const response = await handleChatTurn(new Request("https://v2.example.com/api/chat", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "continue this conversation", repo: REPO, conversationId: CHAT_ID, threadId: CHAT_ID }),
+      body: JSON.stringify({ message: "continue this conversation", repo: REPO, conversationId: CHAT_ID, threadId: CHAT_ID, turnId: "00000000-0000-4000-8000-000000000321" }),
     }), env, USER);
     const payload = await response.json();
     assert.equal(payload.threadId || payload.task?.taskId, CHAT_ID, "server must continue the opened conversation");
@@ -239,7 +239,7 @@ test("a missing TaskRecord with a durable catalog pointer is not silently recrea
   assert.equal(registered.status, 200);
   const response = await handleChatTurn(new Request("https://v2.example.com/api/chat", {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ message: "must not fork", repo: REPO, threadId: CHAT_ID, conversationId: CHAT_ID }),
+    body: JSON.stringify({ message: "must not fork", repo: REPO, threadId: CHAT_ID, conversationId: CHAT_ID, turnId: "00000000-0000-4000-8000-000000000322" }),
   }), env, USER);
   assert.equal(response.status, 404);
   assert.equal((await response.json()).error, "thread_not_found");

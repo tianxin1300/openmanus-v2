@@ -96,6 +96,9 @@ test("Retry-After is bounded and provider_all_unavailable lists each provider st
     await assert.rejects(
       () => provider.complete([{ role: "user", content: "hi" }]),
       (err) => {
+        assert.equal(err.code, "provider_all_unavailable");
+        assert.ok(err.attemptCount >= 2, 'attemptCount=' + err.attemptCount);
+        assert.match(err.detail, /groq=429/);
         assert.match(err.message, /^provider_all_unavailable:/);
         assert.match(err.message, /groq=429/);
         assert.match(err.message, /openrouter=503/);
@@ -109,10 +112,10 @@ test("Retry-After is bounded and provider_all_unavailable lists each provider st
       redactAllSecrets("leaked groq-secret-canary and or-secret-canary", env),
       "leaked [redacted] and [redacted]"
     );
-    assert.equal(
-      safeErrorMessage(new Error("err or-secret-canary"), env),
-      "err [redacted]"
-    );
+    const safe = safeErrorMessage(new Error("err or-secret-canary"), env);
+    assert.equal(safe.includes("or-secret-canary"), false);
+    assert.match(safe, /系统未能完成当前操作/);
+    assert.match(safeErrorMessage(Object.assign(new Error("provider_all_unavailable:groq=429"), { code: "provider_all_unavailable", attemptCount: 2 }), env), /已重试 2 次/);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -184,4 +187,34 @@ test("/api/session returns allowedRepos for both email user login and Service To
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("dead model ids are removed from candidates and 410 negative-caches the model", async () => {
+  const { MODEL_CANDIDATES } = await import("../../src/providers/index.mjs");
+  const { clearProviderNegativeCache } = await import("../../src/providers/router.mjs");
+  assert.equal(MODEL_CANDIDATES.gemini.includes("gemini-2.5-flash"), false);
+  assert.equal(MODEL_CANDIDATES.gemini.includes("gemini-2.0-flash"), false);
+  assert.equal(MODEL_CANDIDATES.nvidia.includes("meta/llama-3.3-70b-instruct"), false);
+  assert.equal(MODEL_CANDIDATES.openrouter[0].endsWith(":free"), false);
+  clearProviderNegativeCache();
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  try {
+    globalThis.fetch = async () => { calls += 1; return new Response("gone", { status: 410 }); };
+    const env = { PROVIDER: "nvidia", NVIDIA_KEYS: "nv-key-1" };
+    await assert.rejects(() => getProvider(env, { sleep: async () => {} }).complete([{ role: "user", content: "hi" }]),
+      (err) => err.code === "provider_all_unavailable" && err.attemptCount >= 1);
+    const firstRoundCalls = calls;
+    await assert.rejects(() => getProvider(env, { sleep: async () => {} }).complete([{ role: "user", content: "hi" }]));
+    assert.equal(calls, firstRoundCalls, "410 models are not re-probed next round");
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearProviderNegativeCache();
+  }
+});
+
+test("gemini thought signature is captured and echoed in tool history", async () => {
+  const { normalizeGeminiToolCalls } = await import("../../src/providers/tools-support.mjs");
+  const calls = normalizeGeminiToolCalls({ content: { parts: [{ functionCall: { name: "workspace_exec", args: { commands: ["git status"] } }, thoughtSignature: "sig-123" }] } });
+  assert.equal(calls[0].thought_signature, "sig-123");
 });

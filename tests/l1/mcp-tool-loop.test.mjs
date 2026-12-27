@@ -212,8 +212,8 @@ test("runChatToolLoop treats workspace_exec failure as terminal without retrying
   assert.equal(res.status, 200);
   assert.equal(modelRounds, 1);
   assert.equal(execCalls, 1);
-  assert.match(body.reply, /workspace_exec 执行失败/);
-  assert.match(body.reply, /request_id_mismatch/);
+  assert.match(body.reply, /这条命令没跑成功/);
+  assert.equal(body.reply.includes('request_id_mismatch'), false, 'raw code stays in summary/logs, not reply body');
   assert.equal(body.toolCalls.length, 1);
   assert.equal(body.toolCalls[0].ok, false);
 });

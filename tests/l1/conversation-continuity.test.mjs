@@ -91,7 +91,7 @@ test("first-turn GitHub validation failure keeps the pre-created conversation an
   const response = await handleChatTurn(new Request("https://v2.example.com/api/chat", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ message: "首条消息", repo: REPO, conversationId, threadId: conversationId }),
+    body: JSON.stringify({ message: "首条消息", repo: REPO, conversationId, threadId: conversationId, turnId: "00000000-0000-4000-8000-000000000123" }),
   }), env, USER);
   assert.equal(response.status, 503);
   const record = await getTaskRecord(env, USER.userId, REPO, conversationId);

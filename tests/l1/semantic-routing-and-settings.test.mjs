@@ -105,7 +105,7 @@ test("semantic routing: plain chat Q&A returns pure text with no branch, task, o
     const res = await worker.fetch(new Request("https://v2.example/api/chat", {
       method: "POST",
       headers: { "content-type": "application/json", "Cf-Access-Jwt-Assertion": access.jwt },
-      body: JSON.stringify({ message: "解释一下 Durable Object 是什么", repo: "tianxin1300/openmanus-v2", conversationId: "chat-00000000-0000-4000-8000-000000000413", threadId: "chat-00000000-0000-4000-8000-000000000413" }),
+      body: JSON.stringify({ message: "解释一下 Durable Object 是什么", repo: "tianxin1300/openmanus-v2", conversationId: "chat-00000000-0000-4000-8000-000000000413", threadId: "chat-00000000-0000-4000-8000-000000000413", turnId: "00000000-0000-4000-8000-000000000413" }),
     }), env);
     assert.equal(res.status, 200);
     const data = await res.json();
@@ -132,7 +132,7 @@ test("single agent loop: ambiguous request gets contextual reply in 1 model call
     const res = await worker.fetch(new Request("https://v2.example/api/chat", {
       method: "POST",
       headers: { "content-type": "application/json", "Cf-Access-Jwt-Assertion": access.jwt },
-      body: JSON.stringify({ message: "看看这个", repo: "tianxin1300/openmanus-v2", conversationId: "chat-00000000-0000-4000-8000-000000000414", threadId: "chat-00000000-0000-4000-8000-000000000414" }),
+      body: JSON.stringify({ message: "看看这个", repo: "tianxin1300/openmanus-v2", conversationId: "chat-00000000-0000-4000-8000-000000000414", threadId: "chat-00000000-0000-4000-8000-000000000414", turnId: "00000000-0000-4000-8000-000000000414" }),
     }), env);
     assert.equal(res.status, 200);
     const data = await res.json();
@@ -165,7 +165,7 @@ test("single agent loop: explicit change request mounts tools and enters model l
     const res = await worker.fetch(new Request("https://v2.example/api/chat", {
       method: "POST",
       headers: { "content-type": "application/json", "Cf-Access-Jwt-Assertion": access.jwt },
-      body: JSON.stringify({ message: "在 docs/guide.md 新增一行说明", repo: "tianxin1300/openmanus-v2", conversationId: "chat-00000000-0000-4000-8000-000000000415", threadId: "chat-00000000-0000-4000-8000-000000000415" }),
+      body: JSON.stringify({ message: "在 docs/guide.md 新增一行说明", repo: "tianxin1300/openmanus-v2", conversationId: "chat-00000000-0000-4000-8000-000000000415", threadId: "chat-00000000-0000-4000-8000-000000000415", turnId: "00000000-0000-4000-8000-000000000415" }),
     }), env);
     assert.equal(res.status, 200, await res.clone().text());
     const data = await res.json();

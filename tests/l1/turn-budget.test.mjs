@@ -55,8 +55,8 @@ test("endpoint ids are hidden and successful retries do not expose transient 413
 });
 
 test("a failed send keeps the conversation id for the retry", async () => {
-  const sent = [], id = startNewConversation("o/retry"), options = { threadId: id, conversationId: id };
-  const fail = async (payload) => { sent.push(payload.threadId); throw new Error("Load failed"); };
+  const sent = [], id = startNewConversation("o/retry"), options = { threadId: id, conversationId: id, turnId: "00000000-0000-4000-8000-000000000601" };
+  const fail = async (payload) => { sent.push(payload.turnId); throw new Error("Load failed"); };
   await assert.rejects(withConversation("o/retry", null, options, fail));
   await assert.rejects(withConversation("o/retry", null, options, fail));
   assert.equal(sent[0], sent[1]);
@@ -91,11 +91,9 @@ test("conflicting conversationId and threadId are rejected before invoking the r
 });
 
 test("three consecutive sends remain in one conversation", async () => {
-  const sent = [], id = startNewConversation("o/three"), options = { threadId: id, conversationId: id };
+  const sent = [], id = startNewConversation("o/three");
   const send = async (payload) => { sent.push(payload.conversationId); return { threadId: payload.threadId }; };
-  await withConversation("o/three", null, options, send);
-  await withConversation("o/three", null, options, send);
-  await withConversation("o/three", null, options, send);
+  for (const n of [611, 612, 613]) await withConversation("o/three", null, { threadId: id, conversationId: id, turnId: "00000000-0000-4000-8000-000000000" + n }, send);
   assert.equal(new Set(sent).size, 1);
 });
 
@@ -112,11 +110,11 @@ test("withConversation writes stored id only when the caller confirms it is stil
   const id = startNewConversation("o/epoch");
   clearStoredConversationId("o/epoch");
   const send = async (payload) => ({ threadId: payload.threadId });
-  await withConversation("o/epoch", null, { threadId: id, conversationId: id }, send);
+  await withConversation("o/epoch", null, { threadId: id, conversationId: id, turnId: "00000000-0000-4000-8000-000000000621" }, send);
   assert.equal(storedConversationId("o/epoch"), null, "no confirmation, no stored-id rewrite");
-  await withConversation("o/epoch", null, { threadId: id, conversationId: id, isCurrent: () => false }, send);
+  await withConversation("o/epoch", null, { threadId: id, conversationId: id, turnId: "00000000-0000-4000-8000-000000000622", isCurrent: () => false }, send);
   assert.equal(storedConversationId("o/epoch"), null, "stale epoch must not rewrite stored id");
-  await withConversation("o/epoch", null, { threadId: id, conversationId: id, isCurrent: () => true }, send);
+  await withConversation("o/epoch", null, { threadId: id, conversationId: id, turnId: "00000000-0000-4000-8000-000000000623", isCurrent: () => true }, send);
   assert.equal(storedConversationId("o/epoch"), id);
 });
 

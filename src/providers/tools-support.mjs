@@ -124,6 +124,9 @@ export function normalizeGeminiToolCalls(candidate) {
       id: String(p.functionCall.id || ("gemini_call_" + idx)),
       name: String(p.functionCall.name).trim(),
       arguments: safeParseToolArgs(p.functionCall.args),
+      // Gemini 3.x requires the thought signature echoed back with the
+      // functionCall history or the next round 400s.
+      ...(p.thoughtSignature ? { thought_signature: String(p.thoughtSignature) } : {}),
     }));
 }
 

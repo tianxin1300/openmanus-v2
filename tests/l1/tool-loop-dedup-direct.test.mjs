@@ -264,7 +264,7 @@ test("direct failure does not silently fall back to the Runner", async () => {
   });
   const body = await res.json();
   assert.equal(execCalls, 0);
-  assert.match(body.reply, /workspace_exec 执行失败/);
+  assert.match(body.reply, /这条命令没跑成功/);
 });
 
 test("unmappable read-only batch falls back to Runner; sensitive path is blocked", async () => {
@@ -307,7 +307,8 @@ test("unmappable read-only batch falls back to Runner; sensitive path is blocked
   });
   const body2 = await res2.json();
   assert.equal(execCalls, 1, "blocked batch must not reach Runner or direct API");
-  assert.match(body2.reply, /direct_read_blocked/);
+  assert.match(body2.reply, /这条命令没跑成功/);
+  assert.equal(body2.reply.includes('direct_read_blocked'), false);
 });
 
 test("executor idempotency: same key+args replays, same key+different args is 409", async () => {

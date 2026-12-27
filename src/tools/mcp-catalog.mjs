@@ -153,8 +153,9 @@ export async function mountMcpTools(env, { listSpecs = listMcpToolSpecs } = {}) 
       mounted: false,
       tools: [],
       toolMap: new Map(),
-      error: safeError || "mcp_tools_list_failed",
-      message: "GitHub MCP 工具清单拉取失败，工具未挂载（" + (safeError || "mcp_tools_list_failed") + "）。请检查 my-github-mcp 服务连接；在恢复挂载前不会执行仓库或 PR 操作。",
+      error: "mcp_tools_list_failed",
+      detail: safeError,
+      message: "GitHub 工具清单暂时拉取失败，工具未挂载；请稍后再发一次。在恢复挂载前不会执行仓库或 PR 操作。",
     };
   }
 }

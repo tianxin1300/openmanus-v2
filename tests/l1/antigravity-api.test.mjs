@@ -483,7 +483,7 @@ test("/api/chat returns direct single-agent-loop model reply with tools mounted"
     const res = await worker.fetch(new Request("https://app.example/api/chat", {
       method: "POST",
       headers: { "cf-access-jwt-assertion": auth.jwt, "content-type": "application/json" },
-      body: JSON.stringify({ message: "请概述指数退避的数学原理", repo: "tianxin1300/openmanus-v2", conversationId: "chat-00000000-0000-4000-8000-000000000411", threadId: "chat-00000000-0000-4000-8000-000000000411" }),
+      body: JSON.stringify({ message: "请概述指数退避的数学原理", repo: "tianxin1300/openmanus-v2", conversationId: "chat-00000000-0000-4000-8000-000000000411", threadId: "chat-00000000-0000-4000-8000-000000000411", turnId: "00000000-0000-4000-8000-000000000411" }),
     }), env);
     assert.equal(res.status, 200, await res.clone().text());
     const body = await res.json();

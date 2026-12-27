@@ -36,7 +36,7 @@ test("serialized HTTP errors redact provider credentials", () => {
   const key = "credential-canary-do-not-leak";
   const message = safeErrorMessage(new Error("upstream error included " + key), { AI_API_KEY: key });
   assert.equal(message.includes(key), false);
-  assert.equal(message, "upstream error included [redacted]");
+  assert.equal(message.includes("upstream"), false, "raw upstream text never reaches the user copy");
 });
 test("provider HTTP and network errors never include credential or upstream response body", async () => {
   const originalFetch = globalThis.fetch;
@@ -142,7 +142,7 @@ test("api.chat opens the event stream before the POST, then streams deltas until
   };
   try {
     const result = await api.chat("hi", "tianxin1300/openmanus-v2", null, {
-      threadId: id, conversationId: id, afterSeq: 7,
+      threadId: id, conversationId: id, turnId: "00000000-0000-4000-8000-000000000127", afterSeq: 7,
       onRequestStart: () => { requestStarted = true; },
       onStreamEvent: event => seen.push(event.data.text),
     });
