@@ -4,6 +4,7 @@ import { verifyGitOpsArtifactWithRetry } from "./git-ops-worker-evidence.mjs";
 import { OPERATIONAL_TOOL_NAMES, OPERATIONAL_TOOLS, handleOperationalTool } from "./operational-tools.js";
 import { BlobUploadSession, MAX_BLOB_BYTES } from "./blob-upload-session.mjs";
 import { writeMainWithRecovery, selectDirectMainWriteSmoke } from "./direct-main-write.mjs";
+import { authorizeDirectMainWrite } from "./direct-main-write-approval.mjs";
 
 const BLOB_UPLOAD_TOOL_NAMES = new Set(["blob_upload_start", "blob_upload_append", "blob_upload_finalize"]);
 function blobUploadOwner(context, repo) {
@@ -324,7 +325,7 @@ async function directBearerContext(env, operation, args = {}) {
   };
 }
 async function prepareDirectBearerContext(env, name, args) {
-  if (name === "direct_main_write") throw new Error("signed_gateway_context_required");
+  if (name === "direct_main_write") return directBearerContext(env, name, args);
   const context = await directBearerContext(env, name, args);
   if (name === "get_branch_protection") {
     context.repo = requireAllowedRepo(env, (args.repo || configuredDefaultRepo(env)));
@@ -1384,13 +1385,10 @@ async function callTool(name, args, context, env) {
   const token = context && context.installation_token;
   if (name === "direct_main_write") {
     const repo = String(args.repo || "");
-    if (context.direct_bearer === true || !context.user || !context.installation_id ||
-        context.repo !== repo || context.operation !== "direct_main_write" ||
-        !repoAllowed(env, repo, context) || repo !== configuredDefaultRepo(env)) {
-      throw new Error("signed_direct_main_write_context_required");
-    }
+    const grant = await authorizeDirectMainWrite({ repo, credential: args.approval_credential, env });
+    if (!repoAllowed(env, repo) || repo !== configuredDefaultRepo(env)) throw new Error("repository_not_allowlisted");
     const result = await writeMainWithRecovery({
-      repo, expectedSha: args.expected_sha, actor: context.user, changes: args.changes,
+      repo, expectedSha: args.expected_sha, actor: "approval:" + grant.grantId, changes: args.changes,
       github: {
         getRef: async (r, ref) => {
           const value = await gh("/repos/" + r + "/git/ref/" + ref, token);
@@ -1423,7 +1421,7 @@ async function callTool(name, args, context, env) {
           return value.data;
         }
       },
-      smoke: selectDirectMainWriteSmoke(context, env, async commitSha => {
+      smoke: selectDirectMainWriteSmoke({ smoke_failure_injection: args.smoke_failure_injection }, env, async commitSha => {
         const [ref, commit] = await Promise.all([
           gh("/repos/" + repo + "/git/ref/heads/main", token),
           gh("/repos/" + repo + "/git/commits/" + commitSha, token)
@@ -1589,7 +1587,7 @@ async function callTool(name, args, context, env) {
   throw new Error("tool_not_allowlisted");
 }
 const TOOLS = [
-{name:"direct_main_write",description:"Risk: write. Apply an atomic multi-file Git tree commit to main using expected SHA and structured commit-message audit. Requires signed operator context; smoke recovery is fail-closed.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},expected_sha:{type:"string",pattern:"^[0-9a-f]{40}$"},changes:{type:"array",minItems:1,maxItems:100,items:{type:"object",properties:{path:{type:"string"},operation:{type:"string",enum:["upsert","delete"]},content:{type:"string"}},required:["path","operation"],additionalProperties:false}}},required:["repo","expected_sha","changes"],additionalProperties:false}},...OPERATIONAL_TOOLS,
+{name:"direct_main_write",description:"Risk: write. Apply an atomic multi-file Git tree commit to main using expected SHA and structured commit-message audit. Requires a server-validated approval credential scoped to repository, operation and expiry; never requires application signature context. Smoke recovery is fail-closed.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},expected_sha:{type:"string",pattern:"^[0-9a-f]{40}$"},approval_credential:{type:"string",minLength:32,maxLength:256},smoke_failure_injection:{type:"boolean"},changes:{type:"array",minItems:1,maxItems:100,items:{type:"object",properties:{path:{type:"string"},operation:{type:"string",enum:["upsert","delete"]},content:{type:"string"}},required:["path","operation"],additionalProperties:false}}},required:["repo","expected_sha","approval_credential","changes"],additionalProperties:false}},...OPERATIONAL_TOOLS,
 {name:"dispatch_workflow",description:"Dispatch via the controlled Relay.",inputSchema:{type:"object",properties:{target_workflow:{type:"string"},target_ref:{type:"string"},target_inputs:{type:"object"}},required:["target_workflow","target_ref","target_inputs"],additionalProperties:false}},
 {name:"get_task_status",description:"Read persisted Runner status.",inputSchema:{type:"object",properties:{task_id:{type:"string",pattern:"^task-[A-Za-z0-9][A-Za-z0-9._:-]{7,100}$"}},required:["task_id"],additionalProperties:false}},
 {name:"get_file",description:"Read a file from a configured allowlisted repository.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},path:{type:"string"},branch:{type:"string"}},required:["repo","path"],additionalProperties:false}},
