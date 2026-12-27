@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { createTaskRecord, diagnoseTaskRecords, getTaskRecord, listTaskRecords, taskObjectKey, taskIndexObjectKey } from "../../src/workflow/task-store.mjs";
 import { handleChatTurn } from "../../src/orchestrator/chat-turn.mjs";
@@ -254,11 +255,51 @@ test("conversation switch clears stale view synchronously, gates late replies, a
   assert.match(app, /activeChatThreadId = id;[\\s\\S]*?conversationLoading = true;[\\s\\S]*?conv\\.replaceChildren\\(\\);/);
   assert.match(app, /cachedAtOpen\\?\\.msgs\\?\\.length/);
   assert.match(app, /seq !== loadSeq \\|\\| activeChatThreadId !== id/);
-  assert.match(app, /activeChatThreadId !== conversationId\\) return/);
+  assert.match(app, /activeChatThreadId !== conversationId\) return/);
   assert.match(app, /workSummary\\.closeAll\\(\\)/);
   assert.match(panel, /closeAll: \\(\\) => streams\\.closeAll/);
   assert.match(api, /conversationStreams = new Map/);
   assert.match(api, /closeConversationStream\\(conversationId\\)/);
   assert.match(api, /conversationStreams\\.set\\(conversationId, source\\)/);
   assert.match(cache, /item\\.id === id && \\(item\\.repo \\|\\| ""\\) === \\(repo \\|\\| ""\\)/);
+});
+
+test("delta stream applies canonical round/offset strictly, ignores stale turnId and duplicate offsets", async () => {
+  const { createAssistantStream } = await import("../../frontend/js/task-panel.mjs");
+  const body = { textContent: "" }, el = { dataset: {}, classList: { add() {}, remove() {} }, querySelector: () => body, remove() {} };
+  const stream = createAssistantStream({ container: { scrollHeight: 0, scrollTop: 0, append() {} }, createElement: () => el });
+  stream.begin("turn-2");
+  assert.equal(stream.applyDelta({ turnId: "turn-1", round: 0, offset: 0, text: "STALE" }), false);
+  assert.equal(stream.applyDelta({ turnId: "turn-2", round: 0, offset: 0, text: "你好" }), true);
+  assert.equal(stream.applyDelta({ turnId: "turn-2", round: 0, offset: 0, text: "你好" }), false);
+  assert.equal(stream.applyDelta({ turnId: "turn-2", round: 0, offset: 1, text: "好呀" }), true);
+  assert.equal(stream.getText(), "你好呀");
+  assert.equal(stream.applyDelta({ turnId: "turn-2", round: 1, offset: 0, text: "新轮结果" }), true);
+  assert.equal(stream.getText(), "新轮结果");
+});
+
+test("work summary timer never falls back to ancient chat createdAt (no 2238m bug)", async () => {
+  const { createWorkSummary, formatWorkSummaryText } = await import("../../frontend/js/task-panel.mjs");
+  const oldIso = new Date(Date.now() - 2238 * 60_000).toISOString();
+  const ws = createWorkSummary({ api: { taskEventsUrl: () => "/e" } });
+  ws.track({ taskId: "chat-old", repo: "o/r", status: "CHAT", createdAt: oldIso }, { subscribe: false });
+  const t0 = Date.now();
+  ws.resetTurn("chat-old", { turnId: "t-new", startedAt: t0 });
+  const info = formatWorkSummaryText(ws.state("chat-old"), t0 + 5000);
+  assert.equal(info.label, "正在工作 5秒");
+  assert.doesNotMatch(info.label, /2238/);
+});
+
+test("cancelled chat thread accepts a brand-new turnId while cancelled work task stays locked", async () => {
+  const { readFileSync } = await import("node:fs");
+  const rec = readFileSync(new URL("../../src/workflow/task-record.mjs", import.meta.url), "utf8");
+  const store = readFileSync(new URL("../../src/workflow/task-store.mjs", import.meta.url), "utf8");
+  const entry = readFileSync(new URL("../../src/orchestrator/entry.mjs", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../../frontend/js/app.mjs", import.meta.url), "utf8");
+  assert.match(rec, /allowChatTurnReset.*turnReset === true.*cancelledTurnId/s);
+  assert.match(store, /allowChatTurnReset.*turnReset === true.*cancelledTurnId/s);
+  assert.match(entry, /isChatReset.*turnReset: true/s);
+  assert.match(app, /closeAllConversationStreams\(\)/);
+  assert.match(app, /setStoredConversationId\(targetRepo, id\)/);
+  assert.match(app, /const accepted = workSummary\.event\(conversationId, event\); if \(!accepted\) return;/);
 });

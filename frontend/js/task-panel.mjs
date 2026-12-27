@@ -35,11 +35,11 @@ export function formatActionLabel(step = {}) {
 export function formatWorkDuration(seconds) { const s = Math.max(0, Math.round(Number(seconds) || 0)); return s >= 60 ? `${Math.floor(s / 60)}分${s % 60}秒` : `${s}秒`; }
 export function aggregateFileDiff(state) { let additions = 0, deletions = 0, hasDiff = false; for (const step of state?.steps || []) { if (typeof step.additions === "number" && step.additions >= 0) { additions += step.additions; hasDiff = true; } if (typeof step.deletions === "number" && step.deletions >= 0) { deletions += step.deletions; hasDiff = true; } } return { additions, deletions, hasDiff }; }
 export function formatWorkSummaryText(state, nowMs = Date.now()) {
-  const startMs = Number.isFinite(state?.turnStartedAt)
-    ? state.turnStartedAt
-    : (Date.parse(state?.createdAt || "") || nowMs);
+  const firstStepMs = (state?.steps || []).reduce((m, st) => (Number.isFinite(st.startedAt) && st.startedAt < m ? st.startedAt : m), Infinity);
+  const startMs = Number.isFinite(state?.turnStartedAt) ? state.turnStartedAt : (Number.isFinite(firstStepMs) ? firstStepMs : nowMs);
   const done = Boolean(state?.finishedAt && !isAwaitingApproval(state?.status));
-  const endMs = done ? (Number.isFinite(state?.turnFinishedAt) ? state.turnFinishedAt : (Date.parse(state.finishedAt) || nowMs)) : nowMs;
+  const rawEnd = done ? (Number.isFinite(state?.turnFinishedAt) ? state.turnFinishedAt : (Date.parse(state.finishedAt) || nowMs)) : nowMs;
+  const endMs = Math.max(startMs, rawEnd);
   const dur = formatWorkDuration((endMs - startMs) / 1000);
   const diff = aggregateFileDiff(state);
   const diffText = diff.hasDiff && (diff.additions > 0 || diff.deletions > 0) ? ` +${diff.additions} -${diff.deletions}` : "";
@@ -90,7 +90,7 @@ function upsertStep(state, key, patch) {
 }
 function findStepForOutput(state, callId, index) { const cmdKey = `cmd:${callId}:${index}`; let step = state.steps.find((i) => i.key === cmdKey); if (step) return step; if (callId) { step = state.steps.find((i) => i.key === `exec:${callId}`) || state.steps.find((i) => i.key === `tool:${callId}`); return step || upsertStep(state, cmdKey, { toolCallId: callId, kind: "command", title: "", status: "in_progress" }); } return null; }
 export function createAssistantStream({ container, createElement } = {}) {
-  let bubble = null, bodyEl = null, summaryHost = null, text = "";
+  let bubble = null, bodyEl = null, summaryHost = null, text = "", activeTurnId = "", activeRound = 0, appliedOffset = 0;
   function ensureBubble() {
     if (bubble) return bubble;
     if (!container) return null;
@@ -109,7 +109,20 @@ export function createAssistantStream({ container, createElement } = {}) {
     if (bubble && container.append) container.append(bubble);
     return bubble;
   }
-  function begin() { finish(); text = ""; }
+  function begin(turnId = "") { finish(); activeTurnId = String(turnId || ""); activeRound = 0; appliedOffset = 0; text = ""; }
+  function applyDelta(data = {}) {
+    const chunk = typeof data === "string" ? data : String(data?.text ?? ""); if (!chunk) return false;
+    const dTurn = typeof data === "object" && data?.turnId ? String(data.turnId) : "";
+    if (activeTurnId && dTurn && dTurn !== activeTurnId) return false;
+    const dRound = typeof data === "object" && Number.isSafeInteger(data?.round) ? data.round : activeRound;
+    if (dRound < activeRound) return false;
+    if (dRound > activeRound) { activeRound = dRound; text = ""; appliedOffset = 0; }
+    const dOffset = typeof data === "object" && Number.isSafeInteger(data?.offset) ? data.offset : null;
+    let slice = chunk;
+    if (dOffset !== null) { if (dOffset + chunk.length <= appliedOffset) return false; if (dOffset < appliedOffset) slice = chunk.slice(appliedOffset - dOffset); appliedOffset = Math.max(appliedOffset, dOffset + chunk.length); }
+    else appliedOffset += chunk.length;
+    if (!slice) return false; append(slice); return true;
+  }
   function append(delta) {
     const chunk = String(delta || "");
     if (!chunk) return;
@@ -133,14 +146,14 @@ export function createAssistantStream({ container, createElement } = {}) {
     if (keepSummary && summaryHost) {
       bubble.classList?.remove?.("streaming");
       const saved = summaryHost;
-      bubble = null; bodyEl = null; summaryHost = null; text = "";
+      bubble = null; bodyEl = null; summaryHost = null; text = ""; activeTurnId = ""; activeRound = 0; appliedOffset = 0;
       return saved;
     }
     bubble.remove?.();
     bubble = null; bodyEl = null; summaryHost = null; text = "";
     return null;
   }
-  return { begin, append, ensureBubble, attachSummary, getSummaryHost: () => summaryHost, getText: () => text, finish, bubble: () => bubble };
+  return { begin, append, applyDelta, ensureBubble, attachSummary, getSummaryHost: () => summaryHost, getText: () => text, finish, bubble: () => bubble };
 }
 export function createTaskState(summary = {}) {
   const createdMs = Date.parse(summary.createdAt || "");
@@ -265,13 +278,14 @@ export function applyTaskSummary(state, summary = {}) {
   if (Object.hasOwn(summary, "lastTurnStatus")) state.lastTurnStatus = summary.lastTurnStatus || null;
   if (summary.customTitle || summary.instruction) state.title = summary.customTitle || summary.instruction;
   if (summary.createdAt && !state.createdAt) state.createdAt = summary.createdAt;
+  if (summary.turnId && state.turnId !== summary.turnId) state.turnId = summary.turnId;
   if (summary.streamWarning && state.streamWarning !== summary.streamWarning) {
     state.streamWarning = stripAnsi(summary.streamWarning);
     pushUniqueLines(state.systemLogs, [state.streamWarning]);
   }
   if (isPanelFinished(state.status, state.deployStatus, state.lastTurnStatus)) {
     state.finishedAt = state.finishedAt || summary.updatedAt || new Date().toISOString();
-    finalizeRunningSteps(state, Date.parse(state.finishedAt) || Date.now());
+    const rawEnd = Date.parse(state.finishedAt) || Date.now(); finalizeRunningSteps(state, Number.isFinite(state.turnStartedAt) ? Math.max(state.turnStartedAt, rawEnd) : rawEnd);
   } else {
     state.finishedAt = null;
     state.turnFinishedAt = null;
@@ -381,21 +395,20 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
   });
   function receiveEvent(taskId, event) {
     const state = states.get(taskId);
-    if (!acceptTaskEvent(state, event)) return;
+    if (!acceptTaskEvent(state, event)) return false;
     if (REFRESH_TYPES.has(event.type)) onTaskEvent?.(taskId, state.repo, event);
     renderHost(taskId);
     if (state.steps.some((s) => s.status === "in_progress")) ensureTimer(); else stopTimerIfIdle();
+    return true;
   }
-  function resetTurn(taskId) {
+  function resetTurn(taskId, opts = {}) {
     streams.close?.(taskId);
-    const state = states.get(taskId);
+    const state = states.get(taskId), nowMs = Number.isFinite(opts.startedAt) ? opts.startedAt : Date.now(), now = new Date(nowMs).toISOString();
     if (state) {
-      const now = new Date().toISOString();
       state.steps = []; state.lines = []; state.systemLogs = []; state.streamWarning = null;
       state.execCommandCounts = {}; state.startedCommandKeys = {}; state.seenLogBatches = new Set();
-      state.createdAt = now; state.turnStartedAt = Date.parse(now); state.turnFinishedAt = null;
-      state.finishedAt = null; state.status = "RUNNING"; state.lastTurnStatus = "running";
-      state.streamingText = "";
+      state.turnId = opts.turnId || ""; state.createdAt = now; state.turnStartedAt = nowMs; state.turnFinishedAt = null;
+      state.finishedAt = null; state.status = "RUNNING"; state.lastTurnStatus = "running"; state.streamingText = "";
     }
     openState.delete(taskId); openStepsByTask.delete(taskId); hosts.delete(taskId); stopTimerIfIdle();
   }
@@ -439,10 +452,9 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     track, refresh, event: receiveEvent, resetTurn, mount, createHost, clearFinishedTasks, clearLabel: () => t("bgClearFinishedBtn"),
     has: (taskId) => states.has(taskId), state: (taskId) => states.get(taskId),
     hasWork: (taskId) => Boolean(states.get(taskId)?.steps?.length),
-    close: (taskId) => streams.close?.(taskId), closeAll: () => streams.closeAll?.(), discover: async () => {},
+    close: (taskId) => streams.close?.(taskId), closeAll: () => { streams.closeAll?.(); if (timer) { clearInterval(timer); timer = null; } openState.clear(); openStepsByTask.clear(); }, discover: async () => {},
   };
 }
-
 export function createDocAttachmentCard(file = {}) {
   const path = String(file.path || file.name || "document.md"), name = String(file.name || path.split("/").pop() || "document.md"), content = String(file.content ?? "");
   const card = el("div", "doc-attach-card"), head = el("div", "doc-attach-head"); head.append(el("span", "doc-attach-name", name));

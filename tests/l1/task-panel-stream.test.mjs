@@ -489,5 +489,5 @@ test("markdown renders GFM tables safely and doc attachment card exposes preview
     assert.equal(buttons[0].textContent, "收起");
   } finally { globalThis.document = prevDoc; }
   const appSrc = readFileSync(new URL("../../frontend/js/app.mjs", import.meta.url), "utf8");
-  assert.match(appSrc, /event\?\.type === "assistant\.delta".*assistantStream\.append/);
+  assert.match(appSrc, /event\?\.type === "assistant\.delta".*assistantStream\.applyDelta/);
 });

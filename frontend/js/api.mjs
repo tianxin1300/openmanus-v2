@@ -4,6 +4,7 @@ const CONVERSATION_ID = /^chat-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0
 let conversationMemory = {};
 const conversationStreams = new Map();
 export function closeConversationStream(id) { const source = conversationStreams.get(id); source?.close(); conversationStreams.delete(id); }
+export function closeAllConversationStreams() { for (const source of conversationStreams.values()) source?.close(); conversationStreams.clear(); }
 function loadConversations() {
   try { conversationMemory = JSON.parse(localStorage.getItem(CONVERSATION_KEY)) || {}; } catch {}
   return conversationMemory;
@@ -13,6 +14,7 @@ function saveConversations(next) {
   try { localStorage.setItem(CONVERSATION_KEY, JSON.stringify(next)); } catch {}
 }
 const conversationStorageKey = (repo) => repo || "__no_repo__";
+export function setStoredConversationId(repo, id) { if (id) saveConversations({ ...loadConversations(), [conversationStorageKey(repo)]: id }); }
 export function storedConversationId(repo) {
   const id = loadConversations()[conversationStorageKey(repo)];
   return typeof id === "string" && id ? id : null;
