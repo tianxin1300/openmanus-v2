@@ -124,6 +124,21 @@ test("repro: refresh the conversation list after an index write failure and reco
   });
 });
 
+test("diagnostics are read-only and available only to the authenticated user identity", async () => {
+  const env = makeEnv();
+  await createTaskRecord(env, chatRecord(CHAT_ID));
+  const url = new URL("https://v2.example.com/api/tasks/diagnostics?repo=" + encodeURIComponent(REPO));
+  const response = await diagnoseTaskIndex(url, env, USER);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    repo: REPO, readOnly: true, recordCount: 1, indexCount: 1, difference: 0,
+    missingIndexCount: 0, staleIndexCount: 0,
+  });
+  const denied = await diagnoseTaskIndex(url, env, { ...USER, actorType: "service" });
+  assert.equal(denied.status, 403);
+  assert.equal((await denied.json()).error, "user_identity_required");
+});
+
 test("repro: missing or invalid conversation_id must not silently create a new conversation", async () => {
   const env = makeEnv();
   await withFakeModel(async () => {
