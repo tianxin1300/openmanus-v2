@@ -322,8 +322,9 @@ test("provider HTTP failure returns status/body and retains the prewritten user 
       body: JSON.stringify({ message: "只回复诊断文本", repo, conversationId, threadId: conversationId, turnId }),
     }), env);
     const responseBody = await response.text();
+    console.log("CHAT_DIAGNOSTIC", response.status, responseBody);
     assert.equal(response.status, 500, responseBody);
-    assert.ok(responseBody.includes("provider_all_unavailable") && responseBody.includes("groq=401"), responseBody);
+    assert.deepEqual(JSON.parse(responseBody), { error: "internal_error", message: "provider_all_unavailable:groq=401" });
     assert.equal(userWasPersistedBeforeProviderCall, true);
     const record = tasks.objects.get(objectKey)?.storage.map.get("task");
     assert.equal(record.messages.filter((item) => item.turnId === turnId && item.role === "user").length, 1);
