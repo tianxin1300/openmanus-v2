@@ -71,7 +71,7 @@ test("Worker fails closed with structured 503 JSON when chat persistence storage
     const res = await worker.fetch(new Request("https://openmanus-v2.example/api/chat", {
       method: "POST",
       headers: { "content-type": "application/json", "cf-access-jwt-assertion": jwt },
-      body: JSON.stringify({ message: "Create a test note", repo: "tianxin1300/openmanus-v2" })
+      body: JSON.stringify({ message: "Create a test note", repo: "tianxin1300/openmanus-v2", conversationId: "chat-00000000-0000-4000-8000-000000000416", threadId: "chat-00000000-0000-4000-8000-000000000416" })
     }), env);
     assert.ok(res.status >= 500 && res.status < 600);
     const body = await res.json();
