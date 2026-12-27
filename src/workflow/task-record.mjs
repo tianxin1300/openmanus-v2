@@ -144,7 +144,7 @@ export class TaskRecord {
     }
     if (url.pathname.endsWith("/branch-lock/acquire") || url.pathname.endsWith("/branch-lock/heartbeat") || url.pathname.endsWith("/branch-lock/release")) {
       const body = await request.json().catch(() => ({}));
-      const valid = typeof body.userId === "string" && body.userId && typeof body.repo === "string" && /^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$/.test(body.repo) && typeof body.taskId === "string" && body.taskId && typeof body.branch === "string" && /^code\\/[A-Za-z0-9._/-]{1,160}$/.test(body.branch) && !body.branch.split("/").some((part) => !part || part === "." || part === "..") && typeof body.leaseId === "string" && /^[A-Za-z0-9._:-]{8,160}$/.test(body.leaseId);
+      const valid = typeof body.userId === "string" && body.userId && typeof body.repo === "string" && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(body.repo) && typeof body.taskId === "string" && body.taskId && typeof body.branch === "string" && /^code\/[A-Za-z0-9._/-]{1,160}$/.test(body.branch) && !body.branch.split("/").some((part) => !part || part === "." || part === "..") && typeof body.leaseId === "string" && /^[A-Za-z0-9._:-]{8,160}$/.test(body.leaseId);
       if (!valid) return Response.json({ error: "branch_lock_identity_invalid" }, { status: 400 });
       const now = Date.now(), current = await this.state.storage.get("branchOwnerLease");
       const sameOwner = current && current.userId === body.userId && current.repo === body.repo && current.taskId === body.taskId && current.branch === body.branch && current.leaseId === body.leaseId;
