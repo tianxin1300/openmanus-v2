@@ -56,7 +56,7 @@ export async function registerRunnerClaim(env, task, toolCallId) {
     }
     const claimId = generateClaimId();
     const tenantKey = await runnerTenantKey(task.userId);
-    const pointer = { userId: task.userId, tenantKey, claimId, repo: task.repo, taskId: task.taskId, branch: task.branch, toolCallId, claimDeadline: Date.now() + CLAIM_WINDOW_MS };
+    const pointer = { userId: task.userId, tenantKey, claimId, repo: task.repo, taskId: task.taskId, ownerTaskId, branch: task.branch, toolCallId, claimDeadline: Date.now() + CLAIM_WINDOW_MS };
     const ptrRes = await post(pointerStub(env, tenantKey, claimId), "/claim/pointer", pointer);
     if (!ptrRes.ok) {
       return { ok: false, reason: "claim_pointer_http_" + ptrRes.status, message: "Runner 认领指针写入失败（HTTP " + ptrRes.status + "），实时输出不可用。" };
