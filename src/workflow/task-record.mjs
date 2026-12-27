@@ -368,7 +368,7 @@ export class TaskRecord {
     if (!task) return;
     if (task.status === "CANCELLED") {
       const exec = await this.state.storage.get("workspaceExec");
-      if (exec?.status === "pending") await this.state.storage.put("workspaceExec", { ...exec, status: "cancelled", phase: "cancelled", error: "task_cancelled", completedAt: Date.now() });
+      if (exec?.status === "pending") await finalizeWorkspaceExec({ storage: this.state.storage, state: exec, status: "cancelled", error: "task_cancelled" });
       await clearAllTaskAlarms(this.state.storage);
       return;
     }
