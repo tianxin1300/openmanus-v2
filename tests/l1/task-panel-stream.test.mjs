@@ -9,7 +9,6 @@ import { createTaskStreams } from "../../frontend/js/task-stream.mjs";
 import { createTaskState, reduceTaskEvent, acceptTaskEvent, runtimeLabel, applyTaskSummary, stripAnsi, formatWorkDuration, formatWorkSummaryText, createWorkSummary, renderWorkSummary } from "../../frontend/js/task-panel.mjs";
 import { rotationFor } from "../../src/shared/turn-budget.mjs";
 import { runTaskApprove, runTaskDeploy } from "../../frontend/js/task-actions.mjs";
-
 class FakeEventSource {
   static all = [];
   constructor(url) { this.url = url; this.listeners = {}; this.closed = false; FakeEventSource.all.push(this); }
@@ -17,7 +16,6 @@ class FakeEventSource {
   emit(type, data) { this.listeners[type]?.({ data: JSON.stringify(data) }); }
   close() { this.closed = true; }
 }
-
 test("task streams deduplicate replayed events, close on end and cap open connections", () => {
   FakeEventSource.all = [];
   const seen = [], ended = [];
@@ -34,7 +32,6 @@ test("task streams deduplicate replayed events, close on end and cap open connec
   assert.deepEqual(ended, ["c"]);
   assert.equal(streams.has("c"), false);
 });
-
 test("assistant stream replaces its placeholder with incremental text and can be cleared", async () => {
   const { createAssistantStream } = await import("../../frontend/js/task-panel.mjs");
   const body = { textContent: "" }, element = { dataset: {}, querySelector: () => body, removed: false, remove() { this.removed = true; } };
@@ -44,7 +41,6 @@ test("assistant stream replaces its placeholder with incremental text and can be
   assert.equal(body.textContent, "main branch");
   stream.finish(); assert.equal(element.removed, true);
 });
-
 test("chat lane emits no summary row, no action cards, and no floating panel", () => {
   const state = createTaskState({ taskId: "chat-1", repo: "o/r", status: "RUNNING", phase: "thinking" });
   assert.equal(state.steps.length, 0);
@@ -61,7 +57,6 @@ test("chat lane emits no summary row, no action cards, and no floating panel", (
   }
   assert.equal(srcLoop.includes("命令已完成，输出："), false, "tool-loop must not short-circuit with template output");
 });
-
 test("single-line work summary formats live/done duration + file diff, aligns by toolCallId, dedupes output, and keeps warnings folded", () => {
   assert.equal(stripAnsi("\u001b[32mmain\u001b[0m"), "main");
   assert.equal(formatWorkDuration(12), "12秒");
@@ -100,14 +95,12 @@ test("single-line work summary formats live/done duration + file diff, aligns by
   assert.equal(done.diffText, " +21 -7");
   assert.equal(state.steps.some((s) => s.status === "in_progress"), false);
 });
-
 function extractRunnerScripts() {
   const yml = readFileSync(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
   const sStart = yml.indexOf("\n", yml.indexOf("<<'STREAMER'")) + 1, sEnd = yml.indexOf("\n          STREAMER\n");
   const streamer = yml.slice(sStart, sEnd).split("\n").map((line) => line.slice(10)).join("\n");
   return { streamer, commandPath: new URL("../../scripts/runner-execute-sandbox.mjs", import.meta.url) };
 }
-
 test("workspace runner emits command output line by line and the streamer forwards batches with the claimed token", async () => {
   const { streamer, commandPath } = extractRunnerScripts();
   const dir = mkdtempSync(join(tmpdir(), "runner-stream-"));
@@ -160,7 +153,6 @@ test("workspace runner emits command output line by line and the streamer forwar
     rmSync(dir, { recursive: true, force: true });
   }
 });
-
 test("command card dedupes, silences tool.mounted noise, skips workspace_exec wrapper, and stops timers on finish", () => {
   const state = createTaskState({ taskId: "chat-terminal", repo: "o/r", status: "RUNNING", createdAt: "2026-01-01T00:00:00.000Z" });
   const events = [
@@ -182,7 +174,6 @@ test("command card dedupes, silences tool.mounted noise, skips workspace_exec wr
   assert.equal(state.toolMountCount, 78);
   assert.equal(state.lines.filter((line) => line === "$ git branch --show-current").length, 1);
   assert.equal(state.lines.filter((line) => line === "main").length, 1);
-  // Running step stops synchronously when turn completes
   reduceTaskEvent(state, { seq: 11, type: "command.started", at: "2026-01-01T00:00:10.000Z", data: { toolCallId: "tc-2", index: 0, command: "echo hi" } });
   assert.equal(state.steps.find((s) => s.key === "cmd:tc-2:0").status, "in_progress");
   applyTaskSummary(state, { status: "CHAT", lastTurnStatus: "complete", updatedAt: "2026-01-01T00:00:18.000Z" });
@@ -190,7 +181,6 @@ test("command card dedupes, silences tool.mounted noise, skips workspace_exec wr
   assert.equal(state.steps.some((s) => s.status === "in_progress"), false);
   assert.match(runtimeLabel(state), /用时|Took/);
 });
-
 test("AWAITING_APPROVAL displays waiting-for-approval state instead of finished", () => {
   const state = createTaskState({ taskId: "t-await", repo: "o/r", status: "EXECUTING", createdAt: "2026-01-01T00:00:00.000Z" });
   reduceTaskEvent(state, { seq: 1, type: "status", at: "2026-01-01T00:00:45.000Z", data: { from: "EXECUTING", to: "AWAITING_APPROVAL" } });
@@ -199,12 +189,10 @@ test("AWAITING_APPROVAL displays waiting-for-approval state instead of finished"
   const label = runtimeLabel(state, Date.parse("2026-01-01T00:01:00.000Z"));
   assert.match(label, /Awaiting approval|等待批准/);
   assert.doesNotMatch(label, /Took|用时/);
-  // Transition to DELIVERED marks finished
   applyTaskSummary(state, { status: "DELIVERED", updatedAt: "2026-01-01T00:02:00.000Z" });
   assert.equal(state.finishedAt, "2026-01-01T00:02:00.000Z");
   assert.match(runtimeLabel(state), /Took|用时/);
 });
-
 test("runTaskApprove refreshes terminal state and runTaskDeploy triggers SSE resubscribe and replay", async () => {
   FakeEventSource.all = [];
   const eventsSeen = [];
@@ -217,7 +205,6 @@ test("runTaskApprove refreshes terminal state and runTaskDeploy triggers SSE res
   FakeEventSource.all[0].emit("task", { seq: 1 });
   FakeEventSource.all[0].emit("end", {});
   assert.equal(streams.has("t-dep"), false);
-
   const updates = [];
   const api = {
     approve: async () => ({ status: "DELIVERED", prNumber: 88, mergeSha: "abc123", needsDeploy: true }),
@@ -258,12 +245,10 @@ test("runTaskApprove refreshes terminal state and runTaskDeploy triggers SSE res
   assert.equal(panelState.steps.find((s) => s.key === "deploy").status, "in_progress");
   assert.deepEqual(eventsSeen, [1, 1, 2]);
 });
-
 test("workspace sandbox executor preserves traversal regex fix", () => {
   const executor = readFileSync(new URL("../../scripts/runner-execute-sandbox.mjs", import.meta.url), "utf8");
   assert.ok(executor.includes(String.raw`\.\.(?:\/|$)`));
 });
-
 test("workspace-runner build_sandbox_env deduplicates keys (last wins), omits empty values, blocks inherited env and excludes secrets", () => {
   const yml = readFileSync(new URL("../../.github/workflows/workspace-runner.yml", import.meta.url), "utf8");
   const start = yml.indexOf("# SANDBOX_ENV_BUILDER_START");
@@ -327,17 +312,13 @@ test("workspace-runner build_sandbox_env deduplicates keys (last wins), omits em
     counts.set(k, (counts.get(k) || 0) + 1);
     map.set(k, v);
   }
-  // Duplicate keys appear once and retain last value
   assert.equal(counts.get("FOO"), 1);
   assert.equal(map.get("FOO"), "second");
   assert.equal(counts.get("PATH"), 1);
   assert.equal(map.get("PATH"), "/new/bin");
-  // Empty values policy: omitted from final env (including last-write empty overwrite)
   assert.equal(map.has("EMPTY"), false);
   assert.equal(map.has("LAST_EMPTY"), false);
-  // Inherited env does not leak
   assert.equal(map.has("INHERITED_LEAK"), false);
-  // Access credentials and any secret keys are excluded
   for (const forbidden of [
     "RUNNER_ACCESS_CLIENT_ID", "RUNNER_ACCESS_CLIENT_SECRET",
     "CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET",
@@ -346,7 +327,6 @@ test("workspace-runner build_sandbox_env deduplicates keys (last wins), omits em
   ]) {
     assert.equal(map.has(forbidden), false, "forbidden key leaked: " + forbidden);
   }
-  // Valid sandbox keys including '=' inside values survive intact
   assert.equal(map.get("COMMANDS_JSON"), '[{"command":"echo a=b"}]');
   assert.equal(map.get("HOME"), "/tmp/sbx");
   assert.equal(map.get("CI"), "true");
@@ -356,7 +336,6 @@ test("workspace-runner build_sandbox_env deduplicates keys (last wins), omits em
   assert.equal(map.get("TOOL_CALL_ID"), "tc-1");
   assert.equal(map.get("RUNNER_TEMP"), "/tmp/res");
   assert.equal(rawEntries.length, map.size);
-  // Edge case: only empty/excluded inputs yield empty environment without bash error
   const emptyScript = [
     "set -euo pipefail",
     builderFn,
@@ -403,7 +382,6 @@ test("chat and panel stream replays deliver each assistant.delta only once", () 
   assert.equal(state.streamingText, "你好");
   assert.deepEqual(delivered, ["你好"]);
 });
-
 test("resetTurn clears summary while keeping lastSeq for SSE replay dedupe, and summary renders single folded details row", () => {
   const ws = createWorkSummary({ api: { taskEventsUrl: () => "/e" }, EventSourceImpl: FakeEventSource });
   ws.track({ taskId: "t-turn", repo: "o/r", status: "RUNNING" }, { subscribe: false });
@@ -435,11 +413,81 @@ test("resetTurn clears summary while keeping lastSeq for SSE replay dedupe, and 
     assert.equal(node.children[0].children[0].textContent, ">");
   } finally { globalThis.document = prevDoc; }
 });
-
 test("rotationFor reports rotation only after a real upstream failure to a different model", () => {
   assert.equal(rotationFor([{ model: "b", outcome: "ok" }], "a"), null);
   assert.equal(rotationFor([{ model: "a", outcome: "error" }, { model: "a", outcome: "ok" }], "a"), null);
   assert.equal(rotationFor([{ model: "a", outcome: "ok" }, { model: "b", outcome: "500" }], "a"), null);
   const rot = rotationFor([{ model: "a", outcome: "error" }, { model: "b", outcome: "ok" }], "a");
   assert.ok(rot && rot.from && rot.to && rot.from !== rot.to && rot.reason === "已切换至可用模型");
+});
+test("per-action collapsible rows format Thought/Ran/MCP/Read/Searched/Edited, fold notes, and dedupe output", async () => {
+  const { formatActionLabel, renderWorkSummary } = await import("../../frontend/js/task-panel.mjs");
+  assert.equal(formatActionLabel({ kind: "thought", durationMs: 1200 }), "Thought for 1s");
+  assert.equal(formatActionLabel({ kind: "command", title: "git branch --show-current" }), "Ran git branch --show-current");
+  assert.equal(formatActionLabel({ kind: "mcp", tool: "get_pr", branch: "main" }), "Called get_pr on MCP · main");
+  assert.equal(formatActionLabel({ kind: "read", path: "README.md" }), "Read README.md");
+  assert.equal(formatActionLabel({ kind: "search", query: "rotationFor" }), "Searched rotationFor");
+  assert.equal(formatActionLabel({ kind: "edit", path: "src/a.mjs", additions: 21, deletions: 7 }), "Edited src/a.mjs +21 -7");
+  const state = createTaskState({ taskId: "t-act", repo: "o/r", status: "EXECUTING" });
+  reduceTaskEvent(state, { seq: 1, type: "thought", data: { durationMs: 1000 } });
+  reduceTaskEvent(state, { seq: 2, type: "command.started", data: { toolCallId: "tc-a", index: 0, command: "git status" } });
+  reduceTaskEvent(state, { seq: 3, type: "output", data: { toolCallId: "tc-a", index: 0, stream: "stdout", lines: ["clean", "clean"] } });
+  reduceTaskEvent(state, { seq: 4, type: "tool.call.started", data: { toolCallId: "tc-b", tool: "get_file_contents", args: JSON.stringify({ path: "README.md" }) } });
+  reduceTaskEvent(state, { seq: 5, type: "stream.warning", data: { message: "minor warning" } });
+  const stepA = state.steps.find((st) => st.toolCallId === "tc-a");
+  assert.deepEqual(stepA.lines, ["clean"]);
+  const prevDoc = globalThis.document;
+  const makeEl = (tag) => ({
+    tag, className: "", dataset: {}, children: [], open: false, textContent: "", hidden: false,
+    classList: { toggle() {}, add() {}, remove() {} },
+    addEventListener() {}, append(...n) { this.children.push(...n); },
+    replaceChildren(...n) { this.children = [...n]; }, querySelector() { return null; }, remove() {},
+  });
+  globalThis.document = { createElement: makeEl, createTextNode: (t) => ({ textContent: t }) };
+  try {
+    const node = renderWorkSummary(state, { open: false });
+    assert.equal(node.open, false);
+    const panel = node._summaryPanel;
+    const rows = panel.children.filter((c) => c.className === "work-summary-step");
+    assert.equal(rows.length, 3);
+    assert.ok(rows.every((r) => r.tag === "details" && r.open === false));
+    assert.equal(rows[1].dataset.callId, "tc-a");
+    assert.equal(rows[1].children.find((c) => c.tag === "pre").textContent, "clean");
+    const notes = panel.children.find((c) => c.className === "work-summary-notes");
+    assert.ok(notes && notes.open === false);
+  } finally { globalThis.document = prevDoc; }
+});
+test("markdown renders GFM tables safely and doc attachment card exposes preview/expand/download", async () => {
+  const { enhanceMarkdownTables, createDocAttachmentCard } = await import("../../frontend/js/task-panel.mjs");
+  const prevDoc = globalThis.document;
+  const makeEl = (tag) => ({
+    tag, className: "", children: [], textContent: "", listeners: {},
+    classList: { toggle(cls, on) { this[cls] = on; }, add() {}, remove() {} },
+    addEventListener(k, fn) { this.listeners[k] = fn; },
+    append(...n) { this.children.push(...n); }, replaceChildren(...n) { this.children = [...n]; },
+  });
+  globalThis.document = { createElement: makeEl, createTextNode: (t) => ({ textContent: t }) };
+  try {
+    const pEl = makeEl("p"); pEl.textContent = "| Col A | Col B |\n| --- | --- |\n| v1 | v2 |";
+    const root = makeEl("div"); root.children.push(pEl);
+    enhanceMarkdownTables(root);
+    const table = root.children.find((c) => c.tag === "table");
+    assert.ok(table && table.className === "md-table");
+    assert.equal(table.children[0].children[0].children.length, 2);
+    assert.equal(table.children[1].children[0].children.length, 2);
+    const full = "Line ".repeat(80);
+    const card = createDocAttachmentCard({ path: "docs/report.md", content: full, additions: 10, deletions: 0 });
+    assert.equal(card.className, "doc-attach-card");
+    const head = card.children[0], preview = card.children[1];
+    assert.equal(head.children[0].textContent, "report.md");
+    assert.ok(preview.textContent.length < full.length);
+    const buttons = head.children.find((c) => c.className === "doc-attach-actions").children;
+    assert.equal(buttons[0].textContent, "展开");
+    assert.equal(buttons[1].textContent, "下载");
+    buttons[0].listeners.click();
+    assert.equal(preview.textContent, full);
+    assert.equal(buttons[0].textContent, "收起");
+  } finally { globalThis.document = prevDoc; }
+  const appSrc = readFileSync(new URL("../../frontend/js/app.mjs", import.meta.url), "utf8");
+  assert.match(appSrc, /event\?\.type === "assistant\.delta".*assistantStream\.append/);
 });

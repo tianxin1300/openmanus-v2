@@ -12,7 +12,7 @@ import { createWelcomeElement, createMessageElement } from "./messages.mjs";
 import { createMenuControllers, createApprovalMenus, normalizeMode } from "./menus.mjs";
 import { createFileViewer } from "./file-viewer.mjs";
 import { renderFixtureView } from "./fixture.mjs";
-import { createWorkSummary, createAssistantStream } from "./task-panel.mjs";
+import { createWorkSummary, createAssistantStream, enhanceAssistantMessage } from "./task-panel.mjs";
 import { createApprovalCardElement, resolveApprovalCardElement } from "./approval-card.mjs";
 function renderApprovalCard(card, targetRepo, taskId) { const conv = $("#conversation"); if (!conv || !card) return; const el = createApprovalCardElement({ card, onDecision: async ({ approvalCard, decision, cardEl, badgeEl, actionsEl }) => { const res = await api.approvalDecision(taskId, targetRepo, { actionId: approvalCard.actionId, decision }); resolveApprovalCardElement(cardEl, badgeEl, actionsEl, res.decision === "approve" ? "approved" : "rejected"); if (res.boundPrCleared || res.boundPr?.state === "closed") { boundPr = null; if (currentTask?.pr) currentTask.pr = null; } else if (res.boundPr) boundPr = res.boundPr; if (res.task) { activeChatThread = res.task; if (res.hasEvents || res.commandExecution) workSummary.track(res.task, { resubscribe: true }); } syncThreadBindingBar(); if (res.reply) addMessage("assistant", res.reply, { modelUsed: res.modelUsed }); } }); conv.append(el); conv.scrollTop = conv.scrollHeight; }
 function mergeConversationMessages(rootMessages, taskMessages) { const merged = new Map(); for (const message of [...(Array.isArray(rootMessages) ? rootMessages : []), ...(Array.isArray(taskMessages) ? taskMessages : [])]) if (message && typeof message.content === "string") merged.set([message.role, message.content, message.at || ""].join("\\u0000"), message); return [...merged.values()].sort((a, b) => (Date.parse(a.at || "") || 0) - (Date.parse(b.at || "") || 0)); }
@@ -356,7 +356,7 @@ async function submitPrompt(text, explicitRepo) {
       preferredProvider: selectedModel.provider || undefined, preferredModel: selectedModel.model || undefined,
       approvalMode: userSettings.approvalMode, attachments: sentAttachments,
       onRequestStart: () => { workSummary.resetTurn(conversationId); workSummary.track({ taskId: conversationId, repo: targetRepo, status: "RUNNING", instruction: text }, { subscribe: false }); },
-      onStreamEvent: (event) => { workSummary.event(conversationId, event); if (workSummary.hasWork(conversationId)) assistantStream.attachSummary(assistantStream.getSummaryHost() || workSummary.createHost(conversationId)); },
+      onStreamEvent: (event) => { if (event?.type === "assistant.delta" && event?.data?.text) assistantStream.append(event.data.text); workSummary.event(conversationId, event); if (workSummary.hasWork(conversationId)) assistantStream.attachSummary(assistantStream.getSummaryHost() || workSummary.createHost(conversationId)); },
     });
     const result = await chatRequest;
     const liveSummaryHost = assistantStream.finish({ keepSummary: false });
@@ -382,7 +382,7 @@ async function submitPrompt(text, explicitRepo) {
       syncThreadBindingBar();
       renderIdleProgress(panel);
       if (!selectedModel.provider && result.modelUsed?.model) menus.renderModelLabel(result.modelUsed);
-      const msgEl = addMessage("assistant", result.reply || result.question || "", { modelUsed: result.modelUsed, retryText: text, turnId });
+      const msgEl = enhanceAssistantMessage(addMessage("assistant", result.reply || result.question || "", { modelUsed: result.modelUsed, retryText: text, turnId }), result.generatedFiles);
       if (isTaskTurn && workSummary.hasWork(conversationId)) { const host = workSummary.createHost(conversationId); msgEl.querySelector?.(".msg-body")?.before?.(host); }
       if (result.approvalCard?.status === "pending") renderApprovalCard(result.approvalCard, targetRepo, result.threadId || result.task?.taskId);
     } else if (!activeTaskId) {

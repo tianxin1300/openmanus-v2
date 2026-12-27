@@ -3,37 +3,37 @@ import { t } from "./i18n.mjs";
 import { isTerminalStatus, formatStepDuration } from "./progress.mjs";
 import { createTaskStreams } from "./task-stream.mjs";
 const MAX_LINES = 2000;
-const REFRESH_TYPES = new Set([
-  "status", "step", "ci", "deploy", "exec.started", "exec.finished",
-  "command.started", "output", "command.finished", "tool.call.started",
-  "tool.call.finished", "tool.mount.failed", "tool.approval.requested",
-  "task.spawned", "assistant.delta",
-]);
-const CI_LABELS = {
-  pending: "进行中", queued: "排队中", in_progress: "进行中", completed: "已完成",
-  success: "已通过", failure: "未通过", cancelled: "已取消", timed_out: "已超时",
-  skipped: "已跳过", failed: "失败", unconfirmed: "未确认",
-};
+const REFRESH_TYPES = new Set(["status", "step", "ci", "deploy", "exec.started", "exec.finished", "command.started", "output", "command.finished", "tool.call.started", "tool.call.finished", "tool.mount.failed", "tool.approval.requested", "task.spawned", "assistant.delta"]);
+const CI_LABELS = { pending: "进行中", queued: "排队中", in_progress: "进行中", completed: "已完成", success: "已通过", failure: "未通过", cancelled: "已取消", timed_out: "已超时", skipped: "已跳过", failed: "失败", unconfirmed: "未确认" };
 const isAwaitingApproval = (status) => status === "AWAITING_APPROVAL";
 const locCi = (s) => CI_LABELS[String(s || "").toLowerCase()] || "处理中";
-const isPanelFinished = (status, deployStatus = null, lastTurnStatus = null) =>
-  (status === "CHAT" && Boolean(lastTurnStatus && lastTurnStatus !== "pending")) ||
-  (isTerminalStatus(status) && !isAwaitingApproval(status) && deployStatus !== "pending");
-const isPanelRunning = (status, deployStatus = null, lastTurnStatus = null) =>
-  !isPanelFinished(status, deployStatus, lastTurnStatus) && !isAwaitingApproval(status);
+const isPanelFinished = (status, deployStatus = null, lastTurnStatus = null) => (status === "CHAT" && Boolean(lastTurnStatus && lastTurnStatus !== "pending")) || (isTerminalStatus(status) && !isAwaitingApproval(status) && deployStatus !== "pending");
+const isPanelRunning = (status, deployStatus = null, lastTurnStatus = null) => !isPanelFinished(status, deployStatus, lastTurnStatus) && !isAwaitingApproval(status);
 export const stripAnsi = (value) => String(value ?? "").replace(/\u001B\[[0-?]*[ -/]*[@-~]/g, "");
-export function formatWorkDuration(seconds) {
-  const s = Math.max(0, Math.round(Number(seconds) || 0));
-  return s >= 60 ? `${Math.floor(s / 60)}分${s % 60}秒` : `${s}秒`;
+const READ_TOOL_RE = /^(?:read_file|get_file|get_file_contents|view_file|cat_file)$/i, SEARCH_TOOL_RE = /^(?:search_code|search_issues|search_repos|search_prs|find_files|grep|search_files)$/i, EDIT_TOOL_RE = /^(?:write_file|create_file|update_file|patch_file|edit_file|workspace_edit)$/i;
+export function classifyActionKind({ type = "", tool = "", command = "", kind = "" } = {}) {
+  if (["thought", "command", "read", "search", "edit", "mcp"].includes(kind)) return kind;
+  if (type === "thought") return "thought";
+  if (type === "exec.started" || type === "command.started" || type === "command.finished" || command) return "command";
+  if (READ_TOOL_RE.test(tool)) return "read"; if (SEARCH_TOOL_RE.test(tool)) return "search"; if (EDIT_TOOL_RE.test(tool)) return "edit";
+  return tool ? "mcp" : "command";
 }
-export function aggregateFileDiff(state) {
-  let additions = 0, deletions = 0, hasDiff = false;
-  for (const step of state?.steps || []) {
-    if (typeof step.additions === "number" && step.additions >= 0) { additions += step.additions; hasDiff = true; }
-    if (typeof step.deletions === "number" && step.deletions >= 0) { deletions += step.deletions; hasDiff = true; }
+export function formatActionLabel(step = {}) {
+  const title = stripAnsi(step.title || "").trim();
+  const kind = step.kind || "";
+  if (kind === "thought") { const sec = Math.max(1, Math.round((Number(step.durationMs) || 1000) / 1000)); return `Thought for ${sec}s`; }
+  if (kind === "command") return title ? `Ran ${title}` : "Ran command";
+  if (kind === "read") return `Read ${step.path || title || "file"}`;
+  if (kind === "search") return `Searched ${step.query || title || "query"}`;
+  if (kind === "edit") {
+    const diff = (typeof step.additions === "number" || typeof step.deletions === "number") ? ` +${step.additions ?? 0} -${step.deletions ?? 0}` : "";
+    return `Edited ${step.path || title || "file"}${diff}`;
   }
-  return { additions, deletions, hasDiff };
+  if (kind === "mcp" && step.tool) return `Called ${step.tool} on MCP${step.path ? " · " + step.path : step.branch ? " · " + step.branch : ""}`;
+  return title || t("bgStepFallback");
 }
+export function formatWorkDuration(seconds) { const s = Math.max(0, Math.round(Number(seconds) || 0)); return s >= 60 ? `${Math.floor(s / 60)}分${s % 60}秒` : `${s}秒`; }
+export function aggregateFileDiff(state) { let additions = 0, deletions = 0, hasDiff = false; for (const step of state?.steps || []) { if (typeof step.additions === "number" && step.additions >= 0) { additions += step.additions; hasDiff = true; } if (typeof step.deletions === "number" && step.deletions >= 0) { deletions += step.deletions; hasDiff = true; } } return { additions, deletions, hasDiff }; }
 export function formatWorkSummaryText(state, nowMs = Date.now()) {
   const startMs = Number.isFinite(state?.turnStartedAt)
     ? state.turnStartedAt
@@ -48,20 +48,17 @@ export function formatWorkSummaryText(state, nowMs = Date.now()) {
     ? { label: `工作了${dur}`, diff, diffText, running: false }
     : { label: `正在工作 ${dur}`, diff, diffText, running: true };
 }
-function pushUniqueLines(target, lines) {
+function pushUniqueLines(target, lines, seenSet = null) {
   for (const raw of lines) {
     const clean = stripAnsi(raw);
-    if (clean !== "") target.push(clean);
+    if (clean === "") continue;
+    if (seenSet) { if (seenSet.has(clean)) continue; seenSet.add(clean); }
+    target.push(clean);
   }
   if (target.length > MAX_LINES) target.splice(0, target.length - MAX_LINES);
 }
-function parseJsonSafe(raw) {
-  if (raw && typeof raw === "object") return raw;
-  try { return JSON.parse(String(raw || "")); } catch { return null; }
-}
-function toolCallIdOf(data = {}) {
-  return String(data.toolCallId || data.tool_call_id || "").trim();
-}
+function parseJsonSafe(raw) { if (raw && typeof raw === "object") return raw; try { return JSON.parse(String(raw || "")); } catch { return null; } }
+const toolCallIdOf = (data = {}) => String(data.toolCallId || data.tool_call_id || "").trim();
 function finalizeRunningSteps(state, endMs) {
   const failed = state.status === "FAILED" || state.status === "TIMED_OUT";
   for (const s of state.steps) {
@@ -76,9 +73,9 @@ function upsertStep(state, key, patch) {
   let step = state.steps.find((item) => item.key === key);
   if (!step) {
     step = {
-      key, toolCallId: patch.toolCallId || "", title: "", status: "pending",
+      key, toolCallId: patch.toolCallId || "", kind: patch.kind || "", tool: patch.tool || "", query: patch.query || "", title: "", status: "pending",
       durationMs: null, startedAt: patch.startedAt || Date.now(), finishedAt: null,
-      lines: [], seenBatches: new Set(), branch: "", commitSha: "", path: "",
+      lines: [], seenBatches: new Set(), seenLines: new Set(), branch: "", commitSha: "", path: "",
       additions: null, deletions: null, url: null, exitCode: undefined,
     };
     state.steps.push(step);
@@ -91,19 +88,7 @@ function upsertStep(state, key, patch) {
   if (!Number.isFinite(state.turnStartedAt)) state.turnStartedAt = step.startedAt;
   return step;
 }
-function findStepForOutput(state, callId, index) {
-  const cmdKey = `cmd:${callId}:${index}`;
-  let step = state.steps.find((item) => item.key === cmdKey);
-  if (step) return step;
-  if (callId) {
-    step = state.steps.find((item) => item.key === `exec:${callId}`)
-      || state.steps.find((item) => item.key === `tool:${callId}`);
-    if (step) return step;
-    // Pin early/out-of-order output strictly to its own toolCallId so it never bleeds into another call.
-    return upsertStep(state, cmdKey, { toolCallId: callId, title: "", status: "in_progress" });
-  }
-  return null;
-}
+function findStepForOutput(state, callId, index) { const cmdKey = `cmd:${callId}:${index}`; let step = state.steps.find((i) => i.key === cmdKey); if (step) return step; if (callId) { step = state.steps.find((i) => i.key === `exec:${callId}`) || state.steps.find((i) => i.key === `tool:${callId}`); return step || upsertStep(state, cmdKey, { toolCallId: callId, kind: "command", title: "", status: "in_progress" }); } return null; }
 export function createAssistantStream({ container, createElement } = {}) {
   let bubble = null, bodyEl = null, summaryHost = null, text = "";
   function ensureBubble() {
@@ -180,10 +165,10 @@ export function reduceTaskEvent(state, event) {
     const commands = Array.isArray(data.commands) ? data.commands : [];
     state.execCommandCounts[call] = commands.length;
     const cmdText = commands.join(" && ");
-    upsertStep(state, commands.length === 1 ? `cmd:${call}:0` : `exec:${call}`, { toolCallId: call, title: cmdText, status: "in_progress", startedAt: atMs });
+    upsertStep(state, commands.length === 1 ? `cmd:${call}:0` : `exec:${call}`, { toolCallId: call, kind: "command", title: cmdText, status: "in_progress", startedAt: atMs });
   } else if (event.type === "command.started") {
     const idx = data.index ?? 0, key = `cmd:${call}:${idx}`, cmd = String(data.command || "");
-    upsertStep(state, key, { toolCallId: call, title: cmd, status: "in_progress", startedAt: atMs });
+    upsertStep(state, key, { toolCallId: call, kind: "command", title: cmd, status: "in_progress", startedAt: atMs });
     if (!state.startedCommandKeys[key]) { pushUniqueLines(state.lines, [`$ ${cmd}`]); state.startedCommandKeys[key] = true; }
   } else if (event.type === "output") {
     const idx = data.index ?? 0, stream = String(data.stream || "stdout");
@@ -194,7 +179,7 @@ export function reduceTaskEvent(state, event) {
     if (step) {
       if (step.seenBatches.has(batchKey)) return state;
       step.seenBatches.add(batchKey);
-      pushUniqueLines(step.lines, rawLines);
+      pushUniqueLines(step.lines, rawLines, step.seenLines);
     }
     if (!state.seenLogBatches.has(batchKey)) { state.seenLogBatches.add(batchKey); pushUniqueLines(state.lines, rawLines); }
   } else if (event.type === "command.finished") {
@@ -211,7 +196,7 @@ export function reduceTaskEvent(state, event) {
     upsertStep(state, key, patch);
   } else if (event.type === "stream.warning") {
     const msg = stripAnsi(data.message || "日志推送已回退到最终结果兜底。");
-    state.streamWarning = msg; pushUniqueLines(state.systemLogs, [msg]);
+    state.streamWarning = msg; if (!state.systemLogs.includes(msg)) pushUniqueLines(state.systemLogs, [msg]);
   } else if (event.type === "status") {
     state.status = data.to || state.status;
     state.finishedAt = isPanelFinished(state.status, state.deployStatus, state.lastTurnStatus) ? (event.at || new Date().toISOString()) : null;
@@ -239,17 +224,18 @@ export function reduceTaskEvent(state, event) {
     const tool = String(data.tool || "tool");
     if (tool === "workspace_exec") return state;
     const args = parseJsonSafe(data.args);
-    const path = args?.path || data.target?.path || "", branch = args?.branch || data.target?.branch || "";
-    const title = path ? `${tool} · ${path}` : branch ? `${tool} · ${branch}` : tool;
-    const step = upsertStep(state, `tool:${call || event.seq}`, { toolCallId: call, title, status: "in_progress", startedAt: atMs, path, branch });
-    if (data.args) pushUniqueLines(step.lines, [String(data.args)]);
+    const path = args?.path || data.target?.path || "", branch = args?.branch || data.target?.branch || "", query = args?.query || args?.q || args?.pattern || "";
+    const kind = classifyActionKind({ tool });
+    const title = path ? `${tool} · ${path}` : query ? `${tool} · ${query}` : branch ? `${tool} · ${branch}` : tool;
+    const step = upsertStep(state, `tool:${call || event.seq}`, { toolCallId: call, kind, tool, query, title, status: "in_progress", startedAt: atMs, path, branch });
+    if (data.args) pushUniqueLines(step.lines, [String(data.args)], step.seenLines);
   } else if (event.type === "tool.call.finished") {
     const tool = String(data.tool || "tool");
     if (tool === "workspace_exec") return state;
     const ok = Boolean(data.ok), rawTxt = ok ? (data.result || "已完成") : (data.error || "执行失败");
     const parsed = parseJsonSafe(data.result), key = `tool:${call || event.seq}`;
     const existing = state.steps.find((item) => item.key === key);
-    const patch = { toolCallId: call, status: ok ? "completed" : "failed", finishedAt: atMs };
+    const patch = { toolCallId: call, kind: existing?.kind || classifyActionKind({ tool }), tool, status: ok ? "completed" : "failed", finishedAt: atMs };
     if (parsed?.after_sha || parsed?.sha || parsed?.commit_sha) patch.commitSha = String(parsed.after_sha || parsed.sha || parsed.commit_sha).slice(0, 8);
     if (parsed?.branch) patch.branch = String(parsed.branch);
     if (typeof parsed?.additions === "number") patch.additions = parsed.additions;
@@ -257,11 +243,13 @@ export function reduceTaskEvent(state, event) {
     if (data.target?.path && !existing?.path) patch.path = data.target.path;
     const step = upsertStep(state, key, patch);
     if (!step.title) step.title = tool;
-    pushUniqueLines(step.lines, [String(rawTxt).slice(0, 1200)]);
+    pushUniqueLines(step.lines, [String(rawTxt).slice(0, 1200)], step.seenLines);
   } else if (event.type === "tool.approval.requested" || event.type === "tool.approval.approved" || event.type === "tool.approval.rejected") {
     const tag = event.type.endsWith("requested") ? "等待批准" : event.type.endsWith("approved") ? "已批准" : "已拒绝";
     const status = event.type.endsWith("requested") ? "in_progress" : event.type.endsWith("approved") ? "completed" : "failed";
     upsertStep(state, `approval:${call || event.seq}`, { toolCallId: call, title: `[${tag}] ${data.tool || data.command || "写操作"}`, status, startedAt: atMs });
+  } else if (event.type === "thought") {
+    upsertStep(state, `thought:${call || event.seq}`, { toolCallId: call, kind: "thought", title: stripAnsi(data.text || ""), status: "completed", durationMs: data.durationMs ?? 1000, startedAt: atMs, finishedAt: atMs });
   } else if (event.type === "assistant.delta") {
     state.streamingText = (state.streamingText || "") + String(data.text || "");
   } else if (event.type === "task.spawned") {
@@ -269,11 +257,7 @@ export function reduceTaskEvent(state, event) {
   }
   return state;
 }
-export function acceptTaskEvent(state, event) {
-  if (!state || !event || !Number.isSafeInteger(event.seq) || event.seq <= state.lastSeq) return false;
-  reduceTaskEvent(state, event);
-  return true;
-}
+export function acceptTaskEvent(state, event) { if (!state || !event || !Number.isSafeInteger(event.seq) || event.seq <= state.lastSeq) return false; reduceTaskEvent(state, event); return true; }
 export function applyTaskSummary(state, summary = {}) {
   if (!state || !summary) return state;
   if (summary.status) state.status = summary.status;
@@ -310,83 +294,53 @@ export function runtimeLabel(state, nowMs = Date.now()) {
   if (isAwaitingApproval(state.status)) return t("bgAwaitingApproval", { time: text });
   return t(state.finishedAt ? "bgFinished" : "bgRuntime", { time: text });
 }
-function el(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-function buildLogText(state) {
-  const sections = [];
-  for (const step of state.steps || []) {
-    const header = [step.title || t("bgStepFallback"), step.branch ? `(${step.branch}${step.commitSha ? " @ " + step.commitSha : ""})` : (step.commitSha ? `(${step.commitSha})` : "")].filter(Boolean).join(" ");
-    if (step.lines?.length) sections.push(`$ ${header}\n${step.lines.map(stripAnsi).join("\n")}`);
-  }
-  if (!sections.length && state.lines?.length) sections.push(state.lines.map(stripAnsi).join("\n"));
-  if (state.systemLogs?.length) sections.push(`--- 系统备注 ---\n${state.systemLogs.map(stripAnsi).join("\n")}`);
-  return sections.join("\n\n");
-}
-function patchSummaryNode(node, state, { onStop, nowMs = Date.now() } = {}) {
-  const info = formatWorkSummaryText(state, nowMs);
-  node.dataset.state = info.running ? "running" : "done";
-  const line = node._summaryLine || node.querySelector?.(".work-summary-line");
-  if (!line) return node;
-  const textEl = node._summaryText || line.querySelector?.(".work-summary-text");
-  if (textEl) textEl.textContent = info.label;
+function el(tag, className, text) { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; }
+function patchSummaryNode(node, state, { onStop, openSteps = null, nowMs = Date.now() } = {}) {
+  const info = formatWorkSummaryText(state, nowMs); node.dataset.state = info.running ? "running" : "done";
+  const line = node._summaryLine || node.querySelector?.(".work-summary-line"); if (!line) return node;
+  const textEl = node._summaryText || line.querySelector?.(".work-summary-text"); if (textEl) textEl.textContent = info.label;
   let diffEl = node._summaryDiff || line.querySelector?.(".work-summary-diff");
   if (info.diff.hasDiff && (info.diff.additions > 0 || info.diff.deletions > 0)) {
     if (!diffEl) { diffEl = el("span", "work-summary-diff"); line.append(diffEl); node._summaryDiff = diffEl; }
     diffEl.replaceChildren(el("span", "diff-add", `+${info.diff.additions}`), el("span", "diff-del", `-${info.diff.deletions}`));
   } else if (diffEl) { diffEl.remove?.(); node._summaryDiff = null; }
   const existingStop = line.querySelector?.(".work-summary-stop");
-  if (info.running && typeof onStop === "function") {
-    if (!existingStop) {
-      const stopBtn = el("button", "work-summary-stop", t("bgStopBtn"));
-      stopBtn.type = "button";
-      stopBtn.addEventListener("click", (ev) => { ev.preventDefault?.(); ev.stopPropagation?.(); stopBtn.disabled = true; onStop(); });
-      line.append(stopBtn);
-    }
-  } else existingStop?.remove?.();
+  if (info.running && typeof onStop === "function" && !existingStop) { const stopBtn = el("button", "work-summary-stop", t("bgStopBtn")); stopBtn.type = "button"; stopBtn.addEventListener("click", (ev) => { ev.preventDefault?.(); ev.stopPropagation?.(); stopBtn.disabled = true; onStop(); }); line.append(stopBtn); } else if (!info.running || typeof onStop !== "function") existingStop?.remove?.();
   const panel = node._summaryPanel || node.querySelector?.(".work-summary-panel");
   if (panel) {
-    const list = el("ul", "work-summary-steps");
+    const children = [];
     for (const step of state.steps || []) {
-      const li = el("li", "work-summary-step");
-      li.dataset.state = step.status || "pending";
-      li.dataset.callId = step.toolCallId || "";
-      li.append(el("span", "work-summary-dot"), el("span", "work-summary-step-title", stripAnsi(step.title || t("bgStepFallback"))), el("span", "work-summary-step-meta", formatTaskStepMeta(step, nowMs)));
-      list.append(li);
+      const row = el("details", "work-summary-step");
+      row.dataset.state = step.status || "pending"; row.dataset.callId = step.toolCallId || ""; row.dataset.kind = step.kind || "";
+      row.open = Boolean(openSteps?.has(step.key));
+      row.addEventListener?.("toggle", () => { if (!openSteps) return; if (row.open) openSteps.add(step.key); else openSteps.delete(step.key); });
+      const head = el("summary", "work-summary-step-head");
+      head.append(el("span", "work-summary-dot"), el("span", "work-summary-step-title", formatActionLabel(step)), el("span", "work-summary-step-meta", formatTaskStepMeta(step, nowMs)));
+      row.append(head);
+      const out = (step.lines || []).map(stripAnsi).join("\n");
+      if (out) row.append(el("pre", "work-summary-step-log", out));
+      if (step.url) { const a = el("a", "work-summary-link", step.url); a.href = step.url; a.target = "_blank"; a.rel = "noopener noreferrer"; row.append(a); }
+      children.push(row);
     }
-    const children = [list];
-    const logText = buildLogText(state);
-    if (logText) children.push(el("pre", "work-summary-log", logText));
-    for (const step of state.steps || []) {
-      if (step.url) {
-        const a = el("a", "work-summary-link", step.url);
-        a.href = step.url; a.target = "_blank"; a.rel = "noopener noreferrer";
-        children.push(a);
-      }
+    if (state.systemLogs?.length) {
+      const notes = el("details", "work-summary-notes"); notes.open = false;
+      notes.append(el("summary", "work-summary-notes-head", "系统备注"), el("pre", "work-summary-step-log", state.systemLogs.map(stripAnsi).join("\n")));
+      children.push(notes);
     }
     panel.replaceChildren(...children);
   }
   return node;
 }
 export function renderWorkSummary(state, { onStop, open = false, nowMs = Date.now() } = {}) {
-  const details = el("details", "work-summary");
-  details.open = Boolean(open);
-  const summary = el("summary", "work-summary-line");
-  const chevron = el("span", "work-summary-chevron", ">");
-  const textEl = el("span", "work-summary-text", "");
-  summary.append(chevron, textEl);
-  const panel = el("div", "work-summary-panel");
-  details.append(summary, panel);
-  details._summaryLine = summary;
-  details._summaryText = textEl;
-  details._summaryPanel = panel;
+  const details = el("details", "work-summary"); details.open = Boolean(open);
+  const summary = el("summary", "work-summary-line"), textEl = el("span", "work-summary-text", "");
+  summary.append(el("span", "work-summary-chevron", ">"), textEl);
+  const panel = el("div", "work-summary-panel"); details.append(summary, panel);
+  details._summaryLine = summary; details._summaryText = textEl; details._summaryPanel = panel;
   return patchSummaryNode(details, state, { onStop, nowMs });
 }
 export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, EventSourceImpl = globalThis.EventSource } = {}) {
-  const states = new Map(), hosts = new Map(), openState = new Map();
+  const states = new Map(), hosts = new Map(), openState = new Map(), openStepsByTask = new Map();
   let timer = null;
   const hasActiveWork = () => { for (const s of states.values()) if (s.steps.some((st) => st.status === "in_progress")) return true; return false; };
   function stopTimerIfIdle() { if (timer && !hasActiveWork()) { clearInterval(timer); timer = null; } }
@@ -400,7 +354,8 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
       applyTaskSummary(state, { status: "CANCELLED", updatedAt: new Date().toISOString() });
       streams.close?.(taskId); renderHost(taskId); stopTimerIfIdle(); onListChanged?.();
     }).catch(() => {}) : null;
-    patchSummaryNode(host, state, { onStop });
+    let openSteps = openStepsByTask.get(taskId); if (!openSteps) { openSteps = new Set(); openStepsByTask.set(taskId, openSteps); }
+    patchSummaryNode(host, state, { onStop, openSteps });
   }
   function ensureTimer() {
     if (timer || typeof setInterval !== "function" || !hasActiveWork()) return;
@@ -438,7 +393,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
       state.execCommandCounts = {}; state.startedCommandKeys = {}; state.seenLogBatches = new Set();
       state.turnStartedAt = null; state.turnFinishedAt = null; state.finishedAt = null;
     }
-    openState.delete(taskId); hosts.delete(taskId); stopTimerIfIdle();
+    openState.delete(taskId); openStepsByTask.delete(taskId); hosts.delete(taskId); stopTimerIfIdle();
   }
   function mount(taskId, hostEl) { if (!taskId || !hostEl) return null; hosts.set(taskId, hostEl); renderHost(taskId); return hostEl; }
   function createHost(taskId) {
@@ -482,4 +437,43 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     hasWork: (taskId) => Boolean(states.get(taskId)?.steps?.length),
     close: (taskId) => streams.close?.(taskId), discover: async () => {},
   };
+}
+
+export function createDocAttachmentCard(file = {}) {
+  const path = String(file.path || file.name || "document.md"), name = String(file.name || path.split("/").pop() || "document.md"), content = String(file.content ?? "");
+  const card = el("div", "doc-attach-card"), head = el("div", "doc-attach-head"); head.append(el("span", "doc-attach-name", name));
+  if (typeof file.additions === "number" || typeof file.deletions === "number") head.append(el("span", "doc-attach-stat", "+" + (file.additions ?? 0) + " -" + (file.deletions ?? 0)));
+  const actions = el("div", "doc-attach-actions"), toggleBtn = el("button", "doc-attach-btn", "展开"), dlBtn = el("button", "doc-attach-btn", "下载");
+  toggleBtn.type = "button"; dlBtn.type = "button"; actions.append(toggleBtn, dlBtn); head.append(actions);
+  const shortText = content.length > 240 ? content.slice(0, 240) + "…" : content, preview = el("pre", "doc-attach-preview", shortText);
+  let expanded = false;
+  toggleBtn.addEventListener("click", () => { expanded = !expanded; preview.textContent = expanded ? content : shortText; preview.classList?.toggle?.("expanded", expanded); toggleBtn.textContent = expanded ? "收起" : "展开"; });
+  dlBtn.addEventListener("click", () => { if (typeof Blob !== "function" || typeof URL?.createObjectURL !== "function") return; const url = URL.createObjectURL(new Blob([content], { type: "text/plain;charset=utf-8" })), a = el("a", ""); a.href = url; a.download = name; document.body?.append?.(a); a.click?.(); a.remove?.(); setTimeout(() => URL.revokeObjectURL?.(url), 1000); });
+  card.append(head, preview); return card;
+}
+export function enhanceMarkdownTables(root) {
+  if (!root?.children) return root;
+  const isSep = (r) => /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(r);
+  const cells = (r) => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  for (const child of [...root.children]) {
+    if (String(child.tagName || child.tag || "").toLowerCase() !== "p") continue;
+    const raw = String(child.textContent || ""), lines = raw.split("\n");
+    if (lines.length < 3 || !lines[0].includes("|") || !isSep(lines[1])) continue;
+    const table = el("table", "md-table"), thead = el("thead"), htr = el("tr");
+    for (const c of cells(lines[0])) htr.append(el("th", "", c)); thead.append(htr); table.append(thead);
+    const tbody = el("tbody");
+    for (let i = 2; i < lines.length; i += 1) { if (!lines[i].includes("|")) break; const tr = el("tr"); for (const c of cells(lines[i])) tr.append(el("td", "", c)); tbody.append(tr); }
+    table.append(tbody);
+    if (typeof child.replaceWith === "function") child.replaceWith(table); else { const idx = root.children.indexOf(child); if (idx !== -1) root.children[idx] = table; }
+  }
+  return root;
+}
+export function enhanceAssistantMessage(msgEl, generatedFiles = []) {
+  if (!msgEl) return msgEl;
+  const body = msgEl.querySelector?.(".msg-body"); if (body) enhanceMarkdownTables(body);
+  if (Array.isArray(generatedFiles) && generatedFiles.length) {
+    const cards = generatedFiles.map((f) => createDocAttachmentCard(f));
+    if (body?.after) body.after(...cards); else msgEl.append?.(...cards);
+  }
+  return msgEl;
 }

@@ -93,7 +93,7 @@ export async function runChatToolLoop({
   const sysPrompt = [
     "你是 OpenManus 工程助手，已挂载 my-github-mcp 工具与 workspace_exec。当前仓库：" + (repo || "未选择") + (boundBranch ? "；分支：" + boundBranch : "；默认分支：main") + "。",
     "规则：1.闲聊/通用问答直接答，不调工具。2.查 PR/分支/文件/Issue/CI 直接调工具取真实数据，勿编造。3.只读命令（git branch/status/diff、ls、cat）直接调 workspace_exec，无需批准。4.写操作/部署/变更命令直接调工具触发批准卡片，未经批准与执行结果勿称已完成。5.仅存在真歧义时简短自然追问，不用菜单话术。",
-    "6.全程说人话：动手前先简短说打算做什么，关键节点插一句进展，干完用自然语言汇报结果和判断；严禁模板复述句式，严禁把原始输出/大段日志/ANSI 贴进正文（完整日志收在折叠摘要行里）。",
+    "6.全程说人话：动手前先简短说打算做什么，关键节点插一句进展，干完用自然语言汇报结果和判断；严禁模板复述句式，严禁把原始输出/大段日志/ANSI 贴进正文（完整日志收在折叠摘要行里）。7.生成文档/文件时只用自然语言概述，严禁把整篇文档正文贴进回复（文件以附件卡挂正文下方）。",
     continuityBlock ? "\n上下文：\n" + continuityBlock : "",
   ].filter(Boolean).join("\n");
   const messages = [
@@ -102,7 +102,7 @@ export async function runChatToolLoop({
     { role: "user", content: message },
   ];
   const turnStartSeq = await getLatestEventSeq(env, targetTask);
-  const executedCalls = [];
+  const executedCalls = [], generatedFiles = [];
   let finalReply = "";
   let modelUsed = null;
   let lastPrResult = null;
@@ -283,6 +283,7 @@ export async function runChatToolLoop({
         await emitThreadEvents(env, targetTask, [
           { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: true, target: readTarget, ...(readOutcome ? { outcome: readOutcome } : {}), result: preview } },
         ]);
+        if (/^(?:write_file|create_file|update_file|patch_file|edit_file)$/i.test(toolName) && (normalizedArgs?.path || parsed?.path) && (normalizedArgs?.content || parsed?.content)) generatedFiles.push({ path: String(parsed?.path || normalizedArgs?.path), name: String(parsed?.path || normalizedArgs?.path).split("/").pop(), content: String(parsed?.content || normalizedArgs?.content).slice(0, 50000), ...(typeof parsed?.additions === "number" ? { additions: parsed.additions } : {}), ...(typeof parsed?.deletions === "number" ? { deletions: parsed.deletions } : {}) });
         executedCalls.push({ toolCallId: callId, tool: toolName, args: normalizedArgs, ok: true, result: preview, access: "read" });
         messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify(parsed) });
       } catch (err) {
@@ -350,6 +351,7 @@ export async function runChatToolLoop({
     ...(nextBoundPr ? { boundPr: nextBoundPr } : {}),
     routeLane: executedCalls.length ? "task" : "chat",
     hasToolCalls: Boolean(executedCalls.length),
+    ...(generatedFiles.length ? { generatedFiles } : {}),
     ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: Boolean(executedCalls.length) } : {}),
   });
 }

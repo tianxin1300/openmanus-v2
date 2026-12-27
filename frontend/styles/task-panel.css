@@ -39,3 +39,24 @@
 .approval-card[data-risk="high"] .approval-card-btn.approve { background: #dc2626; border-color: #dc2626; }
 .approval-card-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 .msg-stream-body { white-space: pre-wrap; word-break: break-word; }
+
+.work-summary-step { display: block; border-radius: 6px; padding: 2px 4px; }
+.work-summary-step:hover { background: rgba(255,255,255,0.03); }
+.work-summary-step-head { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 1.4; color: var(--muted); cursor: pointer; list-style: none; user-select: none; }
+.work-summary-step-head::-webkit-details-marker { display: none; }
+.work-summary-step-log { margin: 4px 0 6px 12px; padding: 8px 10px; max-height: 220px; overflow: auto; background: #050506; border: 1px solid var(--border); border-radius: 6px; font: 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all; color: #d4d4d8; }
+.work-summary-notes { margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--border); }
+.work-summary-notes-head { font-size: 11px; color: var(--muted-soft); cursor: pointer; list-style: none; }
+.work-summary-notes-head::-webkit-details-marker { display: none; }
+.doc-attach-card { margin: 8px 0 4px; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface-elevated); display: flex; flex-direction: column; gap: 6px; }
+.doc-attach-head { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+.doc-attach-name { font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-attach-stat { font-size: 11px; color: var(--muted-soft); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.doc-attach-actions { display: flex; gap: 6px; flex: none; }
+.doc-attach-btn { border: 1px solid var(--border); background: transparent; color: var(--muted); border-radius: 6px; padding: 2px 8px; font-size: 11px; cursor: pointer; }
+.doc-attach-btn:hover { color: inherit; border-color: var(--border-strong); }
+.doc-attach-preview { margin: 0; padding: 8px; max-height: 110px; overflow: hidden; background: rgba(0,0,0,0.28); border: 1px solid var(--border); border-radius: 6px; font: 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; color: var(--muted); }
+.doc-attach-preview.expanded { max-height: 360px; overflow: auto; color: inherit; }
+.md-table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 13px; display: block; overflow-x: auto; }
+.md-table th, .md-table td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; }
+.md-table th { background: rgba(255,255,255,0.04); font-weight: 600; }
