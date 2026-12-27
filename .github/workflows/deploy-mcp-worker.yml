@@ -28,7 +28,7 @@ jobs:
         working-directory: integrations/my-github-mcp
       - run: node --check worker.js
         working-directory: integrations/my-github-mcp
-      - run: node --test tests/*.test.mjs
+      - run: node --test --test-reporter=spec tests/*.test.mjs
         working-directory: integrations/my-github-mcp
       - run: npm run measure:bundle
         working-directory: integrations/my-github-mcp
