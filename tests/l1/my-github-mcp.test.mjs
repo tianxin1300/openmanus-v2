@@ -492,3 +492,15 @@ test("blob upload tools require signed user/task/repo context and finalize idemp
     globalThis.fetch = originalFetch;
   }
 });
+test("tools/list schema surface is present on every declared MCP tool", async () => {
+  const response = await mcpWorker.fetch(rpc("tools/list"), makeEnv());
+  assert.equal(response.status, 200);
+  const tools = (await response.json()).result.tools;
+  assert.equal(tools.length, 79);
+  for (const tool of tools) {
+    assert.equal(typeof tool.name, "string");
+    assert.equal(typeof tool.inputSchema, "object", tool.name + " inputSchema missing");
+    assert.equal(tool.inputSchema.type, "object", tool.name + " inputSchema must be an object");
+    assert.ok(Array.isArray(tool.inputSchema.required), tool.name + " required list missing");
+  }
+});
