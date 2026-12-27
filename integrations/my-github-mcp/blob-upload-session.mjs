@@ -39,9 +39,13 @@ function decodeChunk(value, encoding) {
 async function readBytes(storage, meta) {
   const parts = [];
   for (let sequence = 0; sequence < meta.next_sequence; sequence++) {
-    const value = await storage.get("chunk:" + sequence, "arrayBuffer");
+    // Durable Object storage.get(key, options?) takes an options object,
+    // not the Workers KV "arrayBuffer" type string; passing the string
+    // throws in production and prepare_finalize 400s. The stored value is
+    // the ArrayBuffer written by append.
+    const value = await storage.get("chunk:" + sequence);
     if (!value) throw new Error("upload_chunk_missing:" + sequence);
-    parts.push(new Uint8Array(value));
+    parts.push(value instanceof Uint8Array ? value : new Uint8Array(value));
   }
   const bytes = new Uint8Array(meta.received_size);
   let offset = 0;

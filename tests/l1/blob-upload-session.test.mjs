@@ -5,11 +5,16 @@ import { BlobUploadSession, MAX_BLOB_BYTES, MAX_CHUNK_BYTES, MAX_CHUNKS, FINALIZ
 
 class FakeStorage {
   constructor() { this.values = new Map(); this.alarm = null; }
-  async get(key, type) {
+  async get(key, options) {
+    // Mirror the real Durable Object storage contract: get(key, options?)
+    // where options is an object. The Workers KV "arrayBuffer" type string
+    // throws in production; the fake must throw too or it hides that bug.
+    if (options !== undefined && (typeof options !== "object" || options === null)) {
+      throw new TypeError("storage.get options must be an object");
+    }
     const value = this.values.get(key);
     if (value === undefined) return undefined;
-    if (type === "arrayBuffer") return value.slice(0);
-    return value;
+    return value instanceof ArrayBuffer ? value.slice(0) : value;
   }
   async put(key, value) { this.values.set(key, value instanceof ArrayBuffer ? value.slice(0) : value); }
   async delete(key) { this.values.delete(key); }
@@ -196,7 +201,7 @@ test("lease expiry recovers open with a fresh window via alarm and via access", 
       assert.equal(meta.finalize_token, null);
       assert.ok(meta.expires_at >= clock.now() + UPLOAD_TTL_MS - 1000, mode + ": fresh full window");
       assert.equal(storage.alarm, meta.expires_at, mode + ": alarm reset to new expiry");
-      assert.ok(await storage.get("chunk:0", "arrayBuffer"), mode + ": chunks intact");
+      assert.ok(await storage.get("chunk:0"), mode + ": chunks intact");
       // A fresh prepare issues a new token and finalize succeeds.
       const reprepared = await upload.prepareFinalize({ owner });
       assert.equal(reprepared.ok, true);
@@ -233,7 +238,7 @@ test("explicit rollback after original expiry recovers open with a fresh window"
     assert.equal(meta.finalize_token, null);
     assert.equal(meta.expires_at, clock.now() + UPLOAD_TTL_MS, "fresh full 15-minute window from rollback");
     assert.equal(storage.alarm, meta.expires_at, "alarm updated to new expiry");
-    const chunk = await storage.get("chunk:0", "arrayBuffer");
+    const chunk = await storage.get("chunk:0");
     assert.ok(chunk, "chunks intact");
     assert.equal(new TextDecoder().decode(chunk), "ab");
     // Re-prepare issues a new token and finalize succeeds with matching SHA.

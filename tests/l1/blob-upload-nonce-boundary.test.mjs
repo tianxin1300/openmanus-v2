@@ -6,10 +6,13 @@ import mcpWorker from "../../integrations/my-github-mcp/worker.js";
 
 class FakeStorage {
   constructor() { this.values = new Map(); this.alarm = null; }
-  async get(key, type) {
+  async get(key, options) {
+    if (options !== undefined && (typeof options !== "object" || options === null)) {
+      throw new TypeError("storage.get options must be an object");
+    }
     const value = this.values.get(key);
     if (value === undefined) return undefined;
-    return type === "arrayBuffer" ? value.slice(0) : value;
+    return value instanceof ArrayBuffer ? value.slice(0) : value;
   }
   async getAlarm() { return this.alarm; }
   async deleteAlarm() { this.alarm = null; }
@@ -78,13 +81,13 @@ test("nonce Alarm cleanup removes only nonce data and preserves session meta/chu
     await upload.start({ owner, repo, total_size: 2, purpose: "nonce-alarm", encoding: "utf-8" });
     await upload.append({ owner, sequence: 0, chunk: "a" });
     const meta = await storage.get("meta");
-    const chunk = await storage.get("chunk:0", "arrayBuffer");
+    const chunk = await storage.get("chunk:0");
     assert.deepEqual(await upload.consumeNonce({ expires_at: clock.now() + 1000 }), { ok: true });
     clock.advance(3000);
     await upload.alarm();
     assert.equal(await storage.get("signed_nonce"), undefined);
     assert.deepEqual(await storage.get("meta"), meta);
-    assert.deepEqual(new Uint8Array(await storage.get("chunk:0", "arrayBuffer")), new Uint8Array(chunk));
+    assert.deepEqual(new Uint8Array(await storage.get("chunk:0")), new Uint8Array(chunk));
     assert.equal(storage.alarm, meta.expires_at);
   });
 });

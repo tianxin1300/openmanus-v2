@@ -71,10 +71,12 @@ export async function uploadExplicitPatchBlob({ env, user, repo, task, fileWrite
   const patch = buildNewFilePatch(fileWrites);
   const scope = { user, task: { ...task, repo }, repo };
   const call = async (name, args) => {
-    const raw = await callTool(env, name, args, scope);
+    let raw;
+    try { raw = await callTool(env, name, args, scope); }
+    catch (error) { throw new Error(name + "_failed:" + String(error?.message || error)); }
     const parsed = parseToolObject(raw);
     const error = toolError(raw, parsed);
-    if (error) throw new Error(error);
+    if (error) throw new Error(name + "_failed:" + error);
     return parsed;
   };
   const totalSize = new TextEncoder().encode(patch).byteLength;

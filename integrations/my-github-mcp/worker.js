@@ -23,7 +23,7 @@ async function blobUploadSessionCall(env, uploadId, payload) {
   const namespace = blobUploadNamespace(env);
   const response = await namespace.get(namespace.idFromName(uploadId)).fetch("https://blob-upload.internal/", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
   const data = await response.json();
-  if (!data?.ok) throw new Error(String(data?.error || "blob_upload_failed").slice(0, 120));
+  if (!data?.ok) throw new Error(String(payload?.action || "blob_upload") + "_failed:" + String(data?.error || "blob_upload_failed").slice(0, 160));
   return data;
 }
 
@@ -1725,6 +1725,7 @@ export default {
       const result = await callTool(name, args, context, env);
       return out(id, result);
     } catch (error) {
+      console.error("mcp_tool_failed", name, String(error?.message || error).slice(0, 300));
       return err(id, -32000, String(error?.message || "Tool execution failed").slice(0, 300));
     }
   }
