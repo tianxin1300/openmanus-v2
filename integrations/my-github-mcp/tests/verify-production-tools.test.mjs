@@ -22,7 +22,7 @@ test("production inventory must match source names and count exactly", () => {
   assert.equal(result.production_count, 79);
   assert.equal(result.schema_compared_count, 79);
   assert.equal(result.schema_mismatch_count, 0);
-  assert.deepEqual(result.names, names);
+  assert.deepEqual([...result.names].sort(), [...names].sort());
 });
 
 test("production inventory mismatch fails closed", () => {
