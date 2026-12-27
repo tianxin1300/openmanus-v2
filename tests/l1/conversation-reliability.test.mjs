@@ -128,6 +128,15 @@ test("repro: refresh the conversation list after an index write failure and reco
   });
 });
 
+test("read-only catalog migration lookup does not persist the legacy index seed", async () => {
+  const storage = makeStorage();
+  await storage.put("index", [{ taskId: CHAT_ID }]);
+  const object = new TaskRecord({ storage }, {});
+  const response = await object.fetch(new Request("https://task.internal/index/catalog?readOnly=1"));
+  assert.deepEqual(await response.json(), { taskIds: [CHAT_ID] });
+  assert.equal(await storage.get("catalog"), undefined);
+});
+
 test("diagnostics are read-only and available only to the authenticated user identity", async () => {
   const env = makeEnv();
   await createTaskRecord(env, chatRecord(CHAT_ID));
