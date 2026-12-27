@@ -113,9 +113,10 @@ export async function removeTaskIndexEntry(env, userId, repo, taskId) {
   }
 }
 
-async function readTaskCatalog(env, userId, repo) {
+async function readTaskCatalog(env, userId, repo, { readOnly = false } = {}) {
   const stub = env.TASKS.get(env.TASKS.idFromName(taskIndexObjectKey(userId, repo)));
-  const response = await stub.fetch("https://task.internal/index/catalog");
+  const url = "https://task.internal/index/catalog" + (readOnly ? "?readOnly=1" : "");
+  const response = await stub.fetch(url);
   if (!response.ok) throw new Error("task_index_http_" + response.status);
   const data = await response.json().catch(() => ({}));
   if (!Array.isArray(data?.taskIds)) throw new Error("task_catalog_response_invalid");
