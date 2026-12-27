@@ -1,3 +1,4 @@
+// Task model ranking: GLM 5.3 > Particle-1 > existing pool.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildProviderGroups, getProvider, isTaskLikeMessage, MODEL_CANDIDATES } from "../../src/providers/index.mjs";
