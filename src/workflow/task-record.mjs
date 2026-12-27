@@ -220,7 +220,7 @@ export class TaskRecord {
           if (pinDiff !== 0) return pinDiff;
           return String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
         });
-      const catalog = (await this.state.storage.get("catalog")) ?? [];
+      const catalog = ((await this.state.storage.get("catalog")) ?? []).filter((taskId) => !entry.upgradedFromThreadId || taskId !== entry.upgradedFromThreadId);
       if (!catalog.includes(entry.taskId)) catalog.push(entry.taskId);
       await this.state.storage.put("catalog", catalog);
       await this.state.storage.put("index", merged);
