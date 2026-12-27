@@ -67,6 +67,9 @@ try {
       const bytes = readFileSync(fd);
       if (name === "workspace-exec-result.json" && bytes.byteLength > 2 * 1024 * 1024) throw new Error("runner_result_json_too_large");
       collected.push([name, bytes]);
+    } catch (error) {
+      if (error?.code === "ELOOP" || error?.code === "EISDIR") throw new Error("runner_result_entry_not_regular_file");
+      throw error;
     } finally { closeSync(fd); }
   }
   if (names.length === 0) throw new Error("runner_result_file_list_empty");
