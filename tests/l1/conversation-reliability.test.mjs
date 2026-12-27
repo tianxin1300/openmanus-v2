@@ -1,0 +1,119 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { TaskRecord } from "../../src/workflow/task-record.mjs";
+import { createTaskRecord, getTaskRecord, listTaskRecords } from "../../src/workflow/task-store.mjs";
+import { handleChatTurn } from "../../src/orchestrator/chat-turn.mjs";
+import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
+
+const USER = { userId: "conversation-owner", actorId: "conversation-owner", actorType: "user", authnMethod: "cloudflare-access", email: "owner@example.com" };
+const REPO = "org-a/repo-a";
+const CHAT_ID = "chat-00000000-0000-4000-8000-000000000321";
+
+function makeStorage() {
+  const values = new Map();
+  return {
+    async get(key) { return values.has(key) ? structuredClone(values.get(key)) : undefined; },
+    async put(key, value) { values.set(key, structuredClone(value)); },
+    async delete(key) { return values.delete(key); },
+    async setAlarm() {},
+    async deleteAlarm() {},
+  };
+}
+
+function makeTasksBinding({ failIndexUpsert = false } = {}) {
+  const instances = new Map();
+  let failNextIndex = failIndexUpsert;
+  return {
+    idFromName: (key) => key,
+    get(id) {
+      if (!instances.has(id)) instances.set(id, new TaskRecord({ storage: makeStorage() }, {}));
+      const record = instances.get(id);
+      return {
+        async fetch(input, init) {
+          const request = input instanceof Request ? input : new Request(input, init);
+          const path = new URL(request.url).pathname;
+          if (path.endsWith("/index/upsert") && failNextIndex) {
+            failNextIndex = false;
+            return Response.json({ error: "simulated_index_write_failure" }, { status: 503 });
+          }
+          return record.fetch(request);
+        },
+      };
+    },
+  };
+}
+
+function makeAuditBinding() {
+  const logs = new Map();
+  return {
+    idFromName: (key) => key,
+    get(key) {
+      return { async fetch(input, init) {
+        const request = input instanceof Request ? input : new Request(input, init);
+        const path = new URL(request.url).pathname;
+        const events = logs.get(key) || [];
+        if (path.endsWith("/append")) {
+          const body = await request.json();
+          events.push(body);
+          logs.set(key, events);
+          return Response.json({ ok: true, seq: events.length });
+        }
+        if (path.endsWith("/events")) return Response.json({ events });
+        return Response.json({ ok: true });
+      } };
+    },
+  };
+}
+
+function makeEnv(options = {}) {
+  const env = { ...githubAppTestBindings([REPO]), ...options };
+  env.TASKS = makeTasksBinding(options);
+  env.AUDIT = makeAuditBinding();
+  return env;
+}
+
+function chatRecord(taskId, userId = USER.userId) {
+  const now = new Date().toISOString();
+  return {
+    taskId, userId, repo: REPO, ref: "main", threadType: "chat", rootThreadId: taskId,
+    status: "CHAT", version: 1, instruction: "existing conversation",
+    messages: [{ role: "user", content: "existing conversation", at: now }],
+    attachments: [], steps: [], diff: [], branch: null, pr: null, error: null,
+    createdAt: now, updatedAt: now,
+  };
+}
+
+test("repro: open an existing conversation, send a turn, and keep the same conversation_id", async () => {
+  const env = makeEnv();
+  await createTaskRecord(env, chatRecord(CHAT_ID));
+  const response = await handleChatTurn(new Request("https://v2.example.com/api/chat", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ message: "continue this conversation", repo: REPO, conversationId: CHAT_ID, threadId: CHAT_ID }),
+  }), env, USER);
+  const payload = await response.json();
+  assert.equal(payload.threadId || payload.task?.taskId, CHAT_ID, "server must continue the opened conversation");
+  assert.ok(await getTaskRecord(env, USER.userId, REPO, CHAT_ID), "the original TaskRecord must remain authoritative");
+  assert.equal((await listTaskRecords(env, USER.userId, REPO)).filter((item) => item.taskId === CHAT_ID).length, 1);
+});
+
+test("repro: refresh the conversation list after an index write failure and recover every stored conversation", async () => {
+  const env = makeEnv({ failIndexUpsert: true });
+  await createTaskRecord(env, chatRecord(CHAT_ID));
+  assert.ok(await getTaskRecord(env, USER.userId, REPO, CHAT_ID), "the conversation record itself was persisted");
+  const refreshed = await listTaskRecords(env, USER.userId, REPO);
+  assert.ok(refreshed.some((item) => item.taskId === CHAT_ID), "refresh must reconcile the index from authoritative TaskRecords");
+});
+
+test("repro: missing or invalid conversation_id must not silently create a new conversation", async () => {
+  const env = makeEnv();
+  const response = await handleChatTurn(new Request("https://v2.example.com/api/chat", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ message: "continue existing conversation", repo: REPO }),
+  }), env, USER);
+  const payload = await response.json();
+  assert.equal(response.status, 400);
+  assert.equal(payload.error, "conversation_id_required");
+  assert.deepEqual(await listTaskRecords(env, USER.userId, REPO), [], "invalid identity must be rejected before creating a TaskRecord");
+});
