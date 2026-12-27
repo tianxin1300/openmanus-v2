@@ -116,6 +116,7 @@ test("repro: refresh the conversation list after an index write failure and reco
   assert.ok(await getTaskRecord(env, USER.userId, REPO, CHAT_ID), "the conversation record itself was persisted");
   assert.deepEqual(await diagnoseTaskRecords(env, USER.userId, REPO), {
     recordCount: 1, indexCount: 0, difference: 1, missingIndexCount: 1, staleIndexCount: 0,
+    recordCountComplete: false, recordCountScope: "已登记的 TaskRecord；Worker 无法枚举 Durable Object Namespace，注册目录建立前已丢失索引的孤立记录无法从此接口发现。",
   });
   const refreshedResponse = await listTasks(new URL("https://v2.example.com/api/tasks?repo=" + encodeURIComponent(REPO)), env, USER);
   assert.equal(refreshedResponse.status, 200);
@@ -123,6 +124,7 @@ test("repro: refresh the conversation list after an index write failure and reco
   assert.ok(refreshed.tasks.some((item) => item.taskId === CHAT_ID), "GET /api/tasks refresh must reconcile the index from authoritative TaskRecords");
   assert.deepEqual(await diagnoseTaskRecords(env, USER.userId, REPO), {
     recordCount: 1, indexCount: 1, difference: 0, missingIndexCount: 0, staleIndexCount: 0,
+    recordCountComplete: false, recordCountScope: "已登记的 TaskRecord；Worker 无法枚举 Durable Object Namespace，注册目录建立前已丢失索引的孤立记录无法从此接口发现。",
   });
 });
 
@@ -134,7 +136,8 @@ test("diagnostics are read-only and available only to the authenticated user ide
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), {
     repo: REPO, readOnly: true, recordCount: 1, indexCount: 1, difference: 0,
-    missingIndexCount: 0, staleIndexCount: 0,
+    missingIndexCount: 0, staleIndexCount: 0, recordCountComplete: false,
+    recordCountScope: "已登记的 TaskRecord；Worker 无法枚举 Durable Object Namespace，注册目录建立前已丢失索引的孤立记录无法从此接口发现。",
   });
   const denied = await diagnoseTaskIndex(url, env, { ...USER, actorType: "service" });
   assert.equal(denied.status, 403);
