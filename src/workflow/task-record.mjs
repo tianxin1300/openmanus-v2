@@ -95,7 +95,7 @@ export class TaskRecord {
       let taskIds = (await this.state.storage.get("catalog")) ?? null;
       if (!Array.isArray(taskIds)) {
         taskIds = [...new Set(((await this.state.storage.get("index")) ?? []).map((item) => item?.taskId).filter(Boolean))];
-        await this.state.storage.put("catalog", taskIds);
+        if (url.searchParams.get("readOnly") !== "1") await this.state.storage.put("catalog", taskIds);
       }
       return Response.json({ taskIds });
     }
