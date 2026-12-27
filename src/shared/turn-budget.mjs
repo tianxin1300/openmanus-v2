@@ -158,11 +158,18 @@ export async function scrubResponse(response) {
 }
 
 export function rotationFor(attempts, preferredModel = "") {
-  const last = [...attempts].reverse().find((attempt) => attempt.outcome === "ok");
-  if (!last) return null;
+  if (!Array.isArray(attempts) || !attempts.length) return null;
+  let lastOkIdx = -1;
+  for (let i = attempts.length - 1; i >= 0; i -= 1) if (attempts[i]?.outcome === "ok") { lastOkIdx = i; break; }
+  if (lastOkIdx === -1) return null;
+  const last = attempts[lastOkIdx];
+  const hadFailureBeforeOk = attempts.slice(0, lastOkIdx).some((attempt) => attempt?.outcome !== "ok");
+  if (!hadFailureBeforeOk) return null;
   const first = attempts[0];
-  const hadFailure = attempts.some((attempt) => attempt.outcome !== "ok");
-  if (first.outcome !== "ok" && first.model !== last.model) return { from: displayModel(first.model), to: displayModel(last.model), reason: "已切换至可用模型" };
-  if (hadFailure && preferredModel && preferredModel !== last.model) return { from: displayModel(preferredModel), to: displayModel(last.model), reason: "所选模型未配置可用密钥" };
+  const toLabel = displayModel(last.model);
+  const fromLabel = displayModel(first.model);
+  if (first.outcome !== "ok" && fromLabel && toLabel && fromLabel !== toLabel) return { from: fromLabel, to: toLabel, reason: "已切换至可用模型" };
+  const prefLabel = preferredModel ? displayModel(preferredModel) : "";
+  if (prefLabel && toLabel && prefLabel !== toLabel) return { from: prefLabel, to: toLabel, reason: "所选模型未配置可用密钥" };
   return null;
 }

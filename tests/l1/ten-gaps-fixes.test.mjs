@@ -21,7 +21,7 @@ import { completeWithStepHeartbeat, withStepHeartbeat } from "../../src/orchestr
 import { humanizeToolError } from "../../src/orchestrator/humanize-error.mjs";
 import { serverSteps, normalizePureChineseTitle, sanitizePlan } from "../../src/orchestrator/plan.mjs";
 import { extractTargetFilename, resolveUniqueLongDocPath } from "../../src/orchestrator/longdoc-gate.mjs";
-import { createInlineActionCards, createTaskState, formatTaskStepMeta, reduceTaskEvent } from "../../frontend/js/task-panel.mjs";
+import { createWorkSummary, createTaskState, formatTaskStepMeta, reduceTaskEvent } from "../../frontend/js/task-panel.mjs";
 import { STATUS_LABELS, renderProgress, localizeStatusLabel } from "../../frontend/js/progress.mjs";
 import { handleChat } from "../../src/orchestrator/entry.mjs";
 import { githubAppAccess } from "../../src/orchestrator/github-app.mjs";
@@ -471,7 +471,7 @@ test("12. event persistence failure writes streamWarning out-of-band to task sna
   globalThis.setInterval = () => 0;
   try {
     let payload = listJson;
-    const cards = createInlineActionCards({
+    const cards = createWorkSummary({
       api: { tasks: async () => payload, taskEventsUrl: (id, r) => "/api/tasks/" + id + "/events?repo=" + r },
       getRepo: () => "o/r",
       EventSourceImpl: class { addEventListener() {} close() {} },

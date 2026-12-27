@@ -214,7 +214,7 @@ test("runChatToolLoop treats workspace_exec failure as terminal without retrying
   assert.equal(body.toolCalls[0].ok, false);
 });
 
-test("runChatToolLoop returns successful read-only workspace_exec output without a second model round", async () => {
+test("runChatToolLoop lets the model summarize successful read-only workspace_exec in natural language", async () => {
   const env = makeEnv();
   const thread = { taskId: "chat-ws-ok-continue", userId: USER.userId, repo: REPO, status: "CHAT", threadType: "chat", messages: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
   await createTaskRecord(env, thread);
@@ -223,7 +223,8 @@ test("runChatToolLoop returns successful read-only workspace_exec output without
     provider: "stub", model: "stub-1", lastUsed: { provider: "stub", model: "stub-1" },
     async completeDetailed() {
       modelRounds += 1;
-      return { text: "", tool_calls: [{ id: "tc-ws-ok", name: "workspace_exec", arguments: { commands: ["git status"] } }] };
+      if (modelRounds === 1) return { text: "我先帮你看一下当前分支和工作区状态。", tool_calls: [{ id: "tc-ws-ok", name: "workspace_exec", arguments: { commands: ["git status"] } }] };
+      return { text: "工作区是干净的，没有未提交的改动。", tool_calls: [] };
     },
   };
   const res = await runChatToolLoop({
@@ -235,8 +236,9 @@ test("runChatToolLoop returns successful read-only workspace_exec output without
   });
   const body = await res.json();
   assert.equal(res.status, 200);
-  assert.equal(modelRounds, 1);
-  assert.match(body.reply, /working tree clean/);
+  assert.equal(modelRounds, 2);
+  assert.equal(body.reply, "工作区是干净的，没有未提交的改动。");
+  assert.doesNotMatch(body.reply, /命令已完成，输出：/);
 });
 
 test("runChatToolLoop surfaces honest failure when tools/list fails and logs tool.mount.failed", async () => {

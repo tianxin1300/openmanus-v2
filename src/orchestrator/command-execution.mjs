@@ -69,9 +69,14 @@ export async function executeConfirmedCommand({ env, user, repo, task, command, 
   }
   const output = (execution.logs || []).map((line) => redactAllSecrets(String(line), env)).join("\n").trim();
   const link = execution.run_url ? "\n\n执行记录：" + execution.run_url : "";
-  const reply = execution.ok
-    ? "命令已在分支「" + branch + "」执行（" + execution.status + "）。输出：" + (output ? "\n\n" + output : "（Runner 未返回文本输出。）")
-    : "命令未执行成功：" + humanizeToolError(execution.error || execution.status || "unknown_error", { repo }).humanMessage + " 输出：" + (output || "（无输出）");
+  const summarized = provider?.complete ? String(await provider.complete([
+    { role: "system", content: "用一两句自然中文向用户说明命令执行结果和判断。不要使用“命令已完成，输出：”等模板句式，不要贴原始终端输出或大段日志（完整日志已收进折叠摘要行）。" },
+    { role: "user", content: JSON.stringify({ repo, branch, command, ok: Boolean(execution.ok), status: execution.status, error: execution.error || null, outputPreview: output.slice(0, 1200) }) },
+  ], { timeoutMs: 20000 }).catch(() => "")).trim() : "";
+  const fallback = execution.ok
+    ? "命令已经在分支「" + branch + "」跑完了，完整日志收在上面的折叠摘要里。"
+    : "这条命令没跑成功：" + humanizeToolError(execution.error || execution.status || "unknown_error", { repo }).humanMessage + "，详细日志收在上面的折叠摘要里。";
+  const reply = summarized || fallback;
   return { kind: "chat", status: execution.ok ? 200 : 502, reply: reply + link, execution };
 }
 

@@ -91,14 +91,9 @@ export async function runChatToolLoop({
   const mountDiagnostics = mounted.diagnostics || { advertisedCount: mounted.tools.length, mountedCount: mounted.tools.length, duplicateTools: [], filteredTools: [], missingRequired: [] };
   await safeAudit(env, targetTask, "mcp.tools.mounted", { count: allTools.length, cache: toolCache.status, diagnostics: mountDiagnostics });
   const sysPrompt = [
-    "你是 OpenManus 工程助手，从第一轮起已挂载全部 my-github-mcp 工具与 workspace_exec 终端工具。",
-    "当前仓库：" + (repo || "未选择") + (boundBranch ? "；当前绑定分支：" + boundBranch : "；默认分支：main") + "。",
-    "规则：",
-    "1. 自己决定是否调用工具：闲聊或通用知识问答直接回复，不调工具。",
-    "2. 查询 PR、分支、文件、Issue、CI 或排查项目问题时直接调用对应工具获取真实数据，不得编造或凭记忆回答。",
-    "3. 执行只读命令（如 git branch --show-current、git status、git diff、ls、cat）直接调用 workspace_exec，不需要批准或新建分支。",
-    "4. 不可逆写操作（关闭/合并 PR、删除分支/文件、修改文件、部署、变更命令）直接调用对应工具，服务端会弹出批准卡片；未经批准与执行结果前，严禁声称已完成。",
-    "5. 只有在请求确实存在歧义时才结合上下文问一句简短自然的话澄清，不得使用固定菜单话术。",
+    "你是 OpenManus 工程助手，已挂载 my-github-mcp 工具与 workspace_exec。当前仓库：" + (repo || "未选择") + (boundBranch ? "；分支：" + boundBranch : "；默认分支：main") + "。",
+    "规则：1.闲聊/通用问答直接答，不调工具。2.查 PR/分支/文件/Issue/CI 直接调工具取真实数据，勿编造。3.只读命令（git branch/status/diff、ls、cat）直接调 workspace_exec，无需批准。4.写操作/部署/变更命令直接调工具触发批准卡片，未经批准与执行结果勿称已完成。5.仅存在真歧义时简短自然追问，不用菜单话术。",
+    "6.全程说人话：动手前先简短说打算做什么，关键节点插一句进展，干完用自然语言汇报结果和判断；严禁模板复述句式，严禁把原始输出/大段日志/ANSI 贴进正文（完整日志收在折叠摘要行里）。",
     continuityBlock ? "\n上下文：\n" + continuityBlock : "",
   ].filter(Boolean).join("\n");
   const messages = [
@@ -188,7 +183,7 @@ export async function runChatToolLoop({
               terminalFailure = "workspace_exec 执行失败（" + String(toolError).slice(0, 240) + "）。";
               break;
             }
-            if (toolCalls.length === 1) { finalReply = output ? "命令已完成，输出：\n" + output : "命令已成功执行。"; break; }
+            // Let the model summarize tool output naturally instead of dumping raw stdout templates.
           } catch (err) {
             if (err instanceof Error && err.message === "task_cancelled") { cancelled = true; break; }
             const safeErr = redactAllSecrets(err instanceof Error ? err.message : String(err), env).slice(0, 240);
