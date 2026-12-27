@@ -15,27 +15,22 @@ import { normalizeProviderName, WORKSPACE_TOOL_NAMES } from "./tools.mjs";
 import { registerRunnerClaim, closeRunnerClaim } from "./runner-stream.mjs";
 import { appendTaskEvents, updateTaskRecord, taskRecordStub } from "../workflow/task-store.mjs";
 import { isBranchNotFoundError, buildBranchFallbackNotice } from "../orchestrator/branch-fallback.mjs";
-
 const ALLOWED_TOOL_SET = new Set(WORKSPACE_TOOL_NAMES);
 const WORKSPACE_RUNNER_WORKFLOW = "workspace-runner.yml";
-
 function fail(message, code = "workspace_error") {
   const err = new Error(message);
   err.code = code;
   throw err;
 }
-
 function sha256Hex(text) {
   return crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(text ?? ""))).then((buf) =>
     [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("")
   );
 }
-
 function isProtectedBranch(branch) {
   const b = String(branch || "").trim();
   return !b || b === "main" || b === "master" || b.startsWith("main/") || b.startsWith("master/");
 }
-
 function stripModelActorFields(rawArgs) {
   if (!rawArgs || typeof rawArgs !== "object" || Array.isArray(rawArgs)) return {};
   const clean = { ...rawArgs };
@@ -47,7 +42,6 @@ function stripModelActorFields(rawArgs) {
   delete clean.tenantId;
   return clean;
 }
-
 function deriveCapability(toolName) {
   if (toolName === "workspace_read_range") return "github:read";
   if (toolName === "workspace_exec") return "workspace:exec";
@@ -55,7 +49,6 @@ function deriveCapability(toolName) {
   if (toolName === "workspace_rollback") return "workspace:rollback";
   return "github:file:write";
 }
-
 function resolveSnapshotStore(task) {
   if (!Array.isArray(task.workspaceSnapshots)) task.workspaceSnapshots = [];
   return task.workspaceSnapshots;
