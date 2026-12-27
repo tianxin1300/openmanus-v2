@@ -166,6 +166,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          if [ "$TARGET_BRANCH" = "main" ] && [ "$READ_ONLY" = "true" ]; then echo "::error::runner_main_patch_denied"; exit 1; fi
           if ! [[ "$PATCH_BLOB_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::invalid_patch_blob_sha"; exit 1; fi
           RESPONSE="$(mktemp)"
           trap 'rm -f "$RESPONSE"' EXIT
