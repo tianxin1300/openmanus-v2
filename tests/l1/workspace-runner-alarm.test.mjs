@@ -187,6 +187,42 @@ test("TaskRecord cancellation persists workspace cancelled and clears all alarm 
   assert.equal((await storage.get("workspaceExec")).status, "cancelled");
 });
 
+test("non-read-only workspace execution discovers a dispatched Runner when the claim callback is lost", async () => {
+  const requestId = "mcp-" + "a".repeat(48);
+  const storage = makeStorage({ workspaceExec: pendingState({ phase: "wait_claim", readOnly: false, runId: null, requestId }) });
+  const calls = [];
+  await advanceWorkspaceExecAlarm({
+    env: {}, task: {}, storage,
+    callTool: async (_env, name, args) => {
+      calls.push({ name, args });
+      if (name === "list_runs") return { structuredContent: { workflow_runs: [{
+        id: 7001, path: ".github/workflows/workspace-runner.yml", event: "workflow_dispatch",
+        head_branch: "main", display_title: "Workspace Exec tc-runner-1 · " + requestId,
+        html_url: "https://github.com/acme/repo/actions/runs/7001"
+      }] } };
+      throw new Error("unexpected_tool:" + name);
+    },
+    setAlarm: async () => {},
+  });
+  const state = await storage.get("workspaceExec");
+  assert.deepEqual(calls.map(x => x.name), ["list_runs"]);
+  assert.equal(state.phase, "get_run");
+  assert.equal(state.runId, 7001);
+});
+
+test("workspace finish endpoint persists timeout and cancellation as terminal states", async () => {
+  for (const status of ["timed_out", "cancelled"]) {
+    const storage = makeStorage({ task: { taskId: "task-runner-1", repo: "acme/repo", status: "EXECUTING" }, workspaceExec: pendingState() });
+    const record = new TaskRecord({ storage }, {});
+    const response = await record.fetch(new Request("https://task.internal/workspace-exec/finish", {
+      method: "POST", body: JSON.stringify({ toolCallId: "tc-runner-1", status, error: status }),
+    }));
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).status, status);
+    assert.equal((await storage.get("workspaceExec")).turnStatus, "failed");
+  }
+});
+
 test("workspace deadline finalizes a lost Runner claim and never leaves pending state", async () => {
   const storage = makeStorage({ workspaceExec: pendingState({ phase: "wait_claim", runId: null, deadlineAt: Date.now() - 1 }) });
   let calls = 0;

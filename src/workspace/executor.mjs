@@ -383,12 +383,6 @@ export async function executeWorkspaceTool({
   const execStartedMs = Date.now();
   const warnings = [];
   if (branchFallback) warnings.push({ code: "branch_fallback", message: branchFallback.notice });
-  const startEvents = [
-    ...(warnings.length ? [{ type: "stream.warning", data: { toolCallId: callId, code: warnings[0].code, message: warnings[0].message } }] : []),
-    { type: "exec.started", data: { toolCallId: callId, branch: execBranch, readOnly: isReadOnlyExec, commands: cmdCheck.commands.map((c) => c.command) } },
-  ];
-  const startPersist = await appendTaskEvents(env, task, startEvents);
-  if (startPersist && startPersist.ok === false) warnings.push({ code: startPersist.error || "event_persist_failed", message: startPersist.message || "事件日志持久化失败。" });
   // Only explicitly supplied request ids bind to dispatch; internal UUID correlation ids do not.
   const explicitRequestId = typeof task?.request_id === "string" ? task.request_id.trim() : "";
   const explicitRequestIdCamel = typeof task?.requestId === "string" ? task.requestId.trim() : "";
@@ -418,6 +412,12 @@ export async function executeWorkspaceTool({
     }).catch(() => {});
     return { ok: false, status: "failed", error: reason, branch: execBranch, request_id: requestId, logs: [claim?.message || reason] };
   }
+  const startEvents = [
+    ...(warnings.length ? [{ type: "stream.warning", data: { toolCallId: callId, code: warnings[0].code, message: warnings[0].message } }] : []),
+    { type: "exec.started", data: { toolCallId: callId, branch: execBranch, readOnly: isReadOnlyExec, commands: cmdCheck.commands.map((c) => c.command) } },
+  ];
+  const startPersist = await appendTaskEvents(env, task, startEvents);
+  if (startPersist && startPersist.ok === false) warnings.push({ code: startPersist.error || "event_persist_failed", message: startPersist.message || "事件日志持久化失败。" });
   let execResult;
   try {
     execResult = await dispatch({
