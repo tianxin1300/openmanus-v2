@@ -48,3 +48,13 @@ export function buildCommandConfirmationQuestion(command, repo, branch) {
   }
   return "你贴的是命令：「" + String(command || "").slice(0, 180) + "」。你希望我先解释它的作用，还是确认后执行？在确认前不会运行，也不会把它改写成脚本文件。";
 }
+
+// Batch forms: high-impact and deployment classification look at every
+// command in the batch, never only the first.
+export function commandBatchNeedsImpactConfirmation(commands) {
+  return (Array.isArray(commands) ? commands : []).some((command) => commandNeedsImpactConfirmation(command));
+}
+
+export function batchHasDeploymentCommand(commands) {
+  return (Array.isArray(commands) ? commands : []).some((command) => isDeploymentCommand(command));
+}

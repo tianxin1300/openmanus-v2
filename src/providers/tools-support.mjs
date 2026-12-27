@@ -16,6 +16,9 @@ function toGeminiSchema(schema) {
   if (schema.description) out.description = String(schema.description).slice(0, 320);
   if (Array.isArray(schema.enum)) out.enum = [...schema.enum];
   if (Array.isArray(schema.required)) out.required = [...schema.required];
+  for (const key of ["minItems", "maxItems", "minimum", "maximum", "minLength", "maxLength"]) {
+    if (Number.isFinite(schema[key])) out[key] = schema[key];
+  }
   if (schema.items) out.items = toGeminiSchema(schema.items);
   if (schema.properties && typeof schema.properties === "object") {
     out.properties = {};
@@ -113,4 +116,37 @@ export function normalizeAnthropicToolCalls(result) {
       name: String(b.name).trim(),
       arguments: safeParseToolArgs(b.input),
     }));
+}
+
+// Internal toolChoice contract shared by every provider route:
+//   { name: "workspace_exec" }  force exactly that tool
+//   "required" | "auto" | "none"
+// Each provider translates it to its own wire format; callers never build
+// provider-specific shapes.
+export function forcedToolName(toolChoice) {
+  return toolChoice && typeof toolChoice === "object" && typeof toolChoice.name === "string" && toolChoice.name
+    ? toolChoice.name
+    : null;
+}
+
+export function toOpenAIToolChoice(toolChoice) {
+  const name = forcedToolName(toolChoice);
+  if (name) return { type: "function", function: { name } };
+  return ["required", "none"].includes(toolChoice) ? toolChoice : "auto";
+}
+
+export function toGeminiToolConfig(toolChoice) {
+  const name = forcedToolName(toolChoice);
+  if (name) return { functionCallingConfig: { mode: "ANY", allowedFunctionNames: [name] } };
+  if (toolChoice === "required") return { functionCallingConfig: { mode: "ANY" } };
+  if (toolChoice === "none") return { functionCallingConfig: { mode: "NONE" } };
+  return { functionCallingConfig: { mode: "AUTO" } };
+}
+
+export function toAnthropicToolChoice(toolChoice) {
+  const name = forcedToolName(toolChoice);
+  if (name) return { type: "tool", name };
+  if (toolChoice === "required") return { type: "any" };
+  if (toolChoice === "none") return { type: "none" };
+  return { type: "auto" };
 }

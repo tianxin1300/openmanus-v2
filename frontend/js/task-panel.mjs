@@ -3,7 +3,7 @@ import { t } from "./i18n.mjs";
 import { isTerminalStatus, formatStepDuration } from "./progress.mjs";
 import { createTaskStreams } from "./task-stream.mjs";
 const MAX_LINES = 2000;
-const REFRESH_TYPES = new Set(["status", "step", "ci", "deploy", "exec.started", "exec.finished", "command.started", "output", "command.finished", "tool.call.started", "tool.call.finished", "tool.mount.failed", "tool.approval.requested", "task.spawned", "assistant.delta"]);
+const REFRESH_TYPES = new Set(["status", "step", "ci", "deploy", "exec.started", "exec.finished", "command.started", "output", "command.finished", "tool.call.started", "tool.call.finished", "tool.call.deduplicated", "tool.mount.failed", "tool.approval.requested", "tool.approval.approved", "tool.approval.rejected", "task.spawned", "assistant.delta"]);
 const CI_LABELS = { pending: "进行中", queued: "排队中", in_progress: "进行中", completed: "已完成", success: "已通过", failure: "未通过", cancelled: "已取消", timed_out: "已超时", skipped: "已跳过", failed: "失败", unconfirmed: "未确认" };
 const isAwaitingApproval = (status) => status === "AWAITING_APPROVAL";
 const locCi = (s) => CI_LABELS[String(s || "").toLowerCase()] || "处理中";
@@ -25,10 +25,7 @@ export function formatActionLabel(step = {}) {
   if (kind === "command") return title ? `Ran ${title}` : "Ran command";
   if (kind === "read") return `Read ${step.path || title || "file"}`;
   if (kind === "search") return `Searched ${step.query || title || "query"}`;
-  if (kind === "edit") {
-    const diff = (typeof step.additions === "number" || typeof step.deletions === "number") ? ` +${step.additions ?? 0} -${step.deletions ?? 0}` : "";
-    return `Edited ${step.path || title || "file"}${diff}`;
-  }
+  if (kind === "edit") { const diff = (typeof step.additions === "number" || typeof step.deletions === "number") ? ` +${step.additions ?? 0} -${step.deletions ?? 0}` : ""; return `Edited ${step.path || title || "file"}${diff}`; }
   if (kind === "mcp" && step.tool) return `Called ${step.tool} on MCP${step.path ? " · " + step.path : step.branch ? " · " + step.branch : ""}`;
   return title || t("bgStepFallback");
 }
@@ -44,9 +41,7 @@ export function formatWorkSummaryText(state, nowMs = Date.now()) {
   const diff = aggregateFileDiff(state);
   const diffText = diff.hasDiff && (diff.additions > 0 || diff.deletions > 0) ? ` +${diff.additions} -${diff.deletions}` : "";
   if (isAwaitingApproval(state?.status)) return { label: `等待批准 ${dur}`, diff, diffText, running: false };
-  return done
-    ? { label: `工作了${dur}`, diff, diffText, running: false }
-    : { label: `正在工作 ${dur}`, diff, diffText, running: true };
+  return done ? { label: `工作了${dur}`, diff, diffText, running: false } : { label: `正在工作 ${dur}`, diff, diffText, running: true };
 }
 function pushUniqueLines(target, lines, seenSet = null) {
   for (const raw of lines) {
@@ -100,7 +95,13 @@ function upsertStep(state, key, patch) {
   }
   return step;
 }
-function findStepForOutput(state, callId, index) { const cmdKey = `cmd:${callId}:${index}`; let step = state.steps.find((i) => i.key === cmdKey); if (step) return step; if (callId) { step = state.steps.find((i) => i.key === `exec:${callId}`) || state.steps.find((i) => i.key === `tool:${callId}`); return step || upsertStep(state, cmdKey, { toolCallId: callId, kind: "command", title: "", status: "in_progress" }); } return null; }
+// One summary row per tool_call_id; all its events update the same step.
+const stepKeyForCall = (callId, seq) => `tool:${callId || seq}`;
+function findStepForOutput(state, callId) {
+  if (!callId) return null;
+  return state.steps.find((i) => i.key === stepKeyForCall(callId))
+    || upsertStep(state, stepKeyForCall(callId), { toolCallId: callId, kind: "command", title: "", status: "in_progress" });
+}
 export function createAssistantStream({ container, createElement } = {}) {
   let bubble = null, bodyEl = null, summaryHost = null, text = "", activeTurnId = "", activeRound = 0, appliedOffset = 0;
   function ensureBubble() {
@@ -190,17 +191,18 @@ export function reduceTaskEvent(state, event) {
     const commands = Array.isArray(data.commands) ? data.commands : [];
     state.execCommandCounts[call] = commands.length;
     const cmdText = commands.join(" && ");
-    upsertStep(state, commands.length === 1 ? `cmd:${call}:0` : `exec:${call}`, { toolCallId: call, kind: "command", title: cmdText, status: "in_progress", startedAt: atMs });
+    upsertStep(state, stepKeyForCall(call, event.seq), { toolCallId: call, kind: "command", tool: "workspace_exec", title: cmdText, status: "in_progress", startedAt: atMs });
   } else if (event.type === "command.started") {
-    const idx = data.index ?? 0, key = `cmd:${call}:${idx}`, cmd = String(data.command || "");
-    upsertStep(state, key, { toolCallId: call, kind: "command", title: cmd, status: "in_progress", startedAt: atMs });
+    const idx = data.index ?? 0, key = stepKeyForCall(call, event.seq), cmd = String(data.command || "");
+    const existingCmd = state.steps.find((i) => i.key === key);
+    upsertStep(state, key, { toolCallId: call, kind: "command", tool: "workspace_exec", ...(existingCmd?.title?.includes(" && ") ? {} : { title: cmd }), status: "in_progress", startedAt: atMs });
     if (!state.startedCommandKeys[key]) { pushUniqueLines(state.lines, [`$ ${cmd}`]); state.startedCommandKeys[key] = true; }
   } else if (event.type === "output") {
     const idx = data.index ?? 0, stream = String(data.stream || "stdout");
     const rawLines = (Array.isArray(data.lines) ? data.lines : []).map(stripAnsi).filter((l) => l !== "");
     if (!rawLines.length) return state;
     const batchKey = `${call}|${idx}|${stream}|${rawLines.join("\n")}`;
-    const step = findStepForOutput(state, call, idx);
+    const step = findStepForOutput(state, call);
     if (step) {
       if (step.seenBatches.has(batchKey)) return state;
       step.seenBatches.add(batchKey);
@@ -208,13 +210,13 @@ export function reduceTaskEvent(state, event) {
     }
     if (!state.seenLogBatches.has(batchKey)) { state.seenLogBatches.add(batchKey); pushUniqueLines(state.lines, rawLines); }
   } else if (event.type === "command.finished") {
-    const idx = data.index ?? 0;
-    upsertStep(state, `cmd:${call}:${idx}`, {
-      toolCallId: call, status: data.exitCode === 0 && !data.timedOut ? "completed" : "failed",
+    upsertStep(state, stepKeyForCall(call, event.seq), {
+      toolCallId: call, kind: "command", tool: "workspace_exec", ...(data.command && !state.steps.find((i) => i.key === stepKeyForCall(call, event.seq))?.title?.includes(" && ") ? { title: String(data.command) } : {}),
+      status: data.exitCode === 0 && !data.timedOut ? "completed" : "failed",
       exitCode: data.exitCode, durationMs: data.durationMs ?? null, durationSource: "command", finishedAt: atMs,
     });
   } else if (event.type === "exec.finished") {
-    const key = state.execCommandCounts?.[call] === 1 ? `cmd:${call}:0` : `exec:${call}`;
+    const key = stepKeyForCall(call, event.seq);
     const patch = { toolCallId: call, status: data.status === "completed" ? "completed" : "failed", durationMs: data.durationMs ?? null, durationSource: "exec", finishedAt: atMs };
     if (data.afterSha) patch.commitSha = String(data.afterSha).slice(0, 8);
     if (data.runUrl) patch.url = data.runUrl;
@@ -245,34 +247,61 @@ export function reduceTaskEvent(state, event) {
   } else if (event.type === "tool.mount.failed") {
     const label = stripAnsi(data.message || "工具清单拉取失败，工具未挂载。");
     pushUniqueLines(state.systemLogs, [label]); state.streamWarning = label;
-  } else if (event.type === "tool.call.started") {
+  } else if (event.type === "tool.call.started" || event.type === "tool.call.deduplicated") {
+    // Every tool_call gets exactly one dynamic summary row, including the
+    // direct-API fast path and same-round deduplicated calls.
     const tool = String(data.tool || "tool");
-    if (tool === "workspace_exec") return state;
     const args = parseJsonSafe(data.args);
+    const commands = Array.isArray(data.commands) ? data.commands : (Array.isArray(args?.commands) ? args.commands : []);
     const path = args?.path || data.target?.path || "", branch = args?.branch || data.target?.branch || "", query = args?.query || args?.q || args?.pattern || "";
-    const kind = classifyActionKind({ tool });
-    const title = path ? `${tool} · ${path}` : query ? `${tool} · ${query}` : branch ? `${tool} · ${branch}` : tool;
-    const step = upsertStep(state, `tool:${call || event.seq}`, { toolCallId: call, kind, tool, query, title, status: "in_progress", startedAt: atMs, path, branch });
-    if (data.args) pushUniqueLines(step.lines, [String(data.args)], step.seenLines);
+    const kind = tool === "workspace_exec" ? "command" : classifyActionKind({ tool });
+    const title = commands.length ? commands.join(" && ")
+      : path ? `${tool} · ${path}` : query ? `${tool} · ${query}` : branch ? `${tool} · ${branch}` : tool;
+    const existing = state.steps.find((item) => item.key === stepKeyForCall(call, event.seq));
+    const step = upsertStep(state, stepKeyForCall(call, event.seq), {
+      toolCallId: call, kind, tool, query,
+      ...(existing?.title?.includes(" && ") && !title.includes(" && ") ? {} : { title }),
+      status: event.type === "tool.call.deduplicated" ? (data.ok === false ? "failed" : "completed") : "in_progress",
+      startedAt: atMs, path, branch,
+      ...(event.type === "tool.call.deduplicated" ? { durationMs: data.durationMs ?? 0, finishedAt: atMs } : {}),
+    });
+    if (event.type === "tool.call.deduplicated") pushUniqueLines(step.lines, ["与本轮相同调用已折叠，未重复执行，复用其结果。"], step.seenLines);
+    else if (data.args && tool !== "workspace_exec") pushUniqueLines(step.lines, [String(data.args)], step.seenLines);
+    if (data.patch_blob_sha) pushUniqueLines(step.lines, ["patch_blob_sha: " + data.patch_blob_sha], step.seenLines);
   } else if (event.type === "tool.call.finished") {
     const tool = String(data.tool || "tool");
-    if (tool === "workspace_exec") return state;
     const ok = Boolean(data.ok), rawTxt = ok ? (data.result || "已完成") : (data.error || "执行失败");
-    const parsed = parseJsonSafe(data.result), key = `tool:${call || event.seq}`;
+    const parsed = parseJsonSafe(data.result), key = stepKeyForCall(call, event.seq);
     const existing = state.steps.find((item) => item.key === key);
-    const patch = { toolCallId: call, kind: existing?.kind || classifyActionKind({ tool }), tool, status: ok ? "completed" : "failed", finishedAt: atMs };
+    const commands = Array.isArray(data.commands) ? data.commands : [];
+    const patch = {
+      toolCallId: call, kind: existing?.kind || (tool === "workspace_exec" ? "command" : classifyActionKind({ tool })), tool,
+      status: ok ? "completed" : "failed", finishedAt: atMs,
+      durationMs: Number.isFinite(data.durationMs) ? data.durationMs : null, durationSource: "tool",
+      ...(commands.length && !existing?.title ? { title: commands.join(" && ") } : {}),
+    };
     if (parsed?.after_sha || parsed?.sha || parsed?.commit_sha) patch.commitSha = String(parsed.after_sha || parsed.sha || parsed.commit_sha).slice(0, 8);
+    if (data.after_sha) patch.commitSha = String(data.after_sha).slice(0, 8);
     if (parsed?.branch) patch.branch = String(parsed.branch);
     if (typeof parsed?.additions === "number") patch.additions = parsed.additions;
     if (typeof parsed?.deletions === "number") patch.deletions = parsed.deletions;
     if (data.target?.path && !existing?.path) patch.path = data.target.path;
     const step = upsertStep(state, key, patch);
-    if (!step.title) step.title = tool;
+    if (!step.title) step.title = commands.length ? commands.join(" && ") : tool;
     pushUniqueLines(step.lines, [String(rawTxt).slice(0, 1200)], step.seenLines);
   } else if (event.type === "tool.approval.requested" || event.type === "tool.approval.approved" || event.type === "tool.approval.rejected") {
     const tag = event.type.endsWith("requested") ? "等待批准" : event.type.endsWith("approved") ? "已批准" : "已拒绝";
-    const status = event.type.endsWith("requested") ? "in_progress" : event.type.endsWith("approved") ? "completed" : "failed";
-    upsertStep(state, `approval:${call || event.seq}`, { toolCallId: call, title: `[${tag}] ${data.tool || data.command || "写操作"}`, status, startedAt: atMs });
+    const status = event.type.endsWith("requested") || event.type.endsWith("approved") ? "in_progress" : "failed";
+    const commands = Array.isArray(data.commands) ? data.commands : (data.command ? [data.command] : []);
+    const tool = String(data.tool || "workspace_exec");
+    const existing = state.steps.find((item) => item.key === stepKeyForCall(call, event.seq));
+    const baseTitle = commands.length ? commands.join(" && ") : (existing?.title?.replace(/^\[[^\]]+\]\s*/, "") || tool);
+    const step = upsertStep(state, stepKeyForCall(call, event.seq), {
+      toolCallId: call, kind: tool === "workspace_exec" ? "command" : classifyActionKind({ tool }), tool,
+      title: `[${tag}] ${baseTitle}`, status, startedAt: atMs,
+      ...(event.type.endsWith("rejected") ? { finishedAt: atMs, durationMs: Number.isFinite(data.durationMs) ? data.durationMs : null } : {}),
+    });
+    if (data.patch_blob_sha) pushUniqueLines(step.lines, ["patch_blob_sha: " + data.patch_blob_sha], step.seenLines);
   } else if (event.type === "thought") {
     upsertStep(state, `thought:${call || event.seq}`, { toolCallId: call, kind: "thought", title: stripAnsi(data.text || ""), status: "completed", durationMs: data.durationMs ?? 1000, durationSource: "thought", startedAt: atMs, finishedAt: atMs });
   } else if (event.type === "assistant.delta") {
@@ -306,7 +335,7 @@ export function applyTaskSummary(state, summary = {}) {
 }
 export function formatTaskStepMeta(step = {}, nowMs = Date.now()) {
   const exit = step.exitCode !== undefined && step.exitCode !== 0 ? t("bgExit", { code: step.exitCode }) : "";
-  const dur = Number.isFinite(step.durationMs) && step.durationMs > 0
+  const dur = Number.isFinite(step.durationMs) && step.durationMs >= 0 && step.status !== "in_progress"
     ? formatStepDuration(step.durationMs)
     : (step.status === "in_progress" && Number.isFinite(step.startedAt) ? `${Math.max(0, Math.round((nowMs - step.startedAt) / 1000))}s` : "");
   return [exit, dur].filter(Boolean).join(" · ");

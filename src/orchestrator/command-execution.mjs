@@ -4,11 +4,19 @@ import { humanizeToolError } from "./humanize-error.mjs";
 import { executeWorkspaceTool } from "../workspace/executor.mjs";
 import { appendTaskEvents, getTaskRecord } from "../workflow/task-store.mjs";
 import { json } from "../shared/http.mjs";
-import { extractRollbackVersionId, isDeploymentCommand } from "./command-confirmation.mjs";
+import { batchHasDeploymentCommand, extractRollbackVersionId, isDeploymentCommand } from "./command-confirmation.mjs";
 import { deployRuntimeManual, rollbackRuntimeManual } from "./deploy.mjs";
 
-export async function executeConfirmedCommand({ env, user, repo, task, command, branch, provider, principal }) {
-  if (isDeploymentCommand(command)) {
+// Executes the whole approved batch exactly as shown on the approval card:
+// every command, the patch blob, and the timeout are carried through, and
+// the original tool_call_id is preserved so the summary row updates in place.
+export async function executeConfirmedCommand({ env, user, repo, task, commands, patchBlobSha = null, timeoutMs = null, toolCallId = null, branch, provider, principal, executeWorkspace = executeWorkspaceTool }) {
+  const batch = (Array.isArray(commands) ? commands : []).map((c) => String(c)).filter(Boolean);
+  const command = batch.join(" && ");
+  if (batchHasDeploymentCommand(batch) && (batch.length !== 1 || patchBlobSha)) {
+    return { kind: "chat", status: 400, reply: "部署命令必须单独批准执行，不能与其它命令或 patch 混在同一批；本次未执行任何命令，请拆分后重试。" };
+  }
+  if (batch.length === 1 && isDeploymentCommand(batch[0])) {
     if (/\bwrangler\s+deploy\b/i.test(command)) {
       const response = await deployRuntimeManual(new Request("https://app.internal/api/runtime/deploy", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo, ...(task?.status === "DELIVERED" && task?.mergeSha ? { taskId: task.taskId } : {}) }),
@@ -36,7 +44,7 @@ export async function executeConfirmedCommand({ env, user, repo, task, command, 
   if (!branch || branch === "main") {
     const reply = String(await provider.complete([
       { role: "system", content: "当前聊天没有绑定可执行的任务分支。请简短询问用户是否先启动一个工作任务以创建临时分支，再运行已确认命令。不要在 main 上执行命令。" },
-      { role: "user", content: JSON.stringify({ command, repo, branch: branch || null }) },
+      { role: "user", content: JSON.stringify({ commands: batch, patch_blob_sha: patchBlobSha, repo, branch: branch || null }) },
     ], { timeoutMs: 30000 })).trim();
     if (!reply) throw new Error("workspace_branch_clarification_empty");
     return { kind: "clarify", status: 200, reply };
@@ -54,10 +62,12 @@ export async function executeConfirmedCommand({ env, user, repo, task, command, 
   });
   let execution;
   try {
-    execution = await executeWorkspaceTool({
+    execution = await executeWorkspace({
       env, principal: commandPrincipal, task: { ...task, repo, branch, ref: branch, executionContext },
-      toolName: "workspace_exec", args: { commands: [command] }, agentProvider: "user",
-      toolCallId: "cmd-" + crypto.randomUUID(),
+      toolName: "workspace_exec",
+      args: { commands: batch, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}), ...(Number.isFinite(timeoutMs) ? { timeout_ms: timeoutMs } : {}) },
+      agentProvider: "user",
+      toolCallId: toolCallId || "cmd-" + crypto.randomUUID(),
     });
   } catch (error) {
     const humanized = humanizeToolError(error, { repo });
@@ -71,7 +81,7 @@ export async function executeConfirmedCommand({ env, user, repo, task, command, 
   const link = execution.run_url ? "\n\n执行记录：" + execution.run_url : "";
   const summarized = provider?.complete ? String(await provider.complete([
     { role: "system", content: "用一两句自然中文向用户说明命令执行结果和判断。不要使用“命令已完成，输出：”等模板句式，不要贴原始终端输出或大段日志（完整日志已收进折叠摘要行）。" },
-    { role: "user", content: JSON.stringify({ repo, branch, command, ok: Boolean(execution.ok), status: execution.status, error: execution.error || null, outputPreview: output.slice(0, 1200) }) },
+    { role: "user", content: JSON.stringify({ repo, branch, commands: batch, patch_blob_sha: patchBlobSha, ok: Boolean(execution.ok), status: execution.status, error: execution.error || null, outputPreview: output.slice(0, 1200) }) },
   ], { timeoutMs: 20000 }).catch(() => "")).trim() : "";
   const fallback = execution.ok
     ? "命令已经在分支「" + branch + "」跑完了，完整日志收在上面的折叠摘要里。"
@@ -81,9 +91,10 @@ export async function executeConfirmedCommand({ env, user, repo, task, command, 
 }
 
 export async function handleConfirmedChatCommand({
-  env, user, repo, task, conversationThread = task, command, branch, provider, principal, boundPayload, persist,
+  env, user, repo, task, conversationThread = task, commands, patchBlobSha = null, timeoutMs = null, toolCallId = null, branch, provider, principal, boundPayload, persist, executeWorkspace,
 }) {
-  const result = await executeConfirmedCommand({ env, user, repo, task, command, branch, provider, principal });
+  const batch = (Array.isArray(commands) ? commands : []).map((c) => String(c)).filter(Boolean);
+  const result = await executeConfirmedCommand({ env, user, repo, task, commands: batch, patchBlobSha, timeoutMs, toolCallId, branch, provider, principal, executeWorkspace });
   const refreshedThread = conversationThread?.taskId
     ? await getTaskRecord(env, user.userId, repo, conversationThread.taskId).catch(() => conversationThread)
     : conversationThread;
@@ -96,11 +107,11 @@ export async function handleConfirmedChatCommand({
   if (exec && targetEventTask?.taskId && targetEventTask.taskId !== task?.taskId) {
     const callId = exec.tool_call_id || ("cmd-" + crypto.randomUUID().slice(0, 8));
     await appendTaskEvents(env, targetEventTask, [
-      { type: "exec.started", data: { toolCallId: callId, branch: branch || "", commands: [command] } },
-      { type: "command.started", data: { toolCallId: callId, index: 0, command } },
+      { type: "exec.started", data: { toolCallId: callId, branch: branch || "", commands: batch, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } },
+      ...batch.map((cmd, index) => ({ type: "command.started", data: { toolCallId: callId, index, command: cmd } })),
       ...(outputLines.length ? [{ type: "output", data: { toolCallId: callId, index: 0, stream: "stdout", lines: outputLines } }] : []),
-      { type: "command.finished", data: { toolCallId: callId, index: 0, exitCode: exec.ok ? 0 : 1 } },
-      { type: "exec.finished", data: { toolCallId: callId, status: exec.status || (exec.ok ? "completed" : "failed"), runUrl: exec.run_url || null } },
+      ...batch.map((cmd, index) => ({ type: "command.finished", data: { toolCallId: callId, index, command: cmd, exitCode: exec.ok ? 0 : 1 } })),
+      { type: "exec.finished", data: { toolCallId: callId, status: exec.status || (exec.ok ? "completed" : "failed"), runUrl: exec.run_url || null, durationMs: exec.duration_ms ?? null } },
     ]);
   }
   return json({

@@ -168,6 +168,7 @@ export async function runReadOnlyWorkspaceExec({
   signal = null,
   turnId = null,
   modelMs = null,
+  timeoutMs = null,
 }) {
   const startedMs = Date.now();
   const resolved = await resolveLiveBoundBranch({
@@ -183,7 +184,8 @@ export async function runReadOnlyWorkspaceExec({
   if (plan.blocked) {
     const error = "direct_read_blocked:" + plan.reason;
     await emitThreadEvents(env, targetTask, [
-      { type: "tool.call.finished", data: { toolCallId: callId, tool: "workspace_exec", ok: false, readOnly: true, read_only: true, execution_path: "direct_api", durationMs: Date.now() - startedMs, error } },
+      { type: "tool.call.started", data: { toolCallId: callId, tool: "workspace_exec", readOnly: true, read_only: true, execution_path: "direct_api", commands } },
+      { type: "tool.call.finished", data: { toolCallId: callId, tool: "workspace_exec", ok: false, readOnly: true, read_only: true, execution_path: "direct_api", commands, durationMs: Date.now() - startedMs, error } },
     ]);
     await safeAudit(env, targetTask, "workspace.exec.blocked", { tool_call_id: callId, tool_name: "workspace_exec", branch: execBranch, reason: error, read_only: true, execution_path: "direct_api", changed_paths: [] });
     return { res: { ok: false, status: "blocked", error, logs: [error] }, execBranch, output: error, branchFallback, executionPath: "direct_api", durationMs: Date.now() - startedMs };
@@ -195,7 +197,7 @@ export async function runReadOnlyWorkspaceExec({
     if (!access?.ok) throw new Error(access?.reason || "repository_not_authorized");
     const dispatchMs = Date.now() - startedMs;
     await emitThreadEvents(env, targetTask, [
-      { type: "tool.call.started", data: { toolCallId: callId, tool: "workspace_exec", readOnly: true, read_only: true, execution_path: "direct_api", args: summarizeToolPayload({ commands, readOnly: true, branch: execBranch, directTools: plan.steps.map((s) => s.tool).filter(Boolean), ...(branchFallback ? { branchFallback: { from: boundBranch, to: execBranch, reason: resolved.reason } } : {}) }, 400) } },
+      { type: "tool.call.started", data: { toolCallId: callId, tool: "workspace_exec", readOnly: true, read_only: true, execution_path: "direct_api", commands, args: summarizeToolPayload({ commands, readOnly: true, branch: execBranch, directTools: plan.steps.map((s) => s.tool).filter(Boolean), ...(branchFallback ? { branchFallback: { from: boundBranch, to: execBranch, reason: resolved.reason } } : {}) }, 400) } },
       { type: "command.started", data: { toolCallId: callId, index: 0, command: commandText, execution_path: "direct_api", read_only: true } },
     ]);
     // Direct failure propagates to the caller; never silently re-run on Runner.
@@ -206,7 +208,7 @@ export async function runReadOnlyWorkspaceExec({
     await emitThreadEvents(env, targetTask, [
       ...(output ? [{ type: "output", data: { toolCallId: callId, index: 0, stream: "stdout", lines: output.split(/\r?\n/).slice(-200) } }] : []),
       { type: "command.finished", data: { toolCallId: callId, index: 0, command: commandText, exitCode: 0, execution_path: "direct_api", read_only: true, before_sha: direct.headSha, after_sha: direct.headSha, ...timing } },
-      { type: "tool.call.finished", data: { toolCallId: callId, tool: "workspace_exec", ok: true, readOnly: true, read_only: true, execution_path: "direct_api", before_sha: direct.headSha, after_sha: direct.headSha, ...(branchFallback ? { branchFallback: { from: boundBranch, to: execBranch, reason: resolved.reason } } : {}), result: output.slice(0, 500) || "完成", ...timing } },
+      { type: "tool.call.finished", data: { toolCallId: callId, tool: "workspace_exec", ok: true, readOnly: true, read_only: true, execution_path: "direct_api", commands, before_sha: direct.headSha, after_sha: direct.headSha, ...(branchFallback ? { branchFallback: { from: boundBranch, to: execBranch, reason: resolved.reason } } : {}), result: output.slice(0, 500) || "完成", ...timing } },
     ]);
     await safeAudit(env, targetTask, "workspace.tool.executed", {
       actor_id: user.actorId || user.userId, agent_provider: "agent", tool_call_id: callId, tool_name: "workspace_exec",
@@ -232,7 +234,7 @@ export async function runReadOnlyWorkspaceExec({
   });
   const dispatchMs = Date.now() - startedMs;
   await emitThreadEvents(env, targetTask, [
-    { type: "tool.call.started", data: { toolCallId: callId, tool: "workspace_exec", readOnly: true, read_only: true, execution_path: "runner", args: summarizeToolPayload({ commands, readOnly: true, branch: execBranch, ...(branchFallback ? { branchFallback: { from: boundBranch, to: execBranch, reason: resolved.reason } } : {}) }, 400) } },
+    { type: "tool.call.started", data: { toolCallId: callId, tool: "workspace_exec", readOnly: true, read_only: true, execution_path: "runner", commands, args: summarizeToolPayload({ commands, readOnly: true, branch: execBranch, ...(branchFallback ? { branchFallback: { from: boundBranch, to: execBranch, reason: resolved.reason } } : {}) }, 400) } },
     { type: "command.started", data: { toolCallId: callId, index: 0, command: commandText, execution_path: "runner", read_only: true } },
   ]);
   const runnerStartedMs = Date.now();
@@ -241,7 +243,7 @@ export async function runReadOnlyWorkspaceExec({
     principal: execPrincipal,
     task: { ...targetTask, repo, branch: execBranch, ref: execBranch, executionContext, request_id: requestId },
     toolName: "workspace_exec",
-    args: { commands },
+    args: { commands, ...(Number.isFinite(timeoutMs) ? { timeout_ms: timeoutMs } : {}) },
     agentProvider: "agent",
     toolCallId: callId,
     turnId: turnId || targetTask.taskId,
@@ -262,7 +264,7 @@ export async function runReadOnlyWorkspaceExec({
     {
       type: "tool.call.finished",
       data: {
-        toolCallId: callId, tool: "workspace_exec", ok: Boolean(res?.ok), readOnly: true, read_only: true, execution_path: "runner",
+        toolCallId: callId, tool: "workspace_exec", ok: Boolean(res?.ok), readOnly: true, read_only: true, execution_path: "runner", commands,
         before_sha: res?.before_sha || null, after_sha: res?.after_sha || null,
         ...(res?.deduplicated ? { deduplicated: true } : {}),
         ...(branchFallback ? { branchFallback: { from: boundBranch, to: execBranch, reason: resolved.reason } } : {}),

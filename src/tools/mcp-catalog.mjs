@@ -2,7 +2,13 @@ import { callGithubMcpTool, listMcpToolSpecs } from "./github.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
 
 // Secret/variable mutating tools are never exposed to chat models.
+// direct_main_write is external-caller only: its approval credential is a
+// short-lived grant whose plaintext the chat server never holds (only the
+// MCP worker stores hashes), so it cannot be server-injected into a chat
+// turn and the model must never be asked to supply it. The 79-tool MCP
+// inventory and the external direct-bearer path are unchanged.
 export const FORBIDDEN_CHAT_TOOLS = Object.freeze(new Set([
+  "direct_main_write",
   "set_secret",
   "delete_secret",
   "set_variable",
@@ -36,7 +42,6 @@ export const GATED_WRITE_TOOLS = Object.freeze(new Set([
   "blob_upload_start",
   "blob_upload_append",
   "blob_upload_finalize",
-  "direct_main_write",
   "create_tag",
   "create_release",
   "dispatch_workflow",
@@ -46,7 +51,6 @@ export const GATED_WRITE_TOOLS = Object.freeze(new Set([
 ]));
 
 export const HIGH_IMPACT_WRITE_TOOLS = Object.freeze(new Set([
-  "direct_main_write",
   "close_pr",
   "merge_pr",
   "delete_branch",
@@ -155,15 +159,25 @@ export async function mountMcpTools(env, { listSpecs = listMcpToolSpecs } = {}) 
   }
 }
 
+// The single workspace_exec schema definition. The model-mounted spec, the
+// executor limits (command-policy: 1-20 commands, 512 chars each) and the
+// approval path all derive from this shape; there is no second declaration.
 export function buildTerminalToolSpec() {
   return {
     name: "workspace_exec",
-    description: "Run an allowlisted command and stream output to the terminal panel. Prefer direct read tools (list_branches, get_branch, list_commits, get_commit, compare_commits, list_directory, get_file_range) for branch/log/show/diff/ls/cat queries; do not use workspace_exec for those. Use workspace_exec only for commands direct tools cannot cover (e.g. git status, grep, tests). Read-only commands execute without approval; mutating or deployment commands open an approval card. Never repeat an identical read call in the same turn.",
+    description: "Run allowlisted commands in the workspace and stream output to the terminal panel. When the user explicitly asks to run a command, call this with exactly that command in this turn, even if asked before; never answer from memory. Otherwise prefer direct read tools for branch/log/file queries. Read-only batches run without approval; mutating batches, deployment commands, and any batch with patch_blob_sha open an approval card showing every command.",
     inputSchema: {
       type: "object",
       properties: {
-        commands: { type: "array", items: { type: "string" }, description: "Allowlisted commands to run." },
-        patch_blob_sha: { type: "string", pattern: "^[0-9a-f]{40}$", description: "Optional Git blob SHA-1 for a verified patch stored in the repository object database." },
+        commands: {
+          type: "array",
+          items: { type: "string", minLength: 1, maxLength: 512 },
+          minItems: 1,
+          maxItems: 20,
+          description: "Allowlisted commands to run sequentially (1-20, each at most 512 characters).",
+        },
+        patch_blob_sha: { type: "string", pattern: "^[0-9a-f]{40}$", description: "Optional Git blob SHA-1 for a verified patch applied before the commands run. Requires approval." },
+        timeout_ms: { type: "integer", minimum: 1000, maximum: 300000, description: "Per-command timeout in milliseconds (1000-300000, default 120000)." },
       },
       required: ["commands"],
       additionalProperties: false,

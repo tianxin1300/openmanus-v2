@@ -129,7 +129,7 @@ export async function handleChat(request, env, user, options = {}) {
   let continuityBlock = buildContinuityPromptBlock(continuity, message, resolvedPrCtx);
   const effectivePr = resolvedPrCtx?.pr || continuity?.boundPr || null;
   const effectivePrNums = [...new Set([...(continuity?.associatedPrNumbers || []), ...(resolvedPrCtx?.resolvedPrs || []).map((p) => p.number)])];
-  const candidateBoundBranch = resolvedPrCtx?.branch || continuity?.boundBranch || null;
+  const candidateBoundBranch = resolvedPrCtx?.branch || continuity?.boundBranch || canonicalThread?.branch || chatTask?.branch || null;
   const liveBranch = repo && candidateBoundBranch && candidateBoundBranch !== "main"
     ? await resolveLiveBoundBranch({
         env, repo, boundBranch: candidateBoundBranch,

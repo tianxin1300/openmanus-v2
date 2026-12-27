@@ -219,7 +219,7 @@ export function createConversationLoader(deps) {
           });
           const renderer = createFragmentRenderer({ container: conversationEl(), buildMessage, isCurrent });
           for (const msg of cached.msgs) {
-            renderer.addMessage(msg.role, msg.content ?? msg.text ?? "", { ...(msg.meta || {}), modelUsed: msg.modelUsed || msg.meta?.modelUsed, at: msg.at, turnId: msg.turnId });
+            renderer.addMessage(msg.role, msg.content ?? msg.text ?? "", { ...(msg.meta || {}), modelUsed: msg.modelUsed || msg.meta?.modelUsed, at: msg.at, turnId: msg.turnId, restored: true });
           }
           renderer.commit();
           idleProgress();

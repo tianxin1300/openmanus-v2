@@ -13,7 +13,8 @@ import { isReadOnlyCommandBatch, validateCommandBatch } from "../workspace/comma
 import { executeWorkspaceTool } from "../workspace/executor.mjs";
 import { authorize } from "./principal.mjs";
 import { buildPendingAction } from "./pending-action.mjs";
-import { commandNeedsImpactConfirmation, isDeploymentCommand } from "./command-confirmation.mjs";
+import { batchHasDeploymentCommand, commandBatchNeedsImpactConfirmation, isDeploymentCommand } from "./command-confirmation.mjs";
+import { parseExplicitExecIntent } from "./explicit-exec-intent.mjs";
 import { buildApprovalCard } from "./approval-card.mjs";
 import { json } from "../shared/http.mjs";
 import {
@@ -27,7 +28,7 @@ import {
 } from "./tool-loop-helpers.mjs";
 import { getLatestEventSeq, enforceExecutionEvidence } from "./evidence-gate.mjs";
 import { raceWithCancel } from "./cancel-race.mjs";
-import { ensureCallIds, foldToolCalls, TurnReadCache } from "./tool-loop-dedup.mjs";
+import { ensureCallIds, foldToolCalls } from "./tool-loop-dedup.mjs";
 export { emitThreadEvents };
 const MAX_TOOL_ROUNDS = 6;
 // Single agent loop: mount all allowed tools on every turn and let the model decide.
@@ -89,7 +90,7 @@ export async function runChatToolLoop({
   await safeAudit(env, targetTask, "mcp.tools.mounted", { count: allTools.length, cache: toolCache.status, diagnostics: mountDiagnostics });
   const sysPrompt = [
     "你是 OpenManus 工程助手，已挂载 my-github-mcp 工具与 workspace_exec。当前仓库：" + (repo || "未选择") + (boundBranch ? "；分支：" + boundBranch : "；默认分支：main") + "。",
-    "规则：1.闲聊/通用问答直接答，不调工具。2.查 PR/分支/文件/Issue/CI 直接调工具取真实数据，勿编造。3.只读查询优先用 direct 工具（list_branches/get_branch/list_commits/get_commit/compare_commits/list_directory/get_file_range 等），不要为 git branch/log/show/diff/ls/cat 这类只读命令调 workspace_exec；仅当 direct 工具覆盖不了（如 git status、grep、测试）才用 workspace_exec 只读命令，无需批准。相同只读调用不要重复发。4.写操作/部署/变更命令直接调工具触发批准卡片，未经批准与执行结果勿称已完成。5.仅存在真歧义时简短自然追问，不用菜单话术。",
+    "规则：1.闲聊/通用问答直接答，不调工具。2.查 PR/分支/文件/Issue/CI 直接调工具取真实数据，勿编造。3.用户明确要求执行某条命令时（如直接发 git branch，或说执行/运行某命令），必须在本轮真实调用 workspace_exec 执行原命令，即使之前执行过、历史里有结果也必须重新执行，严禁凭记忆或历史结果作答；这条优先于 direct 工具偏好。4.非明确命令的只读查询优先用 direct 工具（list_branches/get_branch/list_commits/get_commit/compare_commits/list_directory/get_file_range 等）；direct 覆盖不了（如 git status、grep、测试）才用 workspace_exec 只读命令，无需批准。同一轮模型调用内不要重复发相同只读调用；跨轮重复请求必须重新真实执行。5.写操作/部署/变更命令、以及带 patch_blob_sha 的 workspace_exec，直接调工具触发批准卡片（卡面展示全部命令），未经批准与执行结果勿称已完成。6.仅存在真歧义时简短自然追问，不用菜单话术。",
     "6.全程说人话：动手前先简短说打算做什么，关键节点插一句进展，干完用自然语言汇报结果和判断；严禁模板复述句式，严禁把原始输出/大段日志/ANSI 贴进正文（完整日志收在折叠摘要行里）。7.生成文档/文件时只用自然语言概述，严禁把整篇文档正文贴进回复（文件以附件卡挂正文下方）。",
     continuityBlock ? "\n上下文：\n" + continuityBlock : "",
   ].filter(Boolean).join("\n");
@@ -100,8 +101,10 @@ export async function runChatToolLoop({
   ];
   const turnStartSeq = await getLatestEventSeq(env, targetTask);
   const executedCalls = [], generatedFiles = [];
-  const readCache = new TurnReadCache();
-  let staleRounds = 0;
+  // Explicit execution instruction: force workspace_exec on the first model
+  // round via tool_choice (translated per provider), and never let the turn
+  // end on a memory answer if the provider ignores the forcing.
+  const explicitExec = parseExplicitExecIntent(message);
   const augmentContent = (content, extra) => {
     try {
       const parsed = JSON.parse(content);
@@ -114,15 +117,15 @@ export async function runChatToolLoop({
     if (!group.duplicates.length) return;
     const primaryMsg = messages.slice(msgStart).find((m) => m.role === "tool" && m.tool_call_id === group.call.id);
     const primaryEntry = executedCalls.slice(execStart).find((e) => e.toolCallId === group.call.id);
-    if (!primaryMsg || !primaryEntry) return;
+    if (!primaryEntry) return;
     for (const dup of group.duplicates) {
-      messages.push({ role: "tool", tool_call_id: dup.id, name: primaryMsg.name, content: augmentContent(primaryMsg.content, { deduplicated: true, note: "与本轮相同调用已折叠，未重复执行，复用其结果。" }) });
+      if (primaryMsg) messages.push({ role: "tool", tool_call_id: dup.id, name: primaryMsg.name, content: augmentContent(primaryMsg.content, { deduplicated: true, note: "与本轮相同调用已折叠，未重复执行，复用其结果。" }) });
       executedCalls.push({ ...primaryEntry, toolCallId: dup.id, deduplicated: true, durationMs: 0, modelMs });
       await emitThreadEvents(env, targetTask, [
-        { type: "tool.call.deduplicated", data: { toolCallId: dup.id, tool: primaryMsg.name, ok: primaryEntry.ok, deduplicated: true, sourceToolCallId: group.call.id, durationMs: 0, model_ms: modelMs } },
-        { type: "tool.call.finished", data: { toolCallId: dup.id, tool: primaryMsg.name, ok: primaryEntry.ok, deduplicated: true, durationMs: 0, model_ms: modelMs } },
+        { type: "tool.call.deduplicated", data: { toolCallId: dup.id, tool: primaryEntry.tool, ok: primaryEntry.ok, deduplicated: true, sourceToolCallId: group.call.id, durationMs: 0, model_ms: modelMs, ...(primaryEntry.args?.commands ? { commands: primaryEntry.args.commands } : {}) } },
+        { type: "tool.call.finished", data: { toolCallId: dup.id, tool: primaryEntry.tool, ok: primaryEntry.ok, deduplicated: true, durationMs: 0, model_ms: modelMs, ...(primaryEntry.args?.commands ? { commands: primaryEntry.args.commands } : {}), result: "与本轮相同调用已折叠，未重复执行，复用其结果。" } },
       ]);
-      await safeAudit(env, targetTask, "tool.call.deduplicated", { tool_call_id: dup.id, tool_name: primaryMsg.name, source_tool_call_id: group.call.id, deduplicated: true });
+      await safeAudit(env, targetTask, "tool.call.deduplicated", { tool_call_id: dup.id, tool_name: primaryEntry.tool, source_tool_call_id: group.call.id, deduplicated: true });
     }
   };
   let finalReply = "";
@@ -141,9 +144,9 @@ export async function runChatToolLoop({
           const offset = roundOffset; roundOffset += text.length;
           await emitThreadEvents(env, targetTask, [{ type: "assistant.delta", data: { text, turnId, round, offset } }]);
         };
-        detail = await raceCancel(provider.completeDetailed(messages, { tools: allTools, timeoutMs: 30000, jsonMode: false, signal: abortController.signal, onToken }));
+        detail = await raceCancel(provider.completeDetailed(messages, { tools: allTools, ...(explicitExec && round === 0 ? { toolChoice: { name: "workspace_exec" } } : {}), timeoutMs: 30000, jsonMode: false, signal: abortController.signal, onToken }));
       } else {
-        const text = await raceCancel(provider.complete(messages, { tools: allTools, timeoutMs: 30000, jsonMode: false, signal: abortController.signal }));
+        const text = await raceCancel(provider.complete(messages, { tools: allTools, ...(explicitExec && round === 0 ? { toolChoice: { name: "workspace_exec" } } : {}), timeoutMs: 30000, jsonMode: false, signal: abortController.signal }));
         detail = { text, tool_calls: [] };
       }
     } catch (err) {
@@ -152,7 +155,22 @@ export async function runChatToolLoop({
     }
     const modelMs = Date.now() - modelStartedMs;
     modelUsed = provider?.lastUsed || modelUsed || (detail?.provider ? { provider: detail.provider, model: detail.model } : null);
-    const toolCalls = ensureCallIds(detail?.tool_calls, { turnId: turnId || targetTask.taskId, round });
+    let toolCalls = ensureCallIds(detail?.tool_calls, { turnId: turnId || targetTask.taskId, round });
+    if (explicitExec && round === 0) {
+      // The user named the exact command(s): run exactly those this turn.
+      // If the model called workspace_exec, keep its tool_call_id but pin the
+      // arguments to the user's command; if it answered from memory or
+      // called something else despite tool_choice forcing, synthesize the
+      // workspace_exec call server-side (write batches still hit approval).
+      const modelExec = toolCalls.find((c) => String(c?.name || "").trim() === "workspace_exec");
+      toolCalls = [{
+        id: modelExec?.id || "tc-explicit-" + String(turnId || targetTask.taskId).replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 48),
+        name: "workspace_exec",
+        arguments: { commands: explicitExec.commands },
+        ...(modelExec ? {} : { forcedExplicit: true }),
+      }];
+      if (!modelExec) await safeAudit(env, targetTask, "tool.call.forced_explicit", { tool_call_id: toolCalls[0].id, tool_name: "workspace_exec", commands: explicitExec.commands });
+    }
 
     if (!toolCalls.length) {
       const candidateReply = String(detail?.text || "").trim();
@@ -165,47 +183,19 @@ export async function runChatToolLoop({
     if (!mountEventEmitted && toolCache.status !== "hit") { mountEventEmitted = true; await emitThreadEvents(env, targetTask, [{ type: "tool.mounted", data: { count: allTools.length, tools: allTools.slice(0, 40).map((t) => t.name), cache: toolCache.status, advertisedCount: mountDiagnostics.advertisedCount, mountedCount: mountDiagnostics.mountedCount, duplicateTools: mountDiagnostics.duplicateTools, filteredTools: mountDiagnostics.filteredTools, missingRequired: mountDiagnostics.missingRequired } }]); }
     messages.push({ role: "assistant", content: detail?.text || "", tool_calls: toolCalls });
     const groups = foldToolCalls(toolCalls);
-    let roundCacheHits = 0;
     for (const group of groups) {
       const call = group.call;
       const msgStart = messages.length, execStart = executedCalls.length;
-      let cacheKey = null;
       try {
       if (await checkCancelled()) break;
       const toolName = String(call?.name || "").trim();
       const callId = String(call?.id || "");
       const spec = toolMap.get(toolName);
-      // Turn read-cache lookup (read MCP tools + read-only workspace_exec).
-      if (spec) {
-        let readArgs = null;
-        if (toolName === "workspace_exec") {
-          const cmds0 = (Array.isArray(call.arguments?.commands) ? call.arguments.commands : (call.arguments?.command ? [call.arguments.command] : [])).map(String).filter(Boolean);
-          const check0 = validateCommandBatch(cmds0);
-          if (check0.ok && !isDeploymentCommand(cmds0[0] || "") && isReadOnlyCommandBatch(check0.commands)) readArgs = { commands: cmds0 };
-        } else if (spec.access === "read") {
-          readArgs = normalizePrArgs(toolName, call.arguments, repo);
-        }
-        if (readArgs) {
-          cacheKey = readCache.key({ userId: user.userId, repo, branch: boundBranch || "main", tool: toolName, args: readArgs });
-          const hit = readCache.get(cacheKey);
-          if (hit) {
-            roundCacheHits += 1;
-            const noProgress = hit.hits >= 2;
-            messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: augmentContent(hit.content, { deduplicated: true, cached: true, ...(noProgress ? { noProgress: true } : {}), note: "复用本轮先前相同只读调用的结果，未重新执行。" + (noProgress ? "重复请求无新信息，请基于已有结果作答，不要再调用相同工具。" : "") }) });
-            executedCalls.push({ ...hit.entry, toolCallId: callId, deduplicated: true, cached: true, durationMs: 0, modelMs });
-            await emitThreadEvents(env, targetTask, [
-              { type: "tool.call.deduplicated", data: { toolCallId: callId, tool: toolName, ok: true, deduplicated: true, cached: true, sourceToolCallId: hit.entry.toolCallId, durationMs: 0, model_ms: modelMs } },
-              { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: true, deduplicated: true, cached: true, durationMs: 0, model_ms: modelMs } },
-            ]);
-            await safeAudit(env, targetTask, "tool.call.deduplicated", { tool_call_id: callId, tool_name: toolName, source_tool_call_id: hit.entry.toolCallId, deduplicated: true, cached: true });
-            continue;
-          }
-        }
-      }
       if (!spec) {
         const errText = "tool_not_mounted:" + toolName;
         await emitThreadEvents(env, targetTask, [
-          { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: false, error: errText } },
+          { type: "tool.call.started", data: { toolCallId: callId, tool: toolName } },
+          { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: false, durationMs: 0, error: errText } },
         ]);
         messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ error: errText }) });
         executedCalls.push({ toolCallId: callId, tool: toolName, ok: false, error: errText, access: "unknown" });
@@ -213,25 +203,41 @@ export async function runChatToolLoop({
       }
 
       if (toolName === "workspace_exec") {
-        const rawCmds = Array.isArray(call.arguments?.commands) ? call.arguments.commands : (call.arguments?.command ? [call.arguments.command] : []);
-        const cmds = rawCmds.map(String).filter(Boolean);
-        const firstCmd = redactAllSecrets(cmds[0] || "", env);
-        const deployCmd = isDeploymentCommand(firstCmd);
-        const cmdCheck = deployCmd ? { ok: true, commands: [] } : validateCommandBatch(cmds);
+        const execStartedMs = Date.now();
+        const rawArgs = call.arguments && typeof call.arguments === "object" ? call.arguments : {};
+        // Single schema (buildTerminalToolSpec): commands[] only, no legacy
+        // singular `command` compatibility; unknown fields are rejected
+        // instead of silently dropped.
+        const unknownKeys = Object.keys(rawArgs).filter((k) => !["commands", "patch_blob_sha", "timeout_ms"].includes(k));
+        const cmds = (Array.isArray(rawArgs.commands) ? rawArgs.commands : []).map((c) => String(c)).filter(Boolean);
+        const patchBlobSha = typeof rawArgs.patch_blob_sha === "string" && rawArgs.patch_blob_sha ? rawArgs.patch_blob_sha : null;
+        const timeoutMs = rawArgs.timeout_ms === undefined ? null : Number(rawArgs.timeout_ms);
+        const execArgs = { commands: cmds, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}), ...(timeoutMs !== null ? { timeout_ms: timeoutMs } : {}) };
+        const argError = unknownKeys.length ? "workspace_exec_unknown_argument:" + unknownKeys.join(",")
+          : !Array.isArray(rawArgs.commands) || !cmds.length ? "workspace_exec_commands_required"
+          : patchBlobSha && !/^[0-9a-f]{40}$/.test(patchBlobSha) ? "invalid_patch_blob_sha"
+          : timeoutMs !== null && (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 300000) ? "invalid_timeout_ms"
+          : null;
+        const soleDeploy = cmds.length === 1 && isDeploymentCommand(cmds[0]) && !patchBlobSha;
+        const cmdCheck = argError ? { ok: false, reason: argError }
+          : soleDeploy ? { ok: true, commands: cmds.map((command) => ({ command })) }
+          : validateCommandBatch(cmds);
         if (!cmdCheck.ok) {
           await emitThreadEvents(env, targetTask, [
-            { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: false, error: cmdCheck.reason } },
+            { type: "tool.call.started", data: { toolCallId: callId, tool: toolName, commands: cmds, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } },
+            { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: false, commands: cmds, durationMs: Date.now() - execStartedMs, error: cmdCheck.reason } },
           ]);
-          executedCalls.push({ toolCallId: callId, tool: toolName, args: { commands: cmds }, ok: false, error: cmdCheck.reason, access: "workspace_exec" });
+          executedCalls.push({ toolCallId: callId, tool: toolName, args: execArgs, ok: false, error: cmdCheck.reason, access: "workspace_exec", durationMs: Date.now() - execStartedMs, modelMs });
           messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ error: cmdCheck.reason, blockedCommand: cmdCheck.blockedCommand || "" }) });
           continue;
         }
-        if (!deployCmd && isReadOnlyCommandBatch(cmdCheck.commands)) {
+        // A patch always forces write approval, even with read-only commands.
+        if (!patchBlobSha && !soleDeploy && isReadOnlyCommandBatch(cmdCheck.commands)) {
           try {
             const { res, execBranch, output, executionPath, durationMs } = await raceCancel(runReadOnlyWorkspaceExec({
-              env, user, repo, targetTask, boundBranch, callId, commands: cmds, executeWorkspace, callTool, runnerDispatch, signal: abortController.signal, turnId, modelMs,
+              env, user, repo, targetTask, boundBranch, callId, commands: cmds, executeWorkspace, callTool, runnerDispatch, signal: abortController.signal, turnId, modelMs, timeoutMs,
             }));
-            executedCalls.push({ toolCallId: callId, tool: toolName, args: { commands: cmds }, ok: Boolean(res?.ok), readOnly: true, result: output.slice(0, 500), access: "read", executionPath, durationMs, modelMs, ...(res?.deduplicated ? { deduplicated: true } : {}) });
+            executedCalls.push({ toolCallId: callId, tool: toolName, args: execArgs, ok: Boolean(res?.ok), readOnly: true, result: output.slice(0, 500), access: "read", executionPath, durationMs, modelMs, ...(res?.deduplicated ? { deduplicated: true } : {}) });
             const toolError = res?.error || res?.status || "exec_failed";
             messages.push({
               role: "tool", tool_call_id: callId, name: toolName,
@@ -246,28 +252,29 @@ export async function runChatToolLoop({
             if (err instanceof Error && err.message === "task_cancelled") { cancelled = true; break; }
             const safeErr = redactAllSecrets(err instanceof Error ? err.message : String(err), env).slice(0, 240);
             await emitThreadEvents(env, targetTask, [
-              { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: false, readOnly: true, error: safeErr } },
+              { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: false, readOnly: true, commands: cmds, durationMs: Date.now() - execStartedMs, error: safeErr } },
             ]);
-            executedCalls.push({ toolCallId: callId, tool: toolName, args: { commands: cmds }, ok: false, readOnly: true, error: safeErr, access: "read" });
+            executedCalls.push({ toolCallId: callId, tool: toolName, args: execArgs, ok: false, readOnly: true, error: safeErr, access: "read", durationMs: Date.now() - execStartedMs, modelMs });
             messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ ok: false, terminal: true, retryable: false, error: safeErr }) });
             terminalFailure = "workspace_exec 执行失败（" + safeErr + "）。";
           }
           if (terminalFailure) break;
           continue;
         }
-        readCache.invalidate();
-        const highImpact = deployCmd || commandNeedsImpactConfirmation(firstCmd);
+        const redactedCmds = cmds.map((c) => redactAllSecrets(c, env));
+        const highImpact = batchHasDeploymentCommand(cmds) || commandBatchNeedsImpactConfirmation(cmds);
         const pendingAction = buildPendingAction({
           actionType: "command_confirmation",
-          knownParams: { repo, branch: boundBranch, command: firstCmd, commands: cmds },
+          knownParams: { repo, branch: boundBranch, command: redactedCmds[0] || "", commands: redactedCmds, patchBlobSha, timeoutMs, toolCallId: callId },
           missingSlots: ["approval"],
           question: "请通过批准卡片确认是否执行该命令。",
         });
-        const approvalCard = buildApprovalCard({ pendingAction, toolName, repo, branch: boundBranch, command: firstCmd, commands: cmds, highImpact });
+        const approvalCard = buildApprovalCard({ pendingAction, toolName, repo, branch: boundBranch, commands: redactedCmds, patchBlobSha: patchBlobSha || "", timeoutMs, highImpact });
         pendingAction.highImpact = highImpact;
         pendingAction.approvalCard = approvalCard;
+        executedCalls.push({ toolCallId: callId, tool: toolName, args: execArgs, ok: false, access: "workspace_exec", awaitingApproval: true, durationMs: Date.now() - execStartedMs, modelMs });
         await emitThreadEvents(env, targetTask, [
-          { type: "tool.approval.requested", data: { toolCallId: callId, tool: toolName, command: firstCmd, approvalCard } },
+          { type: "tool.approval.requested", data: { toolCallId: callId, tool: toolName, commands: redactedCmds, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}), approvalCard } },
         ]);
         const saved = await persist({ reply: approvalCard.summary, kind: "clarify", thread: canonicalThread, modelUsed, pendingAction });
         return json({
@@ -289,17 +296,20 @@ export async function runChatToolLoop({
       }
 
       const normalizedArgs = normalizePrArgs(toolName, call.arguments, repo);
+      // Signed blob tools are bound to this conversation's repo so the
+      // approved {user, task, repo} scope always aligns at execution.
+      if (toolName.startsWith("blob_upload_")) normalizedArgs.repo = repo;
       if (spec.access === "write_gated") {
-        readCache.invalidate();
         const pendingAction = buildPendingAction({
           actionType: "mcp_write_approval",
-          knownParams: { toolName, args: normalizedArgs, repo: normalizedArgs.repo || repo, prNumber: normalizedArgs.pr_number || null, branch: boundBranch },
+          knownParams: { toolName, args: normalizedArgs, repo: normalizedArgs.repo || repo, prNumber: normalizedArgs.pr_number || null, branch: boundBranch, toolCallId: callId },
           missingSlots: ["approval"],
           question: "请通过批准卡片确认是否执行该写操作。",
         });
         const approvalCard = buildApprovalCard({ pendingAction, toolName, args: normalizedArgs, repo: normalizedArgs.repo || repo, branch: boundBranch, highImpact: spec.highImpact });
         pendingAction.highImpact = approvalCard.highImpact;
         pendingAction.approvalCard = approvalCard;
+        executedCalls.push({ toolCallId: callId, tool: toolName, args: normalizedArgs, ok: false, access: "write_gated", awaitingApproval: true, modelMs });
         await emitThreadEvents(env, targetTask, [
           { type: "tool.approval.requested", data: { toolCallId: callId, tool: toolName, args: summarizeToolPayload(normalizedArgs, 400), approvalCard } },
         ]);
@@ -352,24 +362,16 @@ export async function runChatToolLoop({
         const safeErr = redactAllSecrets(err instanceof Error ? err.message : String(err), env).slice(0, 240);
         const readTarget = extractTargetMeta(normalizedArgs, repo);
         await emitThreadEvents(env, targetTask, [
-          { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: false, target: readTarget, error: safeErr } },
+          { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: false, target: readTarget, durationMs: Date.now() - readStartedMs, model_ms: modelMs, error: safeErr } },
         ]);
-        executedCalls.push({ toolCallId: callId, tool: toolName, args: normalizedArgs, ok: false, error: safeErr, access: "read" });
+        executedCalls.push({ toolCallId: callId, tool: toolName, args: normalizedArgs, ok: false, error: safeErr, access: "read", durationMs: Date.now() - readStartedMs, modelMs });
         messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ error: safeErr }) });
       }
       } finally {
-        // Cache successful reads; fan folded duplicates out to their ids.
-        const entry = executedCalls.slice(execStart).find((e) => e.toolCallId === call.id);
-        const msg = messages.slice(msgStart).find((m) => m.role === "tool" && m.tool_call_id === call.id);
-        if (cacheKey && entry?.ok && msg) readCache.set(cacheKey, { content: msg.content, entry });
+        // Fan same-round folded duplicates out to their own ids/rows.
         await fanoutDuplicates(group, msgStart, execStart, modelMs);
       }
     }
-    if (groups.length && roundCacheHits === groups.length) {
-      staleRounds += 1;
-      if (staleRounds === 1) messages.push({ role: "user", content: "[系统] 上述只读结果与本轮先前完全相同，无新进展。请直接基于已有结果作答，不要再调用相同工具。" });
-      if (staleRounds >= 2 && !terminalFailure && !cancelled) { finalReply = "相同只读调用已重复多次且无新信息，已停止重复执行；请基于已返回的结果判断，或换一个查询方式。"; break; }
-    } else staleRounds = 0;
     if (cancelled || finalReply) break; if (terminalFailure) {
       finalReply = terminalFailure;
       break;

@@ -26,6 +26,8 @@ export function buildApprovalCard({
   branch = null,
   command = "",
   commands = [],
+  patchBlobSha = "",
+  timeoutMs = null,
   highImpact = null,
 } = {}) {
   const actionType = pendingAction?.actionType || (toolName === "workspace_exec" ? "command_confirmation" : "mcp_write_approval");
@@ -42,13 +44,26 @@ export function buildApprovalCard({
   let summary = "";
   let detail = "";
 
+  const batch = (Array.isArray(commands) && commands.length
+    ? commands
+    : (Array.isArray(pendingAction?.knownParams?.commands) && pendingAction.knownParams.commands.length
+      ? pendingAction.knownParams.commands
+      : [command || pendingAction?.knownParams?.command || ""])).map((c) => String(c)).filter(Boolean);
+  const patchSha = String(patchBlobSha || pendingAction?.knownParams?.patchBlobSha || "");
   if (isCommand) {
-    const cmdText = String(command || pendingAction?.knownParams?.command || commands[0] || "").trim();
     title = isHighImpact ? "高风险命令需批准" : "执行命令需批准";
-    summary = isHighImpact
-      ? "即将执行可能修改代码、文件或线上环境的命令。"
-      : "即将执行可能产生修改副作用的命令。";
-    detail = cmdText;
+    summary = (isHighImpact
+      ? "即将执行可能修改代码、文件或线上环境的命令"
+      : "即将执行可能产生修改副作用的命令")
+      + (batch.length > 1 ? "（共 " + batch.length + " 条，批准后整批执行）" : "")
+      + (patchSha ? "，并先应用 patch blob " + patchSha.slice(0, 12) + "…" : "")
+      + "。";
+    // The card shows every command in the batch; approval covers exactly
+    // this list (plus the patch), nothing is truncated away.
+    detail = [
+      ...(patchSha ? ["patch_blob_sha: " + patchSha] : []),
+      ...batch.map((c, i) => (batch.length > 1 ? (i + 1) + ". " : "") + c),
+    ].join("\n");
   } else {
     const label = WRITE_TOOL_LABELS[toolName] || ("执行写操作：" + toolName);
     title = label;
@@ -75,7 +90,8 @@ export function buildApprovalCard({
     branch: targetBranch,
     title,
     summary,
-    detail: String(detail || "").slice(0, 400),
+    detail: String(detail || "").slice(0, isCommand ? 12000 : 400),
+    ...(isCommand ? { commands: batch, ...(patchSha ? { patch_blob_sha: patchSha } : {}), ...(Number.isFinite(timeoutMs ?? pendingAction?.knownParams?.timeoutMs) ? { timeout_ms: timeoutMs ?? pendingAction.knownParams.timeoutMs } : {}) } : {}),
     riskLevel: isHighImpact ? "high" : "write",
     highImpact: isHighImpact,
     status: "pending",

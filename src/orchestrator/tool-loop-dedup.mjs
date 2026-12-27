@@ -1,7 +1,8 @@
-// Same-round folding + turn-scoped read-result cache for the tool loop.
-// Identical calls in one model round execute once; identical read calls in
-// later rounds of the same turn replay the cached result (no Ran row, no
-// downstream call) until a write executes and invalidates the cache.
+// Same-round folding for the tool loop. Identical calls inside one model
+// round execute once and each duplicate id gets its own deduplicated result
+// and summary row. There is deliberately no cross-round or cross-turn read
+// cache: a repeated read in a later round or a later user turn executes
+// again for real, so an answer never comes from a replayed result.
 import { canonicalArgs } from "../workspace/exec-idempotency.mjs";
 
 export { canonicalArgs };
@@ -48,27 +49,3 @@ export function foldToolCalls(toolCalls) {
   return groups;
 }
 
-export class TurnReadCache {
-  constructor() {
-    this.entries = new Map();
-    this.generation = 0;
-  }
-  key({ userId = "", repo = "", branch = "", tool = "", args = {} } = {}) {
-    return [userId, repo, branch || "main", tool, canonicalArgs(args)].join("\0");
-  }
-  get(key) {
-    const entry = this.entries.get(key);
-    if (!entry) return null;
-    entry.hits += 1;
-    return entry;
-  }
-  set(key, value) {
-    this.entries.set(key, { ...value, hits: 0, generation: this.generation });
-  }
-  // Any write execution in the turn invalidates every cached read.
-  invalidate() {
-    this.entries.clear();
-    this.generation += 1;
-  }
-  get size() { return this.entries.size; }
-}

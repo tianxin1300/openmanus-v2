@@ -41,9 +41,9 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
   };
 
   if (decision === "reject") {
-    const toolLabel = pendingAction.knownParams?.toolName || pendingAction.knownParams?.command || "操作";
+    const toolLabel = pendingAction.knownParams?.toolName || (pendingAction.knownParams?.commands || []).join(" && ") || pendingAction.knownParams?.command || "操作";
     await emitThreadEvents(env, task, [
-      { type: "tool.approval.rejected", data: { actionId: pendingAction.actionId, tool: toolLabel } },
+      { type: "tool.approval.rejected", data: { actionId: pendingAction.actionId, toolCallId: pendingAction.knownParams?.toolCallId || null, tool: pendingAction.knownParams?.toolName || "workspace_exec", commands: pendingAction.knownParams?.commands || [] } },
     ]);
     const reply = "已拒绝执行「" + toolLabel + "」，未对仓库或 PR 做任何修改。";
     const resolvedCard = baseCard ? { ...baseCard, status: "rejected", resolvedAt: new Date().toISOString() } : null;
@@ -91,13 +91,21 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
   }
 
   if (pendingAction.actionType === "command_confirmation") {
-    const command = String(pendingAction.knownParams?.command || "").trim();
-    const branch = pendingAction.knownParams?.branch || task.branch || task.boundBranch || null;
+    const commands = (Array.isArray(pendingAction.knownParams?.commands) && pendingAction.knownParams.commands.length
+      ? pendingAction.knownParams.commands
+      : [pendingAction.knownParams?.command || ""]).map((c) => String(c)).filter(Boolean);
+    const patchBlobSha = pendingAction.knownParams?.patchBlobSha || null;
+    const timeoutMs = pendingAction.knownParams?.timeoutMs ?? null;
+    const toolCallId = pendingAction.knownParams?.toolCallId || null;
+    const branch = (pendingAction.knownParams?.branch && pendingAction.knownParams.branch !== "main" ? pendingAction.knownParams.branch : null) || task.branch || task.boundBranch || pendingAction.knownParams?.branch || null;
+    const startedMs = Date.now();
     await emitThreadEvents(env, task, [
-      { type: "tool.approval.approved", data: { actionId: pendingAction.actionId, tool: "workspace_exec", command } },
+      { type: "tool.approval.approved", data: { actionId: pendingAction.actionId, toolCallId, tool: "workspace_exec", commands, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } },
+      { type: "tool.call.started", data: { toolCallId, tool: "workspace_exec", commands, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } },
     ]);
     const execResult = await executeConfirmedCommand({
-      env, user, repo: r.repo, task, command, branch, provider, principal: actor(user),
+      env, user, repo: r.repo, task, commands, patchBlobSha, timeoutMs, toolCallId, branch, provider, principal: actor(user),
+      executeWorkspace: options.executeWorkspace,
     });
     const exec = execResult.execution;
     const outputLines = exec && Array.isArray(exec.logs)
@@ -105,12 +113,13 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
       : [];
     const refreshed = await getTaskRecord(env, user.userId, r.repo, task.taskId).catch(() => task);
     const saved = await persistDecision({ reply: execResult.reply, kind: execResult.kind || "chat", thread: refreshed, pendingAction: null });
-    if (exec) {
-      const callId = exec.tool_call_id || ("cmd-" + crypto.randomUUID().slice(0, 8));
+    {
+      const callId = exec?.tool_call_id || toolCallId || ("cmd-" + crypto.randomUUID().slice(0, 8));
       await appendTaskEvents(env, saved, [
-        { type: "command.started", data: { toolCallId: callId, index: 0, command } },
+        ...(exec ? commands.map((cmd, index) => ({ type: "command.started", data: { toolCallId: callId, index, command: cmd } })) : []),
         ...(outputLines.length ? [{ type: "output", data: { toolCallId: callId, index: 0, stream: "stdout", lines: outputLines } }] : []),
-        { type: "command.finished", data: { toolCallId: callId, index: 0, exitCode: exec.ok ? 0 : 1 } },
+        ...(exec ? commands.map((cmd, index) => ({ type: "command.finished", data: { toolCallId: callId, index, command: cmd, exitCode: exec.ok ? 0 : 1 } })) : []),
+        { type: "tool.call.finished", data: { toolCallId: callId, tool: "workspace_exec", ok: execResult.status < 400, commands, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}), durationMs: exec?.duration_ms ?? (Date.now() - startedMs), ...(execResult.status >= 400 ? { error: String(execResult.reply || "exec_failed").slice(0, 240) } : { result: outputLines.join("\n").slice(0, 500) || "完成" }) } },
       ]).catch(() => {});
     }
     return json({

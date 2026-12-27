@@ -6,7 +6,6 @@ import {
   registerClaim, acceptClaim, verifyClaimBatch, closeClaim, RUNNER_EVENT_TYPES,
 } from "./task-events.mjs";
 import { scheduleTaskAlarm, clearTaskAlarm, clearAllTaskAlarms, takeDueTaskAlarm } from "./alarm-scheduler.mjs";
-
 const ALARM_SKIP_STATUSES = new Set([
   "CHAT",
   "AWAITING_APPROVAL",
@@ -18,12 +17,12 @@ const ALARM_SKIP_STATUSES = new Set([
   "PARTIALLY_DELIVERED",
   "EXPIRED",
 ]);
-
 // Server-assigned monotonic message sequence. The DO is the single writer, so
 // seq is the one ordering truth; `at` is display-only. A late message from an
 // old turn anchors to its turn's user message (+0.5) instead of jumping to
-// the bottom under newer turns.
-export function assignMessageSeq(messages) {
+// the bottom under newer turns. Missing/invalid `at` is stamped here with
+// actual persistence time (last hop), never left blank.
+export function assignMessageSeq(messages, nowIso = new Date().toISOString()) {
   if (!Array.isArray(messages)) return messages;
   let maxSeq = 0;
   const turnAnchor = new Map();
@@ -32,15 +31,15 @@ export function assignMessageSeq(messages) {
   }
   return messages.map((m, index) => {
     if (!m || typeof m !== "object") return m;
-    if (Number.isFinite(m.seq)) return m;
+    const at = typeof m.at === "string" && Number.isFinite(Date.parse(m.at)) ? m.at : nowIso;
+    if (Number.isFinite(m.seq)) return at === m.at ? m : { ...m, at };
     let seq;
     if (m.turnId && turnAnchor.has(m.turnId)) seq = turnAnchor.get(m.turnId) + 0.5;
     else { seq = Math.max(maxSeq, index) + 1; if (m.turnId && m.role === "user") turnAnchor.set(m.turnId, seq); }
     maxSeq = Math.max(maxSeq, seq);
-    return { ...m, seq };
+    return { ...m, at, seq };
   });
 }
-
 export class TaskRecord {
   constructor(state, env) { this.state = state; this.env = env; this.subscribers = new Set(); this.heartbeat = null; }
 
@@ -321,8 +320,9 @@ export class TaskRecord {
     }
     if (url.pathname.endsWith("/upsert")) {
       const task = await request.json();
-      await this.state.storage.put("task", task);
-      return Response.json(task, { status: 200 });
+      const stored = { ...task, ...(Array.isArray(task?.messages) ? { messages: assignMessageSeq(task.messages) } : {}) };
+      await this.state.storage.put("task", stored);
+      return Response.json(stored, { status: 200 });
     }
     if (url.pathname.endsWith("/delete")) {
       const body = await request.json().catch(() => ({}));

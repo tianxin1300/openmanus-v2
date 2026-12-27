@@ -1,4 +1,4 @@
-import { toOpenAIToolDefs, formatOpenAIMessages, normalizeOpenAIToolCalls, safeParseToolArgs } from "./tools-support.mjs";
+import { toOpenAIToolDefs, toOpenAIToolChoice, formatOpenAIMessages, normalizeOpenAIToolCalls, safeParseToolArgs } from "./tools-support.mjs";
 import { consumeEventStream } from "./stream.mjs";
 import {
   DEFAULT_PROVIDER_TIMEOUT_MS,
@@ -57,7 +57,7 @@ export class OpenAICompatibleProvider {
     const hasTools = Array.isArray(options.tools) && options.tools.length > 0;
     const body = { model: this.model, messages: hasTools ? formatOpenAIMessages(messages) : messages, temperature };
     if (maxTokens) body.max_tokens = maxTokens;
-    if (hasTools) { body.tools = toOpenAIToolDefs(options.tools); body.tool_choice = options.toolChoice || "auto"; }
+    if (hasTools) { body.tools = toOpenAIToolDefs(options.tools); body.tool_choice = toOpenAIToolChoice(options.toolChoice); }
     else if (withResponseFormat) body.response_format = { type: "json_object" };
     if (this.provider === "groq" && /gpt-oss/i.test(this.model)) {
       body.reasoning_effort = "low";
@@ -82,7 +82,7 @@ export class OpenAICompatibleProvider {
     };
     const maxTokens = Number.isFinite(Number(options.maxTokens)) && Number(options.maxTokens) > 0 ? Math.trunc(Number(options.maxTokens)) : this.defaultMaxTokens;
     if (maxTokens) body.max_tokens = maxTokens;
-    if (hasTools) { body.tools = toOpenAIToolDefs(options.tools); body.tool_choice = options.toolChoice || "auto"; }
+    if (hasTools) { body.tools = toOpenAIToolDefs(options.tools); body.tool_choice = toOpenAIToolChoice(options.toolChoice); }
     else if (options.jsonMode === true) body.response_format = { type: "json_object" };
     if (this.provider === "groq" && /gpt-oss/i.test(this.model)) body.reasoning_effort = "low";
     let text = "", finishReason = "stop", usage = null;

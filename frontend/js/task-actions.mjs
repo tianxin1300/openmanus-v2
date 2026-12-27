@@ -145,7 +145,7 @@ export function restoreTaskThread({ task, notifiedStates, addMessage, api, onDif
     for (const msg of messages) {
       // Each message keeps its own at/turnId/modelUsed; old replies never
       // inherit the task-level modelUsed (and its rotation) .
-      const meta = { at: msg.at, turnId: msg.turnId };
+      const meta = { at: msg.at, turnId: msg.turnId, restored: true };
       if (msg.role === "assistant" && msg.modelUsed) meta.modelUsed = msg.modelUsed;
       addMessage(msg.role === "assistant" ? "assistant" : "user", msg.content, meta);
     }
@@ -160,7 +160,7 @@ export function restoreTaskThread({ task, notifiedStates, addMessage, api, onDif
   if (messages.length) {
     messages.forEach((msg, idx) => {
       const isLastAssistant = idx === lastAssistantIdx;
-      const meta = { at: msg.at, turnId: msg.turnId };
+      const meta = { at: msg.at, turnId: msg.turnId, restored: true };
       if (msg.role === "assistant" && msg.modelUsed) meta.modelUsed = msg.modelUsed;
       if (isLastAssistant) {
         meta.retryText = task.instruction;
@@ -170,7 +170,7 @@ export function restoreTaskThread({ task, notifiedStates, addMessage, api, onDif
       addMessage(msg.role === "assistant" ? "assistant" : "user", msg.content, meta);
     });
   } else if (task.instruction) {
-    addMessage("user", task.instruction, { at: task.createdAt });
+    addMessage("user", task.instruction, { at: task.createdAt, restored: true });
   }
   if (diff.length) {
     onDiffReady?.({ branch: task.branch || "main", headSha: task.headSha || "", diff });

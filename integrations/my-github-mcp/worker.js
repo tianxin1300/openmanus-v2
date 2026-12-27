@@ -66,7 +66,6 @@ function requireAllowedRepo(env, repo, context = null) {
   return repo;
 }
 const GATEWAY_TASK_STATUS_INTERNAL_URL = "https://gateway.internal/api/internal/mcp/task-status";
-const GATEWAY_L4_DISPATCH_URL = "https://gateway.internal/api/internal/mcp/l4-dispatch";
 const enc = new TextEncoder();
 const out = (id, result) => new Response(JSON.stringify({ jsonrpc: "2.0", id, result }), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
 const err = (id, code, message) => new Response(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
@@ -397,6 +396,8 @@ async function prepareDirectBearerContext(env, name, args) {
       throw new Error("direct_main_write_forbidden");
     }
     if (["update_file", "patch_file", "delete_file"].includes(op) && !validPath(inputs.path)) throw new Error("invalid_or_protected_file_path");
+    context.repo = requireAllowedRepo(env, (args.repo || configuredDefaultRepo(env)));
+    if (inputs.repo && inputs.repo !== context.repo) throw new Error("repository_outside_authorized_context");
     context.operation = "dispatch_workflow";
     context.branch = String(args.target_ref || "main");
   } else if (name === "get_file") {
@@ -476,9 +477,7 @@ async function verifyContext(request, env, toolName, args) {
         !Array.isArray(context.allowed_paths) || context.allowed_paths.length > 500 || context.allowed_paths.some(path => !validPath(path)) ||
         (context.expected_branch_sha !== undefined && !/^[0-9a-f]{40}$/.test(String(context.expected_branch_sha))) ||
         (context.internal_workbench === true && context.repo !== configuredDefaultRepo(env)) ||
-        (context.reconcile_only !== undefined && typeof context.reconcile_only !== "boolean") ||
-        (context.dispatch_scope !== undefined && context.dispatch_scope !== "l4_main_only") ||
-        (context.dispatch_scope === "l4_main_only" && (context.operation !== "dispatch_workflow" || context.repo !== configuredDefaultRepo(env)))) throw new Error("gateway_context_invalid");
+        (context.reconcile_only !== undefined && typeof context.reconcile_only !== "boolean")) throw new Error("gateway_context_invalid");
     const aesKey = await deriveContextAesKey(matches[0], "decrypt");
     context.installation_token = new TextDecoder().decode(await crypto.subtle.decrypt(
       { name: "AES-GCM", iv: decode64url(context.installation_token_iv) }, aesKey, decode64url(context.installation_token_ciphertext)));
@@ -676,27 +675,19 @@ async function assertTargetRefExists(token, repo, targetRef) {
   const status = branch.response.status !== 404 ? branch.response.status : tag.response.status;
   throw new Error("target_ref_lookup_failed_http_" + status);
 }
-async function dispatchThroughRelay(context, targetWorkflow, targetRef, targetInputs) {
+async function dispatchThroughRelay(env, context, targetWorkflow, targetRef, targetInputs) {
   if (!/^[A-Za-z0-9._-]+\.ya?ml$/i.test(targetWorkflow) || !validRef(targetRef) ||
       !targetInputs || typeof targetInputs !== "object" || Array.isArray(targetInputs)) {
     throw new Error("invalid_dispatch_arguments");
   }
-  const repo = context.repo;
+  // The controlled Relay only dispatches allowlisted workflows from main;
+  // reject anything else here instead of forwarding it to a gateway bridge.
+  if (targetRef !== "main") throw new Error("dispatch_target_ref_must_be_main");
+  const repo = requireAllowedRepo(env, context.repo, context);
+  if (targetInputs.repo && targetInputs.repo !== repo) throw new Error("repository_outside_authorized_context");
   await assertDispatchContracts(context.installation_token, repo, targetWorkflow);
   if (targetWorkflow === "workbench-github-write.yml" && repo !== configuredDefaultRepo(env)) throw new Error("workbench_write_is_fixed_to_gateway_repository");
   const inputs = { ...targetInputs };
-  if (context.dispatch_scope === "l4_main_only" &&
-      (targetWorkflow !== "test-project.yml" || targetRef !== "main")) {
-    throw new Error("l4_main_dispatch_scope_mismatch");
-  }
-  if (targetWorkflow === "test-project.yml" && targetRef === "main") {
-    const keys = Object.keys(targetInputs).sort().join(",");
-    if (context.dispatch_scope !== "l4_main_only" || context.operation !== "dispatch_workflow" || repo !== configuredDefaultRepo(env) ||
-        keys !== "authorize_l4,ref,task_id" || targetInputs.ref !== "main" || targetInputs.authorize_l4 !== "yes" ||
-        targetInputs.task_id !== context.task_id) {
-      throw new Error("l4_main_dispatch_scope_required");
-    }
-  }
   if (targetWorkflow !== "workbench-github-write.yml") {
     if (inputs.request_id && inputs.request_id !== context.request_id) throw new Error("request_id_mismatch");
     inputs.request_id = context.request_id;
@@ -931,78 +922,6 @@ async function dispatchThroughRelay(context, targetWorkflow, targetRef, targetIn
     evidence_error: evidenceError
   };
 }
-function isExactL4ValidationRequest(args) {
-  if (!args || typeof args !== "object" || Array.isArray(args)) return false;
-  if (Object.keys(args).sort().join(",") !== "target_inputs,target_ref,target_workflow" ||
-      args.target_workflow !== "test-project.yml" || args.target_ref !== "main") return false;
-  const inputs = args.target_inputs;
-  return !!inputs && typeof inputs === "object" && !Array.isArray(inputs) &&
-    Object.keys(inputs).sort().join(",") === "authorize_l4,ref" &&
-    inputs.ref === "main" && inputs.authorize_l4 === "yes";
-}
-
-const GATEWAY_EXTERNAL_MCP_URL = "https://gateway.internal/api/external/mcp";
-async function callGatewayExternalMcp(env, id, name, args) {
-  if (!env || !env.MCP_DISPATCH_TOKEN) throw new Error("external_mcp_service_auth_unavailable");
-  if (!env.GATEWAY || typeof env.GATEWAY.fetch !== "function") throw new Error("external_mcp_gateway_binding_unavailable");
-  const rpc = { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } };
-  const response = await env.GATEWAY.fetch(new Request(GATEWAY_EXTERNAL_MCP_URL, {
-    method: "POST", redirect: "error", cache: "no-store",
-    headers: {
-      Authorization: "Bearer " + env.MCP_DISPATCH_TOKEN,
-      "Content-Type": "application/json",
-      Accept: "application/json"
-    },
-    body: JSON.stringify(rpc)
-  }));
-  const raw = await response.text();
-  let data = null;
-  try { data = raw ? JSON.parse(raw) : null; } catch {}
-  if (!response.ok) throw new Error("external_mcp_gateway_http_" + response.status);
-  if (!data || data.jsonrpc !== "2.0" || data.id !== id) throw new Error("external_mcp_gateway_response_invalid");
-  if (data.error) throw new Error(String(data.error.message || "external_mcp_gateway_rejected").slice(0, 240));
-  if (!data.result || typeof data.result !== "object") throw new Error("external_mcp_gateway_result_missing");
-  return data.result;
-}
-
-async function dispatchL4Validation(env) {
-  if (!env || !env.MCP_DISPATCH_TOKEN) throw new Error("l4_dispatch_service_auth_unavailable");
-  if (!env.GATEWAY || typeof env.GATEWAY.fetch !== "function") throw new Error("l4_dispatch_gateway_binding_unavailable");
-  const taskId = "task-l4-" + crypto.randomUUID();
-  const random = crypto.getRandomValues(new Uint8Array(24));
-  const requestId = "mcp-" + Array.from(random, value => value.toString(16).padStart(2, "0")).join("");
-  const now = Math.floor(Date.now() / 1000);
-  const serviceContext = {
-    iss: "my-github-mcp", aud: "openmanus-gateway-l4-dispatch", scope: "workflow.dispatch.l4",
-    method: "POST", path: "/api/internal/mcp/l4-dispatch",
-    iat: now, exp: now + 60, repo: configuredDefaultRepo(env), task_id: taskId, request_id: requestId,
-    nonce: crypto.randomUUID()
-  };
-  const payload = encodeB64url(enc.encode(JSON.stringify(serviceContext)));
-  const key = await crypto.subtle.importKey("raw", enc.encode(env.MCP_DISPATCH_TOKEN),
-    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const signature = encodeB64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(payload))));
-  const gatewayRequest = new Request(GATEWAY_L4_DISPATCH_URL, {
-    method: "POST", redirect: "manual", cache: "no-store",
-    headers: {
-      Authorization: "Bearer " + env.MCP_DISPATCH_TOKEN,
-      "X-Openmanus-Context": payload,
-      "X-Openmanus-Signature": signature,
-      "Content-Type": "application/json",
-      Accept: "application/json"
-    },
-    body: JSON.stringify({ task_id: taskId, request_id: requestId })
-  });
-  const response = await env.GATEWAY.fetch(gatewayRequest);
-  const raw = await response.text();
-  let data = null;
-  try { data = raw ? JSON.parse(raw) : null; } catch {}
-  if (!response.ok || !data || data.ok !== true) {
-    throw new Error(String(data && (data.code || data.msg) || "l4_dispatch_failed_http_" + response.status).slice(0, 240));
-  }
-  return { content: [{ type: "text", text: JSON.stringify(data) }] };
-}
-
 async function fetchBranchProtection(token, repo, branch) {
   const encodedBranch = encodeURIComponent(branch);
   const branchResult = await gh("/repos/" + repo + "/branches/" + encodedBranch, token);
@@ -1534,7 +1453,7 @@ async function callTool(name, args, context, env) {
     return { content: [{ type: "text", text: JSON.stringify(result) }] };
   }
   if (name === "dispatch_workflow") {
-    const result = await dispatchThroughRelay(context, args.target_workflow, args.target_ref, args.target_inputs);
+    const result = await dispatchThroughRelay(env, context, args.target_workflow, args.target_ref, args.target_inputs);
     return { content: [
       { type: "text", text: JSON.stringify({ accepted: result.accepted, repository: result.repository, workflow: result.workflow, dispatch_ref: result.dispatch_ref, target_ref: result.target_ref, run_id: result.run_id, run_url: result.run_url, relay_run_id: result.relay_run_id, target_run_id: result.target_run_id, target_run_url: result.target_run_url, target_run_pending: result.target_run_pending, status: result.status, conclusion: result.conclusion, commit_sha: result.commit_sha, head_sha: result.head_sha, jobs: result.jobs || [], jobs_available: result.jobs_available, evidence_valid: result.evidence_valid, evidence_error: result.evidence_error }) },
       ...(result.artifact_log ? [{ type: "text", text: "Run logs (tail):\n" + result.artifact_log }] : [])
@@ -1543,15 +1462,24 @@ async function callTool(name, args, context, env) {
   if (name === "get_task_status") {
     const taskId = String(args.task_id || "").trim();
     if (!/^task-[A-Za-z0-9][A-Za-z0-9._:-]{7,100}$/.test(taskId)) throw new Error("invalid_task_id");
+    // Only a signed gateway context may read task status: it binds the
+    // requesting user, repository and caller task. Anything outside that
+    // scope is indistinguishable from a missing task.
+    if (!context || context.direct_bearer === true || typeof context.user !== "string" || !context.user ||
+        typeof context.repo !== "string" || !context.repo || typeof context.task_id !== "string" || !context.task_id ||
+        (args.repo && args.repo !== context.repo)) {
+      throw new Error("task_not_found");
+    }
     if (!env || !env.MCP_DISPATCH_TOKEN) throw new Error("task_status_service_auth_unavailable");
     if (!env || !env.GATEWAY || typeof env.GATEWAY.fetch !== "function") {
       throw new Error("task_status_gateway_binding_unavailable");
     }
     const now = Math.floor(Date.now() / 1000);
     const serviceContext = {
-      iss: "my-github-mcp", aud: "openmanus-gateway-task-status", scope: "task.status.read",
+      iss: "my-github-mcp", aud: "mcp-task-status", scope: "task.status.read",
       method: "POST", path: "/api/internal/mcp/task-status",
-      iat: now, exp: now + 60, repo: configuredDefaultRepo(env), task_id: taskId,
+      iat: now, exp: now + 60, user: context.user, repo: context.repo, task_id: taskId,
+      caller_task_id: context.task_id,
       nonce: crypto.randomUUID()
     };
     const payload = encodeB64url(enc.encode(JSON.stringify(serviceContext)));
@@ -1574,6 +1502,7 @@ async function callTool(name, args, context, env) {
     let data = null;
     try { data = raw ? JSON.parse(raw) : null; } catch {}
     if (!response.ok || !data || data.ok !== true) {
+      if (response.status === 404 || data?.code === "task_not_found") throw new Error("task_not_found");
       throw new Error(String(data && data.code || "task_status_read_failed_http_" + response.status).slice(0, 120));
     }
     return { content: [{ type: "text", text: JSON.stringify(data) }] };
@@ -1600,7 +1529,7 @@ async function callTool(name, args, context, env) {
     return { content: [{ type: "text", text: content }] };
   }
   if (name === "update_file") {
-    if (context.direct_bearer === true && context.repo !== configuredDefaultRepo(env)) {
+    if (context.direct_bearer === true) {
       return { content: [{ type: "text", text: JSON.stringify(await genericGitHubTool("update_file", args, context, env)) }] };
     }
     if (args.repo !== context.repo || !repoAllowed(env, context.repo, context) || !validPath(args.path) || typeof args.content !== "string" || args.content.length > 1000000) {
@@ -1625,7 +1554,7 @@ async function callTool(name, args, context, env) {
       expected_blob_sha: context.expected_blob_sha || "",
       allowed_paths_json: JSON.stringify(context.allowed_paths)
     };
-    const result = await dispatchThroughRelay(context, "workbench-github-write.yml", "main", targetInputs);
+    const result = await dispatchThroughRelay(env, context, "workbench-github-write.yml", "main", targetInputs);
     if (result.status === "completed" && result.conclusion === "success" && result.commit_sha && result.evidence_valid === true) {
       return { content: [
         { type: "text", text: "Update committed: " + result.commit_sha },
@@ -1638,14 +1567,14 @@ async function callTool(name, args, context, env) {
     }
     return { content: [{ type: "text", text: "Update pending: " + result.request_id + (result.evidence_error ? " (evidence incomplete: " + result.evidence_error + ")" : "") + " (Relay Run " + String(result.run_id || "pending") + "; target Run " + String(result.target_run_id || "pending") + ")" }, { type: "text", text: "Run evidence: " + JSON.stringify({ relay_run_id: result.relay_run_id, target_run_id: result.target_run_id, head_sha: result.head_sha, commit_sha: result.commit_sha, jobs_available: result.jobs_available, jobs: result.jobs || [], jobs_error: result.jobs_error || "", evidence_error: result.evidence_error || "" }) }, ...(result.artifact_log ? [{ type: "text", text: "Run logs (tail):\\n" + result.artifact_log }] : [])] };
   }
-  if(OPERATIONAL_TOOL_NAMES.has(name)){const dispatch=(workflow,ref,inputs)=>dispatchThroughRelay(context,workflow,ref,inputs);return { content: [{ type: "text", text: JSON.stringify(await handleOperationalTool(name,args,context,env,dispatch)) }] };}
+  if(OPERATIONAL_TOOL_NAMES.has(name)){const dispatch=(workflow,ref,inputs)=>dispatchThroughRelay(env,context,workflow,ref,inputs);return { content: [{ type: "text", text: JSON.stringify(await handleOperationalTool(name,args,context,env,dispatch)) }] };}
   if(GENERIC_TOOL_NAMES.has(name)){if(context?.direct_bearer!==true)throw new Error("direct_gateway_github_token_context_required");if(name==="get_file_range"){const data=await genericGitHubTool(name,args,context,env);return{content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data};}return{content:[{type:"text",text:JSON.stringify(await genericGitHubTool(name,args,context,env))}]};}
   throw new Error("tool_not_allowlisted");
 }
 export const TOOLS = [
 {name:"direct_main_write",description:"Risk: write. Apply an atomic multi-file Git tree commit to main using expected SHA and structured commit-message audit. Requires a server-validated approval credential scoped to repository, operation and expiry; never requires application signature context. Smoke recovery is fail-closed.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},expected_sha:{type:"string",pattern:"^[0-9a-f]{40}$"},approval_credential:{type:"string",minLength:32,maxLength:256},smoke_failure_injection:{type:"boolean"},changes:{type:"array",minItems:1,maxItems:100,items:{type:"object",properties:{path:{type:"string"},operation:{type:"string",enum:["upsert","delete"]},content:{type:"string"}},required:["path","operation"],additionalProperties:false}}},required:["repo","expected_sha","approval_credential","changes"],additionalProperties:false}},...OPERATIONAL_TOOLS,
-{name:"dispatch_workflow",description:"Dispatch via the controlled Relay.",inputSchema:{type:"object",properties:{target_workflow:{type:"string"},target_ref:{type:"string"},target_inputs:{type:"object"}},required:["target_workflow","target_ref","target_inputs"],additionalProperties:false}},
-{name:"get_task_status",description:"Read persisted Runner status.",inputSchema:{type:"object",properties:{task_id:{type:"string",pattern:"^task-[A-Za-z0-9][A-Za-z0-9._:-]{7,100}$"}},required:["task_id"],additionalProperties:false}},
+{name:"dispatch_workflow",description:"Risk: write. Dispatch an allowlisted workflow (workspace-runner.yml, git-ops-runner.yml, ci.yml) from main via the controlled Relay in an allowlisted repository.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},target_workflow:{type:"string",pattern:"^[A-Za-z0-9._-]+\\.ya?ml$"},target_ref:{type:"string",enum:["main"]},target_inputs:{type:"object"},request_id:{type:"string",pattern:"^mcp-[0-9a-f]{48}$"}},required:["target_workflow","target_ref","target_inputs"],additionalProperties:false}},
+{name:"get_task_status",description:"Risk: read. Read persisted task/Runner status for a task owned by the signed requesting user in the bound repository; tasks outside that scope return task_not_found.",inputSchema:{type:"object",properties:{task_id:{type:"string",pattern:"^task-[A-Za-z0-9][A-Za-z0-9._:-]{7,100}$"},repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"}},required:["task_id"],additionalProperties:false}},
 {name:"get_file",description:"Read a file from a configured allowlisted repository.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},path:{type:"string"},branch:{type:"string"}},required:["repo","path"],additionalProperties:false}},
 {name:"get_file_range",description:"Risk: read. Read an inclusive line range from an allowlisted repository file. The server fetches the full file and returns at most MCP_FILE_RANGE_MAX_LINES (default 200, maximum 2000) lines per call; truncated results include next_start_line.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},path:{type:"string"},branch:{type:"string"},start_line:{type:"integer",minimum:1},end_line:{type:"integer",minimum:1}},required:["repo","path","start_line","end_line"],additionalProperties:false},outputSchema:{type:"object",properties:{repository:{type:"string"},path:{type:"string"},branch:{type:"string"},start_line:{type:"integer"},end_line:{type:"integer"},total_lines:{type:"integer"},total_bytes:{type:"integer"},truncated:{type:"boolean"},next_start_line:{type:["integer","null"]},content:{type:"string"}},required:["repository","path","branch","start_line","end_line","total_lines","total_bytes","truncated","next_start_line","content"],additionalProperties:false}},
  {name:"search_code_context",description:"Risk: read. Search code and return matching line numbers with bounded surrounding context.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},query:{type:"string",minLength:1,maxLength:256},context_lines:{type:"integer",minimum:0,maximum:10},per_page:{type:"integer",minimum:1,maximum:30},page:{type:"integer",minimum:1}},required:["repo","query"],additionalProperties:false}},
@@ -1748,31 +1677,19 @@ export default {
     if (body.method !== "tools/call") return err(id, -32601, "Method not allowed");
     const params = body.params || {}, name = params.name, args = params.arguments || {};
     if (!args || typeof args !== "object" || Array.isArray(args)) return err(id, -32602, "Invalid arguments");
-    const l4ValidationRequest = name === "dispatch_workflow" && isExactL4ValidationRequest(args);
     const hasSignedGatewayContext = !!(request.headers.get("X-Openmanus-Context") || request.headers.get("X-Openmanus-Signature"));
-    const mainDispatchRequest = name === "dispatch_workflow" && String(args.target_ref || "").trim().toLowerCase() === "main";
-    const bridgeDirectUpdate = name === "update_file" && ((args.repo || configuredDefaultRepo(env))) === configuredDefaultRepo(env) && /^code\/[A-Za-z0-9._/-]+$/.test(String(args.branch || ""));
-    const bridgeDirectDispatch = name === "dispatch_workflow" && !l4ValidationRequest && !mainDispatchRequest;
-    if (!hasSignedGatewayContext && (bridgeDirectUpdate || bridgeDirectDispatch)) {
-      try {
-        const bridged = await callGatewayExternalMcp(env, id, name, args);
-        return out(id, bridged);
-      } catch (error) {
-        return err(id, -32001, String(error?.message || "Gateway external MCP authorization failed").slice(0, 240));
-      }
-    }
     let context;
-    if (name === "get_task_status" || l4ValidationRequest) {
-      context = {};
-    } else if (request.headers.get("X-Openmanus-Context") || request.headers.get("X-Openmanus-Signature")) {
+    if (hasSignedGatewayContext) {
       try { context = await verifyContext(request, env, name, args); }
       catch (error) { return err(id, -32001, "Gateway authorization context required"); }
+    } else if (name === "get_task_status") {
+      return err(id, -32001, "signed_task_status_context_required");
     } else {
       try { context = await prepareDirectBearerContext(env, name, args); }
       catch (error) { return err(id, -32001, String(error?.message || "Direct bearer authorization failed").slice(0, 160)); }
     }
     try {
-      const result = l4ValidationRequest ? await dispatchL4Validation(env) : await callTool(name, args, context, env);
+      const result = await callTool(name, args, context, env);
       return out(id, result);
     } catch (error) {
       return err(id, -32000, String(error?.message || "Tool execution failed").slice(0, 300));

@@ -1,24 +1,20 @@
 import { getPullRequestInfo, listPullRequestFiles } from "../tools/github.mjs";
 import { extractPrNumberHint } from "./continuity.mjs";
 import { commandNeedsImpactConfirmation, isCommandExecuteIntent, isCommandExplainIntent, isDeploymentCommand, isExplicitHighImpactConfirmation } from "./command-confirmation.mjs";
-
 const CODE_FILE_EXT_RE = "(?:md|markdown|mdx|txt|mjs|js|cjs|ts|tsx|jsx|json|yml|yaml|toml|html|css|sh|py|sql)";
 const GITHUB_PR_URL_RE = /https?:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/(\d{1,6})(?:[/?#][^\s]*)?/gi;
 const REL_PR_URL_RE = /(?:^|[\s(])\/?pull\/(\d{1,6})\b/i;
-
 export function looksLikeDeleteIntent(text) {
   const s = String(text || "").trim();
   if (!s) return false;
   if (/不要删|别删|别删除|无需删|不用删|怎么删|如何删|为什么删|删除了吗|有没有删|是否删除/.test(s)) return false;
   return /删掉|删除|移除|去掉|清掉|干掉|抹掉|\bdelete\b|\bremove\b|\brm\b/i.test(s);
 }
-
 export function looksLikeCreateIntent(text) {
   const s = String(text || "").trim();
   if (!s) return false;
   return /新建|创建|生成|编写|撰写|写一篇|添加|新增|\bcreate\b|\badd\b|\bnew\b/i.test(s);
 }
-
 export function looksLikeModifyIntent(text) {
   const s = String(text || "").trim();
   if (!s) return false;
@@ -176,7 +172,9 @@ export function buildPendingAction({ actionType = "modify_file", knownParams = {
       prUrl: knownParams.prUrl || null,
       branch: knownParams.branch || null,
       targetPaths: Array.isArray(knownParams.targetPaths) ? [...new Set(knownParams.targetPaths)] : [],
-      ...(typeof knownParams.command === "string" ? { command: knownParams.command.slice(0, 2000) } : {}), ...(typeof knownParams.toolName === "string" ? { toolName: knownParams.toolName.slice(0, 80) } : {}), ...(knownParams.args && typeof knownParams.args === "object" ? { args: knownParams.args } : {}),
+      ...(typeof knownParams.command === "string" ? { command: knownParams.command.slice(0, 512) } : {}), ...(Array.isArray(knownParams.commands) ? { commands: knownParams.commands.slice(0, 20).map((c) => String(c).slice(0, 512)) } : {}),
+      ...(typeof knownParams.patchBlobSha === "string" && knownParams.patchBlobSha ? { patchBlobSha: knownParams.patchBlobSha.slice(0, 40) } : {}), ...(Number.isFinite(knownParams.timeoutMs) ? { timeoutMs: Math.trunc(knownParams.timeoutMs) } : {}), ...(typeof knownParams.toolCallId === "string" && knownParams.toolCallId ? { toolCallId: knownParams.toolCallId.slice(0, 160) } : {}),
+      ...(typeof knownParams.toolName === "string" ? { toolName: knownParams.toolName.slice(0, 80) } : {}), ...(knownParams.args && typeof knownParams.args === "object" ? { args: knownParams.args } : {}),
     },
     missingSlots: Array.isArray(missingSlots) && missingSlots.length ? [...new Set(missingSlots)] : ["targetPath"],
     candidateOptions: (Array.isArray(candidateOptions) ? candidateOptions : []).slice(0, 20).map((o) => ({
@@ -302,9 +300,10 @@ export function resolvePendingActionTurn({ pendingAction, message, repo, continu
   }
 
   if (pendingAction.actionType === "command_confirmation") {
-    const command = String(pendingAction.knownParams?.command || "").trim();
-    if (!command || isCommandExplainIntent(trimmed) || !isCommandExecuteIntent(trimmed)) return null;
-    const needsSecondConfirmation = commandNeedsImpactConfirmation(command);
+    const commands = (Array.isArray(pendingAction.knownParams?.commands) && pendingAction.knownParams.commands.length ? pendingAction.knownParams.commands : [pendingAction.knownParams?.command || ""]).map((c) => String(c).trim()).filter(Boolean);
+    const command = commands.join(" && ");
+    if (!commands.length || isCommandExplainIntent(trimmed) || !isCommandExecuteIntent(trimmed)) return null;
+    const needsSecondConfirmation = commands.some((c) => commandNeedsImpactConfirmation(c));
     if (needsSecondConfirmation && (!pendingAction.impactConfirmed || !isExplicitHighImpactConfirmation(trimmed))) {
       const confirmedPendingAction = { ...pendingAction, impactConfirmed: true };
       return {
@@ -317,7 +316,7 @@ export function resolvePendingActionTurn({ pendingAction, message, repo, continu
     return {
       matched: true, decision: "execute", clearPendingAction: true, skipReplayHistory: true,
       instruction: "在任务工作区执行已确认命令：" + command,
-      resolvedAction: { actionType: isDeploymentCommand(command) ? "deployment_command" : "workspace_exec", command, branch: pendingAction.knownParams?.branch || continuity?.boundBranch || resolvedPrCtx?.branch || null, impactConfirmed: true },
+      resolvedAction: { actionType: commands.length === 1 && isDeploymentCommand(commands[0]) ? "deployment_command" : "workspace_exec", command, commands, patchBlobSha: pendingAction.knownParams?.patchBlobSha || null, timeoutMs: pendingAction.knownParams?.timeoutMs || null, toolCallId: pendingAction.knownParams?.toolCallId || null, branch: pendingAction.knownParams?.branch || continuity?.boundBranch || resolvedPrCtx?.branch || null, impactConfirmed: true },
       auditType: "task.command.confirmed",
     };
   }

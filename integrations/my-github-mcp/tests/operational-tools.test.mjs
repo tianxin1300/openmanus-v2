@@ -82,7 +82,7 @@ test("git_ops rejects main as a source branch before making any API call", async
   globalThis.fetch = async () => { calls++; throw new Error("must_not_fetch"); };
   await assert.rejects(() => handleOperationalTool("git_ops", {
     repo: REPO, pr_number: 17, source_branch: "main", target_branch: "main", operation: "rebase"
-  }, { direct_bearer: true, repo: REPO, installation_token: GH_TOKEN }, {}, async () => {
+  }, { direct_bearer: true, repo: REPO, installation_token: GH_TOKEN, task_id: "task-gitops-12345678", request_id: "mcp-" + "c".repeat(48) }, {}, async () => {
     throw new Error("must_not_dispatch");
   }), /main_source_branch_forbidden_or_invalid/);
   assert.equal(calls, 0);
@@ -99,7 +99,7 @@ test("git_ops rejects closed, forked, or mismatched PR source branches fail-clos
   };
   await assert.rejects(() => handleOperationalTool("git_ops", {
     repo: REPO, pr_number: 17, source_branch: "feature/git-ops", target_branch: "main", operation: "rebase"
-  }, { direct_bearer: true, repo: REPO, installation_token: GH_TOKEN }, {}, async () => ({})), /source_pull_request_not_open/);
+  }, { direct_bearer: true, repo: REPO, installation_token: GH_TOKEN, task_id: "task-gitops-12345678", request_id: "mcp-" + "c".repeat(48) }, {}, async () => ({})), /source_pull_request_not_open/);
 });
 
 test("merge_guard skips deploy-mcp-worker when PR does not touch integrations/my-github-mcp", async () => {

@@ -1,4 +1,4 @@
-import { toGeminiToolDefs, normalizeGeminiToolCalls } from "./tools-support.mjs";
+import { toGeminiToolDefs, toGeminiToolConfig, normalizeGeminiToolCalls } from "./tools-support.mjs";
 import { consumeEventStream } from "./stream.mjs";
 import {
   DEFAULT_PROVIDER_TIMEOUT_MS,
@@ -40,7 +40,7 @@ export class GeminiProvider {
       {
         method: "POST",
         headers: { "content-type": "application/json", "x-goog-api-key": this.key },
-        body: JSON.stringify({ systemInstruction: system ? { parts: [{ text: system }] } : undefined, contents, ...(hasTools ? { tools: toGeminiToolDefs(options.tools) } : {}), generationConfig }),
+        body: JSON.stringify({ systemInstruction: system ? { parts: [{ text: system }] } : undefined, contents, ...(hasTools ? { tools: toGeminiToolDefs(options.tools), toolConfig: toGeminiToolConfig(options.toolChoice) } : {}), generationConfig }),
       },
       {
         timeoutMs: options.timeoutMs || this.defaultTimeoutMs,
@@ -104,7 +104,7 @@ export class GeminiProvider {
         body: JSON.stringify({
           systemInstruction: system ? { parts: [{ text: system }] } : undefined,
           contents,
-          ...(hasTools ? { tools: toGeminiToolDefs(options.tools) } : {}),
+          ...(hasTools ? { tools: toGeminiToolDefs(options.tools), toolConfig: toGeminiToolConfig(options.toolChoice) } : {}),
           generationConfig,
         }),
       },

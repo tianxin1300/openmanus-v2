@@ -185,7 +185,7 @@ test("confirmed command handler delegates to the shared workspace executor and r
   assert.match(source, /runChatToolLoop/);
   assert.doesNotMatch(source, /looksLikePastedCommand/);
   assert.doesNotMatch(source, /buildCommandConfirmationQuestion/);
-  assert.match(executor, /executeWorkspaceTool\(/);
+  assert.match(executor, /executeWorkspace = executeWorkspaceTool/);
   assert.match(executor, /toolName: "workspace_exec"/);
 });
 

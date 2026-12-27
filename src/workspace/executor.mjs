@@ -3,21 +3,27 @@ import { auditFor } from "../audit/index.mjs";
 import { createExecutionEnvelope } from "../contracts/v1/execution-context.mjs";
 import {
   getBranch,
-  readRepositoryFileContent,
-  isFileNotFoundError,
-  describeMissingFile,
   isValidRepoFormat,
   callGithubMcpTool,
 } from "../tools/github.mjs";
 import { isReadOnlyCommandBatch, validateCommandBatch } from "./command-policy.mjs";
-import { applyWorkspaceChanges, sliceFileLineRange } from "./file-ops.mjs";
-import { normalizeProviderName, WORKSPACE_TOOL_NAMES } from "./tools.mjs";
 import { registerRunnerClaim, closeRunnerClaim } from "./runner-stream.mjs";
 import { appendTaskEvents, updateTaskRecord, taskRecordStub } from "../workflow/task-store.mjs";
 import { isBranchNotFoundError, buildBranchFallbackNotice } from "../orchestrator/branch-fallback.mjs";
 import { createRunnerDispatch, waitForWorkspaceExecState } from "./runner-dispatch.mjs";
 import { ExecIdempotencyRegistry, argsFingerprint, deriveExecKeys, requestIdForIdempotencyKey } from "./exec-idempotency.mjs";
-const ALLOWED_TOOL_SET = new Set(WORKSPACE_TOOL_NAMES);
+// workspace_exec is the only workspace tool entry point. The former internal
+// workspace_snapshot/rollback/read_range/edit/delete declarations were never
+// mounted to the model and had no production caller, so they are deleted;
+// the snapshot record implementation below stays because write exec uses it
+// for pre-execution snapshots and audit.
+function normalizeProviderName(provider) {
+  const raw = String(provider || "").trim().toLowerCase();
+  if (!raw) return "unknown";
+  if (raw.includes("gemini") || raw === "google") return "gemini";
+  if (raw.includes("gpt") || raw === "openai") return "openai";
+  return raw;
+}
 const execRegistry = new ExecIdempotencyRegistry();
 export function clearExecIdempotencyRegistry() { execRegistry.clear(); }
 function fail(message, code = "workspace_error") {
@@ -45,53 +51,22 @@ function stripModelActorFields(rawArgs) {
   delete clean.tenantId;
   return clean;
 }
-function deriveCapability(toolName, args = {}) {
-  if (toolName === "workspace_read_range") return "github:read";
+function deriveCapability(args = {}) {
   // Read-only batches never need workspace:exec (and callers must not
   // self-grant it); mutating exec still requires the explicit capability.
-  if (toolName === "workspace_exec") return !args.patch_blob_sha && isReadOnlyCommandBatch(args.commands) ? "github:read" : "workspace:exec";
-  if (toolName === "workspace_snapshot") return "workspace:snapshot";
-  if (toolName === "workspace_rollback") return "workspace:rollback";
-  return "github:file:write";
+  return !args.patch_blob_sha && isReadOnlyCommandBatch(args.commands) ? "github:read" : "workspace:exec";
 }
 function resolveSnapshotStore(task) {
   if (!Array.isArray(task.workspaceSnapshots)) task.workspaceSnapshots = [];
   return task.workspaceSnapshots;
 }
 
-export function createWorkspaceMcpAdapter({ env, repo, branch, scope, onMissingFile = null }) {
-  const validatePath = (p) => {
-    if (typeof p !== "string" || !p || p.startsWith("/") || p.includes("\\") || p.split("/").includes("..")) {
-      fail("invalid_repository_path", "invalid_path");
-    }
-  };
+function createWorkspaceMcpAdapter({ env, repo, branch, scope }) {
   return {
     branch,
-    validatePath,
     async getBranchHead() {
       const info = await getBranch(env, repo, branch, scope);
       return info?.commit?.sha || "";
-    },
-    async readFile(path) {
-      try {
-        const res = await readRepositoryFileContent(env, repo, branch, path, {}, scope);
-        return typeof res?.content === "string" ? res.content : String(res ?? "");
-      } catch (err) {
-        if (onMissingFile && isFileNotFoundError(err)) {
-          const info = await onMissingFile(path);
-          throw new Error(info.message);
-        }
-        throw err;
-      }
-    },
-    async createFile(path, content, message) {
-      await callGithubMcpTool(env, "create_file", { repo, branch, path, content, message }, scope);
-    },
-    async patchFile(path, search, replace, message) {
-      await callGithubMcpTool(env, "patch_file", { repo, branch, path, search, replace, message }, scope);
-    },
-    async deleteFile(path, message) {
-      await callGithubMcpTool(env, "delete_file", { repo, branch, path, message }, scope);
     },
   };
 }
@@ -155,10 +130,9 @@ async function executeWorkspaceToolInner({
   turnId = null,
   idempotencyKey = null,
   runnerDispatch = null,
-  restoreBranchRef = null,
   signal = null,
 } = {}) {
-  if (!ALLOWED_TOOL_SET.has(toolName)) {
+  if (toolName !== "workspace_exec") {
     return { ok: false, error: "unsupported_workspace_tool:" + String(toolName || ""), status: 400 };
   }
   if (!principal?.userId) return { ok: false, error: "authenticated_principal_required", status: 401 };
@@ -172,7 +146,7 @@ async function executeWorkspaceToolInner({
   const cleanArgs = stripModelActorFields(args);
   const repo = task.repo;
   const branch = String(task.branch || "");
-  const capability = deriveCapability(toolName, cleanArgs);
+  const capability = deriveCapability(cleanArgs);
   const resource = { tenantId: principal.userId, projectId: repo, resourceId: task.taskId };
 
   const principalForPolicy = {
@@ -216,126 +190,21 @@ async function executeWorkspaceToolInner({
     return { ok: false, error: "policy_binding_denied:" + bindCheck.reason, status: 403 };
   }
   const patchBlobSha = String(cleanArgs.patch_blob_sha || "").trim(); if (patchBlobSha && !/^[0-9a-f]{40}$/.test(patchBlobSha)) return { ok: false, error: "invalid_patch_blob_sha", status: 400 };
-  const isReadOnlyExec = toolName === "workspace_exec" && !patchBlobSha && isReadOnlyCommandBatch(cleanArgs.commands); let execBranch = branch || execCtx.ref || "main"; let branchFallback = null;
+  const isReadOnlyExec = !patchBlobSha && isReadOnlyCommandBatch(cleanArgs.commands); let execBranch = branch || execCtx.ref || "main"; let branchFallback = null;
   if (execBranch && execBranch !== "main" && execBranch !== "master") { try { const live = await getBranch(env, repo, execBranch, { task }); if (!live?.commit?.sha) throw new Error("branch_not_found:" + execBranch); } catch (err) { if (isBranchNotFoundError(err)) { branchFallback = { from: execBranch, to: "main", reason: "branch_not_found", notice: buildBranchFallbackNotice({ branch: execBranch, reason: "branch_not_found" }) }; execBranch = "main"; } } }
-  if (toolName !== "workspace_read_range" && !isReadOnlyExec && isProtectedBranch(branch)) {
+  if (!isReadOnlyExec && isProtectedBranch(branch)) {
     await auditFor(env, task).writeBound("workspace.exec.blocked", {
       actor_id: actorId, agent_provider: providerName, tool_call_id: callId, tool_name: toolName,
       branch, reason: "protected_branch_write_denied", changed_paths: [], snapshot_id: null,
     }).catch(() => {});
     return { ok: false, error: "protected_branch_write_denied", status: 403 };
   }
-  if (branchFallback && !isReadOnlyExec && toolName !== "workspace_read_range" && isProtectedBranch(execBranch)) {
+  if (branchFallback && !isReadOnlyExec && isProtectedBranch(execBranch)) {
     await auditFor(env, task).writeBound("workspace.exec.blocked", { actor_id: actorId, agent_provider: providerName, tool_call_id: callId, tool_name: toolName, branch: execBranch, reason: "protected_branch_write_denied_after_fallback", changed_paths: [], snapshot_id: null, branch_fallback: branchFallback }).catch(() => {});
     return { ok: false, error: "protected_branch_write_denied", status: 403, branch_fallback: branchFallback };
   }
 
-  const scope = { task }; const adapter = createWorkspaceMcpAdapter({ env, repo, branch: execBranch, scope, onMissingFile: (missingPath) => describeMissingFile(env, repo, execBranch, missingPath, scope) });
-
-  if (toolName === "workspace_read_range") {
-    const path = String(cleanArgs.path || "").trim();
-    adapter.validatePath(path);
-    const full = await readRepositoryFileContent(env, repo, execBranch, path, {}, scope);
-    const range = sliceFileLineRange(full?.content || "", cleanArgs.start_line, cleanArgs.end_line);
-    await auditFor(env, task).writeBound("workspace.tool.executed", {
-      actor_id: actorId,
-      agent_provider: providerName,
-      tool_call_id: callId,
-      tool_name: toolName,
-      branch: execBranch,
-      before_sha: full?.sha || null,
-      after_sha: full?.sha || null,
-      changed_paths: [],
-      snapshot_id: null,
-      path,
-      start_line: range.start_line,
-      end_line: range.end_line,
-      truncated: range.truncated,
-      ...(branchFallback ? { branch_fallback: branchFallback } : {}),
-    });
-    return { ok: true, tool: toolName, actor_id: actorId, agent_provider: providerName, tool_call_id: callId, path, sha: full?.sha || null, ...(branchFallback ? { branch_fallback: branchFallback } : {}), ...range };
-  }
-
-  if (toolName === "workspace_snapshot") {
-    const snap = await createSnapshotRecord({
-      env, task, repo, branch, label: cleanArgs.label || "manual",
-      actorId, agentProvider: providerName, toolCallId: callId, adapter,
-    });
-    return { ok: true, tool: toolName, actor_id: actorId, agent_provider: providerName, tool_call_id: callId, ...snap };
-  }
-
-  if (toolName === "workspace_rollback") {
-    const snapshotId = String(cleanArgs.snapshot_id || "").trim();
-    const snap = resolveSnapshotStore(task).find((s) => s.snapshot_id === snapshotId && s.repo === repo && s.branch === branch);
-    if (!snap) return { ok: false, error: "snapshot_not_found:" + snapshotId, status: 404 };
-    const beforeSha = await adapter.getBranchHead();
-    const refUpdater = restoreBranchRef || (async ({ repo: r, branch: b, sha }) => { await callGithubMcpTool(env, "update_ref", { repo: r, ref: "heads/" + b, sha, force: true }, scope); });
-    await refUpdater({ repo, branch, sha: snap.commit_sha });
-    const afterSha = await adapter.getBranchHead();
-    const actualHash = await sha256Hex(repo + ":" + branch + ":" + afterSha);
-    if (afterSha !== snap.commit_sha || actualHash !== snap.content_hash) {
-      await auditFor(env, task).writeBound("workspace.rollback.failed", {
-        actor_id: actorId,
-        agent_provider: providerName,
-        tool_call_id: callId,
-        tool_name: toolName,
-        branch,
-        before_sha: beforeSha,
-        after_sha: afterSha,
-        expected_sha: snap.commit_sha,
-        snapshot_id: snapshotId,
-        changed_paths: [],
-      });
-      return { ok: false, error: "rollback_hash_mismatch", expectedSha: snap.commit_sha, actualSha: afterSha, status: 409 };
-    }
-    await auditFor(env, task).writeBound("workspace.rollback.completed", {
-      actor_id: actorId,
-      agent_provider: providerName,
-      tool_call_id: callId,
-      tool_name: toolName,
-      branch,
-      before_sha: beforeSha,
-      after_sha: afterSha,
-      changed_paths: [],
-      snapshot_id: snapshotId,
-      content_hash: actualHash,
-      hash_verified: true,
-    });
-    return {
-      ok: true, tool: toolName, actor_id: actorId, agent_provider: providerName, tool_call_id: callId,
-      snapshot_id: snapshotId, before_sha: beforeSha, after_sha: afterSha, content_hash: actualHash, hash_verified: true,
-    };
-  }
-
-  if (toolName === "workspace_edit" || toolName === "workspace_delete") {
-    const beforeSha = await adapter.getBranchHead();
-    const snap = await createSnapshotRecord({
-      env, task, repo, branch, label: "pre-" + toolName,
-      actorId, agentProvider: providerName, toolCallId: callId, beforeSha, adapter,
-    });
-    const patch = toolName === "workspace_delete"
-      ? { path: cleanArgs.path, action: "delete", message: cleanArgs.message || "chore: delete file per task" }
-      : { path: cleanArgs.path, action: cleanArgs.action, content: cleanArgs.content, search: cleanArgs.search, replace: cleanArgs.replace, message: cleanArgs.message };
-    const result = await applyWorkspaceChanges(adapter, beforeSha, [patch]);
-    const changedPaths = result.changes.map((c) => c.path);
-    const eventType = toolName === "workspace_delete" ? "workspace.file.deleted" : "workspace.tool.executed";
-    await auditFor(env, task).writeBound(eventType, {
-      actor_id: actorId,
-      agent_provider: providerName,
-      tool_call_id: callId,
-      tool_name: toolName,
-      branch,
-      before_sha: beforeSha,
-      after_sha: result.headSha,
-      changed_paths: changedPaths,
-      snapshot_id: snap.snapshot_id,
-    });
-    return {
-      ok: true, tool: toolName, actor_id: actorId, agent_provider: providerName, tool_call_id: callId,
-      snapshot_id: snap.snapshot_id, before_sha: beforeSha, after_sha: result.headSha,
-      changed_paths: changedPaths, changes: result.changes,
-    };
-  }
+  const scope = { task }; const adapter = createWorkspaceMcpAdapter({ env, repo, branch: execBranch, scope });
 
   // workspace_exec via GitHub Actions Runner
   const cmdCheck = validateCommandBatch(cleanArgs.commands);

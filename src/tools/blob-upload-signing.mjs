@@ -21,7 +21,7 @@ async function deriveAesKey(secret) {
   const material = await crypto.subtle.importKey("raw", enc.encode(secret), "HKDF", false, ["deriveKey"]);
   return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: enc.encode("openmanus-blob-installation-token-v1"), info: enc.encode("my-github-mcp-context-token") }, material, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
 }
-const SIGNED_MCP_TOOLS = new Set(["blob_upload_start", "blob_upload_append", "blob_upload_finalize", "direct_main_write"]);
+const SIGNED_MCP_TOOLS = new Set(["blob_upload_start", "blob_upload_append", "blob_upload_finalize", "direct_main_write", "get_task_status"]);
 export async function signedMcpHeaders(env, name, args, scope) {
   if (!SIGNED_MCP_TOOLS.has(name)) return {};
   if (scope?.directMainWriteSmokeTest === true && name !== "direct_main_write") fail("direct_main_write_smoke_scope_invalid");
@@ -29,7 +29,7 @@ export async function signedMcpHeaders(env, name, args, scope) {
   const repo = String(args?.repo || "");
   if (!task || typeof task !== "object" || typeof task.userId !== "string" || !task.userId ||
       task.userId !== scope?.user?.userId || typeof task.taskId !== "string" || !task.taskId ||
-      task.repo !== repo || scope.repo !== repo) fail(name === "direct_main_write" ? "direct_main_write_task_scope_required" : "blob_upload_task_scope_required");
+      task.repo !== repo || scope.repo !== repo) fail(name === "direct_main_write" ? "direct_main_write_task_scope_required" : name === "get_task_status" ? "task_status_task_scope_required" : "blob_upload_task_scope_required");
   const access = await githubAppAccessForTask(env, task, repo);
   return signAuthorizedMcpContext(env, task, repo, access, name, args, scope);
 }

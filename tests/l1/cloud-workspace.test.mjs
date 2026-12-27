@@ -8,9 +8,10 @@ import { auditFor } from "../../src/audit/index.mjs";
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 import { createExecutionEnvelope } from "../../src/contracts/v1/execution-context.mjs";
 import { validateWorkspaceCommand, validateCommandBatch } from "../../src/workspace/command-policy.mjs";
-import { WORKSPACE_TOOL_NAMES, toOpenAITools, toGeminiFunctionDeclarations, getWorkspaceToolsForProvider } from "../../src/workspace/tools.mjs";
 import { sliceFileLineRange } from "../../src/workspace/file-ops.mjs";
 import { executeWorkspaceTool } from "../../src/workspace/executor.mjs";
+import { buildTerminalToolSpec } from "../../src/tools/mcp-catalog.mjs";
+import { toOpenAIToolDefs, toGeminiToolDefs } from "../../src/providers/tools-support.mjs";
 import { writeSecretBinding, listSecretBindingsMetadata } from "../../src/orchestrator/secret-bindings.mjs";
 
 function makeMemoryStorage() {
@@ -163,16 +164,27 @@ async function makeWorkspaceEnv({ userId = "u-ws-1", repo = "acme-org/ws-repo", 
   return { env, principal, task, harness, initialSha, readAuditEvents, readLedger };
 }
 
-test("shared tool definitions emit equivalent schemas for GPT and Gemini", () => {
-  const oai = toOpenAITools();
-  const gem = toGeminiFunctionDeclarations();
-  assert.equal(oai.length, WORKSPACE_TOOL_NAMES.length);
-  assert.equal(gem.length, WORKSPACE_TOOL_NAMES.length);
-  assert.deepEqual(oai.map((t) => t.function.name), [...WORKSPACE_TOOL_NAMES]);
-  assert.deepEqual(gem.map((t) => t.name), [...WORKSPACE_TOOL_NAMES]);
-  assert.equal(gem[0].parameters.type, "OBJECT");
-  assert.equal(getWorkspaceToolsForProvider("gemini")[0].functionDeclarations.length, WORKSPACE_TOOL_NAMES.length);
-  assert.equal(getWorkspaceToolsForProvider("gpt-4.1-mini")[0].type, "function");
+test("workspace_exec has one schema definition shared by OpenAI and Gemini routes", () => {
+  const spec = buildTerminalToolSpec();
+  const oai = toOpenAIToolDefs([spec]);
+  const gem = toGeminiToolDefs([spec]);
+  assert.equal(oai[0].function.name, "workspace_exec");
+  assert.deepEqual(oai[0].function.parameters, spec.inputSchema);
+  const gemParams = gem[0].functionDeclarations[0].parameters;
+  assert.equal(gemParams.type, "OBJECT");
+  assert.equal(gemParams.properties.commands.minItems, 1);
+  assert.equal(gemParams.properties.commands.maxItems, 20);
+  assert.equal(gemParams.properties.commands.items.maxLength, 512);
+  assert.equal(gemParams.properties.timeout_ms.maximum, 300000);
+});
+
+test("internal workspace tools are deleted; only workspace_exec is an entry point", async () => {
+  const { env, principal, task } = await makeWorkspaceEnv();
+  for (const toolName of ["workspace_snapshot", "workspace_rollback", "workspace_read_range", "workspace_edit", "workspace_delete"]) {
+    const res = await executeWorkspaceTool({ env, principal, task, toolName, args: {}, agentProvider: "gpt", toolCallId: "tc-dead-" + toolName });
+    assert.equal(res.ok, false, toolName);
+    assert.equal(res.error, "unsupported_workspace_tool:" + toolName);
+  }
 });
 
 test("command policy blocks dangerous commands and shell injection while permitting safe batches", () => {
@@ -288,88 +300,20 @@ test("workspace_exec rejects a non-mcp explicit request_id (bad-id) with zero di
 test("workspace_exec rejects conflicting request_id/requestId fields with zero dispatches", async () => { const { env, principal, task } = await makeWorkspaceEnv(); let dispatchCount = 0; const rejected = await executeWorkspaceTool({ env, principal, task: { ...task, request_id: "mcp-" + "a".repeat(48), requestId: "mcp-" + "b".repeat(48) }, toolName: "workspace_exec", args: { commands: ["git branch --show-current"], timeout_ms: 10000 }, agentProvider: "gpt", toolCallId: "tc-conflicting-request-id", runnerDispatch: async () => { dispatchCount += 1; return { status: "completed", afterSha: "2222222222222222222222222222222222222222", changedPaths: [], logs: [] }; } }); assert.equal(rejected.ok, false); assert.equal(rejected.status, "failed"); assert.equal(rejected.error, "request_id_mismatch"); assert.equal(dispatchCount, 0); });
 test("workspace_exec preserves a valid context request_id end to end", async () => { const { env, principal, task } = await makeWorkspaceEnv(); const validId = "mcp-" + "a".repeat(48); let dispatched = null; const res = await executeWorkspaceTool({ env, principal, task: { ...task, request_id: validId }, toolName: "workspace_exec", args: { commands: ["git branch --show-current"], timeout_ms: 10000 }, agentProvider: "gpt", toolCallId: "tc-valid-request-id", runnerDispatch: async (payload) => { dispatched = payload; return { status: "completed", afterSha: "2222222222222222222222222222222222222222", changedPaths: [], logs: ["ok"] }; } });
   assert.equal(res.ok, true); assert.equal(dispatched.requestId, validId); assert.equal(res.request_id, validId); });
-test("workspace_edit auto-snapshots, workspace_delete audits, and workspace_rollback verifies hash", async () => {
-  const { env, principal, task, harness, initialSha, readAuditEvents, readLedger } = await makeWorkspaceEnv({
-    initialFiles: { "src/a.txt": "line-1\nline-2\nline-3\n" },
-  });
-  // Gemini edits file -> auto-snapshot created
-  const editRes = await executeWorkspaceTool({
-    env, principal, task, toolName: "workspace_edit",
-    args: { path: "src/a.txt", action: "patch", search: "line-2", replace: "line-2-edited", actor_id: "fake" },
-    agentProvider: "gemini-2.5-flash", toolCallId: "tc-gem-edit",
-  });
-  assert.equal(editRes.ok, true);
-  assert.equal(editRes.actor_id, principal.actorId);
-  assert.equal(editRes.agent_provider, "gemini");
-  assert.equal(editRes.before_sha, initialSha);
-  assert.notEqual(editRes.after_sha, initialSha);
-  assert.ok(harness.files.get("src/a.txt").includes("line-2-edited"));
-
-  // Delete file via workspace_delete
-  const delRes = await executeWorkspaceTool({
-    env, principal, task, toolName: "workspace_delete",
-    args: { path: "src/a.txt" },
-    agentProvider: "gpt", toolCallId: "tc-gpt-del",
-  });
-  assert.equal(delRes.ok, true);
-  assert.equal(harness.files.has("src/a.txt"), false);
-
-  // Rollback mismatch fails closed
-  const badRb = await executeWorkspaceTool({
-    env, principal, task, toolName: "workspace_rollback",
-    args: { snapshot_id: editRes.snapshot_id },
-    agentProvider: "gpt", toolCallId: "tc-rb-bad",
-    restoreBranchRef: async () => { harness.setHeadSha("9999999999999999999999999999999999999999"); },
-  });
-  assert.equal(badRb.ok, false);
-  assert.equal(badRb.error, "rollback_hash_mismatch");
-
-  // One-click rollback restores exact SHA and content
-  const okRb = await executeWorkspaceTool({
-    env, principal, task, toolName: "workspace_rollback",
-    args: { snapshot_id: editRes.snapshot_id },
-    agentProvider: "gemini", toolCallId: "tc-rb-ok",
-  });
-  assert.equal(okRb.ok, true);
-  assert.equal(okRb.hash_verified, true);
-  assert.equal(okRb.after_sha, initialSha);
-  assert.equal(harness.files.get("src/a.txt"), "line-1\nline-2\nline-3\n");
-
-  const events = await readAuditEvents();
-  assert.ok(events.some((e) => e.type === "workspace.file.deleted" && e.payload.tool_call_id === "tc-gpt-del"));
-  assert.ok(events.some((e) => e.type === "workspace.rollback.completed" && e.payload.hash_verified === true));
-  const ledger = await readLedger();
-  assert.equal(ledger.last_snapshot_id, editRes.snapshot_id);
-  assert.equal(ledger.last_workspace_provider, "gemini");
-  assert.equal(ledger.last_workspace_actor_id, principal.actorId);
-});
-
-test("workspace_read_range chunks large files and enforces explicit truncated flag", async () => {
+test("sliceFileLineRange chunks large files and enforces explicit truncated flag", () => {
   const big = Array.from({ length: 600 }, (_, i) => "row-" + (i + 1)).join("\n");
   const direct = sliceFileLineRange(big, 10, 500);
   assert.equal(direct.start_line, 10);
   assert.equal(direct.line_count, 400);
   assert.equal(direct.total_lines, 600);
   assert.equal(direct.truncated, true);
-
-  const { env, principal, task } = await makeWorkspaceEnv({ initialFiles: { "big.log": big } });
-  const res = await executeWorkspaceTool({
-    env, principal, task, toolName: "workspace_read_range",
-    args: { path: "big.log", start_line: 100, end_line: 110 },
-    agentProvider: "gemini", toolCallId: "tc-read-1",
-  });
-  assert.equal(res.ok, true);
-  assert.equal(res.start_line, 100);
-  assert.equal(res.end_line, 110);
-  assert.equal(res.truncated, false);
-  assert.ok(res.content.startsWith("row-100"));
 });
 
 test("protected branch main is denied and unauthorized repo is denied", async () => {
   const { env, principal, task } = await makeWorkspaceEnv({ branch: "main" });
   const mainDeny = await executeWorkspaceTool({
-    env, principal, task, toolName: "workspace_delete",
-    args: { path: "README.md" }, agentProvider: "gpt", toolCallId: "tc-main-deny",
+    env, principal, task, toolName: "workspace_exec",
+    args: { commands: ["npm test"] }, agentProvider: "gpt", toolCallId: "tc-main-deny",
   });
   assert.equal(mainDeny.ok, false);
   assert.equal(mainDeny.error, "protected_branch_write_denied");

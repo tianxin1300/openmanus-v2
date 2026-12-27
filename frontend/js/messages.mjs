@@ -2,6 +2,21 @@ import { renderMarkdown } from "./markdown.mjs";
 import { createIcon, shortModelName } from "./icons.mjs";
 import { createChangedFilesCard } from "./changed-files-card.mjs";
 
+// The real timestamp of the assistant reply a chat/approval response just
+// persisted: the matching turn's assistant message in the returned task
+// record. Returns "" when the response carries no persisted message, so the
+// caller stamps the live render time instead of inventing a server time.
+export function messageAtFromResult(result, turnId = "") {
+  const messages = Array.isArray(result?.task?.messages) ? result.task.messages : [];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (m?.role !== "assistant" || !m.at) continue;
+    if (turnId && m.turnId && m.turnId !== turnId) continue;
+    return m.at;
+  }
+  return "";
+}
+
 export function formatTime(iso) {
   if (!iso) return "";
   const d = new Date(iso);

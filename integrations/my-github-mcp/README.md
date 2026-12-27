@@ -84,11 +84,11 @@ The Worker declaration is the schema and risk-label source of truth; V2 policy a
 | Releases and tags | `list_releases`, `get_release`, `list_tags` | `create_tag`, `create_release` | Repository authorization and write-risk policy. |
 | Secrets and variables | `list_secret_names`, `list_variable_names` | `set_secret`, `set_variable` | Secret/variable write-risk policy; values are never returned or logged. |
 | Governance | `merge_guard` (read-only by default) | `direct_main_write`, `git_ops` | `direct_main_write` requires scoped approval credential + expected main SHA; `git_ops` is constrained to an open same-repository PR source branch. |
-| V2 workspace task tools (internal; not part of the 79 GitHub MCP tools) | `workspace_read_range` | `workspace_exec`, `workspace_snapshot`, `workspace_edit`, `workspace_delete`, `workspace_rollback` | Server-derived principal/task/repository/branch scope; `workspace:exec` and `workspace:rollback` capabilities; command allowlist and task-branch-only Runner; pre-edit snapshots, audit events, expected-SHA checks, and fail-closed claim/lease validation. |
+| V2 workspace task tool (internal; not part of the 79 GitHub MCP tools) | — | `workspace_exec` | Server-derived principal/task/repository/branch scope; `workspace:exec` capability for mutating batches; command allowlist and task-branch-only Runner; pre-execution snapshots, audit events, expected-SHA checks, and fail-closed claim/lease validation. The former internal snapshot/rollback/read-range/edit/delete tool declarations were never mounted and have been removed; snapshot records remain an executor-internal implementation detail. `direct_main_write` stays in the 79 for external callers but is not mounted to chat models (its approval credential cannot be server-injected). |
 
 ## Workspace Runner sandbox contract
 
-The internal V2 workspace tools are not part of the 79 GitHub MCP tools. Read-only `workspace_exec` batches that map strictly to direct read tools (for example `git branch` to `list_branches`) are served by the main Worker without dispatching the Runner; unmappable batches keep the Runner path below, with per-tool-call idempotency and turn-scoped read-result reuse in the main Worker. A task-bound `workspace_exec` call registers its Runner claim in the TaskRecord Durable Object before the controlled Relay dispatches `workspace-runner.yml`. The workflow runs the allowlisted command batch as `nobody` with an explicit workspace `cwd`, Git `safe.directory`, and temporary `o+rx` traversal on workspace ancestors; the original ancestor modes are restored on exit. The executor uses process `cwd` rather than Git `-C` path re-resolution. The Runner then returns ownership to the Actions user, commits and pushes only the task branch, and collects stdout, stderr, exit code, and result metadata even on failure.
+`workspace_exec` is not part of the 79 GitHub MCP tools. Read-only `workspace_exec` batches that map strictly to direct read tools (for example `git branch` to `list_branches`) are served by the main Worker without dispatching the Runner; unmappable batches keep the Runner path below, with per-tool-call idempotency in the main Worker. Identical calls are folded only within one model round; there is no cross-round or cross-turn read-result cache, so a repeated command always executes again. A task-bound `workspace_exec` call registers its Runner claim in the TaskRecord Durable Object before the controlled Relay dispatches `workspace-runner.yml`. The workflow runs the allowlisted command batch as `nobody` with an explicit workspace `cwd`, Git `safe.directory`, and temporary `o+rx` traversal on workspace ancestors; the original ancestor modes are restored on exit. The executor uses process `cwd` rather than Git `-C` path re-resolution. The Runner then returns ownership to the Actions user, commits and pushes only the task branch, and collects stdout, stderr, exit code, and result metadata even on failure.
 
 The stream-claim step accepts only the Cloudflare Access Service Token named `openmanus-runner`. The Actions secrets `RUNNER_ACCESS_CLIENT_ID` and `RUNNER_ACCESS_CLIENT_SECRET` must hold the matching token pair. A different Service Token name is rejected; write execution fails closed instead of silently running without a claim token. Secret values are never read into logs or documented here.
 
@@ -104,7 +104,18 @@ V2 server requests perform a separate per-user GitHub App repository authorizati
 
 Gateway-originated internal calls continue to use the existing signed `X-Openmanus-Context` / `X-Openmanus-Signature` path, including the Gateway-provided Installation Token, task Manifest, request correlation, SHA checks and HMAC verification. The direct Bearer path and the internal HMAC path coexist; the public Connector is not redirected to Gateway and no OAuth flow is introduced.
 
-Direct Bearer `update_file` and non-L4 `dispatch_workflow` calls are forwarded over the private `GATEWAY` Service Binding to the existing `/api/external/mcp` bridge using `MCP_DISPATCH_TOKEN`. Gateway creates the task ID, persists the task Manifest/checkpoint, applies `MCP_EXTERNAL_ALLOWED_PATHS`, resolves the canonical `CODE_OWNER` (falling back to historical `AGENT_USER` only when unset), obtains that owner's configured GitHub App Installation Token, and calls this MCP Worker again with the existing signed HMAC context. The Worker then uses the original controlled Relay; the public Connector remains connected directly to this MCP endpoint, and no user PAT is used to impersonate the GitHub App. Missing Service Binding, missing task storage, invalid task scope, absent path allowlist, or App authorization failures are fail-closed. The Gateway's `MCP_EXTERNAL_ALLOWED_PATHS` is an explicit server-side maximum; for each `get_file`/`update_file` request, the persisted task Manifest is narrowed to that single requested path. No repository-wide `*` wildcard is enabled. The exact main L4 request remains on its separate fixed `test-project.yml` / `main` / `authorize_l4=yes` adapter.
+`dispatch_workflow` is served directly by this Worker: the repository is taken
+from `repo` (or the configured default), must pass `MCP_ALLOWED_REPOSITORIES`,
+`target_ref` must be `main`, and only the controlled Relay's allowlisted
+workflows (`workspace-runner.yml`, `git-ops-runner.yml`, `ci.yml`) can be
+dispatched. There is no external MCP bridge forwarding. Direct Bearer
+`update_file` uses the generic Git Data path with expected head/blob SHA
+checks and rejects main, the default branch, and protected branches.
+`get_task_status` requires a signed gateway context binding the requesting
+user, repository and caller task; the Worker forwards a short-lived HMAC
+service context over the `GATEWAY` Service Binding to the openmanus-v2
+Worker's `POST /api/internal/mcp/task-status`, and tasks outside that
+user/repository scope return the same `task_not_found` as missing tasks.
 
 Other direct Bearer GitHub operations use the Worker-held `GATEWAY_GITHUB_TOKEN`; GitHub enforces its actual permissions and the MCP returns the real API errors. Branch/file writes reject `main`, `master`, the repository default branch, and branches reported protected (including a protection-read failure); path traversal and sensitive Secrets/credential paths are rejected. `delete_branch` is restricted to this repository, reports the pre-delete Head SHA, and verifies the branch is absent after deletion.
 
@@ -171,44 +182,13 @@ The source declaration is the inventory contract, not proof that a particular
 production deployment is serving it. Verify the deployed Worker version and call
 `tools/list` against the production endpoint after a successful Workers Build.
 
-### Fixed main L4 validation adapter
+### Service binding scope
 
-One deliberately narrow exception is accepted through `dispatch_workflow` without
-a caller-supplied Gateway context. Its complete argument contract is exactly:
-
-```json
-{
-  "target_workflow": "test-project.yml",
-  "target_ref": "main",
-  "target_inputs": {
-    "ref": "main",
-    "authorize_l4": "yes"
-  }
-}
-```
-
-The MCP Worker generates the task_id and request_id itself, then signs a short-lived
-service context with the existing shared service secret for the Gateway's dedicated
-`/api/internal/mcp/l4-dispatch` endpoint. It reaches Gateway only through the dedicated
-`GATEWAY` Service Binding (not a public URL). Gateway verifies the bearer token and HMAC
-context, binds the configured `AGENT_USER`, and dispatches through the existing
-`MY_GITHUB_MCP` Service Binding. The Relay independently requires the GitHub App
-Installation actor, exact main/ref/authorization inputs, and Gateway-generated IDs.
-
-No caller-provided task identity or extra input is accepted by this adapter. It does
-not authorize other workflows, refs, merge operations, or production deployments.
-The `GATEWAY` Service Binding is used only for the fixed L4 dispatch endpoint
-and the existing external MCP bridge; this Worker does not construct arbitrary public
-Gateway URLs. Gateway-to-MCP operations continue to require their existing signed
-Gateway authorization context. Direct Connector `update_file` and non-L4
-`dispatch_workflow` calls are forwarded over the private `GATEWAY` Service Binding
-to the existing external MCP bridge; generic GitHub REST operations continue to use
-the Worker-held token. The public Connector endpoint remains unchanged. This routing
-does not disable or weaken HMAC validation for Gateway-originated requests.
-In particular, `get_task_status` must only be invoked with its intended
-service-authenticated context. If Gateway authorization-context validation fails,
-fix the legitimate server-side context injection; never bypass authorization or
-weaken the Worker checks.
+The `GATEWAY` Service Binding points at the `openmanus-v2` Worker and is used
+only for the signed `get_task_status` lookup described above. This Worker does
+not construct arbitrary public Gateway URLs, and no dispatch is forwarded to
+an external bridge: `dispatch_workflow` either dispatches through the
+controlled Relay from `main` or fails closed.
 
 ## Deployment verification
 

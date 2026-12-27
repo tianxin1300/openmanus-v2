@@ -10,9 +10,10 @@ keep_vars = true
 # Required production secret_text bindings: MCP_DISPATCH_TOKEN and
 # GATEWAY_GITHUB_TOKEN. Provision both in Cloudflare Worker settings; this file
 # intentionally stores neither secret value. MCP_DISPATCH_TOKEN authenticates
-# the public MCP Connector and the private Gateway bridge; GATEWAY_GITHUB_TOKEN
-# is used only for direct GitHub API operations. GATEWAY is the private service
-# binding for Gateway-originated signed HMAC calls and the external MCP bridge.
+# the public MCP Connector; GATEWAY_GITHUB_TOKEN is used only for direct
+# GitHub API operations. GATEWAY is the private service binding to the
+# openmanus-v2 Worker, used only for the signed get_task_status lookup
+# (POST /api/internal/mcp/task-status).
 # Never copy secret values into [vars], source files, or logs.
 
 # Direct external MCP_DISPATCH_TOKEN calls use this explicit repository scope.
@@ -24,7 +25,7 @@ DIRECT_MAIN_WRITE_SMOKE_TEST_ENABLED = "true"
 
 [[services]]
 binding = "GATEWAY"
-service = "openmanus-gateway"
+service = "openmanus-v2"
 
 [[durable_objects.bindings]]
 name = "BLOB_UPLOADS"

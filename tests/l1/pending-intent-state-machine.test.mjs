@@ -173,7 +173,7 @@ test("chat command confirmation handler uses workspace_exec and the production d
   assert.match(entry, /runChatToolLoop/);
   assert.doesNotMatch(entry, /fast-lane/);
   assert.match(decision, /executeConfirmedCommand/);
-  assert.match(execution, /executeWorkspaceTool\(/);
+  assert.match(execution, /executeWorkspace = executeWorkspaceTool/);
   assert.match(execution, /deployRuntimeManual\(/);
   assert.match(execution, /rollbackRuntimeManual\(/);
   assert.match(execution, /execution\.logs/);

@@ -1,4 +1,4 @@
-import { toAnthropicToolDefs, normalizeAnthropicToolCalls, safeParseToolArgs } from "./tools-support.mjs";
+import { toAnthropicToolDefs, toAnthropicToolChoice, normalizeAnthropicToolCalls, safeParseToolArgs } from "./tools-support.mjs";
 import { consumeEventStream } from "./stream.mjs";
 import {
   DEFAULT_PROVIDER_TIMEOUT_MS,
@@ -36,7 +36,7 @@ export class AnthropicProvider {
       body: JSON.stringify({
         model: this.model, max_tokens: options.maxTokens || this.defaultMaxTokens,
         temperature: Number.isFinite(Number(options.temperature)) ? Number(options.temperature) : 0.15,
-        system, stream: true, ...(hasTools ? { tools: toAnthropicToolDefs(options.tools) } : {}),
+        system, stream: true, ...(hasTools ? { tools: toAnthropicToolDefs(options.tools), tool_choice: toAnthropicToolChoice(options.toolChoice) } : {}),
         messages: conversation,
       }),
     }, {
@@ -107,7 +107,7 @@ export class AnthropicProvider {
         max_tokens: maxTokens,
         temperature,
         system,
-        ...(hasTools ? { tools: toAnthropicToolDefs(options.tools) } : {}),
+        ...(hasTools ? { tools: toAnthropicToolDefs(options.tools), tool_choice: toAnthropicToolChoice(options.toolChoice) } : {}),
         messages: conversation,
       }),
     }, timeoutMs, options.signal || null);

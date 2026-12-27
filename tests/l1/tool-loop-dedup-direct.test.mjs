@@ -5,7 +5,7 @@ import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { AuditRecord } from "../../src/audit/audit-record.mjs";
 import { createTaskRecord, taskRecordStub } from "../../src/workflow/task-store.mjs";
 import { runChatToolLoop } from "../../src/orchestrator/tool-loop.mjs";
-import { ensureCallIds, foldToolCalls, TurnReadCache } from "../../src/orchestrator/tool-loop-dedup.mjs";
+import { ensureCallIds, foldToolCalls } from "../../src/orchestrator/tool-loop-dedup.mjs";
 import { planDirectReadBatch, executeDirectReadBatch } from "../../src/workspace/direct-read.mjs";
 import { deriveExecKeys } from "../../src/workspace/exec-idempotency.mjs";
 import { executeWorkspaceTool, clearExecIdempotencyRegistry } from "../../src/workspace/executor.mjs";
@@ -102,16 +102,6 @@ test("foldToolCalls folds exact duplicates and ensureCallIds is deterministic", 
   const groups = foldToolCalls(calls);
   assert.equal(groups.length, 2);
   assert.equal(groups[0].duplicates.length, 1);
-});
-
-test("TurnReadCache invalidates on write", () => {
-  const cache = new TurnReadCache();
-  const key = cache.key({ userId: "u", repo: REPO, branch: "main", tool: "get_pr", args: { pr_number: 1 } });
-  cache.set(key, { content: "{}", entry: { toolCallId: "a" } });
-  assert.equal(cache.get(key).hits, 1);
-  cache.invalidate();
-  assert.equal(cache.get(key), null);
-  assert.equal(cache.size, 0);
 });
 
 test("deriveExecKeys is deterministic from turn+toolCall and requestId keeps relay shape", async () => {
@@ -223,7 +213,7 @@ test("same-round duplicates execute once and each id gets a deduplicated result"
   assert.equal(typeof finished.data.downstream_ms, "number");
 });
 
-test("cross-round read cache hits replay without execution or Ran rows", async () => {
+test("cross-round identical reads execute again for real (no read cache)", async () => {
   const env = makeEnv();
   const task = thread("chat-dedup-cache");
   await createTaskRecord(env, task);
@@ -233,8 +223,8 @@ test("cross-round read cache hits replay without execution or Ran rows", async (
     { text: "", tool_calls: [{ id: "r2", name: "workspace_exec", arguments: { commands: ["git branch --show-current"] } }] },
     (messages) => {
       const second = messages.filter((m) => m.role === "tool").at(-1);
-      assert.match(second.content, /"cached":true/);
-      assert.match(second.content, /未重新执行/);
+      assert.doesNotMatch(second.content, /"cached":true/);
+      assert.match(second.content, /main/);
       return { text: "main", tool_calls: [] };
     },
   ]);
@@ -248,11 +238,12 @@ test("cross-round read cache hits replay without execution or Ran rows", async (
   });
   const body = await res.json();
   assert.equal(body.reply, "main");
-  assert.deepEqual(calls, ["get_branch"]);
-  assert.equal(body.toolCalls[1].cached, true);
+  assert.deepEqual(calls, ["get_branch", "get_branch"], "second round must really execute again");
+  assert.equal(body.toolCalls.length, 2);
+  assert.ok(body.toolCalls.every((c) => !c.cached && !c.deduplicated));
   const events = await listEvents(env, task);
-  assert.equal(events.filter((e) => e.type === "command.started").length, 1);
-  assert.ok(events.some((e) => e.type === "tool.call.deduplicated" && e.data.cached === true));
+  assert.equal(events.filter((e) => e.type === "command.started").length, 2, "each real execution gets its own Ran row");
+  assert.equal(events.filter((e) => e.type === "tool.call.deduplicated").length, 0);
 });
 
 test("direct failure does not silently fall back to the Runner", async () => {
@@ -352,8 +343,14 @@ test("executor idempotency: same key+args replays, same key+different args is 40
   clearExecIdempotencyRegistry();
 });
 
-test("terminal spec and event whitelist guide direct-first and keep deduplicated events", () => {
-  assert.match(buildTerminalToolSpec().description, /Prefer direct read tools/);
+test("terminal spec is the single workspace_exec schema and keeps deduplicated events", () => {
+  const spec = buildTerminalToolSpec();
+  assert.match(spec.description, /explicitly asks to run a command/);
+  assert.equal(spec.inputSchema.properties.commands.minItems, 1);
+  assert.equal(spec.inputSchema.properties.commands.maxItems, 20);
+  assert.equal(spec.inputSchema.properties.commands.items.maxLength, 512);
+  assert.equal(spec.inputSchema.properties.timeout_ms.maximum, 300000);
+  assert.equal(spec.inputSchema.properties.command, undefined, "no legacy singular command field");
   const event = sanitizeEvent({ type: "tool.call.deduplicated", data: { toolCallId: "x", deduplicated: true, durationMs: 0 } });
   assert.equal(event.type, "tool.call.deduplicated");
   assert.equal(event.data.deduplicated, true);

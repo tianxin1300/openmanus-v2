@@ -5,7 +5,7 @@ import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
 import { evaluatePolicy } from "../policy/index.mjs";
 import { getProvider } from "../providers/index.mjs";
 import { looksLikeCancelIntent } from "./pending-action.mjs";
-import { commandNeedsImpactConfirmation, isCommandExplainIntent, isCommandExecuteIntent, isExplicitHighImpactConfirmation } from "./command-confirmation.mjs";
+import { commandBatchNeedsImpactConfirmation, isCommandExplainIntent, isCommandExecuteIntent, isExplicitHighImpactConfirmation } from "./command-confirmation.mjs";
 import { executeConfirmedCommand } from "./command-execution.mjs";
 import { inferApprovalDecision } from "./running-semantic-router.mjs";
 import { executeApprovedMcpWrite, emitThreadEvents, runChatToolLoop } from "./tool-loop.mjs";
@@ -107,8 +107,11 @@ function formatHistory(messages) {
     .map((item) => ({ role: item.role === "assistant" ? "assistant" : "user", content: item.content.slice(0, 2500) }));
 }
 
-async function resolveCommandPending({ env, user, repo, task, message, progress, provider }) {
-  const command = task.pendingAction.knownParams?.command || "";
+async function resolveCommandPending({ env, user, repo, task, message, progress, provider, executeWorkspace }) {
+  const commands = (Array.isArray(task.pendingAction.knownParams?.commands) && task.pendingAction.knownParams.commands.length
+    ? task.pendingAction.knownParams.commands
+    : [task.pendingAction.knownParams?.command || ""]).map((c) => String(c)).filter(Boolean);
+  const command = commands.join(" && ");
   if (isCommandExplainIntent(message)) {
     let explanation = "";
     try {
@@ -121,7 +124,7 @@ async function resolveCommandPending({ env, user, repo, task, message, progress,
     }
     return json({ kind: "running_chat", taskId: task.taskId, status: task.status, task, progress, pendingAction: task.pendingAction, reply: String(explanation || "").trim() + "\n\n" + formatProgress(progress) });
   }
-  if (commandNeedsImpactConfirmation(command) && (!task.pendingAction.impactConfirmed || !isExplicitHighImpactConfirmation(message))) {
+  if (commandBatchNeedsImpactConfirmation(commands) && (!task.pendingAction.impactConfirmed || !isExplicitHighImpactConfirmation(message))) {
     const pendingAction = { ...task.pendingAction, impactConfirmed: true };
     const next = await updateTaskRecord(env, task, null, { pendingAction });
     return json({
@@ -129,9 +132,21 @@ async function resolveCommandPending({ env, user, repo, task, message, progress,
       reply: "该命令涉及删除、覆盖、权限变更或生产影响。目标仓库「" + repo + "」、分支「" + (task.branch || "未创建") + "」。请再次明确回复「确认影响并执行」或通过审批卡片批准；未收到确认前不会执行。\n\n" + formatProgress(progress),
     });
   }
+  const toolCallId = task.pendingAction.knownParams?.toolCallId || null;
+  const startedMs = Date.now();
+  await emitThreadEvents(env, task, [
+    { type: "tool.approval.approved", data: { actionId: task.pendingAction.actionId, toolCallId, tool: "workspace_exec", commands } },
+    { type: "tool.call.started", data: { toolCallId, tool: "workspace_exec", commands } },
+  ]).catch(() => {});
   const executionResult = await executeConfirmedCommand({
-    env, user, repo, task, command, branch: task.branch, provider, principal: actor(user),
+    env, user, repo, task, commands,
+    patchBlobSha: task.pendingAction.knownParams?.patchBlobSha || null,
+    timeoutMs: task.pendingAction.knownParams?.timeoutMs ?? null,
+    toolCallId, branch: task.branch, provider, principal: actor(user), executeWorkspace,
   });
+  await emitThreadEvents(env, task, [
+    { type: "tool.call.finished", data: { toolCallId: executionResult.execution?.tool_call_id || toolCallId, tool: "workspace_exec", ok: executionResult.status < 400, commands, durationMs: executionResult.execution?.duration_ms ?? (Date.now() - startedMs) } },
+  ]).catch(() => {});
   const next = await updateTaskRecord(env, task, null, { pendingAction: null });
   const kind = executionResult.kind === "clarify" ? "running_clarify" : "running_chat";
   return json({
@@ -167,11 +182,11 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     const decision = inferApprovalDecision(message);
     if (pending.actionType === "command_confirmation" && !looksLikeCancelIntent(message) && (isCommandExplainIntent(message) || isCommandExecuteIntent(message) || decision === "approve")) {
       if (!allowed(user, "task:advance", resource)) return json({ error: "policy_denied" }, 403);
-      return resolveCommandPending({ env, user, repo, task, message, progress, provider });
+      return resolveCommandPending({ env, user, repo, task, message, progress, provider, executeWorkspace: options.executeWorkspace });
     }
     if (pending.actionType === "mcp_write_approval" && (decision === "approve" || decision === "reject")) {
       if (decision === "reject") {
-        await emitThreadEvents(env, task, [{ type: "tool.approval.rejected", data: { tool: pending.knownParams?.toolName || "" } }]);
+        await emitThreadEvents(env, task, [{ type: "tool.approval.rejected", data: { toolCallId: pending.knownParams?.toolCallId || null, tool: pending.knownParams?.toolName || "" } }]);
         const next = await updateTaskRecord(env, task, null, { pendingAction: null });
         return json({ kind: "running_chat", taskId, status: next.status, route: "approval", task: next, progress, pendingAction: null, pendingActionCleared: true, reply: "已拒绝该写操作，未对仓库做任何修改。\n\n" + formatProgress(progress) });
       }
@@ -188,7 +203,7 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
       });
     }
     if (pending.actionType === "command_confirmation" && decision === "reject") {
-      await emitThreadEvents(env, task, [{ type: "tool.approval.rejected", data: { tool: "workspace_exec" } }]);
+      await emitThreadEvents(env, task, [{ type: "tool.approval.rejected", data: { toolCallId: pending.knownParams?.toolCallId || null, tool: "workspace_exec", commands: pending.knownParams?.commands || [] } }]);
       const next = await updateTaskRecord(env, task, null, { pendingAction: null });
       return json({ kind: "running_chat", taskId, status: next.status, route: "approval", task: next, progress, pendingAction: null, pendingActionCleared: true, reply: "已拒绝执行待确认命令。\n\n" + formatProgress(progress) });
     }

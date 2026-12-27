@@ -8,14 +8,14 @@ import { shortRepoName, uniqueRepos } from "./icons.mjs";
 import { createToolsSheet } from "./tools-sheet.mjs";
 import { createItemSheet } from "./item-sheet.mjs";
 import { createSettingsSheet } from "./settings-sheet.mjs";
-import { createWelcomeElement, createMessageElement, enhanceAssistantMessage } from "./messages.mjs";
+import { createWelcomeElement, createMessageElement, enhanceAssistantMessage, messageAtFromResult } from "./messages.mjs";
 import { createMenuControllers, createApprovalMenus, normalizeMode } from "./menus.mjs";
 import { createFileViewer } from "./file-viewer.mjs";
 import { renderFixtureView } from "./fixture.mjs";
 import { createWorkSummary, createAssistantStream } from "./task-panel.mjs";
 import { createConversationSwitch, createConversationLoader, createThreadBindingBar, unmountConversationView } from "./conversation-switch.mjs";
 import { createApprovalCardElement, resolveApprovalCardElement } from "./approval-card.mjs";
-function renderApprovalCard(card, targetRepo, taskId) { const conv = $("#conversation"); if (!conv || !card) return; const el = createApprovalCardElement({ card, onDecision: async ({ approvalCard, decision, cardEl, badgeEl, actionsEl }) => { const epoch = switcher.current(); const res = await api.approvalDecision(taskId, targetRepo, { actionId: approvalCard.actionId, decision }); if (!switcher.isCurrent(epoch)) return; resolveApprovalCardElement(cardEl, badgeEl, actionsEl, res.decision === "approve" ? "approved" : "rejected"); if (res.boundPrCleared || res.boundPr?.state === "closed") { boundPr = null; if (currentTask?.pr) currentTask.pr = null; } else if (res.boundPr) boundPr = res.boundPr; if (res.task) { activeChatThread = res.task; if (res.hasEvents || res.commandExecution) workSummary.track(res.task, { resubscribe: true }); } syncThreadBindingBar(); if (res.reply) addMessage("assistant", res.reply, { modelUsed: res.modelUsed }); } }); conv.append(el); conv.scrollTop = conv.scrollHeight; }
+function renderApprovalCard(card, targetRepo, taskId) { const conv = $("#conversation"); if (!conv || !card) return; const el = createApprovalCardElement({ card, onDecision: async ({ approvalCard, decision, cardEl, badgeEl, actionsEl }) => { const epoch = switcher.current(); const res = await api.approvalDecision(taskId, targetRepo, { actionId: approvalCard.actionId, decision }); if (!switcher.isCurrent(epoch)) return; resolveApprovalCardElement(cardEl, badgeEl, actionsEl, res.decision === "approve" ? "approved" : "rejected"); if (res.boundPrCleared || res.boundPr?.state === "closed") { boundPr = null; if (currentTask?.pr) currentTask.pr = null; } else if (res.boundPr) boundPr = res.boundPr; if (res.task) { activeChatThread = res.task; if (res.hasEvents || res.commandExecution) workSummary.track(res.task, { resubscribe: true }); } syncThreadBindingBar(); if (res.reply) addMessage("assistant", res.reply, { modelUsed: res.modelUsed, at: messageAtFromResult(res) || undefined }); } }); conv.append(el); conv.scrollTop = conv.scrollHeight; }
 import { isChatThread, syncThreadUrl, restoreTaskThread, notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove, runTaskDeploy, runAuditRecover, renderConversationLoadError, showToast } from "./task-actions.mjs";
 const $ = (s) => document.querySelector(s);
 const homeViewEl = $("#home-view"); const chatViewEl = $("#chat-view"); const panel = $("#progress-panel"); const input = $("#message"); const sendBtn = $("#send"); const approveBtn = $("#approve-task"); const approveCancelBtn = $("#approve-cancel"); const deployBtn = $("#deploy-task"); const approvalModeBtn = $("#approval-mode-btn"); const approvalModeMenu = $("#approval-mode-menu"); const homeApprovalBtn = $("#home-approval-mode-btn"); const homeApprovalMenu = $("#home-approval-mode-menu"); const attachmentChipsEl = $("#attachment-chips"); const homeAttachmentChipsEl = $("#home-attachment-chips"); const homeInput = $("#home-message"); const homeSendBtn = $("#home-send"); const topbarTitleEl = $("#topbar-title"); const topbarDotEl = $("#topbar-dot");
@@ -113,7 +113,11 @@ const safeModelLabel = (value) => /^ep-/i.test(String(value || "").trim()) ? "�
 const safeMessageMeta = (meta) => { if (!meta?.modelUsed?.model) return meta; const used = meta.modelUsed, label = safeModelLabel, rot = used.rotation, realRot = rot?.from && rot?.to && label(rot.from) !== label(rot.to), model = realRot ? label(rot.from) + " → " + label(rot.to) + " · " + String(rot.reason || "上游不可用") : label(used.model); return { ...meta, modelUsed: { ...used, model, ...(realRot ? {} : { rotation: undefined }) } }; };
 function buildMessage(role, text, meta = {}) {
   if (role === "user") lastUserPrompt = String(text ?? "");
-  const el = createMessageElement({ role, text, meta: safeMessageMeta(meta), fallbackPrompt: lastUserPrompt,
+  // Every rendered message carries a real `at`: persisted/restored messages
+  // keep the server timestamp; a live message without one is stamped with
+  // its actual creation time here (the last hop), never left blank.
+  const stampedMeta = meta.at || meta.restored ? meta : { ...meta, at: new Date().toISOString() };
+  const el = createMessageElement({ role, text, meta: safeMessageMeta(stampedMeta), fallbackPrompt: lastUserPrompt,
     onRetry: (promptText) => {
       if (sending) return;
       if (currentTask && (isTerminalStatus(currentTask.status) || currentTask.status === "AWAITING_APPROVAL")) {
@@ -355,7 +359,7 @@ async function submitPrompt(text, explicitRepo) {
     if (result.task) workSummary.refresh({ ...result.task, lastTurnStatus: result.task.lastTurnStatus || "complete" });
     if (activeTaskId && ["running_chat", "running_clarify", "running_correction", "running_cancelled", "running_new_task"].includes(result.kind)) {
       if (result.kind === "running_new_task" && result.spawnedTask?.taskId) workSummary.track({ taskId: result.spawnedTask.taskId, repo: targetRepo, status: result.spawnedTask.status || "CONTEXT_BOUND", instruction: text });
-      if (typeof result.reply === "string" && result.reply.trim()) addMessage("assistant", result.reply);
+      if (typeof result.reply === "string" && result.reply.trim()) addMessage("assistant", result.reply, { at: messageAtFromResult(result, turnId) || undefined, turnId });
       if (result.task) paint(result.task);
       else if (currentTask?.taskId && currentTask?.repo) {
         try { const latest = await api.task(currentTask.taskId, currentTask.repo); if (isCurrent()) paint(latest); } catch {}
@@ -367,13 +371,13 @@ async function submitPrompt(text, explicitRepo) {
       if (result.boundBranch) boundBranch = result.boundBranch;
       if (result.boundPrCleared || result.boundPr?.state === "closed") { boundPr = null; if (currentTask?.pr) currentTask.pr = null; } else if (result.boundPr) boundPr = result.boundPr;
       if (result.branchState) boundBranchState = result.branchState;
-      if (result.threadId) { if (result.threadId !== conversationId) throw Object.assign(new Error("服务器返回了不同的对话标识，原对话已保留。"), { code: "conversation_id_conflict", status: 409 }); activeChatThreadId = conversationId; activeChatThread = result.task || { taskId: conversationId, repo: targetRepo, status: "CHAT", threadType: "chat", instruction: text, messages: [{ role: "user", content: text }, { role: "assistant", content: result.reply || "" }], updatedAt: new Date().toISOString() }; syncThreadUrl(targetRepo, conversationId); }
+      if (result.threadId) { if (result.threadId !== conversationId) throw Object.assign(new Error("服务器返回了不同的对话标识，原对话已保留。"), { code: "conversation_id_conflict", status: 409 }); activeChatThreadId = conversationId; activeChatThread = result.task || { taskId: conversationId, repo: targetRepo, status: "CHAT", threadType: "chat", instruction: text, messages: [{ role: "user", content: text, at: new Date().toISOString(), turnId }, { role: "assistant", content: result.reply || "", at: new Date().toISOString(), turnId }], updatedAt: new Date().toISOString() }; syncThreadUrl(targetRepo, conversationId); }
       const isTaskTurn = Boolean(result.routeLane === "task" || result.hasToolCalls || result.commandExecution || result.toolCalls?.length || workSummary.hasWork(conversationId));
       if (isTaskTurn && result.task) workSummary.refresh({ ...result.task, lastTurnStatus: "complete" });
       syncThreadBindingBar();
       renderIdleProgress(panel);
       if (!selectedModel.provider && result.modelUsed?.model) menus.renderModelLabel(result.modelUsed);
-      const msgEl = enhanceAssistantMessage(addMessage("assistant", result.reply || result.question || "", { modelUsed: result.modelUsed, retryText: text, turnId }), result.generatedFiles);
+      const msgEl = enhanceAssistantMessage(addMessage("assistant", result.reply || result.question || "", { modelUsed: result.modelUsed, retryText: text, turnId, at: messageAtFromResult(result, turnId) || undefined }), result.generatedFiles);
       if (isTaskTurn && workSummary.hasWork(conversationId)) { const host = workSummary.createHost(conversationId); msgEl.querySelector?.(".msg-body")?.before?.(host); }
       if (result.approvalCard?.status === "pending") renderApprovalCard(result.approvalCard, targetRepo, result.threadId || result.task?.taskId);
     } else if (!activeTaskId) {
@@ -382,7 +386,7 @@ async function submitPrompt(text, explicitRepo) {
       syncThreadUrl(targetRepo, activeChatThreadId || result.taskId);
       followTask({ taskId: result.taskId, status: result.status, instruction: text, createdAt: new Date().toISOString() }, targetRepo);
     } else {
-      if (typeof result.reply === "string" && result.reply.trim()) addMessage("assistant", result.reply);
+      if (typeof result.reply === "string" && result.reply.trim()) addMessage("assistant", result.reply, { at: messageAtFromResult(result, turnId) || undefined, turnId });
       if (currentTask?.taskId && currentTask?.repo) {
         try { const latest = await api.task(currentTask.taskId, currentTask.repo); if (isCurrent()) paint(latest); } catch {}
       }

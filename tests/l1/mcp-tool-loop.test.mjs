@@ -387,7 +387,7 @@ test("handleConfirmedChatCommand mirrors runner output events onto chat thread",
   await createTaskRecord(env, workTask);
   const res = await handleConfirmedChatCommand({
     env, user: USER, repo: REPO, task: workTask, conversationThread: thread,
-    command: "git branch --show-current", branch: "code/term-1",
+    commands: ["git branch --show-current"], branch: "code/term-1",
     provider: { async complete() { return "ok"; } },
     principal: { ...USER, tenantId: USER.userId, capabilitySet: [] },
     boundPayload: {},

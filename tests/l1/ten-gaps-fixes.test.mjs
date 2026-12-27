@@ -288,13 +288,13 @@ test("6. entry uses completeWithStepHeartbeat, timeout tracks last progress, and
   assert.match(humanizeToolError("模型连续 60 秒无进展，已尝试切换可用模型").humanMessage, /已尝试切换可用模型/);
 });
 
-test("7. task panel filters out 0ms step duration matching main progress panel", () => {
-  assert.equal(formatTaskStepMeta({ durationMs: 0 }), "");
+test("7. task panel shows real 0ms step duration", () => {
+  assert.equal(formatTaskStepMeta({ durationMs: 0 }), "0ms");
   assert.equal(formatTaskStepMeta({ durationMs: null }), "");
   assert.equal(formatTaskStepMeta({ durationMs: -5 }), "");
   assert.equal(formatTaskStepMeta({ durationMs: 1200 }), "1.2s");
   assert.match(formatTaskStepMeta({ durationMs: 0, exitCode: 1 }), /1/);
-  assert.doesNotMatch(formatTaskStepMeta({ durationMs: 0, exitCode: 1 }), /0ms/);
+  assert.match(formatTaskStepMeta({ durationMs: 0, exitCode: 1 }), /0ms/);
 });
 
 function makeMemoryDoStorage({ failEventKeys = false } = {}) {

@@ -16,7 +16,7 @@ export function isValidRepoFormat(repo) {
 }
 
 export async function callGithubMcpTool(env, name, args, scope) {
-  const signedTool = ["blob_upload_start", "blob_upload_append", "blob_upload_finalize", "direct_main_write"].includes(name);
+  const signedTool = ["blob_upload_start", "blob_upload_append", "blob_upload_finalize", "direct_main_write", "get_task_status"].includes(name);
   if (signedTool) {
     if (!args?.repo || !isValidRepoFormat(args.repo)) fail("invalid_repository");
     const headers = await signedMcpHeaders(env, name, args, scope);

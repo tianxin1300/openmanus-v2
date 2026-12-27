@@ -78,8 +78,8 @@ test("single-line work summary formats live/done duration + file diff, aligns by
     { seq: 10, type: "stream.warning", at: "2026-01-01T00:00:11.000Z", data: { message: "\u001b[33mminor noise\u001b[0m" } },
   ];
   for (const ev of events) reduceTaskEvent(state, ev);
-  const stepA = state.steps.find((s) => s.key === "cmd:tc-a:0");
-  const stepB = state.steps.find((s) => s.key === "cmd:tc-b:0");
+  const stepA = state.steps.find((s) => s.key === "tool:tc-a");
+  const stepB = state.steps.find((s) => s.key === "tool:tc-b");
   assert.deepEqual(stepA.lines, ["main"]);
   assert.deepEqual(stepB.lines, ["from-b"]);
   assert.equal(state.steps.some((s) => s.status === "failed"), false);
@@ -153,7 +153,7 @@ test("workspace runner emits command output line by line and the streamer forwar
     rmSync(dir, { recursive: true, force: true });
   }
 });
-test("command card dedupes, silences tool.mounted noise, skips workspace_exec wrapper, and stops timers on finish", () => {
+test("command card dedupes, silences tool.mounted noise, one row per tool_call_id, and stops timers on finish", () => {
   const state = createTaskState({ taskId: "chat-terminal", repo: "o/r", status: "RUNNING", createdAt: "2026-01-01T00:00:00.000Z" });
   const events = [
     { seq: 1, type: "tool.mounted", data: { count: 78 } },
@@ -168,14 +168,16 @@ test("command card dedupes, silences tool.mounted noise, skips workspace_exec wr
     { seq: 10, type: "tool.call.finished", data: { toolCallId: "tc-branch", tool: "workspace_exec", ok: true } },
   ];
   for (const event of events) reduceTaskEvent(state, event);
-  assert.equal(state.steps.filter((step) => step.key === "cmd:tc-branch:0").length, 1);
-  assert.equal(state.steps.some((step) => step.key === "exec:tc-branch"), false);
-  assert.equal(state.steps.some((step) => step.key === "tool:tc-branch"), false);
+  // tool.call.*, exec.* and command.* for one id update a single row.
+  assert.equal(state.steps.filter((step) => step.toolCallId === "tc-branch").length, 1);
+  assert.equal(state.steps[0].key, "tool:tc-branch");
+  assert.equal(state.steps[0].title, "git branch --show-current");
+  assert.equal(state.steps[0].durationMs, 18000);
   assert.equal(state.toolMountCount, 78);
   assert.equal(state.lines.filter((line) => line === "$ git branch --show-current").length, 1);
   assert.equal(state.lines.filter((line) => line === "main").length, 1);
   reduceTaskEvent(state, { seq: 11, type: "command.started", at: "2026-01-01T00:00:10.000Z", data: { toolCallId: "tc-2", index: 0, command: "echo hi" } });
-  assert.equal(state.steps.find((s) => s.key === "cmd:tc-2:0").status, "in_progress");
+  assert.equal(state.steps.find((s) => s.key === "tool:tc-2").status, "in_progress");
   applyTaskSummary(state, { status: "CHAT", lastTurnStatus: "complete", updatedAt: "2026-01-01T00:00:18.000Z" });
   assert.equal(state.finishedAt, "2026-01-01T00:00:18.000Z");
   assert.equal(state.steps.some((s) => s.status === "in_progress"), false);
