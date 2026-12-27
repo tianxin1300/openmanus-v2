@@ -53,6 +53,8 @@ try {
   // Keep the baseline worker importable without including the new feature in its baseline bundle.
   await writeFile(join(baselineRoot, "direct-main-write.mjs"),
     'export async function writeMainWithRecovery() { throw new Error("baseline_direct_main_write_stub"); }\nexport function selectDirectMainWriteSmoke() { return async () => ({ ok: true }); }\n');
+  await writeFile(join(baselineRoot, "direct-main-write-approval.mjs"),
+    'export async function authorizeDirectMainWrite() { throw new Error("baseline_direct_main_write_approval_stub"); }\n');
   const baseline = await measure(baselineRoot, baselineOut);
   const current = await measure(here, currentOut);
   const report = {
