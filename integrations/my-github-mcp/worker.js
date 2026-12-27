@@ -3,6 +3,7 @@ import { validateGitOpsArtifact } from "./git-ops-evidence.mjs";
 import { verifyGitOpsArtifactWithRetry } from "./git-ops-worker-evidence.mjs";
 import { OPERATIONAL_TOOL_NAMES, OPERATIONAL_TOOLS, handleOperationalTool } from "./operational-tools.js";
 import { BlobUploadSession, MAX_BLOB_BYTES } from "./blob-upload-session.mjs";
+import { writeMainWithRecovery } from "./direct-main-write.mjs";
 
 const BLOB_UPLOAD_TOOL_NAMES = new Set(["blob_upload_start", "blob_upload_append", "blob_upload_finalize"]);
 function blobUploadOwner(context, repo) {
@@ -323,6 +324,7 @@ async function directBearerContext(env, operation, args = {}) {
   };
 }
 async function prepareDirectBearerContext(env, name, args) {
+  if (name === "direct_main_write") throw new Error("signed_gateway_context_required");
   const context = await directBearerContext(env, name, args);
   if (name === "get_branch_protection") {
     context.repo = requireAllowedRepo(env, (args.repo || configuredDefaultRepo(env)));
@@ -998,7 +1000,7 @@ async function fetchBranchProtection(token, repo, branch) {
 }
 
 
-const GENERIC_TOOL_NAMES=new Set("get_repo list_repos search_code search_code_context search_repos list_branches get_branch get_branch_protection create_branch delete_branch list_commits list_file_commits get_commit get_ref get_tree create_blob create_tree create_commit update_ref update_file compare_commits get_pr_diff get_check_status batch_patch move_file patch_file create_file delete_file list_directory list_prs get_pr create_pr update_pr close_pr merge_pr list_pr_files list_pr_reviews create_pr_review add_pr_comment list_issues get_issue create_issue update_issue close_issue add_issue_comment list_workflows list_runs get_run list_run_jobs get_job_logs cancel_run rerun_run rerun_failed_jobs list_releases get_release create_release list_tags create_tag list_secret_names set_secret list_variable_names set_variable download_artifact get_rate_limit get_token_permissions codespaces_list get_file_range merge_guard ci_watch deploy_verify log_search git_ops".split(" "));
+const GENERIC_TOOL_NAMES=new Set("direct_main_write get_repo list_repos search_code search_code_context search_repos list_branches get_branch get_branch_protection create_branch delete_branch list_commits list_file_commits get_commit get_ref get_tree create_blob create_tree create_commit update_ref update_file compare_commits get_pr_diff get_check_status batch_patch move_file patch_file create_file delete_file list_directory list_prs get_pr create_pr update_pr close_pr merge_pr list_pr_files list_pr_reviews create_pr_review add_pr_comment list_issues get_issue create_issue update_issue close_issue add_issue_comment list_workflows list_runs get_run list_run_jobs get_job_logs cancel_run rerun_run rerun_failed_jobs list_releases get_release create_release list_tags create_tag list_secret_names set_secret list_variable_names set_variable download_artifact get_rate_limit get_token_permissions codespaces_list get_file_range merge_guard ci_watch deploy_verify log_search git_ops".split(" "));
 const validOwnedRepo=v=>typeof v==="string"&&REPO_FULL_NAME_RE.test(v),ep=v=>encodeURIComponent(String(v));
 const qp=(path,values)=>{const q=new URLSearchParams();for(const[k,v]of Object.entries(values||{}))if(v!==undefined&&v!==null&&v!=="")q.set(k,String(v));return q.size?path+"?"+q.toString():path;};
 const positiveId=(v,k)=>{const n=Number(v);if(!Number.isSafeInteger(n)||n<1)throw new Error("invalid_"+k);return n;};
@@ -1380,6 +1382,51 @@ const page=Math.min(100,Math.max(1,Number(args.per_page||30))),p=Math.max(1,Numb
 
 async function callTool(name, args, context, env) {
   const token = context && context.installation_token;
+  if (name === "direct_main_write") {
+    const repo = String(args.repo || "");
+    if (context.direct_bearer === true || !context.user || !context.installation_id ||
+        context.repo !== repo || context.operation !== "direct_main_write" ||
+        !repoAllowed(env, repo, context) || repo !== configuredDefaultRepo(env)) {
+      throw new Error("signed_direct_main_write_context_required");
+    }
+    const result = await writeMainWithRecovery({
+      repo, expectedSha: args.expected_sha, actor: context.user, changes: args.changes,
+      github: {
+        getRef: async (r, ref) => {
+          const value = await gh("/repos/" + r + "/git/ref/" + ref, token);
+          if (!value.response.ok) throw new Error("main_ref_read_failed_http_" + value.response.status);
+          return { sha: value.data?.object?.sha };
+        },
+        getCommit: async (r, sha) => {
+          const value = await gh("/repos/" + r + "/git/commits/" + sha, token);
+          if (!value.response.ok) throw new Error("main_commit_read_failed_http_" + value.response.status);
+          return { tree: { sha: value.data?.tree?.sha } };
+        },
+        createBlob: async (r, content) => {
+          const value = await gh("/repos/" + r + "/git/blobs", token, { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({content,encoding:"utf-8"}) });
+          if (!value.response.ok) throw new Error("blob_create_failed_http_" + value.response.status);
+          return value.data;
+        },
+        createTree: async (r, base, entries) => {
+          const value = await gh("/repos/" + r + "/git/trees", token, { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({base_tree:base,tree:entries}) });
+          if (!value.response.ok) throw new Error("tree_create_failed_http_" + value.response.status);
+          return value.data;
+        },
+        createCommit: async (r, message, tree, parents) => {
+          const value = await gh("/repos/" + r + "/git/commits", token, { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({message,tree,parents}) });
+          if (!value.response.ok) throw new Error("commit_create_failed_http_" + value.response.status);
+          return value.data;
+        },
+        updateRef: async (r, ref, sha, expected) => {
+          const value = await gh("/repos/" + r + "/git/refs/" + ref, token, { method:"PATCH", headers:{"Content-Type":"application/json"}, body:JSON.stringify({sha,force:false}) });
+          if (!value.response.ok) throw new Error(value.response.status === 422 ? "main_sha_conflict" : "main_ref_update_failed_http_" + value.response.status);
+          return value.data;
+        }
+      },
+      smoke: async () => ({ ok:false, reason:"smoke_runner_not_configured" })
+    });
+    return { content:[{type:"text",text:JSON.stringify(result)}] };
+  }
   if (BLOB_UPLOAD_TOOL_NAMES.has(name)) {
     const repo = String(args.repo || "");
     requireAllowedRepo(env, repo, context);
@@ -1530,7 +1577,8 @@ async function callTool(name, args, context, env) {
   if(GENERIC_TOOL_NAMES.has(name)){if(context?.direct_bearer!==true)throw new Error("direct_gateway_github_token_context_required");if(name==="get_file_range"){const data=await genericGitHubTool(name,args,context,env);return{content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data};}return{content:[{type:"text",text:JSON.stringify(await genericGitHubTool(name,args,context,env))}]};}
   throw new Error("tool_not_allowlisted");
 }
-const TOOLS = [...OPERATIONAL_TOOLS,
+const TOOLS = [
+{name:"direct_main_write",description:"Risk: write. Apply an atomic multi-file Git tree commit to main using expected SHA and structured commit-message audit. Requires signed operator context; smoke recovery is fail-closed.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},expected_sha:{type:"string",pattern:"^[0-9a-f]{40}$"},changes:{type:"array",minItems:1,maxItems:100,items:{type:"object",properties:{path:{type:"string"},operation:{type:"string",enum:["upsert","delete"]},content:{type:"string"}},required:["path","operation"],additionalProperties:false}}},required:["repo","expected_sha","changes"],additionalProperties:false}},...OPERATIONAL_TOOLS,
 {name:"dispatch_workflow",description:"Dispatch via the controlled Relay.",inputSchema:{type:"object",properties:{target_workflow:{type:"string"},target_ref:{type:"string"},target_inputs:{type:"object"}},required:["target_workflow","target_ref","target_inputs"],additionalProperties:false}},
 {name:"get_task_status",description:"Read persisted Runner status.",inputSchema:{type:"object",properties:{task_id:{type:"string",pattern:"^task-[A-Za-z0-9][A-Za-z0-9._:-]{7,100}$"}},required:["task_id"],additionalProperties:false}},
 {name:"get_file",description:"Read a file from a configured allowlisted repository.",inputSchema:{type:"object",properties:{repo:{type:"string",pattern:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},path:{type:"string"},branch:{type:"string"}},required:["repo","path"],additionalProperties:false}},
