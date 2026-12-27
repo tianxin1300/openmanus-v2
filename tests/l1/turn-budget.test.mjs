@@ -62,11 +62,15 @@ test("a failed send keeps the conversation id for the retry", async () => {
   assert.equal(sent[0], sent[1]);
 });
 
-test("send rejects a missing conversation ID before invoking the request", async () => {
+test("send rejects missing and malformed conversation IDs before invoking the request", async () => {
   let invoked = false;
   await assert.rejects(
     withConversation("o/missing", null, {}, async () => { invoked = true; }),
     (error) => error.code === "conversation_id_required"
+  );
+  await assert.rejects(
+    withConversation("o/invalid", null, { threadId: "chat-not-a-uuid" }, async () => { invoked = true; }),
+    (error) => error.code === "conversation_id_invalid"
   );
   assert.equal(invoked, false);
 });
