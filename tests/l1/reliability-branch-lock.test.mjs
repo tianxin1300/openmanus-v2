@@ -111,6 +111,8 @@ test("branch owner lease has a bounded TTL, heartbeat extends it, and an expired
     Date.now = () => renewed.expiresAt + 1;
     const staleHeartbeat = await post("/branch-lock/heartbeat", owner);
     assert.equal(staleHeartbeat.status, 409);
+    await record.alarm();
+    assert.equal(await storage.get("branchOwnerLease"), undefined, "Durable Object Alarm must automatically release an expired owner");
     const takeoverOwner = { ...owner, userId: "user-2", taskId: "task-owner-2", branch: owner.branch, leaseId: "lease-owner-2" };
     const takeover = await post("/branch-lock/acquire", takeoverOwner);
     assert.equal(takeover.status, 200);
