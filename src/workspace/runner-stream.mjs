@@ -71,7 +71,7 @@ export async function registerRunnerClaim(env, task, toolCallId) {
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     console.error("registerRunnerClaim_failed", task?.taskId || "", reason);
-    return { ok: false, reason: "claim_register_error:" + reason.slice(0, 120), message: "Runner 认领异常：" + reason.slice(0, 120) };
+    return { ok: false, leaseAcquired: branchLeaseAcquired, reason: "claim_register_error:" + reason.slice(0, 120), message: "Runner 认领异常：" + reason.slice(0, 120) };
   }
 }
 
