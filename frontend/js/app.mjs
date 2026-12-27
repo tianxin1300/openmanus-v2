@@ -173,7 +173,7 @@ function addMessage(role, text, meta = {}) {
     repo: repo(),
     prStatuses: currentTask?.pr?.number ? { [currentTask.pr.number]: (currentTask.pr.state === "closed" && !currentTask.pr.merged) ? "closed" : (currentTask.pr.state === "open" || currentTask.pr.merged === false || currentTask.status === "AWAITING_APPROVAL") ? "awaiting" : (currentTask.status === "DELIVERED" && (currentTask.mergeSha || currentTask.pr.merged)) ? "merged" : currentTask.status === "CANCELLED" ? "closed" : "awaiting" } : {},
   });
-  conv.append(el); cacheConversationMessage({ id: activeChatThreadId || activeChatThread?.taskId || currentTask?.conversationThreadId || currentTask?.taskId || storedConversationId(repo()), repo: repo(), message: { role, content: String(text ?? ""), at: meta.at || new Date().toISOString(), turnId: meta.turnId, meta } });
+  conv.append(el); if (!cacheConversationMessage({ id: activeChatThreadId || activeChatThread?.taskId || currentTask?.conversationThreadId || currentTask?.taskId || storedConversationId(repo()), repo: repo(), message: { role, content: String(text ?? ""), at: meta.at || new Date().toISOString(), turnId: meta.turnId, meta } })) showToast("本地消息缓存失败；当前消息仅在页面内可见，请勿刷新或关闭页面。");
   conv.scrollTop = conv.scrollHeight;
   return el;
 }
@@ -241,7 +241,7 @@ async function loadTaskById(id, targetRepo, { markRead = false } = {}) {
     await api.updateTask(id, targetRepo, { unread: false }).catch(() => {});
   }
   if (seq !== loadSeq) return;
-  syncConversationCache({ id: conversationThreadId, repo: targetRepo, messages: task.messages || [] }); currentTask = null;
+  if (!syncConversationCache({ id: conversationThreadId, repo: targetRepo, messages: task.messages || [] })) showToast("本地消息缓存同步失败；服务端记录仍为准。"); currentTask = null;
   activeChatThread = null;
   lastDiffData = null;
   $("#conversation").replaceChildren();

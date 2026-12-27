@@ -30,6 +30,15 @@ test("server sync replaces synced history while retaining only unsynced local me
   assert.notEqual(messages[2].syncState, "synced");
 }));
 
+test("local cache write failures return false when browser storage throws", () => {
+  const previous = globalThis.localStorage;
+  globalThis.localStorage = { getItem: () => null, setItem: () => { throw new DOMException("quota exceeded", "QuotaExceededError"); } };
+  try {
+    assert.equal(cacheConversationMessage({ id: "chat-fail", repo: "owner/repo", message: { role: "user", content: "cannot persist" } }), false);
+    assert.equal(syncConversationCache({ id: "chat-fail", repo: "owner/repo", messages: [] }), false);
+  } finally { globalThis.localStorage = previous; }
+});
+
 test("server sync reconciles optimistic messages by turn ID even when server timestamps differ", () => withStorage(() => {
   const id = "chat-789", repo = "owner/repo", turnId = "12345678-1234-4123-8123-123456789abc";
   cacheConversationMessage({ id, repo, message: { role: "user", content: "same turn", turnId, at: "2026-12-27T00:00:00.000Z" } });
