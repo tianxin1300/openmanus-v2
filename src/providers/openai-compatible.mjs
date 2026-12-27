@@ -1,4 +1,5 @@
-import { toOpenAIToolDefs, formatOpenAIMessages, normalizeOpenAIToolCalls } from "./tools-support.mjs";
+import { toOpenAIToolDefs, formatOpenAIMessages, normalizeOpenAIToolCalls, safeParseToolArgs } from "./tools-support.mjs";
+import { consumeEventStream } from "./stream.mjs";
 import {
   DEFAULT_PROVIDER_TIMEOUT_MS,
   ProviderHttpError,
@@ -69,6 +70,61 @@ export class OpenAICompatibleProvider {
       },
       body: JSON.stringify(body),
     }, timeoutMs, options.signal || null);
+  }
+
+  async completeStreamDetailed(messages, options = {}) {
+    const hasTools = Array.isArray(options.tools) && options.tools.length > 0;
+    const body = {
+      model: this.model,
+      messages: hasTools ? formatOpenAIMessages(messages) : messages,
+      temperature: Number.isFinite(Number(options.temperature)) ? Number(options.temperature) : 0.15,
+      stream: true,
+    };
+    const maxTokens = Number.isFinite(Number(options.maxTokens)) && Number(options.maxTokens) > 0 ? Math.trunc(Number(options.maxTokens)) : this.defaultMaxTokens;
+    if (maxTokens) body.max_tokens = maxTokens;
+    if (hasTools) { body.tools = toOpenAIToolDefs(options.tools); body.tool_choice = options.toolChoice || "auto"; }
+    else if (options.jsonMode === true) body.response_format = { type: "json_object" };
+    if (this.provider === "groq" && /gpt-oss/i.test(this.model)) body.reasoning_effort = "low";
+    let text = "", finishReason = "stop", usage = null;
+    const calls = new Map();
+    await consumeEventStream(this.endpoint + "/chat/completions", {
+      method: "POST",
+      headers: { authorization: "Bearer " + this.key, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }, {
+      timeoutMs: options.timeoutMs || this.defaultTimeoutMs,
+      signal: options.signal,
+      onEvent: async (chunk) => {
+        if (chunk.usage) usage = chunk.usage;
+        for (const choice of chunk.choices || []) {
+          const delta = choice.delta || {};
+          if (typeof delta.content === "string" && delta.content) {
+            text += delta.content;
+            await options.onToken?.(delta.content);
+          }
+          for (const item of delta.tool_calls || []) {
+            const index = Number(item.index) || 0;
+            const call = calls.get(index) || { id: "", name: "", arguments: "" };
+            if (item.id) call.id = item.id;
+            if (item.function?.name) call.name += item.function.name;
+            if (item.function?.arguments) call.arguments += item.function.arguments;
+            calls.set(index, call);
+          }
+          if (choice.finish_reason) finishReason = choice.finish_reason;
+        }
+      },
+    });
+    const tool_calls = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([index, call]) => ({
+      id: call.id || "call_" + index, name: call.name.trim(), arguments: safeParseToolArgs(call.arguments),
+    })).filter(call => call.name);
+    const detail = {
+      text, ...(tool_calls.length ? { tool_calls } : {}),
+      finish_reason: normalizeFinishReason(finishReason), usage: normalizeUsage(usage),
+      provider: this.provider, model: this.model,
+    };
+    this.lastUsed = { provider: this.provider, model: this.model };
+    this.lastResult = detail;
+    return detail;
   }
 
   async completeDetailed(messages, options = {}) {

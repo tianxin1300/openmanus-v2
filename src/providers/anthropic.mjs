@@ -1,4 +1,5 @@
-import { toAnthropicToolDefs, normalizeAnthropicToolCalls } from "./tools-support.mjs";
+import { toAnthropicToolDefs, normalizeAnthropicToolCalls, safeParseToolArgs } from "./tools-support.mjs";
+import { consumeEventStream } from "./stream.mjs";
 import {
   DEFAULT_PROVIDER_TIMEOUT_MS,
   ProviderHttpError,
@@ -17,6 +18,58 @@ export class AnthropicProvider {
     this.defaultTimeoutMs = Number.isFinite(Number(options.timeoutMs)) && Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : DEFAULT_PROVIDER_TIMEOUT_MS;
     this.lastUsed = { provider: "anthropic", model: this.model };
     this.lastResult = null;
+  }
+
+  async completeStreamDetailed(messages, options = {}) {
+    const system = messages.filter(item => item.role === "system").map(item => item.content).join("\n");
+    const hasTools = Array.isArray(options.tools) && options.tools.length > 0;
+    const conversation = messages.filter(item => item.role !== "system").map(item => {
+      if (item.role === "tool") return { role: "user", content: [{ type: "tool_result", tool_use_id: String(item.tool_call_id || "call_0"), content: typeof item.content === "string" ? item.content : JSON.stringify(item.content ?? null) }] };
+      if (item.role === "assistant" && Array.isArray(item.tool_calls) && item.tool_calls.length) return { role: "assistant", content: [...(item.content ? [{ type: "text", text: item.content }] : []), ...item.tool_calls.map(c => ({ type: "tool_use", id: String(c.id || "call_0"), name: c.name, input: c.arguments || {} }))] };
+      return { role: item.role === "assistant" ? "assistant" : "user", content: String(item.content ?? "") };
+    });
+    const blocks = new Map();
+    let finishReason = "stop", usage = null;
+    await consumeEventStream("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-api-key": this.key, "anthropic-version": "2023-06-01" },
+      body: JSON.stringify({
+        model: this.model, max_tokens: options.maxTokens || this.defaultMaxTokens,
+        temperature: Number.isFinite(Number(options.temperature)) ? Number(options.temperature) : 0.15,
+        system, stream: true, ...(hasTools ? { tools: toAnthropicToolDefs(options.tools) } : {}),
+        messages: conversation,
+      }),
+    }, {
+      timeoutMs: options.timeoutMs || this.defaultTimeoutMs,
+      signal: options.signal,
+      onEvent: async (event, frame) => {
+        const type = frame.split("\n").find(line => line.startsWith("event:"))?.slice(6).trim() || "";
+        if (type === "message_start") usage = event.message?.usage || usage;
+        if (type === "content_block_start") blocks.set(event.index, { ...(event.content_block || {}) });
+        if (type === "content_block_delta") {
+          const block = blocks.get(event.index) || {};
+          const delta = event.delta || {};
+          if (delta.type === "text_delta" && delta.text) {
+            block.text = (block.text || "") + delta.text;
+            await options.onToken?.(delta.text);
+          }
+          if (delta.type === "input_json_delta") block.partial_json = (block.partial_json || "") + (delta.partial_json || "");
+          blocks.set(event.index, block);
+        }
+        if (type === "message_delta") { finishReason = event.delta?.stop_reason || finishReason; usage = { ...(usage || {}), ...(event.usage || {}) }; }
+      },
+    });
+    const content = [...blocks.entries()].sort((a,b) => a[0]-b[0]).map(([, block]) => {
+      if (block.type === "tool_use" && block.partial_json) return { ...block, input: safeParseToolArgs(block.partial_json) };
+      return block;
+    });
+    const result = { content, stop_reason: finishReason, usage };
+    const text = content.filter(part => part.type === "text").map(part => part.text || "").join("");
+    const tool_calls = normalizeAnthropicToolCalls(result);
+    const detail = { text, ...(tool_calls.length ? { tool_calls } : {}), finish_reason: normalizeFinishReason(finishReason), usage: normalizeUsage(usage), provider: "anthropic", model: this.model };
+    this.lastUsed = { provider: "anthropic", model: this.model };
+    this.lastResult = detail;
+    return detail;
   }
 
   async completeDetailed(messages, options = {}) {

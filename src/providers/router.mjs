@@ -5,6 +5,18 @@ function defaultSleep(ms) {
 }
 
 async function callClientDetailed(client, messages, options) {
+  if (typeof options?.onToken === "function" && typeof client.completeStreamDetailed === "function") {
+    let emitted = false;
+    try {
+      return await client.completeStreamDetailed(messages, {
+        ...options,
+        onToken: async (delta) => { emitted = true; await options.onToken(delta); },
+      });
+    } catch (error) {
+      if (emitted) error.partialStream = true;
+      throw error;
+    }
+  }
   if (typeof client.completeDetailed === "function") {
     return client.completeDetailed(messages, options);
   }
@@ -105,7 +117,7 @@ export class ResilientProvider {
         }
         statuses.push("empty");
       } catch (error) {
-        if (error?.message === "provider_aborted") throw error;
+        if (error?.message === "provider_aborted" || error?.partialStream) throw error;
         const status = Number.isInteger(error?.status) ? error.status : null;
         const code = status !== null ? String(status) : (error?.message === "provider_timeout" ? "timeout" : "network");
         statuses.push(code);
