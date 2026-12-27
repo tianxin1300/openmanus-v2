@@ -308,7 +308,7 @@ export function workspaceRunnerSourceContractValid(workflow, executor, logPolicy
   const executorChecks = [
     /process\.chdir\(workspaceDir\)/,
     /spawn\(binary, args, \{ cwd: workspaceDir/,
-    /spawnSync\("git", args, \{[\s\S]*?cwd: workspaceDir/,
+    /spawnSync\("git", args, \{\s*cwd: workspaceDir/,
     /runner_task_branch_mismatch/,
     /ensureLog\(index, "stdout"\)/,
     /ensureLog\(index, "stderr"\)/,

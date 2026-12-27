@@ -623,5 +623,5 @@ test("Workspace Runner dispatch contract matches the real executor cwd and git s
   const collector = readFileSync(new URL("../../../scripts/runner-collect-results.mjs", import.meta.url), "utf8");
   assert.equal(workspaceRunnerSourceContractValid(workflow, executor, logPolicy, collector), true);
   assert.equal(workspaceRunnerSourceContractValid(workflow.replace('cd "$WORKSPACE_DIR"', 'cd "$RUNNER_TEMP"'), executor, logPolicy, collector), false);
-  assert.equal(workspaceRunnerSourceContractValid(workflow, executor.replace('spawnSync("git", args, { cwd: workspaceDir', 'spawnSync("git", args, { cwd: "/tmp"'), logPolicy, collector), false);
+  assert.equal(workspaceRunnerSourceContractValid(workflow, executor.replace('spawnSync("git", args, {\n    cwd: workspaceDir', 'spawnSync("git", args, {\n    cwd: "/tmp"'), logPolicy, collector), false);
 });
