@@ -61,7 +61,12 @@ test("workspace runner advances one GitHub API stage per DO alarm", async () => 
     calls.push({ name, args });
     if (name === "get_run") return { structuredContent: { id: 7001, status: "completed", conclusion: "success", html_url: "https://github.com/acme/repo/actions/runs/7001" } };
     if (name === "list_run_jobs") return { structuredContent: { jobs: [{ id: 7002, name: "exec", conclusion: "success" }] } };
-    if (name === "get_job_logs") return { content: [{ type: "text", text: "AFTER_SHA=" + "2".repeat(40) + "\nCHANGED_PATHS=" + JSON.stringify(["src/a.mjs"]) + "\nSTREAM_BATCHES_SENT=2\nPASS" }] };
+    if (name === "get_job_logs") return { content: [{ type: "text", text:
+      "\u001b[36;1mecho \\\"STREAM_CLAIM_REASON=missing_access_credentials\\\"\u001b[0m\n" +
+      "\u001b[36;1mconsole.warn(\\\"STREAM_WARNING=推送令牌缺失\\\")\u001b[0m\n" +
+      "STREAM_BATCHES_SENT=1\nAFTER_SHA=" + "2".repeat(40) +
+      "\nCHANGED_PATHS=" + JSON.stringify(["src/a.mjs"]) +
+      "\nCOMMAND: git branch --show-current\nEXIT_CODE: 0\nSTDOUT:\nmain\n##[group]Run actions/upload-artifact@v4" }] };
     throw new Error("unexpected_tool:" + name);
   };
   await advanceWorkspaceExecAlarm({ env: {}, task: {}, storage, callTool, setAlarm: async (when) => { scheduled = when; } });
@@ -79,7 +84,10 @@ test("workspace runner advances one GitHub API stage per DO alarm", async () => 
   assert.equal(result.runId, 7001);
   assert.equal(result.afterSha, "2".repeat(40));
   assert.deepEqual(result.changedPaths, ["src/a.mjs"]);
-  assert.equal(result.streamBatches, 2);
+  assert.equal(result.streamBatches, 1);
+  assert.equal(result.claimReason, null);
+  assert.equal(result.streamWarning, null);
+  assert.deepEqual(result.logs, ["$ git branch --show-current\nmain"]);
   assert.deepEqual(calls.map((item) => item.name), ["get_run", "list_run_jobs", "get_job_logs"]);
 });
 

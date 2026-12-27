@@ -117,17 +117,11 @@ export async function runChatToolLoop({
     if (await checkCancelled()) break; let detail;
     try {
       if (typeof provider?.completeDetailed === "function") {
-        let deltaBuffer = "";
         const onToken = async (delta) => {
-          deltaBuffer += String(delta || "");
-          if (deltaBuffer.length >= 24) {
-            const text = deltaBuffer;
-            deltaBuffer = "";
-            await emitThreadEvents(env, targetTask, [{ type: "assistant.delta", data: { text } }]);
-          }
+          const text = String(delta || "");
+          if (text) await emitThreadEvents(env, targetTask, [{ type: "assistant.delta", data: { text } }]);
         };
         detail = await raceCancel(provider.completeDetailed(messages, { tools: allTools, timeoutMs: 30000, jsonMode: false, signal: abortController.signal, onToken }));
-        if (deltaBuffer) await emitThreadEvents(env, targetTask, [{ type: "assistant.delta", data: { text: deltaBuffer } }]);
       } else {
         const text = await raceCancel(provider.complete(messages, { tools: allTools, timeoutMs: 30000, jsonMode: false, signal: abortController.signal }));
         detail = { text, tool_calls: [] };
@@ -193,6 +187,7 @@ export async function runChatToolLoop({
               terminalFailure = "workspace_exec 执行失败（" + String(toolError).slice(0, 240) + "）。";
               break;
             }
+            if (toolCalls.length === 1) { finalReply = output ? "命令已完成，输出：\n" + output : "命令已成功执行。"; break; }
           } catch (err) {
             if (err instanceof Error && err.message === "task_cancelled") { cancelled = true; break; }
             const safeErr = redactAllSecrets(err instanceof Error ? err.message : String(err), env).slice(0, 240);
@@ -301,7 +296,7 @@ export async function runChatToolLoop({
         messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ error: safeErr }) });
       }
     }
-    if (cancelled) break; if (terminalFailure) {
+    if (cancelled || finalReply) break; if (terminalFailure) {
       finalReply = terminalFailure;
       break;
     }

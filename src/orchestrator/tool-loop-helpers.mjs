@@ -183,7 +183,6 @@ export async function runReadOnlyWorkspaceExec({
   const commandText = commands.join(" && ");
   await emitThreadEvents(env, targetTask, [
     { type: "tool.call.started", data: { toolCallId: callId, tool: "workspace_exec", args: summarizeToolPayload({ commands, readOnly: true, branch: execBranch, ...(fallbackNotice ? { branchFallback: { from: boundBranch, to: execBranch, reason: resolved.reason } } : {}) }, 400) } },
-    { type: "command.started", data: { toolCallId: callId, index: 0, command: commandText } },
     ...(fallbackNotice ? [{ type: "stream.warning", data: { toolCallId: callId, code: "branch_fallback", message: fallbackNotice } }] : []),
   ]);
   const res = await executeWorkspace({

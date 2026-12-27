@@ -50,7 +50,7 @@ test("external calls are counted and model calls stop before the limit", async (
 
 test("endpoint ids are hidden and successful retries do not expose transient 413 errors", () => {
   assert.ok(!scrubEndpoints('{"model":"ep-20260101000000-abcde"}').includes("ep-2026"));
-  assert.deepEqual(rotationFor([{ model: "a", outcome: "413" }, { model: "b", outcome: "ok" }]), { from: "a", to: "b", reason: "上游请求未成功，已切换到可用模型" });
+  assert.deepEqual(rotationFor([{ model: "a", outcome: "413" }, { model: "b", outcome: "ok" }]), { from: "a", to: "b", reason: "已切换至可用模型" });
   assert.equal(rotationFor([{ model: "a", outcome: "413" }, { model: "a", outcome: "ok" }]), null);
 });
 

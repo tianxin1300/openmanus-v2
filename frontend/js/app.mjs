@@ -370,7 +370,6 @@ async function submitPrompt(text, explicitRepo) {
       }
     } else if (result.kind === "chat" || result.kind === "clarify") {
       if (result.toolCache?.status === "hit") showToast("GitHub 工具清单：缓存命中（10 分钟内未重新拉取）");
-      else if (result.toolCache?.status === "miss") showToast("GitHub 工具清单：已刷新并挂载 " + (result.toolCount || 0) + " 项");
       if (result.rootThreadId) rootThreadId = result.rootThreadId;
       if (result.lastWorkTaskId) lastWorkTaskId = result.lastWorkTaskId;
       if (result.boundBranch) boundBranch = result.boundBranch;

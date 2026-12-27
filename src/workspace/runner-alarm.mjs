@@ -16,20 +16,47 @@ function logText(result) {
   return (result?.content || []).map((item) => item.text || "").join("\n");
 }
 
+const ANSI_SEQUENCE = /\u001B\[[0-?]*[ -/]*[@-~]/g;
+
+function runnerRuntimeLines(text) {
+  return String(text || "").split(/\r?\n/)
+    .filter((line) => !line.includes("\u001b[36;1m"))
+    .map((line) => line.replace(ANSI_SEQUENCE, "").replace(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s?/, ""));
+}
+
+function runnerOutputLines(lines) {
+  const start = lines.findIndex((line) => /^COMMAND:\s/.test(line));
+  if (start < 0) return [];
+  const artifactStep = lines.findIndex((line, index) => index > start && /^##\[group\]Run actions\/upload-artifact@/i.test(line));
+  const output = [];
+  let capture = false;
+  for (const line of lines.slice(start, artifactStep < 0 ? lines.length : artifactStep)) {
+    if (/^COMMAND:\s/.test(line)) { output.push("$ " + line.replace(/^COMMAND:\s*/, "")); capture = false; continue; }
+    if (/^EXIT_CODE:/.test(line)) { capture = false; continue; }
+    if (/^(?:STDOUT|STDERR):$/.test(line)) { capture = true; continue; }
+    if (/^(?:BEFORE_SHA|AFTER_SHA|CHANGED_PATHS)=/.test(line) || /^##\[/.test(line)) continue;
+    if (capture && line.trim()) output.push(line);
+  }
+  return output.slice(-2000);
+}
+
 function parseLogs(text, snapshotSha) {
-  const afterSha = text.match(/AFTER_SHA=([0-9a-f]{40})/i)?.[1] || snapshotSha;
-  const changedText = text.match(/CHANGED_PATHS=([^\r\n]+)/)?.[1]?.trim() || "";
+  const lines = runnerRuntimeLines(text);
+  const runtimeText = lines.join("\n");
+  const afterSha = runtimeText.match(/^AFTER_SHA=([0-9a-f]{40})$/im)?.[1] || snapshotSha;
+  const changedText = runtimeText.match(/^CHANGED_PATHS=([^\r\n]*)$/im)?.[1]?.trim() || "";
   let changedPaths = [];
   if (changedText) {
     try { const parsed = JSON.parse(changedText); changedPaths = Array.isArray(parsed) ? parsed : changedText.split(",").filter(Boolean); }
     catch { changedPaths = changedText.split(",").filter(Boolean); }
   }
+  const output = runnerOutputLines(lines);
   return {
     afterSha, changedPaths,
-    logs: text ? [text.slice(-16000)] : [],
-    claimReason: text.match(/STREAM_CLAIM_REASON=([^\r\n]+)/)?.[1]?.trim() || null,
-    streamWarning: text.match(/STREAM_WARNING=([^\r\n]+)/)?.[1]?.trim() || null,
-    streamBatches: Number(text.match(/STREAM_BATCHES_SENT=(\d+)/)?.[1] || 0),
+    logs: output.length ? [output.join("\n")] : [],
+    claimReason: runtimeText.match(/^STREAM_CLAIM_REASON=([^\r\n]+)/im)?.[1]?.trim() || null,
+    streamWarning: runtimeText.match(/^STREAM_WARNING=([^\r\n]+)/im)?.[1]?.trim() || null,
+    streamBatches: Number(runtimeText.match(/^STREAM_BATCHES_SENT=(\d+)/im)?.[1] || 0),
   };
 }
 

@@ -70,6 +70,7 @@ export function summarizeTask(task) {
     approvalExpiresAt: task.approvalExpiresAt || null,
     expiredAt: task.expiredAt || null,
     streamWarning: task.streamWarning || null,
+    lastTurnStatus: task.lastTurnStatus || null,
     needsDeploy: Boolean(task.needsDeploy),
     modelUsed: task.modelUsed || null,
     deployedVersionId: task.deployedVersionId || null,

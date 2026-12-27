@@ -80,6 +80,32 @@ test("tools mount by default with no keyword gate even on chitchat", async () =>
   assert.doesNotMatch(loopSrc, /TOOL_TRIGGER_RE/);
 });
 
+test("assistant.delta is persisted for each provider token before the completion response", async () => {
+  const env = makeEnv();
+  const thread = { taskId: "chat-token-stream", userId: USER.userId, repo: REPO, status: "CHAT", threadType: "chat", messages: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+  await createTaskRecord(env, thread);
+  const observed = [];
+  const provider = {
+    provider: "stub", model: "stub-1", lastUsed: { provider: "stub", model: "stub-1" },
+    async completeDetailed(_messages, options) {
+      await options.onToken("你");
+      observed.push((await listTaskEvents(env, thread, 0)).events.filter((event) => event.type === "assistant.delta").map((event) => event.data.text));
+      await options.onToken("好");
+      observed.push((await listTaskEvents(env, thread, 0)).events.filter((event) => event.type === "assistant.delta").map((event) => event.data.text));
+      return { text: "你好", tool_calls: [] };
+    },
+  };
+  const response = await runChatToolLoop({
+    env, user: USER, repo: REPO, chatTask: thread, canonicalThread: thread, provider,
+    message: "你好",
+    persist: async ({ reply }) => ({ ...thread, reply }),
+    listSpecs: async () => SAMPLE_SPECS,
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).reply, "你好");
+  assert.deepEqual(observed, [["你"], ["你", "好"]]);
+});
+
 test("write tools without readback return verified:false and never fake verified:true", async () => {
   const env = makeEnv();
   const thread = { taskId: "chat-unverified-write", userId: USER.userId, repo: REPO, status: "CHAT", threadType: "chat", messages: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
@@ -188,21 +214,16 @@ test("runChatToolLoop treats workspace_exec failure as terminal without retrying
   assert.equal(body.toolCalls[0].ok, false);
 });
 
-test("runChatToolLoop continues after a successful read-only workspace_exec", async () => {
+test("runChatToolLoop returns successful read-only workspace_exec output without a second model round", async () => {
   const env = makeEnv();
   const thread = { taskId: "chat-ws-ok-continue", userId: USER.userId, repo: REPO, status: "CHAT", threadType: "chat", messages: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
   await createTaskRecord(env, thread);
   let modelRounds = 0;
   const provider = {
     provider: "stub", model: "stub-1", lastUsed: { provider: "stub", model: "stub-1" },
-    async completeDetailed(messages) {
+    async completeDetailed() {
       modelRounds += 1;
-      if (modelRounds === 1) {
-        return { text: "", tool_calls: [{ id: "tc-ws-ok", name: "workspace_exec", arguments: { commands: ["git status"] } }] };
-      }
-      const toolMsg = messages.find((m) => m.role === "tool");
-      assert.ok(toolMsg && toolMsg.content.includes("working tree clean"));
-      return { text: "工作区干净。", tool_calls: [] };
+      return { text: "", tool_calls: [{ id: "tc-ws-ok", name: "workspace_exec", arguments: { commands: ["git status"] } }] };
     },
   };
   const res = await runChatToolLoop({
@@ -214,8 +235,8 @@ test("runChatToolLoop continues after a successful read-only workspace_exec", as
   });
   const body = await res.json();
   assert.equal(res.status, 200);
-  assert.equal(modelRounds, 2);
-  assert.match(body.reply, /工作区干净/);
+  assert.equal(modelRounds, 1);
+  assert.match(body.reply, /working tree clean/);
 });
 
 test("runChatToolLoop surfaces honest failure when tools/list fails and logs tool.mount.failed", async () => {

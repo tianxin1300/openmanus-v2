@@ -28,23 +28,26 @@ const isAwaitingApproval = (status) => status === "AWAITING_APPROVAL";
 const KIND_LABELS = { exec: "命令执行", command: "命令输出", status: "状态变更", step: "执行步骤", ci: "自动检查", deploy: "生产部署", warning: "实时日志提醒", tool: "工具调用", approval: "操作审批", router: "语义路由", spawn: "独立任务" };
 const CI_LABELS = { pending: "进行中", queued: "排队中", in_progress: "进行中", completed: "已完成", success: "已通过", failure: "未通过", cancelled: "已取消", timed_out: "已超时", skipped: "已跳过", failed: "失败", unconfirmed: "未确认" };
 const locCi = (s) => CI_LABELS[String(s || "").toLowerCase()] || "处理中";
-const isPanelFinished = (status, deployStatus = null) =>
-  isTerminalStatus(status) && !isAwaitingApproval(status) && deployStatus !== "pending";
-const isPanelRunning = (status) => !isPanelFinished(status) && !isAwaitingApproval(status);
+const isPanelFinished = (status, deployStatus = null, lastTurnStatus = null) =>
+  (status === "CHAT" && Boolean(lastTurnStatus && lastTurnStatus !== "pending")) ||
+  (isTerminalStatus(status) && !isAwaitingApproval(status) && deployStatus !== "pending");
+const isPanelRunning = (status, deployStatus = null, lastTurnStatus = null) => !isPanelFinished(status, deployStatus, lastTurnStatus) && !isAwaitingApproval(status);
 
 export function createTaskState(summary = {}) {
   const state = {
     taskId: summary.taskId, repo: summary.repo,
     title: summary.customTitle || summary.instruction || "",
-    status: summary.status || "", deployStatus: summary.deployStatus || null,
+    status: summary.status || "", deployStatus: summary.deployStatus || null, lastTurnStatus: summary.lastTurnStatus || null,
     createdAt: summary.createdAt || null, finishedAt: null,
-    lastSeq: 0, steps: summary.phase ? [{ key: "phase:" + summary.phase, kind: "status", title: summary.phaseLabel || "思考中", status: "in_progress", durationMs: null, lines: [] }] : [], lines: [], streamWarning: null,
+    lastSeq: 0, execCommandCounts: {}, toolMountCount: null, steps: summary.phase ? [{ key: "phase:" + summary.phase, kind: "status", title: summary.phaseLabel || "思考中", status: "in_progress", durationMs: null, lines: [] }] : [], lines: [], streamWarning: null,
   };
   return summary.streamWarning ? applyTaskSummary(state, { streamWarning: summary.streamWarning }) : state;
 }
 
+const stripAnsi = (value) => String(value ?? "").replace(/\u001B\[[0-?]*[ -/]*[@-~]/g, "");
+
 function pushLines(target, lines) {
-  target.push(...lines);
+  target.push(...lines.map(stripAnsi));
   if (target.length > MAX_LINES) target.splice(0, target.length - MAX_LINES);
 }
 
@@ -61,7 +64,10 @@ export function reduceTaskEvent(state, event) {
   const data = event.data || {};
   const call = data.toolCallId || "";
   if (event.type === "exec.started") {
-    upsertStep(state, "exec:" + call, { kind: "exec", title: (data.commands || []).join(" && "), status: "in_progress" });
+    const commands = Array.isArray(data.commands) ? data.commands : [];
+    state.execCommandCounts[call] = commands.length;
+    const singleCommand = commands.length === 1;
+    upsertStep(state, singleCommand ? "cmd:" + call + ":0" : "exec:" + call, { kind: singleCommand ? "command" : "exec", title: commands.join(" && "), status: "in_progress" });
   } else if (event.type === "command.started") {
     upsertStep(state, "cmd:" + call + ":" + data.index, { kind: "command", title: data.command || "", status: "in_progress" });
     pushLines(state.lines, ["$ " + (data.command || "")]);
@@ -73,7 +79,8 @@ export function reduceTaskEvent(state, event) {
   } else if (event.type === "command.finished") {
     upsertStep(state, "cmd:" + call + ":" + data.index, { kind: "command", status: data.exitCode === 0 && !data.timedOut ? "completed" : "failed", durationMs: data.durationMs ?? null, exitCode: data.exitCode });
   } else if (event.type === "exec.finished") {
-    upsertStep(state, "exec:" + call, { kind: "exec", status: data.status === "completed" ? "completed" : "failed", durationMs: data.durationMs ?? null });
+    const singleCommand = state.execCommandCounts?.[call] === 1;
+    upsertStep(state, singleCommand ? "cmd:" + call + ":0" : "exec:" + call, { kind: singleCommand ? "command" : "exec", status: data.status === "completed" ? "completed" : "failed", durationMs: data.durationMs ?? null });
   } else if (event.type === "stream.warning") {
     const msg = data.message || "实时日志推送异常，已回退为最终日志尾部兜底。";
     state.streamWarning = msg;
@@ -81,7 +88,7 @@ export function reduceTaskEvent(state, event) {
     upsertStep(state, "warn:" + (data.code || event.seq), { kind: "warning", title: msg, status: "failed" });
   } else if (event.type === "status") {
     state.status = data.to || state.status;
-    state.finishedAt = isPanelFinished(state.status, state.deployStatus) ? (event.at || new Date().toISOString()) : null;
+    state.finishedAt = isPanelFinished(state.status, state.deployStatus, state.lastTurnStatus) ? (event.at || new Date().toISOString()) : null;
     upsertStep(state, "status:" + event.seq, { kind: "status", title: t("bgStatusChange", { from: data.from ? localizeStatusLabel(data.from) : "初始", to: data.to ? localizeStatusLabel(data.to) : "处理中" }), status: "completed", durationMs: data.durationMs ?? null });
   } else if (event.type === "step") {
     upsertStep(state, "step:" + data.id, { kind: "step", title: data.title || t("bgStepFallback"), status: data.status || "pending", durationMs: data.durationMs ?? null });
@@ -90,12 +97,13 @@ export function reduceTaskEvent(state, event) {
     if (event.type === "deploy") {
       state.deployStatus = data.status || state.deployStatus;
       if (state.deployStatus === "pending") state.finishedAt = null;
-      else if (isPanelFinished(state.status, state.deployStatus)) state.finishedAt = event.at || state.finishedAt || new Date().toISOString();
+      else if (isPanelFinished(state.status, state.deployStatus, state.lastTurnStatus)) state.finishedAt = event.at || state.finishedAt || new Date().toISOString();
     }
     upsertStep(state, event.type, { kind: event.type, title: t(event.type === "ci" ? "bgCi" : "bgDeploy", { status: locCi(data.conclusion || data.status) }), status: data.status === "pending" ? "in_progress" : done ? "completed" : "failed", url: data.runUrl || null });
   } else if (event.type === "tool.mounted") {
-    const label = "工具已挂载（" + (data.count || 0) + " 项）";
-    pushLines(state.lines, ["[工具] " + label]);
+    const count = Number(data.count) || 0;
+    const label = "工具已挂载（" + count + " 项）";
+    if (state.toolMountCount !== count) { pushLines(state.lines, ["[工具] " + label]); state.toolMountCount = count; }
     upsertStep(state, "tool:mounted", { kind: "tool", title: label, status: "completed" });
   } else if (event.type === "tool.mount.failed") {
     const label = data.message || "工具清单拉取失败，工具未挂载。";
@@ -139,6 +147,7 @@ export function applyTaskSummary(state, summary = {}) {
   if (!state || !summary) return state;
   if (summary.status) state.status = summary.status;
   if (Object.hasOwn(summary, "deployStatus")) state.deployStatus = summary.deployStatus || null;
+  if (Object.hasOwn(summary, "lastTurnStatus")) state.lastTurnStatus = summary.lastTurnStatus || null;
   if (summary.customTitle || summary.instruction) state.title = summary.customTitle || summary.instruction;
   if (summary.createdAt && !state.createdAt) state.createdAt = summary.createdAt;
   if (summary.streamWarning && state.streamWarning !== summary.streamWarning) {
@@ -146,7 +155,7 @@ export function applyTaskSummary(state, summary = {}) {
     pushLines(state.lines, ["⚠ " + summary.streamWarning]);
     upsertStep(state, "warn:snapshot", { kind: "warning", title: summary.streamWarning, status: "failed" });
   }
-  if (isPanelFinished(state.status, state.deployStatus)) {
+  if (isPanelFinished(state.status, state.deployStatus, state.lastTurnStatus)) {
     state.finishedAt = state.finishedAt || summary.updatedAt || new Date().toISOString();
   } else {
     state.finishedAt = null;
@@ -194,7 +203,7 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
     const repo = getRepo?.() || states.get(activeId)?.repo || "";
     if (!repo || !api.clearFinishedTasks) return;
     clearBtn.disabled = true;
-    try { const result = await api.clearFinishedTasks(repo); const done = new Set([...states.values()].filter((s) => s.repo === repo && isPanelFinished(s.status, s.deployStatus)).map((s) => s.taskId)); for (const id of done) { streams.close?.(id); states.delete(id); } if (activeId && !states.has(activeId)) activeId = states.keys().next().value || null; render(); onListChanged?.(); clearBtn.textContent = t("bgClearedToast", { count: result?.deleted ?? done.size }); setTimeout(() => { clearBtn.textContent = t("bgClearFinishedBtn"); clearBtn.disabled = false; }, 1800); } catch (err) { clearBtn.textContent = t("bgActionFailed", { error: err?.message || "unknown" }); clearBtn.disabled = false; }
+    try { const result = await api.clearFinishedTasks(repo); const done = new Set([...states.values()].filter((s) => s.repo === repo && isPanelFinished(s.status, s.deployStatus, s.lastTurnStatus)).map((s) => s.taskId)); for (const id of done) { streams.close?.(id); states.delete(id); } if (activeId && !states.has(activeId)) activeId = states.keys().next().value || null; render(); onListChanged?.(); clearBtn.textContent = t("bgClearedToast", { count: result?.deleted ?? done.size }); setTimeout(() => { clearBtn.textContent = t("bgClearFinishedBtn"); clearBtn.disabled = false; }, 1800); } catch (err) { clearBtn.textContent = t("bgActionFailed", { error: err?.message || "unknown" }); clearBtn.disabled = false; }
   });
   head.append(el("strong", "", t("bgTasks")), clearBtn, closeBtn);
   const tabs = el("div", "bg-task-tabs");
@@ -252,7 +261,7 @@ export function createTaskPanel({ api, getRepo, onTaskEvent, onListChanged, Even
       const data = await api.tasks(getRepo());
       const items = Array.isArray(data) ? data : data?.tasks || [];
       items.filter((item) => item?.threadType !== "chat" && states.has(item.taskId)).forEach((item) => refresh(item));
-      items.filter((item) => item?.threadType !== "chat" && !states.has(item.taskId) && (!isPanelFinished(item.status, item.deployStatus) || item.streamWarning)).slice(0, 4).forEach((item) => track(item));
+      items.filter((item) => item?.threadType !== "chat" && !states.has(item.taskId) && (!isPanelFinished(item.status, item.deployStatus, item.lastTurnStatus) || item.streamWarning)).slice(0, 4).forEach((item) => track(item));
     } catch { /* Signed-out or offline: the panel stays hidden. */ }
   }
   function renderStep(step) {

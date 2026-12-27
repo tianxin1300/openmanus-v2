@@ -135,6 +135,28 @@ test("workspace runner emits command output line by line and the streamer forwar
   }
 });
 
+test("chat completion, mounted tools, command steps, and terminal output stay unique and clean", () => {
+  const state = createTaskState({ taskId: "chat-terminal", repo: "o/r", status: "RUNNING", createdAt: "2026-01-01T00:00:00.000Z" });
+  const events = [
+    { seq: 1, type: "tool.mounted", data: { count: 78 } },
+    { seq: 2, type: "tool.mounted", data: { count: 78 } },
+    { seq: 3, type: "exec.started", data: { toolCallId: "tc-branch", commands: ["git branch --show-current"] } },
+    { seq: 4, type: "command.started", data: { toolCallId: "tc-branch", index: 0, command: "git branch --show-current" } },
+    { seq: 5, type: "output", data: { toolCallId: "tc-branch", index: 0, lines: ["\u001b[32mmain\u001b[0m"] } },
+    { seq: 6, type: "command.finished", data: { toolCallId: "tc-branch", index: 0, exitCode: 0 } },
+    { seq: 7, type: "exec.finished", data: { toolCallId: "tc-branch", status: "completed", durationMs: 18000 } },
+  ];
+  for (const event of events) reduceTaskEvent(state, event);
+  assert.equal(state.steps.filter((step) => step.key === "cmd:tc-branch:0").length, 1);
+  assert.equal(state.steps.some((step) => step.key === "exec:tc-branch"), false);
+  assert.equal(state.lines.filter((line) => line.includes("工具已挂载（78 项）")).length, 1);
+  assert.equal(state.lines.filter((line) => line === "$ git branch --show-current").length, 1);
+  assert.equal(state.lines.filter((line) => line === "main").length, 1);
+  applyTaskSummary(state, { status: "CHAT", lastTurnStatus: "complete", updatedAt: "2026-01-01T00:00:18.000Z" });
+  assert.equal(state.finishedAt, "2026-01-01T00:00:18.000Z");
+  assert.match(runtimeLabel(state), /用时|Took/);
+});
+
 test("AWAITING_APPROVAL displays waiting-for-approval state instead of finished", () => {
   const state = createTaskState({ taskId: "t-await", repo: "o/r", status: "EXECUTING", createdAt: "2026-01-01T00:00:00.000Z" });
   reduceTaskEvent(state, { seq: 1, type: "status", at: "2026-01-01T00:00:45.000Z", data: { from: "EXECUTING", to: "AWAITING_APPROVAL" } });
