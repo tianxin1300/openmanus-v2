@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { createTaskRecord, diagnoseTaskRecords, getTaskRecord, listTaskRecords } from "../../src/workflow/task-store.mjs";
 import { handleChatTurn } from "../../src/orchestrator/chat-turn.mjs";
-import { diagnoseTaskIndex } from "../../src/orchestrator/tasks.mjs";
+import { diagnoseTaskIndex, listTasks } from "../../src/orchestrator/tasks.mjs";
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 
 const USER = { userId: "conversation-owner", actorId: "conversation-owner", actorType: "user", authnMethod: "cloudflare-access", email: "owner@example.com" };
@@ -117,8 +117,10 @@ test("repro: refresh the conversation list after an index write failure and reco
   assert.deepEqual(await diagnoseTaskRecords(env, USER.userId, REPO), {
     recordCount: 1, indexCount: 0, difference: 1, missingIndexCount: 1, staleIndexCount: 0,
   });
-  const refreshed = await listTaskRecords(env, USER.userId, REPO);
-  assert.ok(refreshed.some((item) => item.taskId === CHAT_ID), "refresh must reconcile the index from authoritative TaskRecords");
+  const refreshedResponse = await listTasks(new URL("https://v2.example.com/api/tasks?repo=" + encodeURIComponent(REPO)), env, USER);
+  assert.equal(refreshedResponse.status, 200);
+  const refreshed = await refreshedResponse.json();
+  assert.ok(refreshed.tasks.some((item) => item.taskId === CHAT_ID), "GET /api/tasks refresh must reconcile the index from authoritative TaskRecords");
   assert.deepEqual(await diagnoseTaskRecords(env, USER.userId, REPO), {
     recordCount: 1, indexCount: 1, difference: 0, missingIndexCount: 0, staleIndexCount: 0,
   });
