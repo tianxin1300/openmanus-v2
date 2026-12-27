@@ -36,6 +36,7 @@ export const GATED_WRITE_TOOLS = Object.freeze(new Set([
   "blob_upload_start",
   "blob_upload_append",
   "blob_upload_finalize",
+  "direct_main_write",
   "create_tag",
   "create_release",
   "dispatch_workflow",
@@ -45,6 +46,7 @@ export const GATED_WRITE_TOOLS = Object.freeze(new Set([
 ]));
 
 export const HIGH_IMPACT_WRITE_TOOLS = Object.freeze(new Set([
+  "direct_main_write",
   "close_pr",
   "merge_pr",
   "delete_branch",

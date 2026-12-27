@@ -52,7 +52,7 @@ try {
     'export async function sealSecret() { throw new Error("baseline_sealed_box_stub"); }\n');
   // Keep the baseline worker importable without including the new feature in its baseline bundle.
   await writeFile(join(baselineRoot, "direct-main-write.mjs"),
-    'export async function writeMainWithRecovery() { throw new Error("baseline_direct_main_write_stub"); }\n');
+    'export async function writeMainWithRecovery() { throw new Error("baseline_direct_main_write_stub"); }\nexport function selectDirectMainWriteSmoke() { return async () => ({ ok: true }); }\n');
   const baseline = await measure(baselineRoot, baselineOut);
   const current = await measure(here, currentOut);
   const report = {

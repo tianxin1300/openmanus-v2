@@ -3,7 +3,7 @@ import { validateGitOpsArtifact } from "./git-ops-evidence.mjs";
 import { verifyGitOpsArtifactWithRetry } from "./git-ops-worker-evidence.mjs";
 import { OPERATIONAL_TOOL_NAMES, OPERATIONAL_TOOLS, handleOperationalTool } from "./operational-tools.js";
 import { BlobUploadSession, MAX_BLOB_BYTES } from "./blob-upload-session.mjs";
-import { writeMainWithRecovery } from "./direct-main-write.mjs";
+import { writeMainWithRecovery, selectDirectMainWriteSmoke } from "./direct-main-write.mjs";
 
 const BLOB_UPLOAD_TOOL_NAMES = new Set(["blob_upload_start", "blob_upload_append", "blob_upload_finalize"]);
 function blobUploadOwner(context, repo) {
@@ -1423,7 +1423,7 @@ async function callTool(name, args, context, env) {
           return value.data;
         }
       },
-      smoke: async commitSha => {
+      smoke: selectDirectMainWriteSmoke(context, env, async commitSha => {
         const [ref, commit] = await Promise.all([
           gh("/repos/" + repo + "/git/ref/heads/main", token),
           gh("/repos/" + repo + "/git/commits/" + commitSha, token)
@@ -1434,7 +1434,7 @@ async function callTool(name, args, context, env) {
           return { ok:false, reason:"post_write_integrity_smoke_failed" };
         }
         return { ok:true, main_sha:commitSha, tree_sha:commit.data.tree.sha };
-      }
+      }),
     });
     return { content:[{type:"text",text:JSON.stringify(result)}] };
   }

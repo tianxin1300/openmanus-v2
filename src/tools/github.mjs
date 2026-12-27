@@ -1,5 +1,5 @@
 import { githubAppAccess, githubAppAccessForTask } from "../orchestrator/github-app.mjs";
-import { signedBlobHeaders } from "./blob-upload-signing.mjs";
+import { signedMcpHeaders } from "./blob-upload-signing.mjs";
 // rpcMcp transport is implemented in mcp-rpc.mjs.
 import { callMcp, listMcpToolSpecs, listMcpTools } from "./mcp-rpc.mjs";
 export { listMcpToolSpecs, listMcpTools };
@@ -16,10 +16,10 @@ export function isValidRepoFormat(repo) {
 }
 
 export async function callGithubMcpTool(env, name, args, scope) {
-  const blobTool = ["blob_upload_start", "blob_upload_append", "blob_upload_finalize"].includes(name);
-  if (blobTool) {
+  const signedTool = ["blob_upload_start", "blob_upload_append", "blob_upload_finalize", "direct_main_write"].includes(name);
+  if (signedTool) {
     if (!args?.repo || !isValidRepoFormat(args.repo)) fail("invalid_repository");
-    const headers = await signedBlobHeaders(env, name, args, scope);
+    const headers = await signedMcpHeaders(env, name, args, scope);
     return callMcp(env, name, args, headers);
   }
   if (args?.repo) await validRepo(env, args.repo, scope);

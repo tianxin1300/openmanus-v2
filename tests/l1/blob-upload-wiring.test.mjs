@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
 import mcpWorker from "../../integrations/my-github-mcp/worker.js";
 import { callGithubMcpTool, listMcpToolSpecs } from "../../src/tools/github.mjs";
-import { signAuthorizedBlobContext } from "../../src/tools/blob-upload-signing.mjs";
+import { signAuthorizedMcpContext } from "../../src/tools/blob-upload-signing.mjs";
 
 const PRIMARY = "primary-test-dispatch-key";
 const SECONDARY = "secondary-test-dispatch-key";
@@ -191,7 +191,7 @@ test("malformed signed nonce is rejected", async () => {
 });
 test("main Worker signer binds server task and installation claims into a short-lived HMAC context", async () => {
   const task = { userId: "server-user", taskId: "task-12345678", repo: REPO };
-  const headers = await signAuthorizedBlobContext(
+  const headers = await signAuthorizedMcpContext(
     { MCP_DISPATCH_TOKEN: PRIMARY },
     task,
     REPO,
@@ -203,6 +203,7 @@ test("main Worker signer binds server task and installation claims into a short-
   assert.equal(context.user, task.userId);
   assert.equal(context.task_id, task.taskId);
   assert.equal(context.repo, REPO);
+  assert.equal(context.operation, "blob_upload_start");
   assert.equal(context.installation_id, "12345");
   assert.notEqual(Buffer.from(context.installation_token_ciphertext, "base64url").toString("utf8"), GH_TOKEN);
   assert.match(context.request_id, /^[0-9a-f-]{36}$/i);

@@ -31,6 +31,13 @@ export function formatAuditCommitMessage({ action, actor, repo, originalSha, ori
       (Array.isArray(value) ? value.join(",") : String(value))).join("\n");
 }
 
+export function selectDirectMainWriteSmoke(context, env, liveSmoke) {
+  if (context?.smoke_failure_injection !== undefined && typeof context.smoke_failure_injection !== "boolean") throw new Error("direct_main_write_smoke_context_invalid");
+  if (context?.smoke_failure_injection !== true) return liveSmoke;
+  if (env?.DIRECT_MAIN_WRITE_SMOKE_TEST_ENABLED !== "true") throw new Error("direct_main_write_smoke_test_disabled");
+  return async () => ({ ok: false, reason: "authorized_smoke_failure_injection" });
+}
+
 export async function writeMainWithRecovery({ github, repo, expectedSha, actor, changes, smoke }) {
   const validated = validateMainWrite({ repo, expectedSha, actor, changes });
   const current = await github.getRef(repo, "heads/main");
