@@ -430,7 +430,8 @@ test("runChatToolLoop preserves tool cache state while emitting mount diagnostic
   await createTaskRecord(env, thread);
   const res = await runChatToolLoop({
     env, user: USER, repo: REPO, chatTask: thread, canonicalThread: thread,
-    provider: { async completeDetailed() { return { text: "已读取工具清单。", tool_calls: [] }; } },
+    provider: (() => { let n = 0; return { async completeDetailed() { n += 1; return n === 1 ? { text: "", tool_calls: [{ id: "tc-diag", name: "get_pr", arguments: { repo: REPO, pr_number: 1 } }] } : { text: "已读取工具清单。", tool_calls: [] }; } }; })(),
+    callTool: async () => ({ content: [{ type: "text", text: JSON.stringify({ number: 1, state: "open" }) }] }),
     message: "检查工具挂载状态",
     persist: async ({ reply }) => ({ ...thread, reply }),
     listSpecs: async () => [...SAMPLE_SPECS, SAMPLE_SPECS[0]],

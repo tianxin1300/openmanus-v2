@@ -89,7 +89,7 @@ export async function runChatToolLoop({
   const toolMap = new Map(mounted.toolMap);
   toolMap.set("workspace_exec", allTools[allTools.length - 1]);
   const mountDiagnostics = mounted.diagnostics || { advertisedCount: mounted.tools.length, mountedCount: mounted.tools.length, duplicateTools: [], filteredTools: [], missingRequired: [] };
-  if (toolCache.status !== "hit") { await emitThreadEvents(env, targetTask, [{ type: "tool.mounted", data: { count: allTools.length, tools: allTools.slice(0, 40).map((t) => t.name), cache: toolCache.status, advertisedCount: mountDiagnostics.advertisedCount, mountedCount: mountDiagnostics.mountedCount, duplicateTools: mountDiagnostics.duplicateTools, filteredTools: mountDiagnostics.filteredTools, missingRequired: mountDiagnostics.missingRequired } }]); await safeAudit(env, targetTask, "mcp.tools.mounted", { count: allTools.length, cache: toolCache.status, diagnostics: mountDiagnostics }); }
+  await safeAudit(env, targetTask, "mcp.tools.mounted", { count: allTools.length, cache: toolCache.status, diagnostics: mountDiagnostics });
   const sysPrompt = [
     "你是 OpenManus 工程助手，从第一轮起已挂载全部 my-github-mcp 工具与 workspace_exec 终端工具。",
     "当前仓库：" + (repo || "未选择") + (boundBranch ? "；当前绑定分支：" + boundBranch : "；默认分支：main") + "。",
@@ -112,7 +112,7 @@ export async function runChatToolLoop({
   let modelUsed = null;
   let lastPrResult = null;
   let evidenceMeta = null;
-  let terminalFailure = null;
+  let terminalFailure = null, mountEventEmitted = false;
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
     if (await checkCancelled()) break; let detail;
     try {
@@ -141,6 +141,7 @@ export async function runChatToolLoop({
       break;
     }
 
+    if (!mountEventEmitted && toolCache.status !== "hit") { mountEventEmitted = true; await emitThreadEvents(env, targetTask, [{ type: "tool.mounted", data: { count: allTools.length, tools: allTools.slice(0, 40).map((t) => t.name), cache: toolCache.status, advertisedCount: mountDiagnostics.advertisedCount, mountedCount: mountDiagnostics.mountedCount, duplicateTools: mountDiagnostics.duplicateTools, filteredTools: mountDiagnostics.filteredTools, missingRequired: mountDiagnostics.missingRequired } }]); }
     messages.push({ role: "assistant", content: detail?.text || "", tool_calls: toolCalls });
 
     for (const call of toolCalls) {
@@ -222,6 +223,8 @@ export async function runChatToolLoop({
           approvalCard,
           pendingAction,
           awaitingToolApproval: true,
+          routeLane: "task",
+          hasToolCalls: true,
           toolsMounted: true,
           toolCount: allTools.length, toolCache,
           toolCalls: executedCalls,
@@ -254,6 +257,8 @@ export async function runChatToolLoop({
           approvalCard,
           pendingAction,
           awaitingToolApproval: true,
+          routeLane: "task",
+          hasToolCalls: true,
           toolsMounted: true,
           toolCount: allTools.length, toolCache,
           toolCalls: executedCalls,
@@ -348,7 +353,9 @@ export async function runChatToolLoop({
     modelUsed,
     ...boundPayload,
     ...(nextBoundPr ? { boundPr: nextBoundPr } : {}),
-    ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: Boolean(executedCalls.length || toolCache.status !== "hit") } : {}),
+    routeLane: executedCalls.length ? "task" : "chat",
+    hasToolCalls: Boolean(executedCalls.length),
+    ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: Boolean(executedCalls.length) } : {}),
   });
 }
 

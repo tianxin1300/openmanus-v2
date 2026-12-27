@@ -190,11 +190,14 @@ export async function handleChat(request, env, user, options = {}) {
     });
   }
 
-  const reply = await provider.complete([
+  const plainMsgs = [
     { role: "system", content: "你是简洁的工程助手。直接自然回复用户；若需要操作仓库，请提示用户先选择目标仓库。" + (continuityBlock ? "\n\n" + continuityBlock : "") },
     ...historyMsgs,
     { role: "user", content: userPrompt },
-  ]);
+  ];
+  const reply = typeof provider.completeDetailed === "function"
+    ? (await provider.completeDetailed(plainMsgs, { timeoutMs: 30000, jsonMode: false, onToken: async (delta) => { const t = String(delta || ""); if (t) await auditFor(env, chatTask).write(buildEventEnvelope(chatTask, "assistant.delta", { text: t })).catch(() => {}); } })).text
+    : await provider.complete(plainMsgs);
   const modelUsed = provider.lastUsed || { provider: provider.provider, model: provider.model };
   const saved = await persistChatTurn({
     env, user, repo, chatTask, existingThread: canonicalThread,
@@ -202,7 +205,7 @@ export async function handleChat(request, env, user, options = {}) {
     attachments: parsedAtt.items, modelUsed, canPersistChat, turnId: body.turnId,
     turnMeta: { ...turnMeta, pendingAction: null },
   });
-  return json({ kind: "chat", reply, modelUsed, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
+  return json({ kind: "chat", routeLane: "chat", hasToolCalls: false, reply, modelUsed, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
 }
 
 function formatHistoryMessages(messages) {

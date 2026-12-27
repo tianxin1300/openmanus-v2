@@ -161,7 +161,8 @@ export function rotationFor(attempts, preferredModel = "") {
   const last = [...attempts].reverse().find((attempt) => attempt.outcome === "ok");
   if (!last) return null;
   const first = attempts[0];
+  const hadFailure = attempts.some((attempt) => attempt.outcome !== "ok");
   if (first.outcome !== "ok" && first.model !== last.model) return { from: displayModel(first.model), to: displayModel(last.model), reason: "已切换至可用模型" };
-  if (preferredModel && preferredModel !== last.model) return { from: displayModel(preferredModel), to: displayModel(last.model), reason: "所选模型未配置可用密钥" };
+  if (hadFailure && preferredModel && preferredModel !== last.model) return { from: displayModel(preferredModel), to: displayModel(last.model), reason: "所选模型未配置可用密钥" };
   return null;
 }
