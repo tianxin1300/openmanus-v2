@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
 import mcpWorker from "../../integrations/my-github-mcp/worker.js";
 import { signAuthorizedMcpContext } from "../../src/tools/blob-upload-signing.mjs";
+import { classifyMcpTool, HIGH_IMPACT_WRITE_TOOLS } from "../../src/tools/mcp-catalog.mjs";
 
 const KEY = "direct-main-test-key";
 const REPO = "tianxin1300/openmanus-v2";
