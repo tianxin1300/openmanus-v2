@@ -53,7 +53,8 @@ export async function registerRunnerClaim(env, task, toolCallId) {
     if (task.branch !== "main") {
       const owner = { userId: task.userId, repo: task.repo, taskId: ownerTaskId, branch: task.branch, leaseId: toolCallId, ttlMs: 60000 };
       const lock = await post(branchOwnerStub(env, task.repo, task.branch), "/branch-lock/acquire", owner);
-      if (!lock.ok) return { ok: false, reason: lock.status === 409 ? "runner_branch_owned_by_another_task" : "runner_branch_owner_lock_http_" + lock.status, message: "该 code 分支已绑定其他任务线程，拒绝跨任务写入。" };
+      if (!lock.ok) return { ok: false, leaseAcquired: false, reason: lock.status === 409 ? "runner_branch_owned_by_another_task" : "runner_branch_owner_lock_http_" + lock.status, message: "该 code 分支已绑定其他任务线程，拒绝跨任务写入。" };
+      branchLeaseAcquired = true;
     }
     const claimId = generateClaimId();
     const tenantKey = await runnerTenantKey(task.userId);
