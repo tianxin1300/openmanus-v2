@@ -173,3 +173,5 @@ export async function runLongTaskReadCheck({ env, user, repo, callTool, provider
 }
 
 // source_sha alignment 2026-12-28 long-task-enqueue-race
+
+// source_sha alignment 2026-12-28 long-task-enqueue-race-3
