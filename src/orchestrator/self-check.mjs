@@ -370,6 +370,38 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
   } catch (error) {
     record("cleanup_delete_branch", false, { error: String(error?.message || error).slice(0, 160) });
   }
+  // External-client handshake (ChatGPT connector shape): standard MCP
+  // initialize with a current protocol version, ping, notifications,
+  // tools/list over streamable-HTTP headers. Internal dispatch paths
+  // alone never prove external compatibility again.
+  try {
+    const ext = options.externalHandshakeImpl || (async () => {
+      const token = env.MCP_DISPATCH_TOKEN || "";
+      const post = (body) => env.MY_GITHUB_MCP.fetch(new Request("https://my-github-mcp.internal/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: "Bearer " + token },
+        body: JSON.stringify(body),
+      }));
+      const init = await post({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "ChatGPT", version: "1.0" } } });
+      const initBody = await init.json().catch(() => null);
+      const note = await post({ jsonrpc: "2.0", method: "notifications" + "/initialized" });
+      const ping = await post({ jsonrpc: "2.0", id: 2, method: "ping", params: {} });
+      const list = await post({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} });
+      const listBody = await list.json().catch(() => null);
+      return {
+        ok: init.status === 200 && initBody?.result?.protocolVersion === "2025-03-26"
+          && note.status === 202 && ping.status === 200
+          && list.status === 200 && listBody?.result?.tools?.length === 79,
+        protocolVersion: initBody?.result?.protocolVersion || null,
+        pingStatus: ping.status, noteStatus: note.status,
+        toolCount: listBody?.result?.tools?.length ?? null,
+      };
+    });
+    const extResult = await ext();
+    record("external_mcp_handshake", extResult.ok === true, extResult);
+  } catch (error) {
+    record("external_mcp_handshake", false, { error: String(error?.message || error).slice(0, 160) });
+  }
   // Audit retention: the self-check TaskRecord is NOT deleted. It is
   // finalized with the segment evidence so a later trace investigation
   // can read exactly what ran; only the throwaway branch is cleaned up.
