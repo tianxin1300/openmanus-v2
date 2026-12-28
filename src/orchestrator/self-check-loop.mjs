@@ -250,3 +250,67 @@ export async function runLongTaskReadCheck({ env, user, repo, callTool, provider
 // source_sha alignment 2026-12-28 long-task-enqueue-race
 
 // source_sha alignment 2026-12-28 long-task-enqueue-race-3
+
+// 13:13 retest chain, real production MCP: ensure branch (create +
+// read-back) -> write file -> read back -> batch_patch -> branch head
+// read-back -> delete branch -> absence read-back. This is the exact
+// dependency order that broke (model-created branch != write branch).
+export async function runBranchWriteChainCheck({ env, repo, suffix, callTool }) {
+  const { ensureWriteBranch, taskBranchName } = await import("./branch-fallback.mjs");
+  const branch = taskBranchName("chat-" + suffix + "chain");
+  const path = "docs/self-check-chain-" + suffix + ".md";
+  const task = { userId: "self-check", taskId: "chat-" + suffix + "chain", repo, branch, selfCheck: true };
+  const scope = { task };
+  const obj = (r) => {
+    if (r?.structuredContent && typeof r.structuredContent === "object") return r.structuredContent;
+    const text = r?.content?.find((i) => i?.type === "text")?.text;
+    if (typeof text === "string") { try { return JSON.parse(text); } catch { return { text }; } }
+    return r ?? null;
+  };
+  const legs = {};
+  try {
+    const ensured = await ensureWriteBranch({ env, repo, branch, task, callTool });
+    legs.ensure_branch_readback = Boolean(ensured.verified && /^[0-9a-f]{40}$/.test(ensured.headSha || ""));
+    const created = obj(await callTool(env, "create_file", { repo, path, content: "chain " + suffix + "\n", branch, message: "self-check chain" }, scope));
+    legs.write_file = Boolean(created?.commit?.sha || created?.id);
+    const read1 = obj(await callTool(env, "get_file", { repo, path, branch }, scope));
+    legs.write_readback = String(read1?.content || read1?.text || "").includes("chain " + suffix);
+    const patched = obj(await callTool(env, "batch_patch", { repo, branch, patches: [{ path, search: "chain " + suffix, replace: "chain-done " + suffix }], message: "self-check chain patch" }, scope));
+    legs.batch_patch = /^[0-9a-f]{40}$/.test(String(patched?.commit_sha || ""));
+    const head = obj(await callTool(env, "get_branch", { repo, branch }, scope));
+    legs.batch_patch_head_readback = head?.commit?.sha === patched?.commit_sha;
+    const read2 = obj(await callTool(env, "get_file", { repo, path, branch }, scope));
+    legs.batch_patch_content_readback = String(read2?.content || read2?.text || "").includes("chain-done " + suffix);
+  } catch (error) {
+    legs.error = String(error?.message || error).slice(0, 200);
+  } finally {
+    try {
+      const deleted = obj(await callTool(env, "delete_branch", { repo, branch }, scope));
+      legs.cleanup_delete_branch = deleted?.deleted === true || deleted?.verified_absent === true;
+    } catch (error) { legs.cleanup_error = String(error?.message || error).slice(0, 160); }
+  }
+  const ok = ["ensure_branch_readback", "write_file", "write_readback", "batch_patch", "batch_patch_head_readback", "batch_patch_content_readback", "cleanup_delete_branch"].every((k) => legs[k] === true);
+  return { ok, branch, path, legs };
+}
+
+// Card terminal / timer / waiting-message口径, asserted on the same
+// pure functions the frontend renders with (no DOM needed).
+export async function runApprovalTerminalCheck() {
+  const { resolvedApprovalLinesFromEvents } = await import("../../frontend/js/approval-card.mjs");
+  const { formatWorkSummaryText } = await import("../../frontend/js/summary-format.mjs");
+  const { approvalPendingBlock } = await import("./approval-card.mjs");
+  const lines = resolvedApprovalLinesFromEvents([
+    { seq: 1, type: "tool.approval.requested", data: { actionId: "pa-x", tool: "batch_patch" } },
+    { seq: 2, type: "tool.approval.resolved", data: { actionId: "pa-x", decision: "approved", tool: "batch_patch", branch: "code/task-x", turnId: "t1" } },
+    { seq: 3, type: "tool.approval.resolved", data: { actionId: "pa-x", decision: "approved", tool: "batch_patch", branch: "code/task-x", turnId: "t1" } },
+  ]);
+  const cardTerminalOneLine = lines.length === 1 && /已批准/.test(lines[0].text);
+  const t0 = 1_000_000;
+  const waiting = formatWorkSummaryText({ turnStartedAt: t0, steps: [], chatTurnState: "awaiting_approval", awaitingSinceMs: t0 + 60_000, timerPausedMs: 0 }, t0 + 19 * 60_000);
+  const timerExcludesWait = /等待批准 18分0秒 · 已工作 1分0秒/.test(waiting.label);
+  const resumed = formatWorkSummaryText({ turnStartedAt: t0, steps: [], status: "RUNNING", timerPausedMs: 18 * 60_000 }, t0 + 19 * 60_000 + 30_000);
+  const timerAfterResume = /正在工作 1分30秒/.test(resumed.label);
+  const record = { pendingAction: { status: "pending", actionType: "mcp_write_approval", actionId: "pa-x" }, chatTurn: { state: "awaiting_approval", turnId: "t1" } };
+  const waitingMessageBlocked = Boolean(approvalPendingBlock(record, "t2")) && !approvalPendingBlock(record, "t1");
+  return { ok: cardTerminalOneLine && timerExcludesWait && timerAfterResume && waitingMessageBlocked, cardTerminalOneLine, timerExcludesWait, timerAfterResume, waitingMessageBlocked, waitingLabel: waiting.label, resumedLabel: resumed.label };
+}

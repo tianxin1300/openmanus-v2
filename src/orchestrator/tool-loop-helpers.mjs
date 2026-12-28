@@ -13,6 +13,12 @@ import { deriveExecKeys } from "../workspace/exec-idempotency.mjs";
 import { resolveLiveBoundBranch } from "./branch-fallback.mjs";
 
 export const READBACK_TOOL_MAP = Object.freeze({
+  create_branch: "get_branch",
+  batch_patch: "get_branch",
+  create_file: "get_file",
+  update_file: "get_file",
+  patch_file: "get_file",
+  move_file: "get_file",
   close_pr: "get_pr",
   merge_pr: "get_pr",
   delete_branch: "get_branch",

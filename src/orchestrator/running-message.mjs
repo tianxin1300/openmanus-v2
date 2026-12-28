@@ -298,7 +298,7 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     }
   }
 
-  if (isApprovalPending(pending) && !looksLikeCancelIntent(message) && !parseExplicitExecIntent(message)) {
+  if (isApprovalPending(pending) && !looksLikeCancelIntent(message)) {
     const reply = AWAITING_APPROVAL_REPLY;
     const next = await updateTaskRecord(env, task, null, { pendingAction: pending, messages: appendTurn(task, turnId, message, reply), lastTurnId: turnId });
     return json({ kind: "running_chat", taskId, status: next.status, route: "awaiting_approval", task: next, turnId, progress, pendingAction: pending, approvalCard: pending.approvalCard || null, reply });

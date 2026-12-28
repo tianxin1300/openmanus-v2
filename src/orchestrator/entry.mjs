@@ -194,14 +194,15 @@ export async function handleChat(request, env, user, options = {}) {
 
   // Pending approval card on this thread: ordinary messages get a
   // deterministic waiting reply — no model, no tools, pending kept.
-  if (isApprovalPending(canonicalThread?.pendingAction) && !parseExplicitExecIntent(message)) {
+  if (isApprovalPending(canonicalThread?.pendingAction)) {
+    // Intercept, do not append a new turn over the parked one and do
+    // not let an explicit write batch bypass the pending card.
     const pending = canonicalThread.pendingAction;
-    const saved = await persistToolTurn({ reply: AWAITING_APPROVAL_REPLY, kind: "chat", thread: canonicalThread, pendingAction: pending });
     return json({
-      kind: "chat", route: "awaiting_approval", routeLane: "task", hasToolCalls: false,
+      kind: "chat", route: "awaiting_approval", routeLane: "task", hasToolCalls: false, approvalPending: true,
       reply: AWAITING_APPROVAL_REPLY, pendingAction: pending, approvalCard: pending.approvalCard || null,
-      ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}),
-    });
+      ...boundPayload, threadId: canonicalThread.taskId, threadStatus: "CHAT", repo, task: canonicalThread,
+    }, 409);
   }
 
   // Task intent enqueues a durable chatTurn and returns 202; the DO

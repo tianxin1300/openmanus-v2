@@ -13,7 +13,7 @@ import { redactAllSecrets } from "../providers/keys.mjs";
 import { authorize } from "./principal.mjs";
 import { githubAppAccess } from "./github-app.mjs";
 import { buildApprovalCard } from "./approval-card.mjs";
-import { isValidBranchName } from "./branch-fallback.mjs";
+import { ensureWriteBranch, isValidBranchName, resolveWriteBranch } from "./branch-fallback.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
 import { json } from "../shared/http.mjs";
 import {
@@ -39,6 +39,7 @@ export async function executeApprovedMcpWrite({
   persist,
   callTool = callGithubMcpTool,
   deferReport = false,
+  ensureWriteBranchImpl = ensureWriteBranch,
 }) {
   const targetTask = conversationThread || task;
   const toolName = String(pendingAction?.knownParams?.toolName || "").trim();
@@ -77,8 +78,26 @@ export async function executeApprovedMcpWrite({
 
   let execResult;
   try {
-    execResult = await callTool(env, toolName, args, scope);
+    // Dependency order: branch-scoped writes first establish the
+    // branch (create + read-back confirm), serially, in this same
+    // approved batch. A legacy create_branch card executes as
+    // ensure-on-the-server-branch: the model-chosen name is ignored,
+    // the card branch is what gets created and verified.
+    const branchScoped = /^(?:create_file|update_file|patch_file|move_file|batch_patch|create_branch)$/.test(toolName);
+    if (branchScoped) {
+      const branch = resolveWriteBranch({ boundBranch: pendingAction?.knownParams?.branch || args.branch, taskId: targetTask.taskId });
+      args.branch = branch;
+      const ensured = await ensureWriteBranchImpl({ env, repo: targetRepo, branch, task: targetTask, callTool });
+      if (toolName === "create_branch") {
+        execResult = { content: [{ type: "text", text: JSON.stringify({ branch, head_sha: ensured.headSha, created: ensured.created, verified: true }) }] };
+      }
+    }
+    if (!execResult) execResult = await callTool(env, toolName, args, scope);
     const parsedExec = parseMcpToolObject(execResult);
+    // An MCP error shape is a failure, never 已执行.
+    if (execResult?.isError || (parsedExec && typeof parsedExec.error === "string" && parsedExec.error)) {
+      throw new Error(parsedExec?.error || "mcp_tool_error:" + toolName);
+    }
     await emitThreadEvents(env, targetTask, [
       { type: "tool.call.finished", data: { toolCallId: execCallId, tool: toolName, ok: true, target: writeTarget, durationMs: Date.now() - execStartedMs, result: summarizeToolPayload(parsedExec, 500) } },
     ]);
@@ -87,7 +106,7 @@ export async function executeApprovedMcpWrite({
     await emitThreadEvents(env, targetTask, [
       { type: "tool.call.finished", data: { toolCallId: execCallId, tool: toolName, ok: false, target: writeTarget, durationMs: Date.now() - execStartedMs, error: safeErr } },
     ]);
-    const failReply = "写操作「" + toolName + "」执行失败，未完成：" + humanizeToolError(safeErr).humanMessage + "（原始错误：" + safeErr + "）下一步：按上面原因修正后重新发送整批，我会重新出卡批准后执行。";
+    const failReply = "写操作「" + toolName + "」没有完成：" + humanizeToolError(safeErr).humanMessage;
     const saved = await persist({ reply: failReply, kind: "chat", thread: targetTask, modelUsed: null, pendingAction: null, execution: { ok: false, toolName, result: { ok: false, decision: "approved", tool: toolName, error: safeErr, message: failReply } } });
     return json({
       kind: "chat", ok: false, execStatus: 502, reply: failReply, verified: false, pendingAction: null, pendingActionCleared: true,
@@ -105,7 +124,7 @@ export async function executeApprovedMcpWrite({
         { type: "tool.call.started", data: { toolCallId: verifyCallId, parentToolCallId: execCallId, tool: expectedVerifyTool, target: writeTarget, args: summarizeToolPayload(args, 400) } },
       ]);
     }
-    verification = await verifyMcpWriteReadback({ env, toolName, args, scope, callTool });
+    verification = await verifyMcpWriteReadback({ env, toolName, args, scope, callTool, execResult });
     if (verification.verifyTool) {
       const readOutcome = extractReadOutcome(verification.verifyTool, verification.data, writeTarget.pr_number);
       await emitThreadEvents(env, targetTask, [

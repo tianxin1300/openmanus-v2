@@ -6,7 +6,7 @@ import { appendTaskEvents, getTaskRecord } from "../workflow/task-store.mjs";
 import { json } from "../shared/http.mjs";
 import { batchHasDeploymentCommand, extractRollbackVersionId, isDeploymentCommand } from "./command-confirmation.mjs";
 import { deployRuntimeManual, rollbackRuntimeManual } from "./deploy.mjs";
-import { ensureWriteBranch, resolveWriteBranch, taskBranchName } from "./branch-fallback.mjs";
+import { ensureWriteBranch, resolveWriteBranch } from "./branch-fallback.mjs";
 import { EXPLICIT_WRITE_BATCH_SOURCE, uploadExplicitPatchBlob } from "./explicit-write-batch.mjs";
 
 // Executes the whole approved batch exactly as shown on the approval card:
@@ -51,9 +51,11 @@ export async function executeConfirmedCommand({ env, user, repo, task, commands,
   // the approval card showed), created from main here when missing.
   branch = resolveWriteBranch({ boundBranch: branch, taskId: task.taskId });
   try {
-    // Only the auto task branch is created here; a genuinely bound branch
-    // that vanished keeps the existing fallback/protected handling.
-    if (branch === taskBranchName(task.taskId)) await ensureWriteBranchImpl({ env, repo, branch, task });
+    // Dependency order: the branch is created + read-back-confirmed
+    // before the batch executes, bound or auto alike. A bound name
+    // from a suspended turn may never have been created (13:13
+    // retest); trusting it sent the write to a nonexistent branch.
+    await ensureWriteBranchImpl({ env, repo, branch, task, ...(callTool ? { callTool } : {}) });
   } catch (error) {
     const humanized = humanizeToolError(error, { repo });
     return {

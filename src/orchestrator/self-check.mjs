@@ -27,7 +27,7 @@ import { getProvider } from "../providers/index.mjs";
 import { probeSummary } from "../providers/model-probe.mjs";
 import { batchTouchesInstructionFiles, verifyApprovalBinding } from "./approval-binding.mjs";
 import { runChatToolLoop } from "./tool-loop.mjs";
-import { startPersistentLoopCheck, finishPersistentLoopCheck, runLongTaskReadCheck } from "./self-check-loop.mjs";
+import { startPersistentLoopCheck, finishPersistentLoopCheck, runLongTaskReadCheck, runBranchWriteChainCheck, runApprovalTerminalCheck } from "./self-check-loop.mjs";
 
 export const SELF_CHECK_PATH = "/api/internal/self-check/write-loop";
 
@@ -245,6 +245,12 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
   // Persistent loop (segment 3): enqueue -> step -> card on a
   // throwaway record now; the approval decision settles after the
   // execute segment below produces the real Runner result.
+  const chainCheck = options.branchChainImpl
+    ? await options.branchChainImpl({ env, repo, suffix, callTool: baseCallTool })
+    : await runBranchWriteChainCheck({ env, repo, suffix, callTool: baseCallTool });
+  record("mcp_branch_write_chain", chainCheck.ok, chainCheck);
+  const terminalCheck = await runApprovalTerminalCheck();
+  record("approval_terminal_timer_waiting", terminalCheck.ok, terminalCheck);
   const loopCheck = options.persistentLoopImpl
     ? await options.persistentLoopImpl({ env, user, repo, trigger, branch, path })
     : await startPersistentLoopCheck({ env, user, repo, trigger, branch, path, callTool: baseCallTool });

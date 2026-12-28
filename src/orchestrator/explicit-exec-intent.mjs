@@ -63,14 +63,28 @@ const WRITE_BATCH_RE = new RegExp(String.raw`^(?:请|帮我|麻烦你?)?\s*(?:(?
 export function hasWriteBatchIntent(message) {
   const raw = String(message || "");
   if (/写批/.test(raw)) return true;
-  const writesFile = /(?:创建|新建|写入|写)(?:一个|个)?文件|create\s+(?:a\s+)?file|(?:创建|新建|写入)\s+`?[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]+/i.test(raw);
+  const writesFile = /(?:创建|新建|写入|写|修改|更新|编辑)(?:一个|个)?文件|create\s+(?:a\s+)?file|(?:创建|新建|写入|修改)\s+`?[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]+/i.test(raw);
   const runsCommand = /git\s+(?:status|diff|branch)\b|然后\s*(?:执行|运行|跑)|workspace_exec|跑一下|执行一下/i.test(raw);
-  return writesFile && runsCommand;
+  if (writesFile && runsCommand) return true;
+  // Branch + file write in one instruction is one dependent batch
+  // (2026-12-28 13:13 retest: 建分支+改文件 split into create_branch
+  // then batch_patch cards; the branch the model created was not the
+  // server branch the write targeted, so the write 404'd). The branch
+  // is a server fact created before the write executes — never a
+  // separate model step — so this intent hides single-file tools too.
+  const branchWork = /(?:新建|创建|建)(?:一个|个)?分支|在(?:任务)?分支(?:上)?(?:创建|新建|写入|修改)|create\s+(?:a\s+)?branch/i.test(raw);
+  return branchWork && (writesFile || /(?:创建|新建|写入|修改|更新|编辑)/.test(raw));
 }
 
 export const SINGLE_FILE_WRITE_TOOLS = new Set([
   "create_file", "update_file", "patch_file", "delete_file", "move_file", "batch_patch",
 ]);
+
+// Tools the model never needs: the task branch is server-generated and
+// server-created (invariant 1/2), so create_branch is hidden from the
+// model in every task turn and rejected server-side if emitted anyway.
+// It stays in the 79-tool MCP catalog for server-side use.
+export const SERVER_BRANCH_TOOLS = new Set(["create_branch"]);
 
 export function isValidExplicitFileWrite(write) {
   const path = typeof write?.path === "string" ? write.path : "";
