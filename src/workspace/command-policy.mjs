@@ -92,6 +92,21 @@ export function isGitBranchWriteArgs(args = []) {
   });
 }
 
+// Git writes the server owns end-to-end (invariant 1/2): branch
+// creation, staging, commit and push happen server-side after approval
+// when fileWrites land. A model emitting them is expressing write
+// intent in the wrong layer; the batch converges (strip + card) or
+// regroups with reroute instructions, never ends in a bare refusal
+// (2026-12-28 15:08: git commit hard-rejected with a generic message,
+// the fallback model treated it as terminal and no card was made).
+const SERVER_OWNED_GIT_SUBCOMMANDS = new Set(["add", "commit", "push", "reset", "restore", "rm", "mv", "merge", "rebase", "cherry-pick", "tag"]);
+export function isServerOwnedGitCommand(rawCommand) {
+  const parsed = tokenizeCommand(String(rawCommand || "").trim());
+  if (!parsed.ok || parsed.tokens[0] !== "git") return false;
+  const args = parsed.tokens.slice(1);
+  return SERVER_OWNED_GIT_SUBCOMMANDS.has(args[0] || "") || isGitBranchWriteArgs(args);
+}
+
 export function validateWorkspaceCommand(rawCommand) {
   if (typeof rawCommand !== "string") {
     return { ok: false, reason: "command_must_be_string" };
@@ -188,7 +203,11 @@ export function commandPolicyHumanMessage(reason, blockedCommand = "") {
   if (String(reason || "").startsWith("dangerous_command_blocked:")) {
     return "命令" + shown + "被安全策略拦截（涉及删除、网络、权限或敏感路径），没有执行。";
   }
-  if (reason === "git_branch_write_blocked") return "命令" + shown + "没有执行：分支由服务端生成和确认，不能自己创建、切换或改名分支。不要再编分支名重试；把文件写入和要跑的命令放进一次执行里，服务端会先确认分支再整批执行。";
+  if (reason === "git_branch_write_blocked") return "命令" + shown + "没有执行：分支由服务端生成和确认，不能自己创建、切换或改名分支。不要再编分支名重试；改道：同一次调用把文件写入放进 fileWrites [{path, content}]、commands 只放 git status，服务端批准后先建分支再整批执行并提交。现在就按这个形态在同一回合重发，不要以拒绝收尾。";
+  if (String(reason || "").startsWith("git_subcommand_not_allowlisted:")) {
+    const sub = String(reason).slice("git_subcommand_not_allowlisted:".length);
+    if (SERVER_OWNED_GIT_SUBCOMMANDS.has(sub)) return "命令" + shown + "没有执行：暂存、提交、推送由服务端在批准后自动完成，不需要也不能用 git 命令做。改道：同一次调用把文件写入放进 fileWrites [{path, content}]、commands 只放 git status，批准后服务端先建分支、写文件、提交并回报分支与 SHA。现在就按这个形态在同一回合重发，不要以拒绝收尾。";
+  }
   if (reason === "commands_batch_limit_exceeded") return "一次最多执行 " + MAX_COMMANDS_PER_BATCH + " 条命令，请拆成更小的批次。";
   if (reason === "command_too_long") return "命令" + shown + "太长了，请拆短后再发。";
   return "命令" + shown + "没有通过校验（" + String(reason || "command_invalid") + "），没有执行；请检查后把每条命令放进 commands 数组重试。";

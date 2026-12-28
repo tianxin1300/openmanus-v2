@@ -224,6 +224,31 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
   } catch (error) {
     record("old_conversation_model_write_batch", false, { error: String(error?.code || error?.message || error).slice(0, 200) });
   }
+  // 15:08 retest: exact human sentence shape (new file + commit +
+  // report branch/SHA, no content, no git-status tail) through the
+  // real default task model must produce an approval card. Synthetic
+  // calls do not count as human-path evidence; legs labeled honestly.
+  try {
+    const delayPath = "docs/self-check-delay-" + suffix + ".md";
+    const provider = options.providerImpl || getProvider(env, { taskMode: true });
+    const data = options.realModelImpl ? await options.realModelImpl({ delayPath }) : await runChatToolLoop({
+      env, user, repo, chatTask: task, canonicalThread: taskRecord || task, provider,
+      message: "新建 " + delayPath + " 并提交报分支+SHA",
+      historyMsgs: [], continuityBlock: "", boundBranch: "main",
+      persist: async ({ reply, kind, pendingAction }) => ({ taskId, repo, reply, kind, pendingAction }),
+      callTool: baseCallTool, turnId: "selfcheck-delay-" + suffix,
+    });
+    const kp = data?.pendingAction?.knownParams || {};
+    const okCard = Boolean(data?.approvalCard && kp.fileWrites?.[0]?.path === delayPath);
+    record("real_model_new_file_card", okCard, {
+      legs: { model: "real", tool_loop: "real", http_entry: "equivalence", approval_click: "not_run" },
+      kind: data?.kind || null, branch: kp.branch || null, commands: kp.commands || null,
+      fileWrites: (kp.fileWrites || []).map((w) => w.path), modelUsed: data?.modelUsed || null,
+      ...(okCard ? {} : { error: data?.error || "real_model_no_card", reply: String(data?.reply || "").slice(0, 200) }),
+    });
+  } catch (error) {
+    record("real_model_new_file_card", false, { legs: { model: "real", tool_loop: "real", http_entry: "equivalence" }, error: String(error?.code || error?.message || error).slice(0, 200) });
+  }
   try {
     const provider = options.providerImpl || getProvider(env, { taskMode: true });
     const detail = await provider.completeDetailed([

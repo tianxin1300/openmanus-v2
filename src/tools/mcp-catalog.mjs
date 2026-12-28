@@ -171,7 +171,7 @@ export async function mountMcpTools(env, { listSpecs = listMcpToolSpecs } = {}) 
 export function buildTerminalToolSpec() {
   return {
     name: "workspace_exec",
-    description: "Run allowlisted commands in the workspace and stream output to the terminal panel. When the user explicitly asks to run a command, call this with exactly that command in this turn, even if asked before; never answer from memory. Otherwise prefer direct read tools for branch/log/file queries. Read-only batches run without approval; mutating batches, deployment commands, and any batch with patch_blob_sha open an approval card showing every command. To create/write files in a batch, put them in fileWrites [{path, content}] in this same call — never use shell redirection, echo/printf > file, python or node inline scripts to write files; those are blocked and detour the batch.",
+    description: "Run allowlisted commands in the workspace and stream output to the terminal panel. When the user explicitly asks to run a command, call this with exactly that command in this turn, even if asked before; never answer from memory. Otherwise prefer direct read tools for branch/log/file queries. Read-only batches run without approval; mutating batches, deployment commands, and any batch with patch_blob_sha open an approval card showing every command. To create/write files in a batch, put them in fileWrites [{path, content}] in this same call with commands [\"git status\"] — never use shell redirection, echo/printf > file, python or node inline scripts to write files, and never git add/commit/push/checkout: branch creation, staging, commit and SHA reporting are server steps after approval.",
     inputSchema: {
       type: "object",
       properties: {

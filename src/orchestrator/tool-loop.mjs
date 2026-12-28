@@ -2,8 +2,8 @@ import { callGithubMcpTool } from "../tools/github.mjs";
 import { buildTerminalToolSpec, mountMcpTools, normalizePrArgs, parseMcpToolObject, requiredCapabilityForTool, summarizeToolPayload } from "../tools/mcp-catalog.mjs";
 import { updateTaskRecord, getTaskRecord } from "../workflow/task-store.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
-import { commandPolicyHumanMessage, isReadOnlyCommandBatch, validateCommandBatch } from "../workspace/command-policy.mjs";
-import { resolveWriteBatchRound, roundHasWriteIntent as scanWriteIntent, rejectBlockedWriteBatch, rejectSickWriteCall, mcpCardWrites, extractEchoFileWrites } from "./write-batch.mjs";
+import { commandPolicyHumanMessage, isReadOnlyCommandBatch, isServerOwnedGitCommand, validateCommandBatch } from "../workspace/command-policy.mjs";
+import { resolveWriteBatchRound, roundHasWriteIntent as scanWriteIntent, rejectBlockedWriteBatch, rejectSickWriteCall, mcpCardWrites, extractEchoFileWrites, writeBatchRefusalAction, WRITE_BATCH_REGROUP_MESSAGE } from "./write-batch.mjs";
 import { isValidBranchName, resolveWriteBranch } from "./branch-fallback.mjs";
 import { executeWorkspaceTool } from "../workspace/executor.mjs";
 import { authorize } from "./principal.mjs";
@@ -25,8 +25,6 @@ import { humanizeToolError, isProviderError } from "./humanize-error.mjs";
 import { upsertTurnMessage } from "./turn-messages.mjs"; import { finalizeAssistantReply, humanToolLabel } from "./write-report.mjs";
 export { emitThreadEvents };
 export function shouldMountChatTools() { return true; }
-// Persistent step engine: resume carries a previous step's durable state;
-// maxRoundsThisStep bounds this invocation (alarm runner passes 1).
 export async function runChatToolLoop({
   env, user, repo, chatTask, canonicalThread, provider, message, explicitMessage = null,
   historyMsgs = [], continuityBlock = "", boundBranch = null, boundPayload = {}, persist,
@@ -75,7 +73,6 @@ export async function runChatToolLoop({
   const writeBatchIntent = hasWriteBatchIntent(explicitMessage || message);
   const taskIntent = Boolean(explicitExec || writeBatchIntent || isTaskLikeMessage(explicitMessage || message)
     || (boundBranch && boundBranch !== "main") || boundPayload?.boundPr);
-  // create_branch never model-visible: branch is a server fact, server-created pre-write (13:13 split).
   const visibleTools = !taskIntent ? [] : allTools.filter((t) => !SERVER_BRANCH_TOOLS.has(t.name) && (!writeBatchIntent || !SINGLE_FILE_WRITE_TOOLS.has(t.name)));
   const toolMap = new Map(mounted.toolMap);
   toolMap.set("workspace_exec", allTools[allTools.length - 1]);
@@ -138,7 +135,6 @@ export async function runChatToolLoop({
   let finalReply = "";
   let modelUsed = resume?.modelUsed || null;
   let lastPrResult = resume?.lastPrResult || null;
-  // Durable per-round step record + resume snapshot for the runner.
   let curRound = resume?.round || 0, curToolCalls = [], curExecStart = executedCalls.length, curRoundStartedMs = Date.now();
   const stateSnapshot = (nextRound) => ({ messages, executedCalls, round: nextRound, generatedFiles, turnStartedMs, modelUsed, lastPrResult, narration, turnStartSeq });
   const stepRecord = (state, extra = {}) => ({ round: curRound, state, model: modelUsed, toolCalls: curToolCalls.map((c) => ({ id: c.id || "", name: c.name || "", arguments: c.arguments ?? null })), result: executedCalls.slice(curExecStart).map((c) => c.result || c.error || (c.awaitingApproval ? "awaiting_approval" : "")).filter(Boolean).join("\n").slice(0, 2000), ...(extra.errorClass ? { errorClass: extra.errorClass } : {}), durationMs: Date.now() - curRoundStartedMs, at: new Date().toISOString() });
@@ -187,7 +183,6 @@ export async function runChatToolLoop({
       err.chatState = stateSnapshot(round);
       throw err;
     }
-    // Narration durable before this round's tool events.
     await deltaQueue.flush();
     const modelMs = Date.now() - modelStartedMs;
     timing.modelMs.push(modelMs);
@@ -195,6 +190,14 @@ export async function runChatToolLoop({
     let toolCalls = slimRound ? [] : ensureCallIds(detail?.tool_calls, { turnId: turnId || targetTask.taskId, round });
     curToolCalls = toolCalls;
     if (!toolCalls.length) {
+      const refusal = cancelled ? null : writeBatchRefusalAction({ writeBatchIntent, explicitExec, messages, executedCalls });
+      if (refusal === "regroup" && round + 1 < maxRoundAbs) {
+        messages.push({ role: "assistant", content: String(detail?.text || "") }, { role: "user", content: WRITE_BATCH_REGROUP_MESSAGE });
+        await safeAudit(env, targetTask, "tool.call.write_batch_regroup_forced", { round });
+        if (round + 1 >= endRound) return { outcome: "suspended", httpStatus: 202, kind: "chat", reply: "", approvalCard: null, pendingAction: null, modelUsed, toolCalls: executedCalls, toolsMounted: true, toolCount: allTools.length, toolCache, hasToolCalls: Boolean(executedCalls.length), routeLane: "task", generatedFiles, state: stateSnapshot(round + 1), step: stepRecord("model_turn"), ...boundPayload };
+        continue;
+      }
+      if (refusal) { terminalFailure = "这次没能生成批准卡，文件没有写入、也没有提交。点重试会从这一步继续，服务端会把写入收敛成一张批准卡。"; terminalErrorCode = "write_batch_no_card"; break; }
       const candidateReply = String(detail?.text || "").trim();
       const gated = await enforceExecutionEvidence({ env, task: targetTask, reply: candidateReply, afterSeq: turnStartSeq });
       finalReply = narration && gated.reply && !gated.reply.startsWith(narration)
@@ -242,11 +245,15 @@ export async function runChatToolLoop({
         const echoExtract = extractEchoFileWrites(cmds, fileWrites, parseCommandFileWrite);
         cmds = echoExtract.cmds;
         if (echoExtract.fileWrites) { fileWrites = echoExtract.fileWrites; if (echoExtract.source) source = echoExtract.source; }
+        if (fileWrites?.length) {
+          const kept = cmds.filter((c) => !isServerOwnedGitCommand(c));
+          cmds = kept.length ? kept : (echoExtract.source ? kept : ["git status"]);
+        }
         const patchBlobSha = typeof rawArgs.patch_blob_sha === "string" && rawArgs.patch_blob_sha ? rawArgs.patch_blob_sha : null;
         const timeoutMs = rawArgs.timeout_ms === undefined ? null : Number(rawArgs.timeout_ms);
         const execArgs = { commands: cmds, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}), ...(fileWrites ? { fileWrites, source } : {}), ...(timeoutMs !== null ? { timeout_ms: timeoutMs } : {}) };
         const argError = unknownKeys.length ? "workspace_exec_unknown_argument:" + unknownKeys.join(",")
-          : !Array.isArray(rawArgs.commands) || !rawArgs.commands.length ? "workspace_exec_commands_required"
+          : (!Array.isArray(rawArgs.commands) || !rawArgs.commands.length) && !fileWrites ? "workspace_exec_commands_required"
           : rawArgs.fileWrites !== undefined && !fileWrites ? "invalid_file_writes"
           : patchBlobSha && !/^[0-9a-f]{40}$/.test(patchBlobSha) ? "invalid_patch_blob_sha"
           : timeoutMs !== null && (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 300000) ? "invalid_timeout_ms"
@@ -257,7 +264,6 @@ export async function runChatToolLoop({
           : !cmds.length && fileWrites ? { ok: true, commands: [], commandStrings: [] }
           : validateCommandBatch(cmds);
         if (!cmdCheck.ok) {
-          // Plain-language failure on the event itself.
           const humanError = commandPolicyHumanMessage(cmdCheck.reason, cmdCheck.blockedCommand || cmds[0] || "");
           await emitThreadEvents(env, targetTask, [
             { type: "tool.call.started", data: { toolCallId: callId, tool: toolName, commands: cmds, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } },
@@ -298,7 +304,6 @@ export async function runChatToolLoop({
           if (terminalFailure) break;
           continue;
         }
-        // Write fragment: merged into ONE card after the round.
         writeFragments.push({
           callId, commands: execCmds, patchBlobSha, fileWrites, source, timeoutMs,
           highImpact: batchHasDeploymentCommand(execCmds) || commandBatchNeedsImpactConfirmation(execCmds),
@@ -308,10 +313,8 @@ export async function runChatToolLoop({
         continue;
       }
       const normalizedArgs = normalizePrArgs(toolName, call.arguments, repo);
-      // Invariant 1: repo is a server fact; model-supplied repo is overwritten.
       if (spec.inputSchema?.properties?.repo) normalizedArgs.repo = repo;
       if (spec.access === "write_gated" && writeFragments.length) {
-        // One approval gate per round; MCP write returns next round.
         const humanError = "本轮已有写批等待批准，写操作「" + humanToolLabel(toolName) + "」没有执行；请在写批批准后的下一轮再发。";
         await emitThreadEvents(env, targetTask, [
           { type: "tool.call.started", data: { toolCallId: callId, tool: toolName } },
@@ -326,7 +329,6 @@ export async function runChatToolLoop({
       if (gateReject) continue;
       if (spec.access === "write_gated") {
         const fileWrite = /^(?:create_file|update_file|patch_file|delete_file|move_file|batch_patch|blob_upload_)/.test(toolName);
-        // Branch is server-generated.
         const mcpBranch = fileWrite
           ? resolveWriteBranch({ boundBranch, taskId: targetTask.taskId })
           : (boundBranch && boundBranch !== "main" && isValidBranchName(boundBranch) ? boundBranch : null);
@@ -369,7 +371,6 @@ export async function runChatToolLoop({
           ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
         };
       }
-      // Read-only MCP tool execution with full event stream trail.
       const readStartedMs = Date.now();
       await emitThreadEvents(env, targetTask, [
         { type: "tool.call.started", data: { toolCallId: callId, tool: toolName, read_only: true, execution_path: "direct_api", args: summarizeToolPayload(normalizedArgs, 400) } },
@@ -404,7 +405,6 @@ export async function runChatToolLoop({
         messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ error: safeErr }) });
       }
       } finally {
-        // Fan same-round folded duplicates out to their own ids/rows.
         await fanoutDuplicates(group, msgStart, execStart, modelMs);
       }
     }
@@ -462,7 +462,6 @@ export async function runChatToolLoop({
     };
   }
   if (!finalReply) {
-    // Empty model text still owes a human account of what ran.
     finalReply = lastPrResult
       ? summarizePrResult(lastPrResult)
       : fallbackReplyAfterTools({ executedCalls, narration });

@@ -258,3 +258,17 @@ export function mcpCardWrites(args = {}) {
   }
   return [];
 }
+
+// Write-batch intent must end in a card, not a model refusal (15:08:
+// git commit hard-rejected, fallback model answered "cannot commit",
+// turn died cardless). Returns "regroup" (same-turn reroute, max 2),
+// "fail" (deterministic server failure), or null (finalize normally).
+export function writeBatchRefusalAction({ writeBatchIntent, explicitExec, messages, executedCalls }) {
+  if (!writeBatchIntent || explicitExec) return null;
+  if (executedCalls.some((c) => c.awaitingApproval || (c.ok && c.access === "workspace_exec"))) return null;
+  // Approval already decided (reject/approve report round): text finalizes.
+  if (messages.some((m) => m.role === "tool" && /approval_rejected|approval_approved/.test(String(m.content || "")))) return null;
+  const regroups = messages.filter((m) => m.role === "user" && String(m.content || "").includes("[服务端重组指令]")).length;
+  return regroups < 2 ? "regroup" : "fail";
+}
+export const WRITE_BATCH_REGROUP_MESSAGE = "[服务端重组指令] 上一条回复没有生成批准卡，不能以拒绝或解释收尾。用户要的是新建/写入文件并提交：现在立刻调用一次 workspace_exec，fileWrites 放 [{path, content}]（路径用用户给的，内容按指令写一行即可），commands 只放 [\"git status\"]。不要用 git add/commit/push/checkout，分支、提交与 SHA 回报由服务端在批准后完成。不要再回复纯文本。";
