@@ -1,7 +1,7 @@
 import { showDiff } from "./diff.mjs";
 import { sortMessagesBySeq } from "./conversation-switch.mjs";
 import { dedupeMessages } from "./messages.mjs";
-import { t } from "./i18n.mjs";
+import { t, humanErrorText } from "./i18n.mjs";
 
 function prStatusMapForTask(task) {
   const num = task?.pr?.number;
@@ -40,11 +40,11 @@ export function buildStatusSummaryText(task) {
     return pr ? "任务已完成，关联 " + prNum + "：\n" + pr : (task.summary || "任务已完成。");
   }
   if (task.status === "PARTIALLY_DELIVERED") {
-    return t("partialDelivered") + "：" + (task.summary || task.error || t("auditPartial")) + (pr ? "\n" + pr : "");
+    return t("partialDelivered") + "：" + (task.summary || humanErrorText(task.error, t("auditPartial"))) + (pr ? "\n" + pr : "");
   }
-  if (task.status === "FAILED") return "任务失败：" + (task.error || "未知错误");
-  if (task.status === "BLOCKED") return "任务已阻塞：" + (task.error || "等待解除阻塞");
-  if (task.status === "TIMED_OUT") return "任务已超时：" + (task.error || "超出执行时限");
+  if (task.status === "FAILED") return "任务失败：" + humanErrorText(task.error, "未知错误，请查看任务详情和失败步骤后重试。");
+  if (task.status === "BLOCKED") return "任务已阻塞：" + humanErrorText(task.error, "等待解除阻塞");
+  if (task.status === "TIMED_OUT") return "任务已超时：" + humanErrorText(task.error, "超出执行时限");
   if (task.status === "CANCELLED") {
     const done = (task.steps || []).filter((step) => step.status === "completed").length;
     const active = (task.steps || []).find((step) => step.status === "in_progress");

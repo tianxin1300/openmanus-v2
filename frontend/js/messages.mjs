@@ -101,6 +101,17 @@ export function createWelcomeElement() {
   return welcome;
 }
 
+// Retry routing (segment 3, no fake retries): a failed chatTurn
+// retries only through the server failed-step entry; a plain
+// message retries only by really resending its prompt. When neither
+// real entry exists the button is not rendered at all.
+export function retryActionFor({ role, raw = "", meta = {}, fallbackPrompt = "", hasTurnHandler = false, hasPromptHandler = false } = {}) {
+  const failedTurn = role === "assistant" ? meta.failedTurn : null;
+  if (failedTurn) return hasTurnHandler ? { kind: "turn", failedTurn } : { kind: "none" };
+  const promptText = role === "user" ? raw : (meta.retryText || fallbackPrompt);
+  return promptText && hasPromptHandler ? { kind: "prompt", promptText } : { kind: "none" };
+}
+
 export function createMessageElement({ role, text, meta = {}, fallbackPrompt = "", onRetry, onRetryTurn, onOpenDiffFile, onOpenFilePath, knownRepos = [], repo = "", prStatuses = {} }) {
   const raw = String(text ?? "");
   const wrap = document.createElement("article");
@@ -164,31 +175,28 @@ export function createMessageElement({ role, text, meta = {}, fallbackPrompt = "
     }
   });
 
+  const retryAction = retryActionFor({ role, raw, meta, fallbackPrompt, hasTurnHandler: typeof onRetryTurn === "function", hasPromptHandler: typeof onRetry === "function" });
   const retryBtn = document.createElement("button");
   retryBtn.type = "button";
-  // Segment 2: a failed chatTurn retries from its failed step via
-  // the server entry (completed tools never re-run), never by
-  // resending the prompt text as a fresh turn.
-  const failedTurn = role === "assistant" ? meta.failedTurn : null;
+  const failedTurn = retryAction.kind === "turn" ? retryAction.failedTurn : null;
   retryBtn.className = failedTurn ? "msg-retry-turn-btn" : "msg-icon-btn";
   retryBtn.title = failedTurn ? "从失败步重试" : "重试";
   retryBtn.setAttribute("aria-label", failedTurn ? "从失败步重试" : "重试");
   if (failedTurn) retryBtn.textContent = "从失败步重试";
   else retryBtn.append(createIcon("refresh", 13));
   retryBtn.addEventListener("click", async () => {
-    if (failedTurn && onRetryTurn) {
+    if (retryAction.kind === "turn") {
       retryBtn.disabled = true;
-      try { await onRetryTurn(failedTurn); } finally { retryBtn.disabled = false; }
+      try { await onRetryTurn(retryAction.failedTurn); } finally { retryBtn.disabled = false; }
       return;
     }
-    const promptText = role === "user" ? raw : (meta.retryText || fallbackPrompt);
-    if (promptText) onRetry?.(promptText);
+    if (retryAction.kind === "prompt") onRetry(retryAction.promptText);
   });
 
   const timeEl = document.createElement("time");
   timeEl.className = "msg-time";
   timeEl.textContent = formatTime(meta.at);
-  actions.append(copyBtn, retryBtn, timeEl);
+  actions.append(copyBtn, ...(retryAction.kind === "none" ? [] : [retryBtn]), timeEl);
 
   if (role === "assistant" && meta.modelUsed?.model) {
     const mEl = document.createElement("span");

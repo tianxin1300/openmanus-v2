@@ -144,6 +144,11 @@ async function request(path, options = {}) {
     err.data = data;
     throw err;
   }
+  // A 2xx body can still carry a machine error code; never let a
+  // caller render it raw (segment 3 bare-error sweep).
+  if (data && typeof data.error === "string" && data.error && !data.message && !data.reply) {
+    data = { ...data, message: fallbackErrorMessage(data, response.status) };
+  }
   return data;
 }
 
@@ -179,8 +184,9 @@ function finishedDataFromTask(task, turnId) {
 // Waits for one queued turn's terminal event. EventSource drops get a
 // visible warning plus automatic reconnect from the last applied seq;
 // polling the task record is the fallback that cannot lose the finish.
-export function createChatTurnWaiter({ repo, threadId, turnId, afterSeq = 0, onStreamEvent, onStreamWarning, pollMs = 1500, fetchTask, EventSourceImpl } = {}) {
+export function createChatTurnWaiter({ repo, threadId, turnId, afterSeq = 0, onStreamEvent, onStreamWarning, pollMs = 1500, fetchTask, EventSourceImpl, maxReconnects = 8, reconnectBaseMs = 1000, setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout } = {}) {
   let source = null, lastSeq = Number.isSafeInteger(afterSeq) && afterSeq > 0 ? afterSeq : 0;
+  let reconnects = 0, gapAt = null, streamEnded = false;
   // A text approval resumes the ORIGINAL turn under a new message
   // turnId; wait() rebinds the expected finished turnId to queued's.
   let expectedTurnId = turnId || null;
@@ -189,31 +195,52 @@ export function createChatTurnWaiter({ repo, threadId, turnId, afterSeq = 0, onS
   const settle = (data) => { if (!settled && data) { settled = true; resolveFinished(data); } };
   function open() {
     const Source = EventSourceImpl || globalThis.EventSource;
-    if (typeof Source !== "function" || !threadId || settled) return;
+    if (typeof Source !== "function" || !threadId || settled || streamEnded) return;
     closeConversationStream(threadId);
     source = new Source("/api/tasks/" + encodeURIComponent(threadId) + "/events?repo=" + encodeURIComponent(repo) + (lastSeq ? "&after=" + lastSeq : ""));
     conversationStreams.set(threadId, source);
     source.addEventListener("task", (messageEvent) => {
       try {
         const event = JSON.parse(messageEvent.data);
-        if (Number.isSafeInteger(event.seq)) lastSeq = Math.max(lastSeq, event.seq);
+        if (Number.isSafeInteger(event.seq)) {
+          if (lastSeq > 0 && event.seq > lastSeq + 1 && gapAt !== lastSeq) {
+            // Seq gap: re-pull from afterSeq so missed events replay
+            // in order; a repeated gap (retention) accepts and jumps.
+            gapAt = lastSeq;
+            onStreamWarning?.("实时连接出现缺口，正在按序号补拉缺失事件…");
+            source?.close();
+            open();
+            return;
+          }
+          gapAt = null;
+          reconnects = 0;
+          lastSeq = Math.max(lastSeq, event.seq);
+        }
         onStreamEvent?.(event);
         if (event.type === "chat.turn.finished" && (!expectedTurnId || event.data?.turnId === expectedTurnId)) settle(event.data);
       } catch {}
     });
-    source.addEventListener("end", () => { if (settled) close(); });
+    // Terminal stream end: never reconnect; polling still collects
+    // the finished turn if it has not settled yet.
+    source.addEventListener("end", () => { streamEnded = true; source?.close(); if (settled) close(); });
     source.onerror = () => {
-      if (settled) return;
-      if (!warned) { warned = true; onStreamWarning?.("连接中断，任务仍在服务端继续，正在自动重连…"); }
+      if (settled || streamEnded) return;
       source?.close();
-      clearTimeout(reconnectTimer);
-      reconnectTimer = setTimeout(() => { warned = false; open(); }, 1000);
+      reconnects += 1;
+      if (reconnects > maxReconnects) {
+        onStreamWarning?.("实时连接多次中断，已停止自动重连；任务仍在服务端继续，正在轮询任务状态…");
+        return;
+      }
+      if (!warned) { warned = true; onStreamWarning?.("连接中断，任务仍在服务端继续，正在自动重连…"); }
+      clearTimeoutImpl(reconnectTimer);
+      reconnectTimer = setTimeoutImpl(() => { warned = false; open(); }, Math.min(15000, reconnectBaseMs * 2 ** (reconnects - 1)));
       reconnectTimer?.unref?.();
     };
   }
   function close() {
     settled = true;
-    clearTimeout(reconnectTimer);
+    streamEnded = true;
+    clearTimeoutImpl(reconnectTimer);
     if (conversationStreams.get(threadId) === source) closeConversationStream(threadId);
     else source?.close();
     source = null;

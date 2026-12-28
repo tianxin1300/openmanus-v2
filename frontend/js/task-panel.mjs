@@ -1,14 +1,10 @@
-// Single-line work summary: ONE row per turn (conversationId+turnId);
-// hydrate() rebuilds history rows; turn-less events never join current.
-import { t } from "./i18n.mjs"; import { isTerminalStatus } from "./progress.mjs";
-import { createTaskStreams } from "./task-stream.mjs"; import { createEventRouter, createHistoryHydrator, freezeTurnState, groupEventsByTurn, LEGACY_TURN_ID, ORIGIN_TOLERANCE_MS } from "./history-hydrate.mjs";
+// Single-line work summary: ONE row per turn (conversationId+turnId); hydrate() rebuilds history rows; turn-less events never join current.
+import { t, humanErrorText } from "./i18n.mjs"; import { isTerminalStatus } from "./progress.mjs"; import { createTaskStreams } from "./task-stream.mjs"; import { createEventRouter, createHistoryHydrator, freezeTurnState, groupEventsByTurn, LEGACY_TURN_ID, ORIGIN_TOLERANCE_MS } from "./history-hydrate.mjs";
 export { groupEventsByTurn, LEGACY_TURN_ID };
-import { classifyActionKind, diffStatsOf, formatWorkSummaryText, isAwaitingApproval, patchSummaryNode, renderWorkSummary, resumeApprovalState, settleApprovalState, stripAnsi } from "./summary-format.mjs";
-export { createAssistantStream } from "./assistant-stream.mjs";
-export { aggregateFileDiff, classifyActionKind, formatActionLabel, formatTaskStepMeta, formatWorkDuration, formatWorkSummaryText, renderWorkSummary, runtimeLabel, stripAnsi } from "./summary-format.mjs";
+import { classifyActionKind, diffStatsOf, eventKindOf, formatWorkSummaryText, isAwaitingApproval, patchSummaryNode, renderWorkSummary, resumeApprovalState, settleApprovalState, stripAnsi } from "./summary-format.mjs";
+export { createAssistantStream } from "./assistant-stream.mjs"; export { aggregateFileDiff, classifyActionKind, eventKindOf, formatActionLabel, formatTaskStepMeta, formatWorkDuration, formatWorkSummaryText, renderWorkSummary, runtimeLabel, stripAnsi, timelineKindLabel } from "./summary-format.mjs";
 const MAX_LINES = 2000;
-// assistant.delta is deliberately absent: deltas only append text and must
-// never trigger a full panel rebuild or an api.task refetch.
+// assistant.delta is deliberately absent: deltas only append text and must never trigger a full panel rebuild or an api.task refetch.
 const REFRESH_TYPES = new Set(["status", "step", "ci", "deploy", "exec.started", "exec.finished", "command.started", "output", "command.finished", "tool.call.started", "tool.call.finished", "tool.call.deduplicated", "tool.mount.failed", "tool.approval.requested", "tool.approval.approved", "tool.approval.rejected", "tool.approval.resolved", "chat.turn.finished", "task.spawned", "turn.stage"]);
 const CI_LABELS = { pending: "进行中", queued: "排队中", in_progress: "进行中", completed: "已完成", success: "已通过", failure: "未通过", cancelled: "已取消", timed_out: "已超时", skipped: "已跳过", failed: "失败", unconfirmed: "未确认" };
 const locCi = (s) => CI_LABELS[String(s || "").toLowerCase()] || "处理中";
@@ -36,7 +32,7 @@ const toolCallIdOf = (data = {}) => String(data.toolCallId || data.tool_call_id 
 function upsertStep(state, key, patch) {
   let step = state.steps.find((item) => item.key === key); if (!step) {
     step = {
-      key, toolCallId: patch.toolCallId || "", kind: patch.kind || "", tool: patch.tool || "", query: patch.query || "", title: "", status: "pending",
+      key, toolCallId: patch.toolCallId || "", kind: patch.kind || "", eventKind: patch.eventKind || "action", tool: patch.tool || "", query: patch.query || "", title: "", status: "pending",
       durationMs: null, durationFromExec: false,
       // Finished-only row (replay): origin = finish - durationMs.
       startedAt: patch.startedAt || (Number.isFinite(patch.durationMs) && patch.finishedAt ? patch.finishedAt - patch.durationMs : state._eventAtMs || Date.now()),
@@ -105,21 +101,26 @@ export function reduceTaskEvent(state, event) {
   if (!event || event.seq <= state.lastSeq) return state;
   state.lastSeq = event.seq;
   const data = event.data || {}, call = toolCallIdOf(data), atMs = Date.parse(event.at || "") || Date.now();
+  const eventKind = eventKindOf(event);
   state._eventAtMs = atMs;
   // Turn bounds from this turn's own events (origin-guarded min/max);
   // a frozen turn's end is owned by freezeTurnState.
   noteTurnStart(state, atMs);
   if (!state.frozen) state.turnFinishedAt = Number.isFinite(state.turnFinishedAt) ? Math.max(state.turnFinishedAt, atMs) : atMs;
-  if (event.type === "turn.stage") { state.stage = data.label || data.stage || null; state.stageBudgetMs = data.budgetMs || null; }
+  if (event.type === "turn.stage") {
+    state.stage = data.label || data.stage || null; state.stageBudgetMs = data.budgetMs || null;
+    // Plan line in the timeline (kind=plan): one row per model round.
+    if (eventKind === "plan") upsertStep(state, `plan:${event.seq}`, { toolCallId: "", kind: "thought", eventKind, title: data.label || "模型生成中", status: "completed", startedAt: atMs, finishedAt: atMs });
+  }
   else if (event.type === "exec.started") {
     const commands = Array.isArray(data.commands) ? data.commands : [];
     state.execCommandCounts[call] = commands.length;
     const cmdText = commands.join(" && ");
-    upsertStep(state, stepKeyForCall(call, event.seq), { toolCallId: call, kind: "command", tool: "workspace_exec", title: cmdText, status: "in_progress", startedAt: atMs });
+    upsertStep(state, stepKeyForCall(call, event.seq), { toolCallId: call, kind: "command", eventKind, tool: "workspace_exec", title: cmdText, status: "in_progress", startedAt: atMs });
   } else if (event.type === "command.started") {
     const idx = data.index ?? 0, key = stepKeyForCall(call, event.seq), cmd = String(data.command || "");
     const existingCmd = state.steps.find((i) => i.key === key);
-    upsertStep(state, key, { toolCallId: call, kind: "command", tool: "workspace_exec", ...(existingCmd?.title?.includes(" && ") ? {} : { title: cmd }), status: "in_progress", startedAt: atMs });
+    upsertStep(state, key, { toolCallId: call, kind: "command", eventKind, tool: "workspace_exec", ...(existingCmd?.title?.includes(" && ") ? {} : { title: cmd }), status: "in_progress", startedAt: atMs });
     if (!state.startedCommandKeys[key]) { pushUniqueLines(state.lines, [`$ ${cmd}`]); state.startedCommandKeys[key] = true; }
   } else if (event.type === "output") {
     const idx = data.index ?? 0, stream = String(data.stream || "stdout");
@@ -135,13 +136,13 @@ export function reduceTaskEvent(state, event) {
     if (!state.seenLogBatches.has(batchKey)) { state.seenLogBatches.add(batchKey); pushUniqueLines(state.lines, rawLines); }
   } else if (event.type === "command.finished") {
     upsertStep(state, stepKeyForCall(call, event.seq), {
-      toolCallId: call, kind: "command", tool: "workspace_exec", ...(data.command && !state.steps.find((i) => i.key === stepKeyForCall(call, event.seq))?.title?.includes(" && ") ? { title: String(data.command) } : {}),
+      toolCallId: call, kind: "command", eventKind, tool: "workspace_exec", ...(data.command && !state.steps.find((i) => i.key === stepKeyForCall(call, event.seq))?.title?.includes(" && ") ? { title: String(data.command) } : {}),
       status: data.exitCode === 0 && !data.timedOut ? "completed" : "failed",
       exitCode: data.exitCode, durationMs: data.durationMs ?? null, durationSource: "command", finishedAt: atMs,
     });
   } else if (event.type === "exec.finished") {
     const key = stepKeyForCall(call, event.seq);
-    const patch = { toolCallId: call, status: data.status === "completed" ? "completed" : "failed", durationMs: data.durationMs ?? null, durationSource: "exec", finishedAt: atMs, callFinished: true, dispatchMs: Number.isFinite(data.dispatch_ms) ? data.dispatch_ms : null, runnerMs: Number.isFinite(data.runner_ms) ? data.runner_ms : null, returnMs: Number.isFinite(data.return_ms) ? data.return_ms : null };
+    const patch = { toolCallId: call, eventKind, status: data.status === "completed" ? "completed" : "failed", durationMs: data.durationMs ?? null, durationSource: "exec", finishedAt: atMs, callFinished: true, dispatchMs: Number.isFinite(data.dispatch_ms) ? data.dispatch_ms : null, runnerMs: Number.isFinite(data.runner_ms) ? data.runner_ms : null, returnMs: Number.isFinite(data.return_ms) ? data.return_ms : null };
     if (data.afterSha) patch.commitSha = String(data.afterSha).slice(0, 8);
     if (data.runUrl) patch.url = data.runUrl;
     upsertStep(state, key, patch);
@@ -154,7 +155,7 @@ export function reduceTaskEvent(state, event) {
     state._finishedAtProvisional = !event.at && Boolean(state.finishedAt);
     if (state.finishedAt) finalizeRunningSteps(state, atMs);
   } else if (event.type === "step") {
-    upsertStep(state, `step:${data.id}`, { toolCallId: call, title: data.title || t("bgStepFallback"), status: data.status || "pending", durationMs: data.durationMs ?? null, durationSource: "step", startedAt: atMs });
+    upsertStep(state, `step:${data.id}`, { toolCallId: call, eventKind, title: data.title || t("bgStepFallback"), status: data.status || "pending", durationMs: data.durationMs ?? null, durationSource: "step", startedAt: atMs });
   } else if (event.type === "ci" || event.type === "deploy") {
     const done = data.status === "completed" && (data.conclusion || "success") === "success";
     if (event.type === "deploy") {
@@ -166,7 +167,7 @@ export function reduceTaskEvent(state, event) {
       }
     }
     upsertStep(state, event.type, {
-      toolCallId: call, title: t(event.type === "ci" ? "bgCi" : "bgDeploy", { status: locCi(data.conclusion || data.status) }),
+      toolCallId: call, eventKind, title: t(event.type === "ci" ? "bgCi" : "bgDeploy", { status: locCi(data.conclusion || data.status) }),
       status: data.status === "pending" ? "in_progress" : done ? "completed" : "failed",
       url: data.runUrl || null, finishedAt: data.status === "pending" ? null : atMs,
     });
@@ -186,7 +187,7 @@ export function reduceTaskEvent(state, event) {
       : path ? `${tool} · ${path}` : query ? `${tool} · ${query}` : branch ? `${tool} · ${branch}` : tool;
     const existing = state.steps.find((item) => item.key === stepKeyForCall(call, event.seq));
     const step = upsertStep(state, stepKeyForCall(call, event.seq), {
-      toolCallId: call, kind, tool, query,
+      toolCallId: call, kind, eventKind, tool, query,
       ...(existing?.title?.includes(" && ") && !title.includes(" && ") ? {} : { title }),
       status: event.type === "tool.call.deduplicated" ? (data.ok === false ? "failed" : "completed") : "in_progress",
       ...(event.type === "tool.call.deduplicated" ? { callFinished: true } : {}),
@@ -198,12 +199,12 @@ export function reduceTaskEvent(state, event) {
     if (data.patch_blob_sha) pushUniqueLines(step.lines, ["patch_blob_sha: " + data.patch_blob_sha], step.seenLines);
   } else if (event.type === "tool.call.finished") {
     const tool = String(data.tool || "tool");
-    const ok = Boolean(data.ok), rawTxt = ok ? (data.result || "已完成") : (data.error || "执行失败");
+    const ok = Boolean(data.ok), rawTxt = ok ? (data.result || "已完成") : humanErrorText(data.error, "执行失败，请查看任务详情后重试。");
     const parsed = parseJsonSafe(data.result), key = stepKeyForCall(call, event.seq);
     const existing = state.steps.find((item) => item.key === key);
     const commands = Array.isArray(data.commands) ? data.commands : [];
     const patch = {
-      toolCallId: call, kind: existing?.kind || (tool === "workspace_exec" ? "command" : classifyActionKind({ tool })), tool,
+      toolCallId: call, eventKind, kind: existing?.kind || (tool === "workspace_exec" ? "command" : classifyActionKind({ tool })), tool,
       status: ok ? "completed" : "failed", finishedAt: atMs, callFinished: true,
       durationMs: Number.isFinite(data.durationMs) ? data.durationMs : null, durationSource: "tool", dispatchMs: Number.isFinite(data.dispatch_ms) ? data.dispatch_ms : null, runnerMs: Number.isFinite(data.runner_ms) ? data.runner_ms : null, returnMs: Number.isFinite(data.return_ms) ? data.return_ms : null,
       ...(commands.length && !existing?.title ? { title: commands.join(" && ") } : {}),
@@ -214,7 +215,7 @@ export function reduceTaskEvent(state, event) {
     if (typeof parsed?.additions === "number") patch.additions = parsed.additions;
     if (typeof parsed?.deletions === "number") patch.deletions = parsed.deletions;
     if (data.target?.path && !existing?.path) patch.path = data.target.path;
-    if (!ok && data.error) patch.error = stripAnsi(data.error).slice(0, 160);
+    if (!ok && data.error) patch.error = humanErrorText(stripAnsi(data.error), "执行失败").slice(0, 160);
     const step = upsertStep(state, key, patch);
     if (!step.title) step.title = commands.length ? commands.join(" && ") : tool;
     pushUniqueLines(step.lines, [String(rawTxt).slice(0, 1200)], step.seenLines);
@@ -227,7 +228,7 @@ export function reduceTaskEvent(state, event) {
     const existing = state.steps.find((item) => item.key === stepKeyForCall(call, event.seq));
     const baseTitle = commands.length ? commands.join(" && ") : (existing?.title?.replace(/^\[[^\]]+\]\s*/, "") || tool);
     const step = upsertStep(state, stepKeyForCall(call, event.seq), {
-      toolCallId: call, kind: tool === "workspace_exec" ? "command" : classifyActionKind({ tool }), tool,
+      toolCallId: call, eventKind, kind: tool === "workspace_exec" ? "command" : classifyActionKind({ tool }), tool,
       title: `[${tag}] ${baseTitle}`, status, startedAt: atMs,
       ...(event.type.endsWith("rejected") || event.type === "tool.approval.resolved" ? { finishedAt: atMs, durationMs: Number.isFinite(data.durationMs) ? data.durationMs : null } : {}),
     });
@@ -239,7 +240,7 @@ export function reduceTaskEvent(state, event) {
   } else if (event.type === "thought") {
     // No real reasoning duration on the event -> no Thought row at all.
     if (Number.isFinite(data.durationMs) && data.durationMs > 0) {
-      upsertStep(state, `thought:${call || event.seq}`, { toolCallId: call, kind: "thought", title: stripAnsi(data.text || ""), status: "completed", durationMs: data.durationMs, durationSource: "thought", startedAt: atMs, finishedAt: atMs });
+      upsertStep(state, `thought:${call || event.seq}`, { toolCallId: call, kind: "thought", eventKind: "plan", title: stripAnsi(data.text || ""), status: "completed", durationMs: data.durationMs, durationSource: "thought", startedAt: atMs, finishedAt: atMs });
     }
   } else if (event.type === "assistant.delta") {
     const round = Number.isSafeInteger(data.round) ? data.round : (state.streamingRound || 0);
@@ -263,7 +264,7 @@ export function reduceTaskEvent(state, event) {
     } else state.streamingOffset = (state.streamingOffset || 0) + chunk.length;
     state.streamingText = (state.streamingText || "") + slice;
   } else if (event.type === "task.spawned") {
-    upsertStep(state, `spawn:${event.seq}`, { toolCallId: call, title: `子任务 ${String(data.spawnedTaskId || "").slice(0, 12)}`, status: "completed", finishedAt: atMs });
+    upsertStep(state, `spawn:${event.seq}`, { toolCallId: call, eventKind, title: `子任务 ${String(data.spawnedTaskId || "").slice(0, 12)}`, status: "completed", finishedAt: atMs });
   }
   return state;
 }
@@ -346,10 +347,11 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
   }
   const streams = createTaskStreams({
     // Resume after the watermark, never after=0.
-    urlFor: (taskId, repo) => api.taskEventsUrl(taskId, repo, seqByTask.get(taskId) || 0),
+    urlFor: (taskId, repo, afterSeq) => api.taskEventsUrl(taskId, repo, Number.isSafeInteger(afterSeq) ? afterSeq : (seqByTask.get(taskId) || 0)),
     EventSourceImpl,
     onEvent: (taskId, event) => receiveEvent(taskId, event),
     onEnd: (taskId) => { const state = stateFor(taskId); if (state) { applyTaskSummary(state, { updatedAt: new Date().toISOString() }); renderHost(taskId, state.turnId); stopTimerIfIdle(); } onListChanged?.(); },
+    onWarning: (taskId, message) => { const state = stateFor(taskId); if (state) { applyTaskSummary(state, { streamWarning: message }); renderHost(taskId, state.turnId); } },
   });
   function ensureState(taskId, turnId, summary = {}) {
     const key = keyOf(taskId, turnId);
@@ -427,7 +429,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     if (!currentTurnByTask.has(summary.taskId) || summary.turnId || summary.lastTurnId) currentTurnByTask.set(summary.taskId, turnId);
     const state = ensureState(summary.taskId, turnId, summary);
     applyTaskSummary(state, summary);
-    if (subscribe && api?.taskEventsUrl) streams.open(summary.taskId, summary.repo, { restart: resubscribe });
+    if (subscribe && api?.taskEventsUrl) streams.open(summary.taskId, summary.repo, { restart: resubscribe, afterSeq: seqByTask.get(summary.taskId) || 0 });
     renderHost(summary.taskId, turnId);
     if (hasActiveWork()) ensureTimer(); else stopTimerIfIdle();
     return state;
@@ -438,7 +440,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     if (!states.has(keyOf(summary.taskId, turnId))) { track(summary, { resubscribe }); return; }
     repoByTask.set(summary.taskId, summary.repo);
     applyTaskSummary(states.get(keyOf(summary.taskId, turnId)), summary);
-    if (resubscribe && api?.taskEventsUrl) streams.open(summary.taskId, summary.repo, { restart: true });
+    if (resubscribe && api?.taskEventsUrl) streams.open(summary.taskId, summary.repo, { restart: true, afterSeq: seqByTask.get(summary.taskId) || 0 });
     renderHost(summary.taskId, turnId);
     stopTimerIfIdle();
   }
@@ -448,7 +450,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     const targetRepo = repo || repoByTask.get(taskId) || ""; if (targetRepo) repoByTask.set(taskId, targetRepo);
     const tid = String(turnId || currentTurnByTask.get(taskId) || ""); if (tid) currentTurnByTask.set(taskId, tid);
     const state = resumeApprovalState(ensureState(taskId, tid, { repo: targetRepo }), { toolCallIds, commands, startedAt, upsertStep });
-    if (targetRepo && api?.taskEventsUrl) streams.open(taskId, targetRepo, { restart: true });
+    if (targetRepo && api?.taskEventsUrl) streams.open(taskId, targetRepo, { restart: true, afterSeq: seqByTask.get(taskId) || 0 });
     renderHost(taskId, tid); ensureTimer(); return state;
   }
   function settleApproval(taskId, { turnId = "" } = {}) {

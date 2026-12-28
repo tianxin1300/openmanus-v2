@@ -52,7 +52,7 @@ function setRepo(next) { $("#repo").value = next || ""; syncTopbar(); } function
   list?.prepend(all);
 }
 async function refreshGitHubApp() { githubApp = await api.githubApp(); allowedRepos = uniqueRepos((githubApp.repositories || []).filter((item) => item.selected).map((item) => item.fullName)); if (repo() && !allowedRepos.includes(repo())) setRepo(allowedRepos[0] || ""); renderTopbarRepositories(); homeView?.renderGroups?.(); return githubApp; }
-async function startGitHubApp() { try { const result = await api.startGitHubAppConnection(); if (!result.authorizeUrl) throw new Error("missing_authorize_url"); location.assign(result.authorizeUrl); } catch { showToast(t("connectFailed")); } }
+async function startGitHubApp() { try { const result = await api.startGitHubAppConnection(); if (!result.authorizeUrl) throw new Error("暂时无法启动 GitHub 授权，请稍后重试。"); location.assign(result.authorizeUrl); } catch { showToast(t("connectFailed")); } }
 function showHomeView(opts = {}) { homeViewEl.hidden = false; chatViewEl.hidden = true; if (!opts.skipRefresh) homeView.refresh(); }
 function showChatView() { homeViewEl.hidden = true; chatViewEl.hidden = false; } function syncTopbar() {
   const r = repo();

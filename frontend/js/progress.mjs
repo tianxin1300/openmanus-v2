@@ -1,4 +1,4 @@
-import { t } from "./i18n.mjs";
+import { t, humanErrorText } from "./i18n.mjs";
 const TERMINAL_STATUSES = [
   "CHAT",
   "AWAITING_APPROVAL",
@@ -300,7 +300,7 @@ export function renderProgress(panel, task, expanded, handlers = {}) {
     const rec = task.auditRecovery || {}, gap = document.createElement("div"), head = document.createElement("strong"), meta = document.createElement("div"), btns = document.createElement("div");
     gap.className = "audit-gap-box"; meta.className = "audit-gap-meta"; btns.className = "audit-gap-actions"; head.textContent = t("auditPartial");
     const evNames = (Array.isArray(rec.pendingEvents) ? rec.pendingEvents : []).map((e) => e?.type).filter(Boolean);
-    meta.textContent = [evNames.length ? t("auditMissingLabel", { items: evNames.join(", ") }) : "", rec.attempts ? t("auditAttemptsLabel", { count: rec.attempts }) : "", rec.lastError || rec.error || ""].filter(Boolean).join(" · ");
+    meta.textContent = [evNames.length ? t("auditMissingLabel", { items: evNames.join(", ") }) : "", rec.attempts ? t("auditAttemptsLabel", { count: rec.attempts }) : "", humanErrorText(rec.lastError || rec.error, "")].filter(Boolean).join(" · ");
     const checkBtn = document.createElement("button"); checkBtn.type = "button"; checkBtn.className = "secondary-button audit-gap-btn"; checkBtn.textContent = t("auditCheckBtn");
     checkBtn.addEventListener("click", async () => {
       if (!handlers.api?.evidence) return;

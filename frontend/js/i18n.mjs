@@ -137,3 +137,13 @@ export function t(key, values = {}) {
   const template = COPY[locale][key] || COPY.en[key] || key;
   return template.replace(/\{(\w+)\}/g, (_, name) => String(values[name] ?? ""));
 }
+
+// User-visible error text guard (invariant 4/7): machine codes and
+// bare English transport strings never render raw. Human copy (with
+// CJK) passes through; anything code-shaped becomes the fallback.
+export function humanErrorText(value, fallback = "操作未能完成，请查看任务详情后重试。") {
+  const text = String(value ?? "").trim();
+  if (!text) return fallback;
+  if (/[\u3400-\u9fff]/u.test(text) && !/^[a-z][a-z0-9_]+:/i.test(text)) return text;
+  return fallback;
+}

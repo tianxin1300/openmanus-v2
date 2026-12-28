@@ -14,6 +14,22 @@ export function classifyActionKind({ type = "", tool = "", command = "", kind = 
   if (READ_TOOL_RE.test(tool)) return "read"; if (SEARCH_TOOL_RE.test(tool)) return "search"; if (EDIT_TOOL_RE.test(tool)) return "edit";
   return tool ? "mcp" : "command";
 }
+// Event kind taxonomy (segment 3): server events carry kind
+// (plan/action/result/model/system); legacy stored events without
+// kind are inferred from type here, read-only — no dual write.
+export const EVENT_KINDS = ["plan", "action", "result", "model", "system"];
+const ACTION_EVENT_TYPES = new Set(["tool.call.started", "exec.started", "command.started", "tool.approval.requested"]);
+const RESULT_EVENT_TYPES = new Set(["tool.call.finished", "exec.finished", "command.finished", "output", "tool.call.deduplicated", "tool.approval.approved", "tool.approval.rejected", "tool.approval.resolved", "ci", "deploy"]);
+export function eventKindOf(event = {}) {
+  if (EVENT_KINDS.includes(event.kind)) return event.kind;
+  if (event.type === "assistant.delta") return "model";
+  if (event.type === "turn.stage") return event.data?.stage === "model_generating" ? "plan" : "system";
+  if (ACTION_EVENT_TYPES.has(event.type)) return "action";
+  if (RESULT_EVENT_TYPES.has(event.type)) return "result";
+  return "system";
+}
+export const TIMELINE_KIND_LABELS = { plan: "计划", action: "动作", result: "结果", model: "模型", system: "系统" };
+export function timelineKindLabel(kind) { return TIMELINE_KIND_LABELS[kind] || TIMELINE_KIND_LABELS.system; }
 export function formatActionLabel(step = {}) {
   const title = stripAnsi(step.title || "").trim();
   const path = stripAnsi(step.path || "").trim(), query = stripAnsi(step.query || "").trim();
@@ -116,11 +132,11 @@ export function patchSummaryNode(node, state, { onStop, openSteps = null, nowMs 
     const children = [];
     for (const step of state.steps || []) {
       const row = el("details", "work-summary-step");
-      row.dataset.state = step.status || "pending"; row.dataset.callId = step.toolCallId || ""; row.dataset.kind = step.kind || "";
+      row.dataset.state = step.status || "pending"; row.dataset.callId = step.toolCallId || ""; row.dataset.kind = step.kind || ""; row.dataset.eventKind = step.eventKind || "action";
       row.open = Boolean(openSteps?.has(step.key));
       row.addEventListener?.("toggle", () => { if (!openSteps) return; if (row.open) openSteps.add(step.key); else openSteps.delete(step.key); });
       const head = el("summary", "work-summary-step-head");
-      head.append(el("span", "work-summary-dot"), el("span", "work-summary-step-title", formatActionLabel(step)), el("span", "work-summary-step-meta", formatTaskStepMeta(step, nowMs)));
+      head.append(el("span", "work-summary-dot"), el("span", "work-summary-kind", timelineKindLabel(step.eventKind || "action")), el("span", "work-summary-step-title", formatActionLabel(step)), el("span", "work-summary-step-meta", formatTaskStepMeta(step, nowMs)));
       row.append(head);
       const out = (step.lines || []).map(stripAnsi).join("\n");
       if (out) row.append(el("pre", "work-summary-step-log", out));
