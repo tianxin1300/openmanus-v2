@@ -12,7 +12,7 @@ import { isChatTurnActive, isChatTurnTerminal } from "../contracts/v1/task-state
 import { hasWriteBatchIntent, parseExplicitExecIntent } from "./explicit-exec-intent.mjs";
 import { runChatToolLoop, emitThreadEvents } from "./tool-loop.mjs";
 import { createDeltaQueue } from "./delta-queue.mjs";
-import { humanizeToolError } from "./humanize-error.mjs";
+import { humanizeToolError, isProviderError } from "./humanize-error.mjs";
 import { upsertTurnMessage } from "./turn-messages.mjs";
 
 export { isChatTurnActive, isChatTurnTerminal };
@@ -30,6 +30,7 @@ export function buildChatTurn({
   historyMsgs = [], continuityBlock = "", boundBranch = null, boundPayload = {}, turnMeta = {},
   preferredProvider = "", preferredModel = "", providerOrder = undefined, rotateKeysOn429 = true,
   attachments = [], state = "queued", startedAt = new Date().toISOString(),
+  maxModelAttempts = 8, maxStepRetries = 3,
 } = {}) {
   return {
     turnId: turnId || null, state, mode, resultKindBase, round: 0, steps: [],
@@ -40,6 +41,11 @@ export function buildChatTurn({
     user: user ? { userId: user.userId, actorId: user.actorId || user.userId, actorType: user.actorType || "user", authnMethod: user.authnMethod || "cloudflare-access" } : null,
     messages: [], executedCalls: [], generatedFiles: [], narration: null, turnStartSeq: null,
     startedAt, updatedAt: startedAt, reply: null, error: null, modelUsed: null, pendingAction: null,
+    // Segment 2 budgets: model attempts per round (provider rotation
+    // failures accumulate across manual retries) and automatic runner
+    // step retries; failedStep is the durable resume point.
+    attempt: 0, maxModelAttempts, stepAttempts: 0, maxStepRetries,
+    failedStep: null, retryAt: null, retryRequestedAt: null,
     leaseId: null, leaseUntil: null,
   };
 }
@@ -80,7 +86,8 @@ function turnMetaPatch(turnMeta = {}, boundPrOverride = undefined) {
 // Enqueue one task turn: persist user message + chatTurn(queued),
 // schedule the chat alarm, return the saved record. No model call,
 // no tool mount happens in the request.
-export async function enqueueChatTurn({ env, existing = null, createBase = null, chatTurn, deps = {}, recordPatch = {} }) {
+export async function enqueueChatTurn({ env, existing = null, createBase = null, chatTurn: inputTurn, deps = {}, recordPatch = {} }) {
+  const chatTurn = inputTurn.turnId ? inputTurn : { ...inputTurn, turnId: crypto.randomUUID() };
   const base = existing || createBase;
   const messages = upsertTurnMessage(base?.messages || [], {
     role: "user", content: chatTurn.message, at: chatTurn.startedAt,
@@ -112,24 +119,136 @@ async function emitTurnFinished(env, task, chatTurn, result) {
       approvalCard: result.approvalCard || null, pendingAction: result.pendingAction || null,
       modelUsed: result.modelUsed || null, kind: resultKindFor(chatTurn, result.outcome, result.kind),
       ...(result.error ? { error: result.error } : {}),
+      ...(chatTurn.state === "failed" ? { retryable: true, failedStep: chatTurn.failedStep || null, attempt: chatTurn.attempt || 0 } : {}),
       ...(result.generatedFiles?.length ? { generatedFiles: result.generatedFiles } : {}),
       ...(result.toolCalls?.length ? { toolCallCount: result.toolCalls.length } : {}),
     },
   }]).catch(() => {});
 }
 
-// Approval decision consumed the parked turn: awaiting_approval ->
-// done (or stays awaiting on a retryable keep-card outcome).
-export function chatTurnDecisionPatch(task, reply, pendingAction) {
+// Explicit template turns (server-synthesized write batch, zero model
+// calls) report deterministically after approval; model turns resume
+// into a report round. One decision path for both (segment 2).
+export function isExplicitTemplateTurn(chatTurn) {
+  return Boolean(chatTurn && parseExplicitExecIntent(chatTurn.explicitMessage || chatTurn.message));
+}
+function awaitingCallIds(chatTurn, outcome = {}) {
+  const wanted = (outcome.toolCallIds?.length ? outcome.toolCallIds : [outcome.toolCallId].filter(Boolean)).map(String);
+  const awaiting = (chatTurn.executedCalls || []).filter((c) => c.awaitingApproval);
+  const matched = wanted.length ? awaiting.filter((c) => wanted.includes(String(c.toolCallId))) : awaiting;
+  return (matched.length ? matched : awaiting).map((c) => String(c.toolCallId)).filter(Boolean);
+}
+// True when an approval decision will auto-resume the model loop:
+// parked turn with durable loop messages and a tool call to answer.
+export function willResumeAfterApproval(task, pendingAction = null) {
+  const chatTurn = task?.chatTurn;
+  return Boolean(chatTurn?.state === "awaiting_approval" && !pendingAction
+    && chatTurn.messages?.length && !isExplicitTemplateTurn(chatTurn)
+    && awaitingCallIds(chatTurn).length);
+}
+
+// Approval decision consumed the parked turn. The execution outcome
+// lands as tool message(s) answering the awaiting call(s) and the
+// executedCalls entries settle; then either the turn resumes
+// (executing -> chat alarm -> report round, no new user message) or,
+// for explicit-template / legacy turns without loop state, it settles
+// done with the deterministic server reply. A retryable keep-card
+// outcome stays awaiting_approval untouched. Rejection resumes the
+// same way with a rejected tool result (never a silent dead end).
+export function chatTurnDecisionPatch(task, outcome = {}) {
   const chatTurn = task?.chatTurn;
   if (!chatTurn || chatTurn.state !== "awaiting_approval") return {};
+  const { decision = "approved", reply = null, pendingAction = null, ok = decision === "approved" } = outcome;
+  const now = new Date().toISOString();
+  if (pendingAction) {
+    return { chatTurn: { ...chatTurn, state: "awaiting_approval", reply: reply ?? chatTurn.reply, pendingAction, leaseId: null, leaseUntil: null, updatedAt: now } };
+  }
+  const callIds = awaitingCallIds(chatTurn, outcome);
+  const toolName = outcome.toolName || (chatTurn.executedCalls || []).find((c) => callIds.includes(String(c.toolCallId)))?.tool || "workspace_exec";
+  const result = outcome.result || {
+    ok, decision, ...(outcome.branch ? { branch: outcome.branch } : {}),
+    ...(outcome.afterSha ? { after_sha: outcome.afterSha } : {}),
+    ...(outcome.changedPaths?.length ? { changed_paths: outcome.changedPaths } : {}),
+    ...(decision !== "approved" ? { rejected: decision === "rejected", error: decision === "rejected" ? "approval_rejected" : "approval_void" } : {}),
+    message: reply || "",
+  };
+  const messages = [...(chatTurn.messages || [])];
+  for (const id of callIds) {
+    if (!messages.some((m) => m.role === "tool" && String(m.tool_call_id) === id)) {
+      messages.push({ role: "tool", tool_call_id: id, name: toolName, content: JSON.stringify(result) });
+    }
+  }
+  const executedCalls = (chatTurn.executedCalls || []).map((c) => callIds.includes(String(c.toolCallId))
+    ? { ...c, awaitingApproval: false, ok, decision, ...(ok ? { result: String(reply || "").slice(0, 500) } : { error: result.error || "approval_not_executed" }) }
+    : c);
+  const resume = willResumeAfterApproval(task, null);
+  const step = {
+    round: Math.max(0, (chatTurn.round || 1) - 1), state: "executing", model: chatTurn.modelUsed || null,
+    toolCalls: callIds.map((id) => ({ id, name: toolName, arguments: null })),
+    result: String(reply || "").slice(0, 2000), durationMs: 0, at: now,
+  };
   return {
     chatTurn: {
-      ...chatTurn, state: pendingAction ? "awaiting_approval" : "done",
-      reply: reply ?? chatTurn.reply, pendingAction: pendingAction || null,
-      leaseId: null, leaseUntil: null, updatedAt: new Date().toISOString(),
+      ...chatTurn, state: resume ? "executing" : "done", messages, executedCalls,
+      steps: [...(chatTurn.steps || []), step],
+      reply: resume ? null : (reply ?? chatTurn.reply), error: null, failedStep: null,
+      attempt: 0, stepAttempts: 0, retryAt: null,
+      pendingAction: null, leaseId: null, leaseUntil: null, updatedAt: now,
     },
   };
+}
+
+// Post-decision wiring every approval path shares: a resumed turn is
+// scheduled on the chat alarm (deps registered for a same-isolate
+// step); a settled turn emits chat.turn.finished so subscribers
+// render the final reply. Returns the wire fields for the response.
+export async function afterApprovalDecision(env, saved, { reply = "", kind = "chat", deps = {} } = {}) {
+  const chatTurn = saved?.chatTurn;
+  if (!chatTurn) return {};
+  if (chatTurn.state === "executing") {
+    registerChatLoopDeps(env, saved.taskId, deps);
+    await scheduleChatTurn(env, saved).catch(() => {});
+    return { turnId: chatTurn.turnId, resumed: true, chatTurnState: "executing" };
+  }
+  if (chatTurn.state === "done") {
+    clearDeps(env, saved.taskId);
+    await emitTurnFinished(env, saved, chatTurn, { outcome: "done", kind, reply: reply || chatTurn.reply || "", modelUsed: chatTurn.modelUsed || null, toolCalls: chatTurn.executedCalls || [] });
+    return { turnId: chatTurn.turnId, resumed: false, chatTurnState: "done" };
+  }
+  return { turnId: chatTurn.turnId, resumed: false, chatTurnState: chatTurn.state };
+}
+
+function limitOf(env, chatTurn, envKey, field, fallback) {
+  const fromEnv = Number(env?.[envKey]);
+  if (Number.isSafeInteger(fromEnv) && fromEnv > 0) return fromEnv;
+  const own = Number(chatTurn?.[field]);
+  return Number.isSafeInteger(own) && own > 0 ? own : fallback;
+}
+
+// Manual retry of a failed turn from its failed step: durable
+// messages/executedCalls are kept verbatim, so completed tool calls
+// never re-run; only the failed round is re-entered. The step-retry
+// budget resets; model attempts keep accumulating until the limit,
+// and an explicit retry past the limit starts a fresh attempt budget.
+export async function retryChatTurn(env, task, { turnId = null, deps = {} } = {}) {
+  const fresh = (task?.userId && task?.repo && task?.taskId
+    ? await getTaskRecord(env, task.userId, task.repo, task.taskId).catch(() => null) : null) || task;
+  const chatTurn = fresh?.chatTurn;
+  if (fresh?.status === "CANCELLED" || chatTurn?.state === "cancelled") return { ok: false, error: "task_cancelled", task: fresh };
+  if (!chatTurn || chatTurn.state !== "failed") return { ok: false, error: "chat_turn_not_failed", task: fresh };
+  if (turnId && chatTurn.turnId && String(turnId) !== String(chatTurn.turnId)) return { ok: false, error: "chat_turn_mismatch", task: fresh };
+  const maxModelAttempts = limitOf(env, chatTurn, "CHAT_TURN_MAX_MODEL_ATTEMPTS", "maxModelAttempts", 8);
+  const now = new Date().toISOString();
+  const nextTurn = {
+    ...chatTurn, state: "queued", reply: null, error: null, pendingAction: null,
+    attempt: (chatTurn.attempt || 0) >= maxModelAttempts ? 0 : (chatTurn.attempt || 0),
+    stepAttempts: 0, retryAt: null, retryRequestedAt: now,
+    leaseId: null, leaseUntil: null, updatedAt: now,
+  };
+  const saved = await updateTaskRecord(env, fresh, null, { chatTurn: nextTurn, pendingAction: null, lastError: null, updatedAt: now });
+  registerChatLoopDeps(env, saved.taskId, deps);
+  await scheduleChatTurn(env, saved).catch(() => {});
+  return { ok: true, task: saved, chatTurn: nextTurn };
 }
 
 function providerFor(env, chatTurn, deps) {
@@ -162,10 +281,14 @@ export async function advanceChatTurn(env, task, depsOverride = {}) {
   if (Number(chatTurn.leaseUntil) > now && !depsOverride.force) {
     return { outcome: "leased", task: fresh, rescheduleAt: Number(chatTurn.leaseUntil) + 1 };
   }
+  // Automatic step retry backoff: the alarm lane re-enters at retryAt.
+  if (Number(chatTurn.retryAt) > now && !depsOverride.force) {
+    return { outcome: "retry_wait", task: fresh, rescheduleAt: Number(chatTurn.retryAt) };
+  }
   // Ordinary chat runs synchronously in the request; the alarm is
   // only its crash-recovery path, so give the request first claim.
   const startedMs = Date.parse(chatTurn.startedAt || "") || now;
-  if (chatTurn.mode === "chat" && chatTurn.state === "queued" && now - startedMs < 20000 && !depsOverride.force) {
+  if (chatTurn.mode === "chat" && chatTurn.state === "queued" && !chatTurn.retryRequestedAt && now - startedMs < 20000 && !depsOverride.force) {
     return { outcome: "waiting_sync", task: fresh, rescheduleAt: startedMs + 20000 };
   }
   const deps = { ...registeredDeps(env, fresh.taskId), ...depsOverride };
@@ -180,12 +303,13 @@ export async function advanceChatTurn(env, task, depsOverride = {}) {
     throw error;
   }
   const turn = leased.chatTurn;
+  const budgetStartedMs = (chatTurn.state === "executing" || chatTurn.retryRequestedAt || now - startedMs > 180000) ? now : startedMs;
   const user = turn.user || { userId: leased.userId, actorId: leased.userId, actorType: "user", authnMethod: "cloudflare-access" };
   let captured = null;
   let result;
   try {
     if (leased.status === "CANCELLED") {
-      result = { outcome: "cancelled", kind: "chat", reply: "任务已停止，这一轮没有继续执行。", approvalCard: null, pendingAction: null, modelUsed: turn.modelUsed || null, toolCalls: turn.executedCalls || [], state: { messages: turn.messages || [], executedCalls: turn.executedCalls || [], round: turn.round || 0, generatedFiles: turn.generatedFiles || [], turnStartedMs: startedMs }, step: { round: turn.round || 0, state: "cancelled", model: null, toolCalls: [], result: "task_cancelled", errorClass: "task_cancelled", durationMs: 0, at: new Date().toISOString() } };
+      result = { outcome: "cancelled", kind: "chat", reply: "任务已停止，这一轮没有继续执行。", approvalCard: null, pendingAction: null, modelUsed: turn.modelUsed || null, toolCalls: turn.executedCalls || [], state: { messages: turn.messages || [], executedCalls: turn.executedCalls || [], round: turn.round || 0, generatedFiles: turn.generatedFiles || [], turnStartedMs: budgetStartedMs }, step: { round: turn.round || 0, state: "cancelled", model: null, toolCalls: [], result: "task_cancelled", errorClass: "task_cancelled", durationMs: 0, at: new Date().toISOString() } };
     } else if (turn.mode === "chat") {
       result = await runPlainChatStep(env, leased, turn, deps);
     } else {
@@ -201,9 +325,9 @@ export async function advanceChatTurn(env, task, depsOverride = {}) {
         turnId: turn.turnId, maxRoundsThisStep: 1,
         resume: turn.messages?.length ? {
           messages: turn.messages, executedCalls: turn.executedCalls || [], round: turn.round || 0,
-          generatedFiles: turn.generatedFiles || [], turnStartedMs: startedMs,
+          generatedFiles: turn.generatedFiles || [], turnStartedMs: budgetStartedMs,
           modelUsed: turn.modelUsed || null, narration: turn.narration, turnStartSeq: turn.turnStartSeq,
-        } : { turnStartedMs: startedMs },
+        } : { turnStartedMs: budgetStartedMs },
       });
     }
   } catch (error) {
@@ -211,13 +335,46 @@ export async function advanceChatTurn(env, task, depsOverride = {}) {
     console.error("chat_turn_step_failed", JSON.stringify({ code: failure.machineCode, detail: String(error?.detail || error?.message || error).slice(0, 300), turnId: turn.turnId }));
     result = {
       outcome: "failed", kind: "chat", reply: failure.humanMessage, error: failure.machineCode,
+      providerFailure: isProviderError(error) || /^provider_/.test(failure.machineCode),
+      providerAttempts: Math.max(1, Number(error?.attemptCount) || 1),
       approvalCard: null, pendingAction: null, modelUsed: turn.modelUsed || null,
       toolCalls: error?.chatState?.executedCalls || turn.executedCalls || [],
-      state: error?.chatState || { messages: turn.messages || [], executedCalls: turn.executedCalls || [], round: turn.round || 0, generatedFiles: turn.generatedFiles || [], turnStartedMs: startedMs },
+      state: error?.chatState || { messages: turn.messages || [], executedCalls: turn.executedCalls || [], round: turn.round || 0, generatedFiles: turn.generatedFiles || [], turnStartedMs: budgetStartedMs },
       step: error?.chatStep || { round: turn.round || 0, state: "failed", model: null, toolCalls: [], result: failure.humanMessage, errorClass: failure.machineCode, durationMs: Date.now() - now, at: new Date().toISOString() },
     };
   }
-  const stateByOutcome = { suspended: "planning", awaiting_approval: "awaiting_approval", done: "done", failed: "failed", cancelled: "cancelled" };
+  // Segment 2 failure policy (invariants 5/7): provider rotation
+  // failures count toward the per-round model attempt budget and land
+  // failed with classification + retry entry (never silent retry);
+  // runner step failures auto-retry the same step with exponential
+  // backoff up to the step budget, then land failed the same way.
+  const maxModelAttempts = limitOf(env, turn, "CHAT_TURN_MAX_MODEL_ATTEMPTS", "maxModelAttempts", 8);
+  const maxStepRetries = limitOf(env, turn, "CHAT_TURN_MAX_STEP_RETRIES", "maxStepRetries", 3);
+  let attempt = turn.attempt || 0, stepAttempts = turn.stepAttempts || 0, retryAt = null, autoRetry = false;
+  if (result.outcome === "failed") {
+    const errorClass = result.step?.errorClass || result.error || "step_failed";
+    const providerFailure = Boolean(result.providerFailure) || /^provider_/.test(String(errorClass));
+    if (providerFailure) {
+      attempt += Math.max(1, Number(result.providerAttempts) || 1);
+      if (attempt >= maxModelAttempts) {
+        result = { ...result, error: "model_attempt_limit_exceeded",
+          reply: "模型轮换重试已达上限（本轮已尝试 " + attempt + " 次，上限 " + maxModelAttempts + " 次；失败分类：" + errorClass + "），这一轮停在失败步、已完成的工具调用不会重跑。点重试可从失败步续跑。" };
+        if (result.step) result.step = { ...result.step, errorClass: "model_attempt_limit_exceeded" };
+      }
+    } else if (errorClass !== "turn_budget_exceeded" && stepAttempts < maxStepRetries) {
+      autoRetry = true;
+      stepAttempts += 1;
+      const baseMs = Math.max(1, Number(env?.CHAT_TURN_RETRY_BASE_MS) || 1000);
+      retryAt = Date.now() + Math.min(30000, baseMs * 2 ** (stepAttempts - 1));
+      result = { ...result, outcome: "retry_scheduled", retryAt, stepAttempts,
+        step: result.step ? { ...result.step, state: "failed", errorClass, retryAttempt: stepAttempts, retryAt } : result.step };
+    } else if (errorClass !== "turn_budget_exceeded" && stepAttempts > 0) {
+      result = { ...result, reply: (result.reply || "这一步失败了。") + "（自动重试 " + stepAttempts + " 次仍失败，分类：" + errorClass + "；点重试可从失败步续跑，已完成的工具调用不会重跑。）" };
+    }
+  } else if (["suspended", "awaiting_approval", "done"].includes(result.outcome)) {
+    attempt = 0; stepAttempts = 0;
+  }
+  const stateByOutcome = { suspended: "planning", retry_scheduled: "planning", awaiting_approval: "awaiting_approval", done: "done", failed: "failed", cancelled: "cancelled" };
   const nextState = stateByOutcome[result.outcome] || "failed";
   const terminal = isChatTurnTerminal(nextState) || nextState === "awaiting_approval";
   const pendingAction = result.outcome === "suspended" ? (leased.pendingAction || null)
@@ -231,7 +388,11 @@ export async function advanceChatTurn(env, task, depsOverride = {}) {
     narration: result.state?.narration ?? turn.narration ?? null,
     turnStartSeq: result.state?.turnStartSeq ?? turn.turnStartSeq ?? null,
     reply: terminal ? (result.reply || "") : (turn.reply || null),
-    error: result.error || null, modelUsed: result.modelUsed || turn.modelUsed || null,
+    error: nextState === "failed" ? (result.error || null) : null, modelUsed: result.modelUsed || turn.modelUsed || null,
+    attempt, maxModelAttempts, stepAttempts, maxStepRetries, retryAt,
+    failedStep: nextState === "failed"
+      ? { round: result.step?.round ?? turn.round ?? 0, state: result.step?.state || "model_turn", errorClass: result.step?.errorClass || result.error || "step_failed", attempt, stepAttempts, at: new Date().toISOString() }
+      : (autoRetry ? (turn.failedStep || null) : null),
     pendingAction, leaseId: null, leaseUntil: null, updatedAt: new Date().toISOString(),
   };
   let messages = leased.messages || [];
@@ -269,9 +430,9 @@ export async function advanceChatTurn(env, task, depsOverride = {}) {
     clearDeps(env, saved.taskId);
     await emitTurnFinished(env, saved, nextTurn, { ...result, pendingAction });
   } else {
-    await scheduleChatTurn(env, saved).catch(() => {});
+    await scheduleChatTurn(env, saved, retryAt ? Math.max(1, retryAt - Date.now()) : 0).catch(() => {});
   }
-  return { ...result, kind: resultKindFor(turn, result.outcome, result.kind), pendingAction, task: saved, chatTurn: nextTurn };
+  return { ...result, ...(nextState === "failed" ? { retryable: true, failedStep: nextTurn.failedStep } : {}), kind: resultKindFor(turn, result.outcome, result.kind), pendingAction, task: saved, chatTurn: nextTurn };
 }
 
 // Crash-recovery for an ordinary chat turn whose request died: same
@@ -301,4 +462,4 @@ async function runPlainChatStep(env, task, turn, deps) {
   };
 }
 
-// source_sha alignment 2026-12-28 persistent-loop-stage1
+// source_sha alignment 2026-12-28 persistent-loop-stage2

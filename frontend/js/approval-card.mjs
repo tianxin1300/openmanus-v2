@@ -225,9 +225,20 @@ export function createApprovalDecisionHandler({ card, taskId, targetRepo, api, w
       if (decision === "approve") workSummary.settleApproval(taskId, { turnId });
       throw new Error(res.reply || "这次没执行成功，可以再点一次批准重试。");
     }
+    // One-line summary keeps the card's timeline position; the final
+    // result renders after it once chat.turn.finished lands (segment
+    // 2: resumed model turns report in the next round, explicit turns
+    // settle from the snapshot). Interim execution replies never
+    // render as the final message.
     resolveApprovalCardElement(cardEl, badgeEl, actionsEl, res.decision === "approve" ? "approved" : "rejected", approvalCard);
     if (!isCurrent()) return;
     if (res.task) workSummary.track(res.task, { resubscribe: true });
-    onResolved?.({ ...res, turnId: res.turnId || res.task?.lastTurnId || turnId, decision });
+    let final = res;
+    if ((res.resumed || res.chatTurnState) && typeof api.waitChatTurn === "function") {
+      final = { ...res, ...(await api.waitChatTurn({ repo: targetRepo, threadId: taskId, turnId: res.turnId || turnId, task: res.task || null, onStreamEvent: (event) => workSummary.event?.(taskId, event) })) };
+      if (!isCurrent()) return;
+      if (final.task) workSummary.track(final.task, { resubscribe: true });
+    }
+    onResolved?.({ ...final, turnId: final.turnId || final.task?.lastTurnId || turnId, decision });
   };
 }

@@ -22,7 +22,7 @@ import {
   clearFinishedTasks,
   requestDeploy,
 } from "./orchestrator/tasks.mjs";
-import { decideTaskApproval } from "./orchestrator/approval-decision.mjs";
+import { decideTaskApproval, retryTaskChatTurn } from "./orchestrator/approval-decision.mjs";
 import { handleMcpTaskStatus } from "./orchestrator/mcp-task-status.mjs";
 import { handleWriteLoopSelfCheck, SELF_CHECK_PATH } from "./orchestrator/self-check.mjs";
 import { handleModelProbe, MODEL_PROBE_PATH } from "./orchestrator/model-probe-endpoint.mjs";
@@ -129,6 +129,9 @@ export default {
       }
       if (parts[0] === "api" && parts[1] === "tasks" && parts[2] && parts.length === 5 && parts[3] === "audit" && parts[4] === "recover" && request.method === "POST") {
         return await recoverAudit(parts[2], url, env, principal);
+      }
+      if (parts[0] === "api" && parts[1] === "tasks" && parts[2] && parts.length === 5 && parts[3] === "chat-turn" && parts[4] === "retry" && request.method === "POST") {
+        return await retryTaskChatTurn(parts[2], request, url, env, principal);
       }
       if (parts[0] === "api" && parts[1] === "tasks" && parts[2] && parts.length <= 4) {
         const [id, action] = parts.slice(2);

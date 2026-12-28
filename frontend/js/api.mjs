@@ -172,6 +172,7 @@ function finishedDataFromTask(task, turnId) {
     modelUsed: turn.modelUsed || task.modelUsed || null,
     kind: turn.resultKindBase === "running" ? (turn.state === "awaiting_approval" ? "running_clarify" : "running_chat") : (turn.state === "awaiting_approval" ? "clarify" : "chat"),
     generatedFiles: turn.generatedFiles || [], error: turn.error || undefined,
+    retryable: turn.state === "failed", failedStep: turn.failedStep || null,
     toolCallCount: (turn.executedCalls || []).length,
   };
 }
@@ -180,6 +181,9 @@ function finishedDataFromTask(task, turnId) {
 // polling the task record is the fallback that cannot lose the finish.
 export function createChatTurnWaiter({ repo, threadId, turnId, afterSeq = 0, onStreamEvent, onStreamWarning, pollMs = 1500, fetchTask, EventSourceImpl } = {}) {
   let source = null, lastSeq = Number.isSafeInteger(afterSeq) && afterSeq > 0 ? afterSeq : 0;
+  // A text approval resumes the ORIGINAL turn under a new message
+  // turnId; wait() rebinds the expected finished turnId to queued's.
+  let expectedTurnId = turnId || null;
   let settled = false, resolveFinished = null, reconnectTimer = null, warned = false;
   const finished = new Promise((resolve) => { resolveFinished = resolve; });
   const settle = (data) => { if (!settled && data) { settled = true; resolveFinished(data); } };
@@ -194,7 +198,7 @@ export function createChatTurnWaiter({ repo, threadId, turnId, afterSeq = 0, onS
         const event = JSON.parse(messageEvent.data);
         if (Number.isSafeInteger(event.seq)) lastSeq = Math.max(lastSeq, event.seq);
         onStreamEvent?.(event);
-        if (event.type === "chat.turn.finished" && (!turnId || event.data?.turnId === turnId)) settle(event.data);
+        if (event.type === "chat.turn.finished" && (!expectedTurnId || event.data?.turnId === expectedTurnId)) settle(event.data);
       } catch {}
     });
     source.addEventListener("end", () => { if (settled) close(); });
@@ -215,6 +219,7 @@ export function createChatTurnWaiter({ repo, threadId, turnId, afterSeq = 0, onS
     source = null;
   }
   async function wait(queued) {
+    if (queued?.turnId) expectedTurnId = queued.turnId;
     const pollId = queued?.taskId || queued?.threadId || threadId;
     const loadTask = fetchTask || ((id) => request("/api/tasks/" + encodeURIComponent(id) + "?repo=" + encodeURIComponent(repo)));
     let polling = true;
@@ -223,7 +228,7 @@ export function createChatTurnWaiter({ repo, threadId, turnId, afterSeq = 0, onS
         await new Promise((r) => { const t = setTimeout(r, pollMs); t?.unref?.(); });
         if (!polling || settled) break;
         const task = await loadTask(pollId).catch(() => null);
-        const data = finishedDataFromTask(task, turnId || queued?.turnId);
+        const data = finishedDataFromTask(task, queued?.turnId || turnId);
         if (data) { settle(data); break; }
       }
     })();
@@ -246,6 +251,19 @@ export async function resumeActiveChatTurn({ task, repo, afterSeq = 0, onStreamE
     const result = await waiter.wait({ kind: "queued_task", threadId: task.taskId, taskId: task.taskId, turnId: turn.turnId, task });
     if (!isCurrent || isCurrent()) onResult?.(result);
     return result;
+  } finally { waiter.close(); }
+}
+
+// Approval decision follow-up (segment 2): keep the subscription
+// open until this turn's chat.turn.finished, then render the final
+// reply. A settled explicit turn settles from its snapshot at once.
+export async function waitChatTurn({ repo, threadId, turnId, task = null, afterSeq = 0, onStreamEvent, onStreamWarning, pollMs } = {}) {
+  const settled = finishedDataFromTask(task, turnId);
+  if (settled) return chatTurnFinishedResult({ threadId, taskId: threadId, turnId, task }, settled, task);
+  const waiter = createChatTurnWaiter({ repo, threadId, turnId, afterSeq, onStreamEvent, onStreamWarning, pollMs });
+  waiter.open();
+  try {
+    return await waiter.wait({ kind: "queued_task", threadId, taskId: threadId, turnId, task });
   } finally { waiter.close(); }
 }
 
@@ -365,6 +383,19 @@ export const api = {
       signal: AbortSignal.timeout(360000),
       body: JSON.stringify(payload || {}),
     }),
+  // Failed-turn retry from the failed step: POST re-queues the same
+  // turnId, then the waiter collects its chat.turn.finished.
+  retryChatTurn: async (id, repo, { turnId = null, onStreamEvent, onStreamWarning } = {}) => {
+    const waiter = createChatTurnWaiter({ repo, threadId: id, turnId, onStreamEvent, onStreamWarning });
+    waiter.open();
+    try {
+      const queued = await request("/api/tasks/" + encodeURIComponent(id) + "/chat-turn/retry?repo=" + encodeURIComponent(repo), {
+        method: "POST", body: JSON.stringify({ turnId }),
+      });
+      if (queued?.kind !== "queued_task") return queued;
+      return await waiter.wait(queued);
+    } finally { waiter.close(); }
+  },
   deploy: (id, repo) =>
     request("/api/tasks/" + encodeURIComponent(id) + "/deploy?repo=" + encodeURIComponent(repo), {
       method: "POST",

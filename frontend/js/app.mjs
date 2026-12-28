@@ -16,15 +16,14 @@ import { createApprovalCardElement, createApprovalDecisionHandler, mountResolved
     onResolved: (res) => {
       if (res.boundPrCleared || res.boundPr?.state === "closed") { boundPr = null; if (currentTask?.pr) currentTask.pr = null; } else if (res.boundPr) boundPr = res.boundPr;
       if (res.task) activeChatThread = res.task; syncThreadBindingBar();
-      if (res.reply) addMessage("assistant", res.reply, { modelUsed: res.modelUsed, turnId: res.turnId || undefined, at: messageAtFromResult(res) || undefined });
+      if (res.reply) addMessage("assistant", res.reply, { modelUsed: res.modelUsed, turnId: res.turnId || undefined, at: messageAtFromResult(res) || undefined, ...(res.state === "failed" ? { failedTurn: { taskId, repo: targetRepo, turnId: res.turnId } } : {}) });
     },
   }) }); if (card.actionId) el.dataset.actionId = String(card.actionId);
   conv.append(el); conv.scrollTop = conv.scrollHeight;
 }
-import { isChatThread, syncThreadUrl, restoreTaskThread, notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove, runTaskDeploy, runAuditRecover, renderConversationLoadError, showToast } from "./task-actions.mjs";
+import { isChatThread, syncThreadUrl, restoreTaskThread, notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove, runTaskDeploy, runAuditRecover, renderConversationLoadError, showToast, createChatTurnRetryHandler } from "./task-actions.mjs";
 const $ = (s) => document.querySelector(s);
 const homeViewEl = $("#home-view"); const chatViewEl = $("#chat-view"); const panel = $("#progress-panel"); const input = $("#message"); const sendBtn = $("#send"); const approveBtn = $("#approve-task"); const approveCancelBtn = $("#approve-cancel"); const deployBtn = $("#deploy-task"); const approvalModeBtn = $("#approval-mode-btn"); const approvalModeMenu = $("#approval-mode-menu"); const homeApprovalBtn = $("#home-approval-mode-btn"); const homeApprovalMenu = $("#home-approval-mode-menu"); const attachmentChipsEl = $("#attachment-chips"); const homeAttachmentChipsEl = $("#home-attachment-chips"); const homeInput = $("#home-message"); const homeSendBtn = $("#home-send"); const topbarTitleEl = $("#topbar-title"); const topbarDotEl = $("#topbar-dot");
-
 let currentTask = null; let activeChatThreadId = null; let activeChatThread = null, rootThreadId = null, lastWorkTaskId = null, boundBranch = "", boundPr = null, boundBranchState = "none";
 const getActiveThread = () => currentTask || activeChatThread; let lastDiffData = null;
 let sending = false; let conversationLoading = false; let expanded = false;
@@ -113,6 +112,7 @@ function buildMessage(role, text, meta = {}) {
       if (currentTask && (isTerminalStatus(currentTask.status) || currentTask.status === "AWAITING_APPROVAL")) currentTask = null;
       input.value = promptText; $("#composer").requestSubmit();
     },
+    onRetryTurn: (failedTurn) => createChatTurnRetryHandler({ api, addMessage, renderApprovalCard, isCurrent: epochGuard(), onTask: (task) => { activeChatThread = task; workSummary.refresh(task); } })(failedTurn),
     onOpenDiffFile: (file, allFiles) => {
       const diffPayload = lastDiffData?.diff?.length ? lastDiffData : { branch: currentTask?.branch || "main", headSha: currentTask?.headSha || "", diff: allFiles };
       fileViewer.openReview(diffPayload, { focusPath: file.path, mode: "diff" });
@@ -373,7 +373,7 @@ async function runPrompt(text, explicitRepo, queuedItem = null) {
       syncThreadBindingBar();
       renderIdleProgress(panel);
       if (!selectedModel.provider && result.modelUsed?.model) menus.renderModelLabel(result.modelUsed);
-      const msgEl = enhanceAssistantMessage(addMessage("assistant", result.reply || result.question || "", { modelUsed: result.modelUsed, retryText: text, turnId, at: messageAtFromResult(result, turnId) || undefined }), result.generatedFiles);
+      const msgEl = enhanceAssistantMessage(addMessage("assistant", result.reply || result.question || "", { modelUsed: result.modelUsed, retryText: text, turnId, at: messageAtFromResult(result, turnId) || undefined, ...((result.state === "failed" || result.retryable) ? { failedTurn: { taskId: result.threadId || conversationId, repo: targetRepo, turnId } } : {}) }), result.generatedFiles);
       if (isTaskTurn && workSummary.hasWork(conversationId)) { const host = workSummary.createHost(conversationId); msgEl.querySelector?.(".msg-body")?.before?.(host); }
       if (result.approvalCard?.status === "pending") renderApprovalCard(result.approvalCard, targetRepo, result.threadId || result.task?.taskId);
     } else if (!activeTaskId) {

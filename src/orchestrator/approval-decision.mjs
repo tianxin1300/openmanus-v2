@@ -11,7 +11,7 @@ import { upsertTurnMessage } from "./turn-messages.mjs";
 import { verifyApprovalBinding } from "./approval-binding.mjs";
 import { resolveApprovalCard } from "./approval-card.mjs";
 import { mcpCardWrites } from "./write-batch.mjs";
-import { chatTurnDecisionPatch } from "./chat-loop-runner.mjs";
+import { afterApprovalDecision, chatTurnDecisionPatch, retryChatTurn, willResumeAfterApproval } from "./chat-loop-runner.mjs";
 
 export async function decideTaskApproval(id, request, url, env, user, options = {}) {
   const r = await owned(id, url, env, user, "task:approve");
@@ -37,21 +37,39 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
   }
   const baseCard = pendingAction.approvalCard || null;
   const turnId = task.lastTurnId || pendingAction.knownParams?.turnId || null;
-  const persistDecision = async ({ reply, kind = "chat", thread, modelUsed = null, pendingAction: nextPending = null, boundPr, boundBranch }) => {
+  // Segment 2: every decision settles through chatTurnDecisionPatch
+  // (tool result appended, executing-resume or done) and
+  // afterApprovalDecision (schedule report round / emit finished).
+  let decisionFields = {};
+  const decisionDeps = { provider: options.provider, listSpecs: options.listSpecs, callTool: options.callTool, executeWorkspace: options.executeWorkspace, runnerDispatch: options.runnerDispatch };
+  const persistDecision = async ({ reply, kind = "chat", thread, modelUsed = null, pendingAction: nextPending = null, boundPr, boundBranch, decision = "approved", execution = null }) => {
     const now = new Date().toISOString();
     const target = thread || task;
-    // Same turn as the approval card: upsert replaces the clarify copy
-    // instead of appending a second assistant message for the turn.
-    const messages = upsertTurnMessage(target.messages || [], { role: "assistant", content: reply, kind, modelUsed, ...(turnId ? { turnId } : {}), deliveryState: "synced", at: now });
+    const resume = willResumeAfterApproval(target, nextPending);
+    // Resumed turns keep the clarify copy until the report round's
+    // final reply replaces it; settled turns upsert the final reply
+    // under the same turnId (one assistant message per turn).
+    const messages = resume ? (target.messages || [])
+      : upsertTurnMessage(target.messages || [], { role: "assistant", content: reply, kind, modelUsed, ...(turnId ? { turnId } : {}), deliveryState: "synced", at: now });
     const patch = {
       messages,
       pendingAction: nextPending,
-      ...chatTurnDecisionPatch(target, reply, nextPending),
+      ...chatTurnDecisionPatch(target, {
+        decision, reply, pendingAction: nextPending,
+        ok: execution?.ok ?? (decision === "approved"),
+        toolName: execution?.toolName || pendingAction.knownParams?.toolName || "workspace_exec",
+        toolCallIds: pendingAction.knownParams?.toolCallIds || [pendingAction.knownParams?.toolCallId].filter(Boolean),
+        branch: execution?.branch || boundBranch || pendingAction.knownParams?.branch || null,
+        afterSha: execution?.afterSha || null, changedPaths: execution?.changedPaths || [],
+        ...(execution?.result ? { result: execution.result } : {}),
+      }),
       ...(boundPr !== undefined ? { boundPr } : {}),
       ...(boundBranch !== undefined ? { boundBranch } : {}),
       updatedAt: now,
     };
-    return updateTaskRecord(env, target, null, patch);
+    const saved = await updateTaskRecord(env, target, null, patch);
+    decisionFields = await afterApprovalDecision(env, saved, { reply, kind, deps: decisionDeps });
+    return saved;
   };
 
   const emitResolved = async (decisionValue, branch, commands, tool) => {
@@ -66,7 +84,7 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
     )));
     const reply = "已拒绝执行「" + toolLabel + "」，未对仓库或 PR 做任何修改。";
     const resolvedCard = resolveApprovalCard(baseCard, "rejected");
-    const saved = await persistDecision({ reply, kind: "chat", pendingAction: null });
+    const saved = await persistDecision({ reply, kind: "chat", pendingAction: null, decision: "rejected" });
     await emitResolved("rejected", pendingAction.knownParams?.branch || task.branch || task.boundBranch || null, pendingAction.knownParams?.commands || [], pendingAction.knownParams?.toolName);
     return json({
       kind: "chat",
@@ -76,6 +94,7 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
       approvalCard: resolvedCard,
       pendingAction: null,
       pendingActionCleared: true,
+      ...decisionFields,
       threadId: saved.taskId,
       repo: saved.repo,
       task: saved,
@@ -101,6 +120,7 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
       });
     } catch { provider = null; }
   }
+  if (provider && !decisionDeps.provider) decisionDeps.provider = provider;
 
   if (pendingAction.actionType === "mcp_write_approval") {
     // Invariant 3: MCP writes are approval-bound too. Legacy cards
@@ -114,9 +134,9 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
       });
       if (!check.ok) {
         const reply = "批准的内容和现在要执行的不一致（" + check.reasons.join("；") + "），整批已拒绝、没有执行。请重新发起，核对新审批卡后再批准。";
-        const saved = await persistDecision({ reply, kind: "chat", pendingAction: null });
+        const saved = await persistDecision({ reply, kind: "chat", pendingAction: null, decision: "void" });
         await emitResolved("void", kp.branch || task.branch || null, [], kp.toolName);
-        return json({ kind: "chat", ok: false, execStatus: 409, decision: "approve", reply, approvalCard: resolveApprovalCard(baseCard, "void"), pendingAction: null, pendingActionCleared: true, threadId: saved.taskId, repo: saved.repo, task: saved, hasEvents: false });
+        return json({ kind: "chat", ok: false, execStatus: 409, decision: "approve", reply, approvalCard: resolveApprovalCard(baseCard, "void"), pendingAction: null, pendingActionCleared: true, ...decisionFields, threadId: saved.taskId, repo: saved.repo, task: saved, hasEvents: false });
       }
     }
     const mcpRes = await executeApprovedMcpWrite({
@@ -130,9 +150,11 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
       boundPayload: { approvalCard: resolveApprovalCard(baseCard, "approved"), decision: "approve" },
       persist: persistDecision,
       callTool: options.callTool,
+      deferReport: willResumeAfterApproval(task, null),
     });
     await emitResolved("approved", pendingAction.knownParams?.branch || task.branch || null, [], pendingAction.knownParams?.toolName);
-    return mcpRes;
+    const mcpBody = await mcpRes.clone().json().catch(() => ({}));
+    return json({ ...mcpBody, ...decisionFields }, mcpRes.status);
   }
 
   if (pendingAction.actionType === "command_confirmation") {
@@ -155,9 +177,9 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
     });
     if (!bindingCheck.ok) {
       const reply = "批准的内容和现在要执行的不一致（" + bindingCheck.reasons.join("；") + "），整批已拒绝、没有执行任何命令。请重新发起写批，核对新审批卡后再批准。";
-      const saved = await persistDecision({ reply, kind: "chat", pendingAction: null });
+      const saved = await persistDecision({ reply, kind: "chat", pendingAction: null, decision: "void" });
       await emitResolved("void", branch, commands);
-      return json({ kind: "chat", ok: false, execStatus: 409, decision: "approve", reply, approvalCard: resolveApprovalCard(baseCard, "void"), pendingAction: null, pendingActionCleared: true, threadId: saved.taskId, repo: saved.repo, task: saved, hasEvents: false });
+      return json({ kind: "chat", ok: false, execStatus: 409, decision: "approve", reply, approvalCard: resolveApprovalCard(baseCard, "void"), pendingAction: null, pendingActionCleared: true, ...decisionFields, threadId: saved.taskId, repo: saved.repo, task: saved, hasEvents: false });
     }
     const startedMs = Date.now();
     await emitThreadEvents(env, task, toolCallIds.flatMap((id) => [
@@ -166,7 +188,7 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
     ]));
     const execResult = await executeConfirmedCommand({
       env, user, repo: r.repo, task, commands, patchBlobSha, fileWrites, source, callTool: options.callTool, timeoutMs, toolCallId, branch, provider, principal: actor(user),
-      executeWorkspace: options.executeWorkspace,
+      executeWorkspace: options.executeWorkspace, deferReport: willResumeAfterApproval(task, null),
       ...(options.ensureWriteBranch ? { ensureWriteBranchImpl: options.ensureWriteBranch } : {}),
     });
     patchBlobSha = execResult.patchBlobSha || patchBlobSha;
@@ -179,7 +201,9 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
     // batch validation): keep the same pendingAction so the card can
     // be retried instead of dying on a transient failure.
     const retryable = Boolean(execResult.retryable);
-    const saved = await persistDecision({ reply: execResult.reply, kind: execResult.kind || "chat", thread: refreshed, pendingAction: retryable ? pendingAction : null, ...(exec?.ok ? { boundBranch: branch } : {}) });
+    const saved = await persistDecision({ reply: execResult.reply, kind: execResult.kind || "chat", thread: refreshed, pendingAction: retryable ? pendingAction : null, ...(exec?.ok ? { boundBranch: branch } : {}),
+      execution: { ok: execResult.status < 400, toolName: "workspace_exec", branch, afterSha: exec?.after_sha || null, changedPaths: exec?.changed_paths || [],
+        result: { ok: execResult.status < 400, decision: "approved", branch, after_sha: exec?.after_sha || null, before_sha: exec?.before_sha || null, changed_paths: exec?.changed_paths || [], commands, output: outputLines.join("\n").slice(0, 4000), message: execResult.reply } } });
     {
       const callId = exec?.tool_call_id || toolCallId || ("cmd-" + crypto.randomUUID().slice(0, 8));
       await appendTaskEvents(env, saved, [
@@ -203,6 +227,7 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
       approvalCard: retryable ? baseCard : resolveApprovalCard(baseCard, "approved"),
       pendingAction: retryable ? pendingAction : null,
       pendingActionCleared: !retryable,
+      ...decisionFields,
       ...(exec ? { commandExecution: { status: exec.status, runId: exec.run_id, runUrl: exec.run_url, branch, afterSha: exec.after_sha || null, ...(patchBlobSha ? { patchBlobSha } : {}), changedPaths: exec.changed_paths || [], output: outputLines.join("\n") } } : {}),
       threadId: saved.taskId,
       repo: saved.repo,
@@ -212,4 +237,25 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
   }
 
   return json({ error: "unsupported_approval_action", message: "当前待办类型不支持卡片审批。" }, 400);
+}
+
+// POST /api/tasks/:id/chat-turn/retry — resume a failed chatTurn from
+// its failed step (segment 2). Completed tool calls never re-run;
+// the chat alarm advances the re-queued turn and the frontend waiter
+// collects chat.turn.finished for the same turnId.
+export async function retryTaskChatTurn(id, request, url, env, user, options = {}) {
+  const r = await owned(id, url, env, user, "task:advance");
+  if (r.error) return r.error;
+  if (!authorize(user, "audit:append", r.resource).allowed) {
+    return json({ error: "policy_denied", message: "当前账号没有记录任务操作的权限，任务未被修改。" }, 403);
+  }
+  const body = await readJson(request).catch(() => ({}));
+  const result = await retryChatTurn(env, r.task, {
+    turnId: body?.turnId || null,
+    deps: { provider: options.provider, listSpecs: options.listSpecs, callTool: options.callTool, executeWorkspace: options.executeWorkspace, runnerDispatch: options.runnerDispatch },
+  });
+  if (!result.ok) {
+    return json({ error: result.error, message: result.error === "task_cancelled" ? "任务已停止，这一轮不能重试；发新消息就能开始下一轮。" : "这一轮不在失败状态，没有可重试的失败步。", task: result.task }, 409);
+  }
+  return json({ kind: "queued_task", threadId: id, taskId: id, turnId: result.chatTurn.turnId, chatTurnState: result.chatTurn.state, task: result.task, repo: r.repo }, 202);
 }

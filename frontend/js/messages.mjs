@@ -101,7 +101,7 @@ export function createWelcomeElement() {
   return welcome;
 }
 
-export function createMessageElement({ role, text, meta = {}, fallbackPrompt = "", onRetry, onOpenDiffFile, onOpenFilePath, knownRepos = [], repo = "", prStatuses = {} }) {
+export function createMessageElement({ role, text, meta = {}, fallbackPrompt = "", onRetry, onRetryTurn, onOpenDiffFile, onOpenFilePath, knownRepos = [], repo = "", prStatuses = {} }) {
   const raw = String(text ?? "");
   const wrap = document.createElement("article");
   wrap.className = "message " + role;
@@ -166,11 +166,21 @@ export function createMessageElement({ role, text, meta = {}, fallbackPrompt = "
 
   const retryBtn = document.createElement("button");
   retryBtn.type = "button";
-  retryBtn.className = "msg-icon-btn";
-  retryBtn.title = "重试";
-  retryBtn.setAttribute("aria-label", "重试");
-  retryBtn.append(createIcon("refresh", 13));
-  retryBtn.addEventListener("click", () => {
+  // Segment 2: a failed chatTurn retries from its failed step via
+  // the server entry (completed tools never re-run), never by
+  // resending the prompt text as a fresh turn.
+  const failedTurn = role === "assistant" ? meta.failedTurn : null;
+  retryBtn.className = failedTurn ? "msg-retry-turn-btn" : "msg-icon-btn";
+  retryBtn.title = failedTurn ? "从失败步重试" : "重试";
+  retryBtn.setAttribute("aria-label", failedTurn ? "从失败步重试" : "重试");
+  if (failedTurn) retryBtn.textContent = "从失败步重试";
+  else retryBtn.append(createIcon("refresh", 13));
+  retryBtn.addEventListener("click", async () => {
+    if (failedTurn && onRetryTurn) {
+      retryBtn.disabled = true;
+      try { await onRetryTurn(failedTurn); } finally { retryBtn.disabled = false; }
+      return;
+    }
     const promptText = role === "user" ? raw : (meta.retryText || fallbackPrompt);
     if (promptText) onRetry?.(promptText);
   });

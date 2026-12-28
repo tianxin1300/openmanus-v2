@@ -176,6 +176,9 @@ export function restoreTaskThread({ task, notifiedStates, addMessage, api, onDif
       const isLastAssistant = idx === lastAssistantIdx;
       const meta = { at: msg.at, turnId: msg.turnId, restored: true };
       if (msg.role === "assistant" && msg.modelUsed) meta.modelUsed = msg.modelUsed;
+      if (isLastAssistant && task.chatTurn?.state === "failed" && msg.turnId === task.chatTurn.turnId) {
+        meta.failedTurn = { taskId: task.taskId, repo: task.repo, turnId: task.chatTurn.turnId };
+      }
       if (isLastAssistant) {
         meta.retryText = task.instruction;
         meta.prStatuses = prStatuses;
@@ -382,4 +385,27 @@ export function renderConversationLoadError(error, { targetRepo, clearStoredConv
   button.type = "button"; button.className = "secondary-btn"; button.textContent = "重试读取";
   button.addEventListener("click", retry);
   if (appendNode) appendNode(button); else conversation.append(button);
+}
+
+// Segment 2 failed-turn retry: POST the retry entry, wait for the
+// same turnId's chat.turn.finished, render the final reply (or the
+// next approval card) — never resend the prompt as a new turn.
+export function createChatTurnRetryHandler({ api, addMessage, renderApprovalCard, isCurrent = () => true, onTask } = {}) {
+  return async (failedTurn) => {
+    if (!failedTurn?.taskId || !failedTurn?.repo) return;
+    try {
+      const result = await api.retryChatTurn(failedTurn.taskId, failedTurn.repo, { turnId: failedTurn.turnId || null });
+      if (!isCurrent()) return;
+      if (result?.task) onTask?.(result.task);
+      if (result?.reply) {
+        addMessage("assistant", result.reply, {
+          modelUsed: result.modelUsed, turnId: result.turnId || failedTurn.turnId || undefined,
+          ...(result.state === "failed" ? { failedTurn } : {}),
+        });
+      }
+      if (result?.approvalCard?.status === "pending") renderApprovalCard?.(result.approvalCard, failedTurn.repo, failedTurn.taskId);
+    } catch (error) {
+      if (isCurrent()) addMessage("assistant", error.message, { failedTurn, turnId: failedTurn.turnId || undefined });
+    }
+  };
 }
