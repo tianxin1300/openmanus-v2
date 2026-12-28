@@ -8,6 +8,9 @@ import { createDeltaQueue } from "./delta-queue.mjs";
 import { humanizeToolError, isProviderError } from "./humanize-error.mjs";
 import { upsertTurnMessage } from "./turn-messages.mjs";
 import { taskBudget, budgetUsage, budgetExceeded, budgetExceededReply, foldBudgetSegment, openBudgetSegment } from "./task-budget.mjs"; import { humanizeToolNamesInText } from "./write-report.mjs";
+import { flatTimingFields, finishTurnTiming, newTurnTiming, normalizeTurnTiming, parkTurnTiming, reopenTurnTiming } from "./turn-timing.mjs";
+import { chatTurnDecisionPatch, isExplicitTemplateTurn, runApprovedExecutionStep, willResumeAfterApproval } from "./approval-execution.mjs";
+export { chatTurnDecisionPatch, isExplicitTemplateTurn, willResumeAfterApproval };
 
 export { isChatTurnActive, isChatTurnTerminal };
 
@@ -33,7 +36,8 @@ export function buildChatTurn({
     rotateKeysOn429: rotateKeysOn429 !== false, attachments,
     user: user ? { userId: user.userId, actorId: user.actorId || user.userId, actorType: user.actorType || "user", authnMethod: user.authnMethod || "cloudflare-access" } : null,
     messages: [], executedCalls: [], generatedFiles: [], narration: null, turnStartSeq: null,
-    startedAt, updatedAt: startedAt, reply: null, error: null, modelUsed: null, pendingAction: null,
+    startedAt, updatedAt: startedAt, reply: null, error: null, modelUsed: null, pendingAction: null, approvedExecution: null,
+    timing: newTurnTiming(Date.parse(startedAt) || Date.now(), state),
     // Segment 2 budgets: model attempts per round (provider rotation
     // failures accumulate across manual retries) and automatic runner
     // step retries; failedStep is the durable resume point.
@@ -82,7 +86,8 @@ function turnMetaPatch(turnMeta = {}, boundPrOverride = undefined) {
 // schedule the chat alarm, return the saved record. No model call,
 // no tool mount happens in the request.
 export async function enqueueChatTurn({ env, existing = null, createBase = null, chatTurn: inputTurn, deps = {}, recordPatch = {} }) {
-  const chatTurn = inputTurn.turnId ? inputTurn : { ...inputTurn, turnId: crypto.randomUUID() };
+  const withId = inputTurn.turnId ? inputTurn : { ...inputTurn, turnId: crypto.randomUUID() };
+  const chatTurn = { ...withId, timing: normalizeTurnTiming(withId, Date.parse(withId.startedAt || "") || Date.now()) };
   // Idempotent enqueue: same turnId already past queued (alarm step
   // in flight) is never overwritten back to queued (11:33 death).
   if (existing?.chatTurn?.turnId === chatTurn.turnId && existing.chatTurn.state !== "queued") {
@@ -104,7 +109,7 @@ export async function enqueueChatTurn({ env, existing = null, createBase = null,
     : await createTaskRecord(env, { ...createBase, ...patch });
   registerChatLoopDeps(env, saved.taskId, deps);
   // First intermediate event, emitted at enqueue so a subscriber that opened before the POST sees motion within 2s (12:25).
-  await appendTaskEvents(env, saved, [{ type: "turn.stage", data: { turnId: chatTurn.turnId, stage: "queued", label: "已入队，正在启动", elapsedMs: 0 } }]).catch(() => {});
+  await appendTaskEvents(env, saved, [{ type: "turn.stage", data: { turnId: chatTurn.turnId, stage: "queued", label: "已入队，正在启动", elapsedMs: 0, ...flatTimingFields(chatTurn) } }]).catch(() => {});
   await scheduleChatTurn(env, saved).catch(() => {});
   return saved;
 }
@@ -116,9 +121,11 @@ async function emitTurnFinished(env, task, chatTurn, result) {
   await appendTaskEvents(env, task, [{
     type: "chat.turn.finished",
     data: {
-      turnId: chatTurn.turnId, state: chatTurn.state, reply: result.reply || "",
+      turnId: chatTurn.turnId, state: chatTurn.state,
+      reply: chatTurn.state === "awaiting_approval" ? "" : (result.reply || ""),
       approvalCard: result.approvalCard || null, pendingAction: result.pendingAction || null,
       modelUsed: result.modelUsed || null, kind: resultKindFor(chatTurn, result.outcome, result.kind),
+      ...flatTimingFields(chatTurn),
       ...(result.error ? { error: result.error } : {}),
       ...(chatTurn.state === "failed" ? { retryable: true, failedStep: chatTurn.failedStep || null, attempt: chatTurn.attempt || 0 } : {}),
       ...(result.budgetExceeded ? { budgetLimit: result.budgetExceeded.exceeded.map((e) => e.limit).join(","), budgetUsed: result.budgetExceeded.exceeded[0]?.used ?? null, budgetMax: result.budgetExceeded.exceeded[0]?.max ?? null, completedSteps: result.budgetExceeded.usage?.completedSteps ?? null } : {}),
@@ -126,79 +133,6 @@ async function emitTurnFinished(env, task, chatTurn, result) {
       ...(result.toolCalls?.length ? { toolCallCount: result.toolCalls.length } : {}),
     },
   }]).catch(() => {});
-}
-// Explicit template turns (server-synthesized write batch, zero model
-// calls) report deterministically after approval; model turns resume
-// into a report round. One decision path for both (segment 2).
-export function isExplicitTemplateTurn(chatTurn) {
-  return Boolean(chatTurn && parseExplicitExecIntent(chatTurn.explicitMessage || chatTurn.message));
-}
-function awaitingCallIds(chatTurn, outcome = {}) {
-  const wanted = (outcome.toolCallIds?.length ? outcome.toolCallIds : [outcome.toolCallId].filter(Boolean)).map(String);
-  const awaiting = (chatTurn.executedCalls || []).filter((c) => c.awaitingApproval);
-  const matched = wanted.length ? awaiting.filter((c) => wanted.includes(String(c.toolCallId))) : awaiting;
-  return (matched.length ? matched : awaiting).map((c) => String(c.toolCallId)).filter(Boolean);
-}
-// True when an approval decision will auto-resume the model loop:
-// parked turn with durable loop messages and a tool call to answer.
-export function willResumeAfterApproval(task, pendingAction = null) {
-  const chatTurn = task?.chatTurn;
-  return Boolean(chatTurn?.state === "awaiting_approval" && !pendingAction
-    && chatTurn.messages?.length && !isExplicitTemplateTurn(chatTurn)
-    && awaitingCallIds(chatTurn).length);
-}
-// Approval decision consumed the parked turn. The execution outcome
-// lands as tool message(s) answering the awaiting call(s) and the
-// executedCalls entries settle; then either the turn resumes
-// (executing -> chat alarm -> report round, no new user message) or,
-// for explicit-template / legacy turns without loop state, it settles
-// done with the deterministic server reply. A retryable keep-card
-// outcome stays awaiting_approval untouched. Rejection resumes the
-// same way with a rejected tool result (never a silent dead end).
-export function chatTurnDecisionPatch(task, outcome = {}) {
-  const chatTurn = task?.chatTurn;
-  if (!chatTurn || chatTurn.state !== "awaiting_approval") return {};
-  const { decision = "approved", reply = null, pendingAction = null, ok = decision === "approved" } = outcome;
-  const now = new Date().toISOString();
-  if (pendingAction) {
-    return { chatTurn: { ...chatTurn, state: "awaiting_approval", reply: reply ?? chatTurn.reply, pendingAction, ...foldBudgetSegment(chatTurn, Date.now()), awaitingSince: chatTurn.awaitingSince || now, leaseId: null, leaseUntil: null, updatedAt: now } };
-  }
-  const callIds = awaitingCallIds(chatTurn, outcome);
-  const toolName = outcome.toolName || (chatTurn.executedCalls || []).find((c) => callIds.includes(String(c.toolCallId)))?.tool || "workspace_exec";
-  const result = outcome.result || {
-    ok, decision, ...(outcome.branch ? { branch: outcome.branch } : {}),
-    ...(outcome.afterSha ? { after_sha: outcome.afterSha } : {}),
-    ...(outcome.changedPaths?.length ? { changed_paths: outcome.changedPaths } : {}),
-    ...(decision !== "approved" ? { rejected: decision === "rejected", error: decision === "rejected" ? "approval_rejected" : "approval_void" } : {}),
-    message: reply || "",
-  };
-  const messages = [...(chatTurn.messages || [])];
-  for (const id of callIds) {
-    if (!messages.some((m) => m.role === "tool" && String(m.tool_call_id) === id)) {
-      messages.push({ role: "tool", tool_call_id: id, name: toolName, content: JSON.stringify(result) });
-    }
-  }
-  const executedCalls = (chatTurn.executedCalls || []).map((c) => callIds.includes(String(c.toolCallId))
-    ? { ...c, awaitingApproval: false, ok, decision, ...(ok ? { result: String(reply || "").slice(0, 500) } : { error: result.error || "approval_not_executed" }) }
-    : c);
-  const resume = willResumeAfterApproval(task, null);
-  const step = {
-    round: Math.max(0, (chatTurn.round || 1) - 1), state: "executing", model: chatTurn.modelUsed || null,
-    toolCalls: callIds.map((id) => ({ id, name: toolName, arguments: null })),
-    result: String(reply || "").slice(0, 2000), durationMs: 0, at: now,
-  };
-  return {
-    chatTurn: {
-      ...chatTurn, state: resume ? "executing" : "done", messages, executedCalls,
-      steps: [...(chatTurn.steps || []), step],
-      reply: resume ? null : (reply ?? chatTurn.reply), error: null, failedStep: null,
-      // Approval wait ends here: resume opens a fresh budget segment
-      // (the wait was never counted); a settled turn stays folded.
-      ...(resume ? openBudgetSegment(chatTurn, Date.now()) : foldBudgetSegment(chatTurn, Date.now())), awaitingSince: null,
-      attempt: 0, stepAttempts: 0, retryAt: null,
-      pendingAction: null, leaseId: null, leaseUntil: null, updatedAt: now,
-    },
-  };
 }
 // Post-decision wiring every approval path shares: a resumed turn is
 // scheduled on the chat alarm (deps registered for a same-isolate
@@ -216,6 +150,10 @@ export async function afterApprovalDecision(env, saved, { reply = "", kind = "ch
     clearDeps(env, saved.taskId);
     await emitTurnFinished(env, saved, chatTurn, { outcome: "done", kind, reply: reply || chatTurn.reply || "", modelUsed: chatTurn.modelUsed || null, toolCalls: chatTurn.executedCalls || [] });
     return { turnId: chatTurn.turnId, resumed: false, chatTurnState: "done" };
+  }
+  if (chatTurn.state === "awaiting_approval") {
+    await emitTurnFinished(env, saved, chatTurn, { outcome: "awaiting_approval", kind, reply: "", approvalCard: saved.pendingAction?.approvalCard || chatTurn.pendingAction?.approvalCard || null, pendingAction: saved.pendingAction || chatTurn.pendingAction || null, modelUsed: chatTurn.modelUsed || null, toolCalls: chatTurn.executedCalls || [] });
+    return { turnId: chatTurn.turnId, resumed: false, chatTurnState: "awaiting_approval" };
   }
   return { turnId: chatTurn.turnId, resumed: false, chatTurnState: chatTurn.state };
 }
@@ -245,7 +183,7 @@ export async function retryChatTurn(env, task, { turnId = null, deps = {} } = {}
     // the failed step, completed tool calls kept and never re-run.
     budget: taskBudget(env || {}, chatTurn.budget), budgetActiveMs: 0, budgetSegmentStartedAt: Date.now(),
     budgetBaseRound: chatTurn.round || 0,
-    budgetBaseToolCalls: (chatTurn.executedCalls || []).filter((c) => !c?.deduplicated).length, awaitingSince: null,
+    budgetBaseToolCalls: (chatTurn.executedCalls || []).filter((c) => !c?.deduplicated).length, awaitingSince: null, timing: reopenTurnTiming(chatTurn), approvedExecution: null,
     attempt: (chatTurn.attempt || 0) >= maxModelAttempts ? 0 : (chatTurn.attempt || 0),
     stepAttempts: 0, retryAt: null, retryRequestedAt: now,
     leaseId: null, leaseUntil: null, updatedAt: now,
@@ -295,6 +233,33 @@ export async function advanceChatTurn(env, task, depsOverride = {}) {
     return { outcome: "waiting_sync", task: fresh, rescheduleAt: startedMs + 20000 };
   }
   const deps = { ...registeredDeps(env, fresh.taskId), ...depsOverride };
+  if (chatTurn.approvedExecution?.pendingAction) {
+    const leaseId = crypto.randomUUID();
+    let leasedExec;
+    try {
+      leasedExec = await updateTaskRecord(env, fresh, fresh.status === "CANCELLED" ? "CANCELLED" : null, {
+        chatTurn: { ...chatTurn, state: "executing", leaseId, leaseUntil: now + 240000, updatedAt: new Date().toISOString() },
+      });
+    } catch (error) {
+      if (/invalid_chat_turn|task_cancelled/.test(String(error?.message || ""))) return { outcome: "idle", task: fresh, error: error.message };
+      throw error;
+    }
+    const execStep = await runApprovedExecutionStep(env, leasedExec, deps);
+    const savedExec = execStep?.task || leasedExec;
+    if (execStep?.outcome === "approved_execution_resume") {
+      registerChatLoopDeps(env, savedExec.taskId, deps);
+      await scheduleChatTurn(env, savedExec).catch(() => {});
+      return { outcome: "suspended", kind: "chat", reply: "", approvalCard: null, pendingAction: null, task: savedExec, chatTurn: savedExec.chatTurn };
+    }
+    if (execStep?.outcome === "approved_execution_retryable") {
+      await emitTurnFinished(env, savedExec, savedExec.chatTurn, { outcome: "awaiting_approval", kind: execStep.kind, reply: "", approvalCard: execStep.approvalCard, pendingAction: execStep.pendingAction, modelUsed: savedExec.chatTurn?.modelUsed || null, toolCalls: savedExec.chatTurn?.executedCalls || [] });
+      return { outcome: "awaiting_approval", kind: "clarify", reply: "", approvalCard: execStep.approvalCard, pendingAction: execStep.pendingAction, task: savedExec, chatTurn: savedExec.chatTurn };
+    }
+    clearDeps(env, savedExec.taskId);
+    const execState = savedExec.chatTurn?.state || "done";
+    await emitTurnFinished(env, savedExec, savedExec.chatTurn, { outcome: execState, kind: execStep?.kind || "chat", reply: execStep?.reply || savedExec.chatTurn?.reply || "", modelUsed: savedExec.chatTurn?.modelUsed || null, toolCalls: savedExec.chatTurn?.executedCalls || [] });
+    return { outcome: execState, kind: resultKindFor(savedExec.chatTurn, execState, execStep?.kind), reply: execStep?.reply || "", approvalCard: null, pendingAction: null, task: savedExec, chatTurn: savedExec.chatTurn, ...(execStep?.commandExecution ? { commandExecution: execStep.commandExecution } : {}) };
+  }
   const budget = taskBudget(env || {}, chatTurn.budget);
   const preUsageTurn = { ...chatTurn, steps: chatTurn.steps || [] };
   let preCheck = chatTurn.mode === "task" ? budgetExceeded(preUsageTurn, budget, now) : null;
@@ -415,20 +380,22 @@ export async function advanceChatTurn(env, task, depsOverride = {}) {
     generatedFiles: result.state?.generatedFiles || result.generatedFiles || turn.generatedFiles || [],
     narration: result.state?.narration ?? turn.narration ?? null,
     turnStartSeq: result.state?.turnStartSeq ?? turn.turnStartSeq ?? null,
-    reply: terminal ? (result.reply || "") : (turn.reply || null),
+    reply: nextState === "awaiting_approval" ? null : terminal ? (result.reply || "") : (turn.reply || null),
     error: nextState === "failed" ? (result.error || null) : null, modelUsed: result.modelUsed || turn.modelUsed || null,
     attempt, maxModelAttempts, stepAttempts, maxStepRetries, retryAt, budget,
     // Fold active time when parking/terminal; keep the segment open
     // while suspended/retrying so duration keeps accruing honestly.
     ...(terminal ? foldBudgetSegment(turn, Date.now()) : openBudgetSegment(turn, Date.now())),
     awaitingSince: nextState === "awaiting_approval" ? new Date().toISOString() : null,
+    timing: nextState === "awaiting_approval" ? parkTurnTiming(turn)
+      : isChatTurnTerminal(nextState) ? finishTurnTiming(turn) : normalizeTurnTiming(turn),
     failedStep: nextState === "failed"
       ? { round: result.step?.round ?? turn.round ?? 0, state: result.step?.state || "model_turn", errorClass: result.step?.errorClass || result.error || "step_failed", attempt, stepAttempts, at: new Date().toISOString() }
       : (autoRetry ? (turn.failedStep || null) : null),
     pendingAction, leaseId: null, leaseUntil: null, updatedAt: new Date().toISOString(),
   };
   let messages = leased.messages || [];
-  if (terminal && result.reply) {
+  if (terminal && nextState !== "awaiting_approval" && result.reply) {
     messages = upsertTurnMessage(messages, {
       role: "assistant", content: result.reply, kind: captured?.kind || result.kind || "chat",
       ...(turn.turnId ? { turnId: turn.turnId } : {}), deliveryState: "synced",

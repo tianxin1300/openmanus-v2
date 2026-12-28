@@ -53,7 +53,7 @@ export function humanizeToolError(rawError, context = {}) {
     return { machineCode, humanMessage: `模型服务暂时不可用，${retried}${detailText}建议稍后再发一次；你这条消息已经保留，点重试即可重发。` };
   }
   if (/non_main_branch_required|placeholder_branch/i.test(msg)) return { machineCode, humanMessage: "目标分支不是真实的任务分支（可能是占位符），这次没有写入任何文件。任务分支由服务端生成并自动创建；再发一次你的要求，我会按一张全批审批卡执行。" };
-  if (/branch not found|github_api_http_404.*branch|branch_not_found/i.test(msg)) return { machineCode, humanMessage: "目标任务分支在 GitHub 上不存在，文件没有写入。这不该由你处理：再发一次你的要求，服务端会先把任务分支建好并回读确认，再出卡执行写操作。" };
+  if (/branch not found|github_api_http_404.*branch|branch_not_found/i.test(msg)) return { machineCode, humanMessage: "目标任务分支在 GitHub 上不存在，文件没有写入。这不该由你处理：再发一次你的要求，我会先把保存位置准备好，再给你一张确认卡。" };
   if (/task_cancelled|turn_cancelled/i.test(machineCode)) return { machineCode, humanMessage: "这一轮已停止，请重新发送。" };
   if (/task_update_conflict/i.test(machineCode)) return { machineCode, humanMessage: "对话状态刚刚更新，请重新发送。" };
   if (/invalid_chat_turn_(?:transition|state)/i.test(msg)) return { machineCode, humanMessage: "这一轮的状态刚刚被另一条处理更新（可能重复发送或刷新），这次没有执行新操作。你的消息已保留，点重试即可从失败步续跑。" };

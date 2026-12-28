@@ -2,14 +2,12 @@ import { createExecutionEnvelope } from "../contracts/v1/execution-context.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
 import { executeWorkspaceTool } from "../workspace/executor.mjs";
-import { appendTaskEvents, getTaskRecord } from "../workflow/task-store.mjs";
-import { json } from "../shared/http.mjs";
 import { batchHasDeploymentCommand, extractRollbackVersionId, isDeploymentCommand } from "./command-confirmation.mjs";
 import { deployRuntimeManual, rollbackRuntimeManual } from "./deploy.mjs";
 import { ensureWriteBranch, resolveWriteBranch } from "./branch-fallback.mjs";
 import { EXPLICIT_WRITE_BATCH_SOURCE, uploadExplicitPatchBlob } from "./explicit-write-batch.mjs";
 import { callGithubMcpTool } from "../tools/github.mjs";
-import { buildWriteReport, humanizeToolNamesInText, isFullSha } from "./write-report.mjs";
+import { buildFailureReport, buildWriteReport, humanizeToolNamesInText, isFullSha } from "./write-report.mjs";
 
 // Executes the whole approved batch exactly as shown on the approval card:
 // every command, the patch blob, and the timeout are carried through, and
@@ -18,7 +16,7 @@ export async function executeConfirmedCommand({ env, user, repo, task, commands,
   const batch = (Array.isArray(commands) ? commands : []).map((c) => String(c)).filter(Boolean);
   const command = batch.join(" && ");
   if (batchHasDeploymentCommand(batch) && (batch.length !== 1 || patchBlobSha)) {
-    return { kind: "chat", status: 400, retryable: true, reply: "部署命令必须单独批准执行，不能与其它命令或 patch 混在同一批；本次未执行任何命令，请拆分后重试。" };
+    return { kind: "chat", status: 400, retryable: true, reply: buildFailureReport({ what: "这次没有执行：部署要单独确认，不能和其它改动放在同一批。", repoChanged: false, next: "把部署单独发一次，我会单独出一张卡。" }) };
   }
   if (batch.length === 1 && isDeploymentCommand(batch[0])) {
     if (/\bwrangler\s+deploy\b/i.test(command)) {
@@ -62,7 +60,7 @@ export async function executeConfirmedCommand({ env, user, repo, task, commands,
     const humanized = humanizeToolError(error, { repo });
     return {
       kind: "chat", status: 502, retryable: true,
-      reply: "任务分支「" + branch + "」准备失败，命令没有执行：" + humanized.humanMessage,
+      reply: buildFailureReport({ what: "这次没有执行：保存改动的位置还没准备好。" + humanized.humanMessage, repoChanged: false, next: "再点一次批准，我会重新准备；如果还是不行，把要求再发一次。" }),
       execution: { ok: false, status: "blocked", error: humanized.machineCode, logs: [], run_id: null, run_url: null, changed_paths: [], branch },
     };
   }
@@ -72,13 +70,13 @@ export async function executeConfirmedCommand({ env, user, repo, task, commands,
   // then runs through the existing patch_blob_sha execution chain.
   if (Array.isArray(fileWrites) && fileWrites.length) {
     if (patchBlobSha) {
-      return { kind: "chat", status: 400, retryable: true, reply: "这一批同时带了文件写入和 patch_blob_sha，无法确定要应用哪份改动；本次未执行任何命令。", execution: { ok: false, status: "blocked", error: "file_writes_patch_blob_conflict", logs: [], run_id: null, run_url: null, changed_paths: [], branch } };
+      return { kind: "chat", status: 400, retryable: true, reply: buildFailureReport({ what: "这次没有执行：这一批同时带了两份不同的改动，我没法确定要用哪一份。", repoChanged: false, next: "重新发一次，只保留要用的那一份改动。" }), execution: { ok: false, status: "blocked", error: "file_writes_patch_blob_conflict", logs: [], run_id: null, run_url: null, changed_paths: [], branch } };
     }
     try {
       patchBlobSha = await uploadExplicitPatchBlob({ env, user, repo, task, fileWrites, ...(callTool ? { callTool } : {}) });
     } catch (error) {
       const humanized = humanizeToolError(error, { repo });
-      return { kind: "chat", status: 502, retryable: true, reply: "文件改动准备失败，命令没有执行：" + humanized.humanMessage, execution: { ok: false, status: "blocked", error: humanized.machineCode, logs: [], run_id: null, run_url: null, changed_paths: [], branch } };
+      return { kind: "chat", status: 502, retryable: true, reply: buildFailureReport({ what: "这次没有执行：文件改动还没准备好。" + humanized.humanMessage, repoChanged: false, next: "再点一次批准，我会重新准备；如果还是不行，把要求再发一次。" }), execution: { ok: false, status: "blocked", error: humanized.machineCode, logs: [], run_id: null, run_url: null, changed_paths: [], branch } };
     }
   }
   const commandPrincipal = {
@@ -135,8 +133,12 @@ export async function executeConfirmedCommand({ env, user, repo, task, commands,
   ], { timeoutMs: 20000 }).catch(() => "")).trim() : "";
   summarized = humanizeToolNamesInText(summarized);
   const fallback = execution.ok
-    ? "命令已经在分支「" + branch + "」跑完了" + (isFullSha(afterSha) ? "，最新提交 SHA：" + afterSha : "") + "，完整日志收在上面的折叠摘要里。"
-    : "这条命令没跑成功：" + humanizeToolError(execution.error || execution.status || "unknown_error", { repo }).humanMessage + "（分支「" + branch + "」" + (isFullSha(afterSha) ? "，最新提交 SHA：" + afterSha : "") + "），详细日志收在上面的折叠摘要里。";
+    ? "已经做完了。细节都在上面的记录里，需要我接着往下看的话，直接说一声。"
+    : buildFailureReport({
+        what: "这一步没做成：" + humanizeToolError(execution.error || execution.status || "unknown_error", { repo }).humanMessage,
+        repoChanged: changedPaths.length ? true : false,
+        next: "点重试，我会从这一步接着来；如果还是不行，把要求换个说法再发一次。",
+      });
   const reply = committedReport || summarized || fallback;
   return { kind: "chat", status: execution.ok ? 200 : 502, reply: reply + link, patchBlobSha, execution: { ...execution, branch, before_sha: beforeSha, after_sha: afterSha, changed_paths: changedPaths, ...(readback ? { verified: readback.verified, verification: readback.summary, readback } : {}), ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } };
 }
@@ -157,23 +159,23 @@ async function readbackLandedWrite({ env, user, repo, task, branch, afterSha, pa
   try {
     const head = parse(await call(env, "get_branch", { repo, branch }, scope));
     const headSha = String(head?.commit?.sha || head?.head_sha || "");
-    if (!isFullSha(headSha)) return { verified: false, summary: "回读验证未通过：分支 " + branch + " 未读到完整 head SHA。" };
+    if (!isFullSha(headSha)) return { verified: false, summary: "重新打开检查时，没能确认保存位置的最新状态。" };
     if (isFullSha(afterSha) && headSha !== afterSha) {
-      return { verified: false, summary: "回读验证未通过：分支 " + branch + " 的 head " + headSha + " 与执行结果 " + afterSha + " 不一致。" };
+      return { verified: false, summary: "重新打开检查时，保存位置的最新状态和这次提交对不上。" };
     }
     const expected = new Map((Array.isArray(fileWrites) ? fileWrites : []).filter((w) => w?.path).map((w) => [w.path, String(w.content ?? "")]));
     for (const path of paths.slice(0, 20)) {
       const file = parse(await call(env, "get_file", { repo, path, branch }, scope));
       const text = typeof file?.content === "string" ? file.content : (typeof file?.text === "string" ? file.text : "");
-      if (!text && !file?.sha) return { verified: false, summary: "回读验证未通过：分支 " + branch + " 上读不到文件 " + path + "。" };
+      if (!text && !file?.sha) return { verified: false, summary: "重新打开检查时，读不到文件 " + path + "。" };
       const want = expected.get(path);
       if (want && !text.includes(want.replace(/\n$/, ""))) {
-        return { verified: false, summary: "回读验证未通过：分支 " + branch + " 上的文件 " + path + " 与写入内容不一致。" };
+        return { verified: false, summary: "重新打开检查时，文件 " + path + " 的内容和写入的不一致。" };
       }
     }
-    return { verified: true, summary: "回读验证通过：分支 " + branch + " 的 head 与提交 SHA 一致" + (paths.length ? "，文件 " + paths.join("、") + " 已确认在该分支上" : "") + "。", headSha };
+    return { verified: true, summary: "重新打开确认过" + (paths.length ? "，文件 " + paths.join("、") + " 在，内容也对得上" : "，状态对得上") + "。", headSha };
   } catch (error) {
-    return { verified: false, summary: "回读验证未通过：" + humanizeToolError(error, { repo }).humanMessage };
+    return { verified: false, summary: "重新打开检查时出了问题，没能确认结果。" };
   }
 }
 
@@ -181,41 +183,4 @@ export function deterministicCommitReport({ branch, beforeSha, afterSha, writePa
   const paths = [...new Set([...changedPaths, ...writePaths].filter(Boolean))];
   if (!ok || !paths.length || !afterSha || !beforeSha || afterSha === beforeSha) return null;
   return buildWriteReport({ branch, files: paths, commitSha: afterSha, readback, commands });
-}
-
-export async function handleConfirmedChatCommand({
-  env, user, repo, task, conversationThread = task, commands, patchBlobSha = null, fileWrites = null, source = null, callTool = undefined, timeoutMs = null, toolCallId = null, branch, provider, principal, boundPayload, persist, executeWorkspace, ensureWriteBranchImpl,
-}) {
-  const batch = (Array.isArray(commands) ? commands : []).map((c) => String(c)).filter(Boolean);
-  const result = await executeConfirmedCommand({ env, user, repo, task, commands: batch, patchBlobSha, fileWrites, source, callTool, timeoutMs, toolCallId, branch, provider, principal, executeWorkspace, ...(ensureWriteBranchImpl ? { ensureWriteBranchImpl } : {}) });
-  patchBlobSha = result.patchBlobSha || patchBlobSha;
-  const refreshedThread = conversationThread?.taskId
-    ? await getTaskRecord(env, user.userId, repo, conversationThread.taskId).catch(() => conversationThread)
-    : conversationThread;
-  const saved = await persist({ reply: result.reply, kind: result.kind, thread: refreshedThread });
-  const exec = result.execution;
-  const outputLines = exec && Array.isArray(exec.logs)
-    ? exec.logs.flatMap((line) => redactAllSecrets(String(line), env).split(/\r?\n/)).filter((l) => l.length > 0).slice(-200)
-    : [];
-  const targetEventTask = saved || refreshedThread || task;
-  if (exec && targetEventTask?.taskId && targetEventTask.taskId !== task?.taskId) {
-    const callId = exec.tool_call_id || ("cmd-" + crypto.randomUUID().slice(0, 8));
-    await appendTaskEvents(env, targetEventTask, [
-      { type: "exec.started", data: { toolCallId: callId, branch: branch || "", commands: batch, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } },
-      ...batch.map((cmd, index) => ({ type: "command.started", data: { toolCallId: callId, index, command: cmd } })),
-      ...(outputLines.length ? [{ type: "output", data: { toolCallId: callId, index: 0, stream: "stdout", lines: outputLines } }] : []),
-      ...batch.map((cmd, index) => ({ type: "command.finished", data: { toolCallId: callId, index, command: cmd, exitCode: exec.ok ? 0 : 1 } })),
-      { type: "exec.finished", data: { toolCallId: callId, status: exec.status || (exec.ok ? "completed" : "failed"), runUrl: exec.run_url || null, durationMs: exec.duration_ms ?? null, ...(Number.isFinite(exec.dispatch_ms) ? { dispatch_ms: exec.dispatch_ms } : {}), ...(Number.isFinite(exec.runner_ms) ? { runner_ms: exec.runner_ms } : {}), ...(Number.isFinite(exec.return_ms) ? { return_ms: exec.return_ms } : {}), before_sha: exec.before_sha || null, afterSha: exec.after_sha || null, changedPaths: exec.changed_paths || [] } },
-    ]);
-  }
-  return json({
-    kind: result.kind, ok: result.status < 400, execStatus: result.status || 200, retryable: Boolean(result.retryable), reply: result.reply, pendingAction: null, pendingActionCleared: true,
-    ...(exec ? { hasEvents: true, commandExecution: {
-      status: exec.status, runId: exec.run_id,
-      runUrl: exec.run_url, changedPaths: exec.changed_paths || [],
-      output: outputLines.join("\n"),
-    } } : {}),
-    ...boundPayload,
-    ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: Boolean(exec) } : {}),
-  });
 }

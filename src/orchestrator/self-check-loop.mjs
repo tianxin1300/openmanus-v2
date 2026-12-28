@@ -9,15 +9,22 @@
 // Runner result for the same branch/file (not re-run here), and
 // branch-head verification is that segment's verify leg. The model
 // path stays covered by old_conversation_model_write_batch.
-import { buildChatTurn, enqueueChatTurn, advanceChatTurn, chatTurnDecisionPatch, afterApprovalDecision } from "./chat-loop-runner.mjs";
+import { buildChatTurn, enqueueChatTurn, advanceChatTurn, afterApprovalDecision, chatTurnDecisionPatch } from "./chat-loop-runner.mjs";
+import { approvalEventData, emitApprovalResolved, queueApprovedExecutionPatch } from "./approval-execution.mjs";
+import { emitThreadEvents } from "./tool-loop-helpers.mjs";
+import { verifyApprovalBinding } from "./approval-binding.mjs";
+import { rejectionReply } from "./write-report.mjs";
+import { upsertTurnMessage } from "./turn-messages.mjs";
 import { createTaskRecord, getTaskRecord, updateTaskRecord, taskRecordStub } from "../workflow/task-store.mjs";
 
 const LEGS = {
   enqueue: "real", step: "real", card: "real",
-  approval: "equivalence_same_decision_patch",
-  execution: "real_execute_confirmed_command_segment",
-  persist: "real_verify_branch_head_segment",
+  approval: "equivalence_same_queue_patch_service_user_cannot_pass_human_github_auth",
+  execution: "real_alarm_lane_same_execute_confirmed_command",
+  persist: "real_record_and_event_log",
 };
+export const BANNED_BODY_TERMS = ["git status", "git commit", "回读", "折叠摘要", "同批命令", "条命令", "SHA-256", "workspace_exec", "patch_blob_sha", "head SHA"];
+export const bannedTermsIn = (text) => BANNED_BODY_TERMS.filter((term) => String(text || "").includes(term));
 
 export async function startPersistentLoopCheck({ env, user, repo, trigger, branch, path, callTool }) {
   const state = { ok: false, legs: LEGS, record: null, turnId: null, cardBranch: null, error: null };
@@ -85,7 +92,7 @@ export async function startPersistentLoopCheck({ env, user, repo, trigger, branc
   return state;
 }
 
-export async function finishPersistentLoopCheck(state, { env, user, repo, execution, reply }) {
+export async function finishPersistentLoopCheck(state, { env, user, repo, deps = {} }) {
   const detail = {
     legs: state.legs, turnId: state.turnId, enqueuedState: state.enqueuedState || null,
     stepOutcome: state.stepOutcome || null, cardBranch: state.cardBranch,
@@ -95,65 +102,138 @@ export async function finishPersistentLoopCheck(state, { env, user, repo, execut
   if (!state.ok || !state.record) return { ok: false, ...detail };
   try {
     const task = state.record;
-    const patch = {
-      pendingAction: null,
-      ...chatTurnDecisionPatch(task, {
-        decision: "approved", reply: reply || "self-check approved",
-        ok: execution?.ok === true,
-        toolCallIds: task.pendingAction?.knownParams?.toolCallIds || [],
-        branch: execution?.branch || state.cardBranch,
-        afterSha: execution?.after_sha || null,
-        changedPaths: execution?.changed_paths || [],
-        result: {
-          ok: execution?.ok === true, decision: "approved",
-          branch: execution?.branch || state.cardBranch,
-          after_sha: execution?.after_sha || null,
-          changed_paths: execution?.changed_paths || [],
-          message: reply || "",
-        },
-      }),
-      updatedAt: new Date().toISOString(),
-    };
-    // Terminal-event subscriber assertion: subscribe (live, after the
-    // current watermark) BEFORE the decision settles, like the
-    // approval follow-up waiter; chat.turn.finished done must ARRIVE.
+    const card = task.pendingAction?.approvalCard || null;
+    const actionId = task.pendingAction?.actionId;
     const beforeBody = await (await taskRecordStub(env, user.userId, repo, task.taskId)
       .fetch("https://task.internal/events?after=0")).json().catch(() => ({}));
     const watermark = (beforeBody?.events || []).at(-1)?.seq || 0;
-    const termEvents = [];
-    let termReader = null;
-    try {
-      const res = await taskRecordStub(env, user.userId, repo, task.taskId)
-        .fetch("https://task.internal/events?after=" + watermark + "&stream=1&live=1");
-      termReader = res.body?.getReader?.() || null;
-      if (termReader) (async () => { const dec = new TextDecoder(); let buf = ""; try { for (;;) { const { done, value } = await termReader.read(); if (done) break; buf += dec.decode(value, { stream: true }); let i; while ((i = buf.indexOf("\n\n")) >= 0) { const frame = buf.slice(0, i); buf = buf.slice(i + 2); const dl = frame.split("\n").find((l) => l.startsWith("data: ")); if (dl) { try { termEvents.push(JSON.parse(dl.slice(6))); } catch {} } } } } catch {} })();
-    } catch {}
-    const saved = await updateTaskRecord(env, task, null, patch);
-    const fields = await afterApprovalDecision(env, saved, { reply: reply || "", kind: "chat" });
+    // Same queue patch + approved event + alarm schedule the HTTP
+    // decision entry runs after auth/binding (auth leg is equivalence:
+    // a service user cannot pass human GitHub App auth). Ack must
+    // return queued/executing before the batch executes.
+    const kp = task.pendingAction?.knownParams || {};
+    const bindingCheck = await verifyApprovalBinding(kp.approvalBinding || card?.approvalBinding, {
+      commands: (kp.commands || []).map(String), fileWrites: kp.fileWrites || [], patchBlobSha: kp.patchBlobSha || "",
+    });
+    const ackStartedMs = Date.now();
+    const queuePatch = queueApprovedExecutionPatch(task, { pendingAction: task.pendingAction, user });
+    const messages = (task.messages || []).filter((m) => !(m?.role === "assistant" && m.turnId === state.turnId && card?.summary && m.content === card.summary));
+    const saved = await updateTaskRecord(env, task, null, { ...queuePatch, messages });
+    const callIds = kp.toolCallIds?.length ? kp.toolCallIds : [kp.toolCallId].filter(Boolean);
+    await emitThreadEvents(env, saved, (callIds.length ? callIds : [null]).map((callId) => ({
+      type: "tool.approval.approved", data: approvalEventData(saved, task.pendingAction, { toolCallId: callId }),
+    }))).catch(() => {});
+    const decisionFields = await afterApprovalDecision(env, saved, { reply: "", kind: "chat", deps });
+    const ackMs = Date.now() - ackStartedMs;
+    const ack = { chatTurnState: decisionFields.chatTurnState, task: saved };
+    const atAck = await getTaskRecord(env, user.userId, repo, task.taskId).catch(() => null);
+    const ackEvents = (await (await taskRecordStub(env, user.userId, repo, task.taskId)
+      .fetch("https://task.internal/events?after=" + watermark)).json().catch(() => ({})))?.events || [];
+    const ackBeforeExecution = Boolean(bindingCheck.ok && ack.chatTurnState === "executing"
+      && atAck?.pendingAction === null && atAck?.chatTurn?.approvedExecution
+      && !ackEvents.some((e) => e.type === "tool.call.finished"));
+    // Drive the chat alarm lane (the real alarm may win steps; either
+    // way the same advanceChatTurn step executes the queued batch).
+    let current = atAck || ack.task || task;
+    for (let i = 0; i < 160 && !["done", "failed", "cancelled", "awaiting_approval"].includes(current?.chatTurn?.state); i += 1) {
+      const stepped = await advanceChatTurn(env, current, deps).catch(() => null);
+      current = stepped?.task || await getTaskRecord(env, user.userId, repo, task.taskId).catch(() => current);
+      if (["leased", "retry_wait", "waiting_sync"].includes(stepped?.outcome)) {
+        await new Promise((r) => setTimeout(r, 1500));
+        current = await getTaskRecord(env, user.userId, repo, task.taskId).catch(() => current);
+      }
+    }
     const eventsBody = await (await taskRecordStub(env, user.userId, repo, task.taskId)
       .fetch("https://task.internal/events?after=0")).json().catch(() => ({}));
     const events = Array.isArray(eventsBody?.events) ? eventsBody.events : [];
     const kinds = {};
     for (const event of events) kinds[event.type] = event.kind || null;
-    const finished = events.filter((e) => e.type === "chat.turn.finished").at(-1);
-    await new Promise((r) => setTimeout(r, 500));
-    try { await termReader?.cancel?.(); } catch {}
-    const termArrived = termEvents.find((e) => e.type === "chat.turn.finished" && e.data?.state === "done" && e.seq > watermark) || null;
-    const ok = Boolean(saved.chatTurn?.state === "done" && fields.chatTurnState === "done"
-      && finished?.kind === "system" && finished?.data?.state === "done"
-      && kinds["assistant.delta"] === "model"
-      && kinds["tool.approval.requested"] === "action"
-      && execution?.ok === true && execution?.after_sha && Boolean(termArrived));
+    const idx = (type, pred = () => true) => events.findIndex((e) => e.seq > watermark && e.type === type && pred(e));
+    const order = {
+      approved: idx("tool.approval.approved"), started: idx("tool.call.started"),
+      finished: idx("tool.call.finished"), resolved: idx("tool.approval.resolved"),
+      turnFinished: idx("chat.turn.finished", (e) => e.data?.state === "done"),
+    };
+    const eventOrderOk = order.approved >= 0 && order.approved < order.started
+      && order.started < order.finished && order.finished < order.resolved && order.resolved < order.turnFinished;
+    const at = (i) => Date.parse(events[i]?.at || "") || null;
+    const finishedEvent = events[order.turnFinished] || null;
+    const body = String(current?.chatTurn?.reply || "");
+    const storedBody = (current?.messages || []).filter((m) => m.role === "assistant" && m.turnId === state.turnId).at(-1)?.content || "";
+    // Live vs replay through the exact frontend reducer/formatter.
+    const { createTaskState, reduceTaskEvent, formatWorkSummaryText } = await import("../../frontend/js/task-panel.mjs");
+    const { resolvedApprovalLinesFromEvents } = await import("../../frontend/js/approval-card.mjs");
+    const { freezeTurnState } = await import("../../frontend/js/history-hydrate.mjs");
+    const liveState = createTaskState({ taskId: task.taskId, repo, turnId: state.turnId });
+    for (const e of events) reduceTaskEvent(liveState, e);
+    const replayState = createTaskState({ taskId: task.taskId, repo, turnId: state.turnId });
+    for (const e of events) reduceTaskEvent(replayState, e);
+    freezeTurnState(replayState, replayState.turnFinishedAt);
+    const liveLabel = formatWorkSummaryText(liveState).label;
+    const replayLabel = formatWorkSummaryText(replayState).label;
+    const resolvedLine = resolvedApprovalLinesFromEvents(events).at(-1)?.text || "";
+    const noZombie = Boolean(!liveState.stage && !liveState.steps.some((st) => st.status === "in_progress") && liveState.finishedAt);
+    const pendingCopyAbsent = !body.includes("这一步还没真正执行") && !body.includes("你确认后我再继续");
+    const banned = [...bannedTermsIn(body), ...bannedTermsIn(card?.summary), ...bannedTermsIn(resolvedLine)];
+    const timing = current?.chatTurn?.timing || {};
+    const ok = Boolean(current?.chatTurn?.state === "done" && ackBeforeExecution && eventOrderOk
+      && finishedEvent?.kind === "system" && kinds["tool.approval.requested"] === "action"
+      && liveLabel === replayLabel && body && body === storedBody && noZombie
+      && pendingCopyAbsent && banned.length === 0
+      && Number.isFinite(finishedEvent?.data?.serverWorkDurationMs)
+      && finishedEvent.data.serverWorkDurationMs === timing.workDurationMs);
     return {
-      ok, ...detail, finalState: saved.chatTurn?.state || null,
-      eventKinds: kinds, afterSha: execution?.after_sha || null,
-      terminalEventArrived: Boolean(termArrived), terminalSeq: termArrived?.seq || null,
-      terminalTurnId: termArrived?.data?.turnId || null, subscriberWatermark: watermark,
+      ok, ...detail, finalState: current?.chatTurn?.state || null,
+      eventKinds: kinds, eventOrder: order, eventOrderOk,
+      ackMs, ackBeforeExecution, bindingOk: bindingCheck.ok,
+      approvalToStartedMs: at(order.started) && at(order.approved) ? at(order.started) - at(order.approved) : null,
+      approvalToFinishedMs: at(order.turnFinished) && at(order.approved) ? at(order.turnFinished) - at(order.approved) : null,
+      terminalEventArrived: Boolean(finishedEvent), terminalSeq: finishedEvent?.seq || null,
+      terminalTurnId: finishedEvent?.data?.turnId || null, subscriberWatermark: watermark,
+      timing, serverWorkDurationMs: finishedEvent?.data?.serverWorkDurationMs ?? null,
+      liveLabel, replayLabel, liveReplayIdentical: liveLabel === replayLabel && body === storedBody,
+      noZombie, pendingCopyAbsent, bannedTerms: banned,
+      samples: {
+        successReport: body,
+        approvalCardSummary: card?.summary || "",
+        approvalCardDetail: card?.detail || "",
+        summaryLine: liveLabel,
+        resolvedLine,
+      },
       ...(ok ? {} : { error: "persistent_loop_finish_mismatch" }),
     };
   } catch (error) {
     return { ok: false, ...detail, error: String(error?.message || error).slice(0, 200) };
   }
+}
+
+// Real rejection path sample: a fresh card on a throwaway record,
+// rejected through the real decision entry. No execution happens.
+export async function runRejectionSampleCheck({ env, user, repo, trigger, branch, path, callTool, deps = {} }) {
+  const started = await startPersistentLoopCheck({ env, user, repo, trigger, branch, path, callTool });
+  if (!started.ok || !started.record) return { ok: false, source: "real_rejection_path_equivalence_auth_leg", error: started.error || "no_card" };
+  const task = started.record;
+  const pendingAction = task.pendingAction;
+  const kp = pendingAction?.knownParams || {};
+  const callIds = kp.toolCallIds?.length ? kp.toolCallIds : [kp.toolCallId || null];
+  await emitThreadEvents(env, task, callIds.map((callId) => ({
+    type: "tool.approval.rejected", data: approvalEventData(task, pendingAction, { toolCallId: callId }),
+  }))).catch(() => {});
+  const reply = rejectionReply();
+  const now = new Date().toISOString();
+  const saved = await updateTaskRecord(env, task, null, {
+    messages: upsertTurnMessage(task.messages || [], { role: "assistant", content: reply, kind: "chat", turnId: started.turnId, deliveryState: "synced", at: now }),
+    pendingAction: null,
+    ...chatTurnDecisionPatch(task, { decision: "rejected", reply, pendingAction: null, ok: false, toolCallIds: callIds.filter(Boolean), branch: kp.branch || null }),
+    updatedAt: now,
+  });
+  await emitApprovalResolved(env, saved, pendingAction, "rejected");
+  await afterApprovalDecision(env, saved, { reply, kind: "chat", deps });
+  return {
+    ok: Boolean(reply && saved?.pendingAction === null && bannedTermsIn(reply).length === 0),
+    source: "real_rejection_path_equivalence_auth_leg",
+    samples: { failureReport: reply },
+  };
 }
 
 // Long-task read segment (2026-12-28 11:33 retest failure): the exact
@@ -338,13 +418,13 @@ export async function runApprovalTerminalCheck() {
   const mutex = formatWorkSummaryText({ turnStartedAt: 1000000, steps: [{ status: "in_progress", title: "执行命令", startedAt: 1000000 }], chatTurnState: "executing", awaitingSinceMs: 1001000, timerPausedMs: 0 }, 1006000);
   const stateMutex = /^正在工作/.test(mutex.label) && !/等待批准/.test(mutex.label);
   const card = buildApprovalCard({ toolName: "create_file", args: { path: "docs/x.md" }, branch: "code/task-x", fileWrites: [{ path: "docs/x.md", content: "x" }] });
-  const cardStatesBranchFirst = /先确认或创建分支 code\/task-x 并回读，再写文件/.test(card.summary);
+  const cardStatesBranchFirst = /批准后会怎样/.test(card.summary) && bannedTermsIn(card.summary).length === 0;
   const lines = resolvedApprovalLinesFromEvents([
     { seq: 1, type: "tool.approval.requested", data: { actionId: "pa-x", tool: "batch_patch" } },
-    { seq: 2, type: "tool.approval.resolved", data: { actionId: "pa-x", decision: "approved", tool: "batch_patch", branch: "code/task-x", turnId: "t1" } },
-    { seq: 3, type: "tool.approval.resolved", data: { actionId: "pa-x", decision: "approved", tool: "batch_patch", branch: "code/task-x", turnId: "t1" } },
+    { seq: 2, type: "tool.approval.resolved", data: { actionId: "pa-x", decision: "approved", tool: "batch_patch", branch: "code/task-x", turnId: "t1", filePaths: ["docs/x.md"], action: "新建文件" } },
+    { seq: 3, type: "tool.approval.resolved", data: { actionId: "pa-x", decision: "approved", tool: "batch_patch", branch: "code/task-x", turnId: "t1", filePaths: ["docs/x.md"], action: "新建文件" } },
   ]);
-  const cardTerminalOneLine = lines.length === 1 && /已批准/.test(lines[0].text);
+  const cardTerminalOneLine = lines.length === 1 && lines[0].text === "已批准 · 新建文件 docs/x.md";
   const t0 = 1_000_000;
   const waiting = formatWorkSummaryText({ turnStartedAt: t0, steps: [], chatTurnState: "awaiting_approval", awaitingSinceMs: t0 + 60_000, timerPausedMs: 0 }, t0 + 19 * 60_000);
   const timerExcludesWait = /等待批准 18分0秒 · 已工作 1分0秒/.test(waiting.label);
@@ -364,5 +444,10 @@ export async function runApprovalTerminalCheck() {
   const thoughtNoiseFiltered = noiseRows === 0 && thoughtState.steps.length === 1
     && isNoiseThoughtStep({ kind: "thought", title: "", durationMs: 0 })
     && formatTaskStepMeta({ kind: "thought", durationMs: 0 }) === "";
-  return { ok: cardTerminalOneLine && timerExcludesWait && timerAfterResume && waitingMessageBlocked && cardStatesBranchFirst && thoughtNoiseFiltered && gitWriteBlocked && singleFileCreateOneBatch && stateMutex, gitWriteBlocked, singleFileCreateOneBatch, stateMutex, mutexLabel: mutex.label, cardTerminalOneLine, timerExcludesWait, timerAfterResume, waitingMessageBlocked, cardStatesBranchFirst, thoughtNoiseFiltered, thoughtSteps: thoughtState.steps.map((step) => ({ kind: step.kind, title: step.title, durationMs: step.durationMs })), cardSummary: card.summary, resolvedLine: lines[0]?.text || null, waitingLabel: waiting.label, resumedLabel: resumed.label };
+  const zombieState = createTaskState({ taskId: "chat-x", repo: "", turnId: "t2" });
+  reduceTaskEvent(zombieState, { seq: 1, type: "turn.stage", at: atIso, data: { stage: "model_generating", label: "模型生成中", timingStartedAtMs: t0, timingActiveMs: 1000 } });
+  reduceTaskEvent(zombieState, { seq: 2, type: "chat.turn.finished", at: atIso, data: { state: "done", turnId: "t2", serverWorkDurationMs: 61000, timingActiveMs: 61000, timingAwaitingMs: 0, timingStartedAtMs: t0, timingFinishedAtMs: t0 + 61000 } });
+  const zombieLabel = formatWorkSummaryText(zombieState, t0 + 999000).label;
+  const noZombieRow = !zombieState.stage && /工作了1分1秒/.test(zombieLabel) && !/模型生成中/.test(zombieLabel);
+  return { ok: cardTerminalOneLine && timerExcludesWait && timerAfterResume && waitingMessageBlocked && cardStatesBranchFirst && thoughtNoiseFiltered && gitWriteBlocked && singleFileCreateOneBatch && stateMutex && noZombieRow, noZombieRow, zombieLabel, gitWriteBlocked, singleFileCreateOneBatch, stateMutex, mutexLabel: mutex.label, cardTerminalOneLine, timerExcludesWait, timerAfterResume, waitingMessageBlocked, cardStatesBranchFirst, thoughtNoiseFiltered, thoughtSteps: thoughtState.steps.map((step) => ({ kind: step.kind, title: step.title, durationMs: step.durationMs })), cardSummary: card.summary, resolvedLine: lines[0]?.text || null, waitingLabel: waiting.label, resumedLabel: resumed.label };
 }

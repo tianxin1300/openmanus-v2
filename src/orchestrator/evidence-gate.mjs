@@ -1,6 +1,7 @@
 import { taskRecordStub, appendTaskEvents } from "../workflow/task-store.mjs";
 import { classifyMcpTool } from "../tools/mcp-catalog.mjs";
 import { READBACK_TOOL_MAP, extractReadOutcome, extractTargetMeta, targetsMatch } from "./tool-loop-helpers.mjs";
+import { buildFailureReport } from "./write-report.mjs";
 
 const HIGH_IMPACT_WRITES = new Set(Object.keys(READBACK_TOOL_MAP));
 
@@ -74,10 +75,13 @@ export async function readPersistedTurnEvents(env, task, afterSeq = 0) {
 }
 
 function eventTarget(data = {}) {
+  const changedPaths = Array.isArray(data?.changedPaths) ? data.changedPaths.map(String).filter(Boolean) : [];
   if (data?.target && typeof data.target === "object") {
-    return extractTargetMeta(data.target);
+    const target = extractTargetMeta(data.target);
+    return { ...target, path: target.path || changedPaths[0] || null, branch: target.branch || data.branch || null, changedPaths };
   }
-  return extractTargetMeta(data?.args || {});
+  const target = extractTargetMeta(data?.args || {});
+  return { ...target, path: target.path || changedPaths[0] || null, branch: target.branch || data?.branch || null, changedPaths };
 }
 
 function readOutcomeFromEvent(tool, data = {}, target = {}) {
@@ -129,14 +133,14 @@ export function summarizeExecutionEvidence(events = []) {
         finishedReads.push({ index: i, tool, toolCallId, parentToolCallId, target, outcome: null });
       } else {
         writeTools.push(tool);
-        finishedWrites.push({ index: i, tool, toolCallId, target });
+        finishedWrites.push({ index: i, tool, toolCallId, target, changedPaths: target.changedPaths || [], verified: data.verified === true });
       }
       continue;
     }
     const cls = classifyMcpTool(tool);
     if (cls === "write_gated") {
       writeTools.push(tool);
-      finishedWrites.push({ index: i, tool, toolCallId, target });
+      finishedWrites.push({ index: i, tool, toolCallId, target, changedPaths: target.changedPaths || [], verified: data.verified === true });
     } else if (cls === "read") {
       const outcome = readOutcomeFromEvent(tool, data, target);
       readTools.push(tool);
@@ -156,9 +160,11 @@ export function summarizeExecutionEvidence(events = []) {
       continue;
     }
     const expectedVerifyTool = READBACK_TOOL_MAP[w.tool];
+    // Parent linkage proves the readback belongs to this write; the
+    // single finished event now lands after verification, so index
+    // order no longer separates write from readback.
     const matchedRead = finishedReads.find((r) => (
       r.tool === expectedVerifyTool
-      && r.index > w.index
       && Boolean(w.toolCallId)
       && r.parentToolCallId === w.toolCallId
       && targetsMatch(w.tool, w.target, r.target)
@@ -174,8 +180,8 @@ export function summarizeExecutionEvidence(events = []) {
         verifiedWrites.push({ ...w, verifyCallId: matchedRead.toolCallId, readbackOutcome: matchedRead.outcome || null });
       }
     } else {
-      const hasWrongTargetRead = finishedReads.some((r) => r.tool === expectedVerifyTool && r.index > w.index && r.parentToolCallId === w.toolCallId);
-      const hasUnlinkedRead = finishedReads.some((r) => r.tool === expectedVerifyTool && r.index > w.index && targetsMatch(w.tool, w.target, r.target));
+      const hasWrongTargetRead = finishedReads.some((r) => r.tool === expectedVerifyTool && r.parentToolCallId === w.toolCallId);
+      const hasUnlinkedRead = finishedReads.some((r) => r.tool === expectedVerifyTool && targetsMatch(w.tool, w.target, r.target));
       const mismatchReason = hasWrongTargetRead ? "readback_target_mismatch" : (hasUnlinkedRead ? "readback_tool_call_id_mismatch" : "missing_readback_event");
       unverifiedWrites.push({ ...w, mismatchReason });
     }
@@ -314,7 +320,8 @@ function writeMatchesClaim(writeRecord, claim) {
   if (claim.tool === "generic_write") return true;
   if (claim.tool === "write_file") {
     if (!["write_file", "create_or_update_file", "push_files", "update_file", "commit_files", "workspace_exec"].includes(writeRecord.tool)) return false;
-    return !claim.target?.path || writeRecord.target?.path === claim.target.path;
+    return !claim.target?.path || writeRecord.target?.path === claim.target.path
+      || (writeRecord.changedPaths || []).includes(claim.target.path);
   }
   if (claim.tool === "deploy") {
     return ["deploy", "deploy_worker", "rollback", "workspace_exec"].includes(writeRecord.tool);
@@ -486,7 +493,7 @@ export async function enforceExecutionEvidence({ env, task, reply, afterSeq = 0,
     }
     // Internal intercept detail stays in the stream.warning event
     // above (summary/log); the user-facing reply is plain human copy.
-    return { blocked: true, reply: "这一步还没真正执行，我先停在这里，没有对仓库做任何改动。你确认后我再继续。", reason: verdict.reason, detail: verdict.message, evidence };
+    return { blocked: true, reply: buildFailureReport({ what: "这一步还没真正执行，我先停在这里。", repoChanged: false, next: "你确认后我再继续；也可以把要求再发一次。" }), reason: verdict.reason, detail: verdict.message, evidence };
   }
   return { blocked: false, reply: String(reply || "").trim(), reason: null, evidence };
 }
