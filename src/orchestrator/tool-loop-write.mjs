@@ -13,6 +13,8 @@ import { redactAllSecrets } from "../providers/keys.mjs";
 import { authorize } from "./principal.mjs";
 import { githubAppAccess } from "./github-app.mjs";
 import { buildApprovalCard } from "./approval-card.mjs";
+import { isValidBranchName } from "./branch-fallback.mjs";
+import { humanizeToolError } from "./humanize-error.mjs";
 import { json } from "../shared/http.mjs";
 import {
   READBACK_TOOL_MAP,
@@ -43,6 +45,13 @@ export async function executeApprovedMcpWrite({
   const targetRepo = args.repo || repo;
   if (!toolName || classifyMcpTool(toolName) === "forbidden") {
     return json({ error: "tool_forbidden", message: "该工具不允许在对话中执行。" }, 403);
+  }
+  // Defense for cards issued before the placeholder gate: never execute
+  // a sick branch at the MCP, and say so in human words with next step.
+  if (typeof args.branch === "string" && args.branch.trim() && !isValidBranchName(args.branch)) {
+    const reply = "写操作「" + toolName + "」没有执行：" + humanizeToolError("non_main_branch_required").humanMessage;
+    const saved = await persist({ reply, kind: "chat", thread: targetTask, modelUsed: null, pendingAction: null });
+    return json({ kind: "chat", ok: false, execStatus: 422, reply, verified: false, pendingAction: null, pendingActionCleared: true, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}) });
   }
   const access = await githubAppAccess(env, user, targetRepo);
   if (!access.ok) return json({ error: access.reason, message: access.message || "仓库授权校验未通过。" }, access.status || 403);
@@ -77,7 +86,7 @@ export async function executeApprovedMcpWrite({
     await emitThreadEvents(env, targetTask, [
       { type: "tool.call.finished", data: { toolCallId: execCallId, tool: toolName, ok: false, target: writeTarget, durationMs: Date.now() - execStartedMs, error: safeErr } },
     ]);
-    const failReply = "写操作「" + toolName + "」执行失败，未完成：" + safeErr;
+    const failReply = "写操作「" + toolName + "」执行失败，未完成：" + humanizeToolError(safeErr).humanMessage + "（原始错误：" + safeErr + "）下一步：按上面原因修正后重新发送整批，我会重新出卡批准后执行。";
     const saved = await persist({ reply: failReply, kind: "chat", thread: targetTask, modelUsed: null, pendingAction: null });
     return json({
       kind: "chat", ok: false, execStatus: 502, reply: failReply, verified: false, pendingAction: null, pendingActionCleared: true,

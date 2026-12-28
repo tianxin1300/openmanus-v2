@@ -55,7 +55,11 @@ export function buildApprovalCard({
   const patchSha = String(patchBlobSha || pendingAction?.knownParams?.patchBlobSha || "");
   const writes = (Array.isArray(fileWrites) && fileWrites.length ? fileWrites : (pendingAction?.knownParams?.fileWrites || []))
     .filter((w) => w?.path).map((w) => ({ path: String(w.path), content: String(w.content ?? "") }));
-  const previews = isCommand && Array.isArray(fileWritePreviews) && fileWritePreviews.length ? fileWritePreviews : (isCommand ? writes.map((w) => ({ path: w.path, bytes: new TextEncoder().encode(w.content).length, sha256: "", preview: w.content, previewTruncated: false, omittedChars: 0 })) : []);
+  const previews = Array.isArray(fileWritePreviews) && fileWritePreviews.length ? fileWritePreviews : writes.map((w) => ({ path: w.path, bytes: new TextEncoder().encode(w.content).length, sha256: "", preview: w.content, previewTruncated: false, omittedChars: 0 }));
+  const previewLines = previews.flatMap((w) => [
+    "写入文件 " + w.path + "（" + w.bytes + " 字节" + (w.sha256 ? "，SHA-256 " + w.sha256 : "") + "）",
+    "内容预览：\n" + w.preview + (w.previewTruncated ? "\n…（预览截断，省略 " + w.omittedChars + " 个字符）" : ""),
+  ]);
   if (isCommand) {
     title = isHighImpact ? "高风险命令需批准" : "执行命令需批准";
     summary = (writes.length
@@ -70,10 +74,7 @@ export function buildApprovalCard({
     // The card shows every command in the batch; approval covers exactly
     // this list (plus the patch), nothing is truncated away.
     detail = [
-      ...previews.flatMap((w) => [
-        "写入文件 " + w.path + "（" + w.bytes + " 字节" + (w.sha256 ? "，SHA-256 " + w.sha256 : "") + "）",
-        "内容预览：\n" + w.preview + (w.previewTruncated ? "\n…（预览截断，省略 " + w.omittedChars + " 个字符）" : ""),
-      ]),
+      ...previewLines,
       ...(patchSha ? ["patch_blob_sha: " + patchSha] : []),
       ...batch.map((c, i) => (batch.length > 1 || writes.length ? (i + 1) + ". " : "") + c),
     ].join("\n");
@@ -87,11 +88,18 @@ export function buildApprovalCard({
     } else if (toolName === "delete_branch" && args?.branch) {
       summary = "删除 " + (targetRepo || "当前仓库") + " 的分支 " + args.branch + "，执行后自动回读确认。";
     } else if (toolName === "delete_file" && args?.path) {
-      summary = "删除文件 " + args.path + (args.branch ? "（分支 " + args.branch + "）" : "") + "，执行后自动回读确认。";
+      summary = "删除文件 " + args.path + (targetBranch ? "（分支 " + targetBranch + "）" : "") + "，执行后自动回读确认。";
+    } else if (previews.length) {
+      summary = label + " " + previews.map((w) => w.path).join("、") + (targetBranch ? "，在分支 " + targetBranch + " 上执行" : "") + "，执行后自动回读确认。";
     } else {
       summary = "调用写操作工具 " + toolName + (targetRepo ? "（" + targetRepo + "）" : "") + "。";
     }
-    detail = JSON.stringify(args || {});
+    // Human layout first (path/preview/bytes/SHA-256); the raw JSON
+    // rides in rawDetail for the card's folded section, never as the
+    // main detail (08:44 retest card showed bare JSON).
+    detail = previewLines.length
+      ? [...previewLines, ...(targetBranch ? ["目标分支 " + targetBranch] : [])].join("\n")
+      : [summary, ...(targetBranch ? ["目标分支 " + targetBranch] : [])].join("\n");
   }
 
   return {
@@ -106,8 +114,10 @@ export function buildApprovalCard({
     branch: targetBranch,
     title,
     summary,
-    detail: String(detail || "").slice(0, isCommand ? 12000 : 400),
-    ...(isCommand ? { commands: batch, ...(previews.length ? { fileWrites: previews } : {}), ...(approvalBinding ? { approvalBinding } : {}), ...(patchSha ? { patch_blob_sha: patchSha } : {}), ...(Number.isFinite(timeoutMs ?? pendingAction?.knownParams?.timeoutMs) ? { timeout_ms: timeoutMs ?? pendingAction.knownParams.timeoutMs } : {}) } : {}),
+    detail: String(detail || "").slice(0, 12000),
+    ...(!isCommand ? { rawDetail: JSON.stringify(args || {}).slice(0, 4000) } : {}),
+    ...(previews.length ? { fileWrites: previews } : {}),
+    ...(isCommand ? { commands: batch, ...(approvalBinding ? { approvalBinding } : {}), ...(patchSha ? { patch_blob_sha: patchSha } : {}), ...(Number.isFinite(timeoutMs ?? pendingAction?.knownParams?.timeoutMs) ? { timeout_ms: timeoutMs ?? pendingAction?.knownParams.timeoutMs } : {}) } : {}),
     riskLevel: isHighImpact ? "high" : "write",
     highImpact: isHighImpact,
     status: "pending",
@@ -123,7 +133,7 @@ export function buildApprovalCard({
 // solely on the pending card, never in history/audit copies.
 export function resolveApprovalCard(card, status) {
   if (!card) return null;
-  const { fileWrites, detail, ...rest } = card;
+  const { fileWrites, detail, rawDetail, ...rest } = card;
   return {
     ...rest,
     status,

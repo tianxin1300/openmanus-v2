@@ -3,7 +3,8 @@ import { json } from "../shared/http.mjs";
 import { buildPendingAction } from "./pending-action.mjs";
 import { buildApprovalCard } from "./approval-card.mjs";
 import { batchHasDeploymentCommand } from "./command-confirmation.mjs";
-import { resolveWriteBranch } from "./branch-fallback.mjs";
+import { isValidBranchName, resolveWriteBranch } from "./branch-fallback.mjs";
+import { SINGLE_FILE_WRITE_TOOLS } from "./explicit-exec-intent.mjs";
 import { batchTouchesInstructionFiles, buildApprovalBinding, buildFileWritePreviews } from "./approval-binding.mjs";
 
 // One approval card per write batch per round. When the model splits a
@@ -199,4 +200,40 @@ export function extractEchoFileWrites(cmds, fileWrites, parseEchoFileWrite) {
   const echoWrites = cmds.map((c) => parseEchoFileWrite(c)).filter(Boolean);
   if (echoWrites.length !== 1) return { cmds, fileWrites, source: undefined };
   return { cmds: cmds.filter((c) => !parseEchoFileWrite(c)), fileWrites: echoWrites, source: "explicit_write_batch" };
+}
+
+// Pre-card gate for sick write calls (08:44 retest): a placeholder
+// branch (code/task-?) or a single-file write tool fragmenting a write
+// batch is rejected whole, before any approval card exists, with
+// regroup instructions the model can act on. Returns true when rejected.
+export async function rejectSickWriteCall({ spec, toolName, callId, normalizedArgs, writeBatchIntent, roundHasWriteIntent, executedCalls, messages, emitThreadEvents, env, targetTask, modelMs }) {
+  if (spec.access !== "write_gated") return false;
+  const modelBranch = typeof normalizedArgs.branch === "string" ? normalizedArgs.branch.trim() : "";
+  const reject = async (errorCode, humanError) => {
+    await emitThreadEvents(env, targetTask, [
+      { type: "tool.call.started", data: { toolCallId: callId, tool: toolName } },
+      { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: false, durationMs: 0, error: humanError, errorCode } },
+    ]);
+    executedCalls.push({ toolCallId: callId, tool: toolName, args: normalizedArgs, ok: false, error: errorCode, access: "write_gated", modelMs });
+    messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ error: errorCode, message: humanError }) });
+    return true;
+  };
+  if (modelBranch && !isValidBranchName(modelBranch)) {
+    return reject("placeholder_branch_rejected", "分支名「" + modelBranch + "」是占位符，不是真实分支，这次写操作没有生成审批卡、没有执行。任务分支由服务端生成，你不要填写 branch；请把整批重组进一次 workspace_exec 调用（commands 数组带全部命令）重试。");
+  }
+  if (SINGLE_FILE_WRITE_TOOLS.has(toolName) && (writeBatchIntent || roundHasWriteIntent)) {
+    return reject("write_batch_regroup_required", "本轮是写批（写文件加命令），单文件写工具「" + toolName + "」不允许拆批使用，这次没有生成审批卡、没有执行。请把全部命令和文件写入重组进一次 workspace_exec 调用重试，git status 等命令不要丢。");
+  }
+  return false;
+}
+
+// File content an MCP write card must preview (create/update content,
+// patch replacement), so the card shows path/preview/bytes/SHA-256.
+export function mcpCardWrites(args = {}) {
+  if (!args.path) return [];
+  if (typeof args.content === "string") return [{ path: String(args.path), content: args.content }];
+  if (typeof args.replace === "string" || Array.isArray(args.replace)) {
+    return [{ path: String(args.path), content: [args.replace].flat().join("\n") }];
+  }
+  return [];
 }

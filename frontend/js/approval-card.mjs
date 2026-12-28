@@ -41,11 +41,43 @@ export function createApprovalCardElement({ card, onDecision }) {
     el.append(meta);
   }
 
-  if (card?.detail) {
+  // Structured file writes first: path, bytes, SHA-256, preview.
+  for (const w of Array.isArray(card?.fileWrites) ? card.fileWrites : []) {
+    const box = document.createElement("div");
+    box.className = "approval-card-file";
+    const head = document.createElement("div");
+    head.className = "approval-card-file-head";
+    head.textContent = "写入文件 " + w.path + "（" + w.bytes + " 字节" + (w.sha256 ? "，SHA-256 " + w.sha256 : "") + "）";
+    box.append(head);
+    if (w.preview) {
+      const preview = document.createElement("pre");
+      preview.className = "approval-card-detail";
+      preview.textContent = "内容预览：\n" + w.preview + (w.previewTruncated ? "\n…（预览截断，省略 " + w.omittedChars + " 个字符）" : "");
+      box.append(preview);
+    }
+    el.append(box);
+  }
+  if (Array.isArray(card?.commands) && card.commands.length) {
+    const cmds = document.createElement("pre");
+    cmds.className = "approval-card-detail";
+    cmds.textContent = card.commands.map((c, i) => (i + 1) + ". " + c).join("\n");
+    el.append(cmds);
+  } else if (card?.detail && !(card.fileWrites || []).length) {
     const detail = document.createElement("pre");
     detail.className = "approval-card-detail";
     detail.textContent = String(card.detail);
     el.append(detail);
+  }
+  if (card?.rawDetail) {
+    const fold = document.createElement("details");
+    fold.className = "approval-card-raw";
+    const label = document.createElement("summary");
+    label.textContent = "原始参数";
+    const raw = document.createElement("pre");
+    raw.className = "approval-card-detail";
+    raw.textContent = String(card.rawDetail);
+    fold.append(label, raw);
+    el.append(fold);
   }
 
   if (status === "pending" && typeof onDecision === "function") {

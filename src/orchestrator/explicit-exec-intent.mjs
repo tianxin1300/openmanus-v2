@@ -43,7 +43,28 @@ const WRITE_BATCH_TAIL_COMMANDS = new Set(["git status", "git status --porcelain
 // "<content>" (any paired quote), optional ，然后(执行) <fixed tail>.
 // Still anchored: extra clauses, multiple files, unsafe paths and
 // non-fixed tails return null and fall back to the model.
-const WRITE_BATCH_RE = /^(?:请|帮我|麻烦你?)?\s*(?:(?:执行|运行|跑一下|跑)\s*)?(?:workspace_exec\s*)?(?:写批\s*[:：]?\s*)?(?:在任务分支(?:上)?\s*)?(?:创建|新建|写入)文件\s+`?([A-Za-z0-9_.\-/]+)`?\s*[，,、]?\s*内容(?:一行|是|为)?\s*[:：]?\s*(?:"([^"\n]*)"|“([^”\n]*)”|'([^'\n]*)'|‘([^’\n]*)’)\s*(?:[，,、;；]\s*然后\s*(?:执行|运行|跑)?\s*(git\s+(?:status|diff|branch)(?:\s+--show-current|\s+--porcelain)?))?\s*[。！!]?\s*$/;
+// Content may be quoted, backticked, or bare (内容一行 exec loop probe
+// 2026-12-27，然后 git status): the 08:44 retest sent a near-miss
+// variant, the anchored template missed, and the model fragmented the
+// batch into create_file. Bare content runs to the ，然后 tail or EOL.
+const WRITE_BATCH_RE = /^(?:请|帮我|麻烦你?)?\s*(?:(?:执行|运行|跑一下|跑)\s*)?(?:workspace_exec\s*)?(?:写批\s*[:：]?\s*)?(?:在任务分支(?:上)?\s*)?(?:创建|新建|写入)文件\s+`?([A-Za-z0-9_.\-/]+)`?\s*[，,、]?\s*内容(?:一行|是|为)?\s*[:：]?\s*(?:"([^"\n]*)"|“([^”\n]*)”|'([^'\n]*)'|‘([^’\n]*)’|`([^`\n]*)`|([^，,、;；\n]+?))\s*(?:[，,、;；]\s*然后\s*(?:执行|运行|跑)?\s*(git\s+(?:status|diff|branch)(?:\s+--show-current|\s+--porcelain)?))?\s*[。！!]?\s*$/;
+
+// Write-batch intent, broader than the anchored template: the user said
+// 写批/workspace_exec 写批, or asked to create/write a file AND run a
+// command in the same turn. Under this intent single-file write tools
+// (create_file etc.) are hidden from the model and rejected server-side;
+// the whole batch must go through one workspace_exec call.
+export function hasWriteBatchIntent(message) {
+  const raw = String(message || "");
+  if (/写批/.test(raw)) return true;
+  const writesFile = /(?:创建|新建|写入|写)(?:一个)?文件|create\s+(?:a\s+)?file/i.test(raw);
+  const runsCommand = /git\s+(?:status|diff|branch)\b|然后\s*(?:执行|运行|跑)|workspace_exec/i.test(raw);
+  return writesFile && runsCommand;
+}
+
+export const SINGLE_FILE_WRITE_TOOLS = new Set([
+  "create_file", "update_file", "patch_file", "delete_file", "move_file", "batch_patch",
+]);
 
 export function isValidExplicitFileWrite(write) {
   const path = typeof write?.path === "string" ? write.path : "";
@@ -77,10 +98,10 @@ function parseExplicitWriteBatch(raw) {
   const match = raw.match(WRITE_BATCH_RE);
   if (!match) return null;
   const path = match[1].replace(/^`+|`+$/g, "");
-  const content = match[2] ?? match[3] ?? match[4] ?? match[5] ?? "";
+  const content = (match[2] ?? match[3] ?? match[4] ?? match[5] ?? match[6] ?? match[7] ?? "").trim();
   const fileWrites = validateExplicitFileWrites([{ path, content }]);
   if (!fileWrites) return null;
-  const tail = match[6] ? match[6].replace(/\s+/g, " ") : "git status";
+  const tail = match[8] ? match[8].replace(/\s+/g, " ") : "git status";
   if (!WRITE_BATCH_TAIL_COMMANDS.has(tail)) return null;
   return { commands: [tail], fileWrites, source: "explicit_write_batch" };
 }

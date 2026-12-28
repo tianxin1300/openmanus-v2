@@ -126,8 +126,9 @@ test("explicit write-batch template: anchored hits only, fuzzy variants fall bac
     '创建文件 docs/a.md，内容一行 "hi \\n bye"', // backslash in content
     '创建文件 docs/a.md，内容一行 "' + "x".repeat(201) + '"', // content too long
     '帮我写个文件 docs/a.md，内容随便', // no identifiable content
-    '创建文件 docs/a.md，内容一行 hi', // unquoted content
   ]) assert.equal(parseExplicitExecIntent(msg), null, msg);
+  // Bare (unquoted) content hits since the 08:44 retest near-miss.
+  assert.deepEqual(parseExplicitExecIntent('创建文件 docs/a.md，内容一行 hi')?.fileWrites, [{ path: 'docs/a.md', content: 'hi' }]);
   // New-file unified diff shape the runner applies.
   assert.equal(
     buildNewFilePatch([{ path: "docs/a.md", content: "hi" }]),

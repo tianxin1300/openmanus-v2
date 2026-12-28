@@ -15,9 +15,24 @@ export function taskBranchName(taskId) {
   return "code/task-" + (id || "chat");
 }
 
+// A branch name the model (or stale state) invented with placeholder
+// characters (code/task-?, code/task-*, <branch>, ...) must never reach
+// an approval card or execution (2026-12-28 08:44 retest: the system
+// prompt's code/task-* example came back as literal code/task-? and was
+// carded, approved, then failed non_main_branch_required at the MCP).
+export function isValidBranchName(branch) {
+  const b = typeof branch === "string" ? branch.trim() : "";
+  if (!b || b.length > 200) return false;
+  if (/[?*~^:\\[\]<>\s\x00-\x1f\x7f]/.test(b)) return false;
+  if (b.startsWith("-") || b.startsWith("/") || b.endsWith("/") || b.endsWith(".lock")) return false;
+  if (b.includes("..") || b.includes("@{") || b.includes("//") || b === "@") return false;
+  if (/(?:placeholder|todo|xxx|your[-_]?branch)/i.test(b)) return false;
+  return true;
+}
+
 export function resolveWriteBranch({ boundBranch = null, taskId = "" } = {}) {
   const bound = typeof boundBranch === "string" ? boundBranch.trim() : "";
-  if (bound && bound !== DEFAULT_BRANCH && bound !== "master") return bound;
+  if (bound && bound !== DEFAULT_BRANCH && bound !== "master" && isValidBranchName(bound)) return bound;
   return taskBranchName(taskId);
 }
 

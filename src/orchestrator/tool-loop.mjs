@@ -3,16 +3,16 @@ import { buildTerminalToolSpec, mountMcpTools, normalizePrArgs, parseMcpToolObje
 import { updateTaskRecord, getTaskRecord } from "../workflow/task-store.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
 import { commandPolicyHumanMessage, isReadOnlyCommandBatch, validateCommandBatch } from "../workspace/command-policy.mjs";
-import { resolveWriteBatchRound, roundHasWriteIntent as scanWriteIntent, rejectBlockedWriteBatch, extractEchoFileWrites } from "./write-batch.mjs";
-import { resolveWriteBranch } from "./branch-fallback.mjs";
+import { resolveWriteBatchRound, roundHasWriteIntent as scanWriteIntent, rejectBlockedWriteBatch, rejectSickWriteCall, mcpCardWrites, extractEchoFileWrites } from "./write-batch.mjs";
+import { isValidBranchName, resolveWriteBranch } from "./branch-fallback.mjs";
 import { executeWorkspaceTool } from "../workspace/executor.mjs";
 import { authorize } from "./principal.mjs";
 import { buildPendingAction } from "./pending-action.mjs";
 import { batchHasDeploymentCommand, commandBatchNeedsImpactConfirmation, isDeploymentCommand } from "./command-confirmation.mjs";
-import { parseExplicitExecIntent, parseEchoFileWrite, validateExplicitFileWrites } from "./explicit-exec-intent.mjs";
+import { hasWriteBatchIntent, parseExplicitExecIntent, parseEchoFileWrite, SINGLE_FILE_WRITE_TOOLS, validateExplicitFileWrites } from "./explicit-exec-intent.mjs";
 import { explicitFileAlreadyExists } from "./explicit-write-batch.mjs";
 import { buildApprovalCard } from "./approval-card.mjs";
-import { batchTouchesInstructionFiles } from "./approval-binding.mjs";
+import { batchTouchesInstructionFiles, buildFileWritePreviews } from "./approval-binding.mjs";
 import { json } from "../shared/http.mjs";
 import { emitThreadEvents, extractReadOutcome, extractTargetMeta, safeAudit, summarizePrResult, prObjectFromReadback, runReadOnlyWorkspaceExec } from "./tool-loop-helpers.mjs";
 import { getLatestEventSeq, enforceExecutionEvidence } from "./evidence-gate.mjs";
@@ -83,6 +83,10 @@ export async function runChatToolLoop({
     }, 503);
   }
   const toolCache = env.TURN_METRICS?.toolListCache || { status: "unknown" }, allTools = [...mounted.tools, buildTerminalToolSpec()];
+  // Write-batch intent: single-file write tools are not offered to the
+  // model (08:44 create_file fragmented the batch); gate below rejects.
+  const writeBatchIntent = hasWriteBatchIntent(explicitMessage || message);
+  const visibleTools = writeBatchIntent ? allTools.filter((t) => !SINGLE_FILE_WRITE_TOOLS.has(t.name)) : allTools;
   const toolMap = new Map(mounted.toolMap);
   toolMap.set("workspace_exec", allTools[allTools.length - 1]);
   const mountDiagnostics = mounted.diagnostics || { advertisedCount: mounted.tools.length, mountedCount: mounted.tools.length, duplicateTools: [], filteredTools: [], missingRequired: [] };
@@ -90,7 +94,7 @@ export async function runChatToolLoop({
   const sysPrompt = [
     "你是 OpenManus 工程助手，已挂载 my-github-mcp 工具与 workspace_exec。当前仓库：" + (repo || "未选择") + (boundBranch ? "；分支：" + boundBranch : "；默认分支：main") + "。",
     "先说人话，再干活：动手前用一句话说清打算做什么（例如「我先看一下这个 PR 的状态。」），关键节点插一句进展，干完直接说结果和判断（例如「当前在 main 分支，工作区是干净的。」）。严禁「执行完成」「输出结果是」或以「命令已完成」开头引出原始输出这类模板复述句式，严禁把原始输出/大段日志/ANSI 贴进正文（完整日志收在折叠摘要行里）。生成文档/文件时只用自然语言概述，严禁把整篇文档正文贴进回复（文件以附件卡挂正文下方）。",
-    "规则：1.闲聊/通用问答直接答，不调工具。2.查 PR/分支/文件/Issue/CI 直接调工具取真实数据，勿编造。3.用户明确要求执行某条命令时（如直接发 git branch，或说执行/运行某命令），必须在本轮真实调用 workspace_exec 执行原命令，即使之前执行过、历史里有结果也必须重新执行，严禁凭记忆或历史结果作答；这条优先于 direct 工具偏好。4.非明确命令的只读查询优先用 direct 工具（list_branches/get_branch/list_commits/get_commit/compare_commits/list_directory/get_file_range 等）；direct 覆盖不了（如 git status、grep、测试）才用 workspace_exec 只读命令，无需批准。同一轮模型调用内不要重复发相同只读调用；跨轮重复请求必须重新真实执行。5.写操作/部署/变更命令、以及带 patch_blob_sha 的 workspace_exec，直接调工具触发批准卡片（卡面展示全部命令），未经批准与执行结果勿称已完成。6.写批必须一次 workspace_exec 调用把全部命令放进 commands 数组（例如建目录、写文件、git status 一次给全），严禁拆成多次调用逐条发，严禁在一条命令里用 &&、管道或重定向连接；每条命令是数组里的一个元素。服务端会把同轮拆碎的写调用合并成一张卡，但不要依赖合并。7.写批分支由服务端自动确定（已绑定分支或自动建 code/task-* 任务分支，卡面会显示），不要问用户要不要建分支、不要在 main 上写；批准执行后汇报实际分支和 commit SHA。8.仅存在真歧义时简短自然追问，不用菜单话术。",
+    "规则：1.闲聊/通用问答直接答，不调工具。2.查 PR/分支/文件/Issue/CI 直接调工具取真实数据，勿编造。3.用户明确要求执行某条命令时（如直接发 git branch，或说执行/运行某命令），必须在本轮真实调用 workspace_exec 执行原命令，即使之前执行过、历史里有结果也必须重新执行，严禁凭记忆或历史结果作答；这条优先于 direct 工具偏好。4.非明确命令的只读查询优先用 direct 工具（list_branches/get_branch/list_commits/get_commit/compare_commits/list_directory/get_file_range 等）；direct 覆盖不了（如 git status、grep、测试）才用 workspace_exec 只读命令，无需批准。同一轮模型调用内不要重复发相同只读调用；跨轮重复请求必须重新真实执行。5.写操作/部署/变更命令、以及带 patch_blob_sha 的 workspace_exec，直接调工具触发批准卡片（卡面展示全部命令），未经批准与执行结果勿称已完成。6.写批必须一次 workspace_exec 调用把全部命令放进 commands 数组（例如建目录、写文件、git status 一次给全），严禁拆成多次调用逐条发，严禁在一条命令里用 &&、管道或重定向连接；每条命令是数组里的一个元素。服务端会把同轮拆碎的写调用合并成一张卡，但不要依赖合并。7.写批分支由服务端自动确定（已绑定分支或自动建任务分支，卡面会显示），不要问用户要不要建分支、不要在 main 上写；批准执行后汇报实际分支和 commit SHA。8.仅存在真歧义时简短自然追问，不用菜单话术。",
     continuityBlock ? "\n上下文：\n" + continuityBlock : "",
   ].filter(Boolean).join("\n");
   const messages = [
@@ -148,8 +152,7 @@ export async function runChatToolLoop({
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
     if (await checkCancelled()) break; let detail;
     const modelStartedMs = Date.now();
-    // tokens, truncated history. Non-explicit tasks (read-only batches
-    // included) keep tools mounted for multi-step follow-up.
+    // Non-explicit tasks keep tools mounted for multi-step follow-up.
     const slimRound = round > 0 && isSlimReportRound({ explicitExec, executedCalls });
     try {
       if (explicitExec && round === 0) {
@@ -162,12 +165,12 @@ export async function runChatToolLoop({
           slimRound ? buildReportMessages(messages) : messages,
           slimRound
             ? { maxTokens: 384, timeoutMs: 30000, jsonMode: false, reasoningEffort: "low", signal: abortController.signal, onToken: deltaQueue.onToken(round) }
-            : { tools: allTools, timeoutMs: 30000, jsonMode: false, signal: abortController.signal, onToken: deltaQueue.onToken(round) },
+            : { tools: visibleTools, timeoutMs: 30000, jsonMode: false, signal: abortController.signal, onToken: deltaQueue.onToken(round) },
         ));
       } else {
         const text = await raceCancel(provider.complete(
           slimRound ? buildReportMessages(messages) : messages,
-          slimRound ? { maxTokens: 384, timeoutMs: 30000, jsonMode: false, signal: abortController.signal } : { tools: allTools, timeoutMs: 30000, jsonMode: false, signal: abortController.signal },
+          slimRound ? { maxTokens: 384, timeoutMs: 30000, jsonMode: false, signal: abortController.signal } : { tools: visibleTools, timeoutMs: 30000, jsonMode: false, signal: abortController.signal },
         ));
         detail = { text, tool_calls: [] };
       }
@@ -305,11 +308,7 @@ export async function runChatToolLoop({
           if (terminalFailure) break;
           continue;
         }
-        // Write fragment: do not pop a card yet. Every workspace_exec
-        // write call in this round merges into ONE pendingAction/card
-        // after the round's calls are processed (write-batch.mjs), so a
-        // model that splits mkdir / write / git status across calls
-        // still gets a single full-batch approval.
+        // Write fragment: merged into ONE card after the round (write-batch.mjs).
         writeFragments.push({
           callId, commands: execCmds, patchBlobSha, fileWrites, source, timeoutMs,
           highImpact: batchHasDeploymentCommand(execCmds) || commandBatchNeedsImpactConfirmation(execCmds),
@@ -336,18 +335,23 @@ export async function runChatToolLoop({
         messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ error: "write_batch_pending", message: humanError }) });
         continue;
       }
+      const gateReject = await rejectSickWriteCall({ spec, toolName, callId, normalizedArgs, writeBatchIntent, roundHasWriteIntent, executedCalls, messages, emitThreadEvents, env, targetTask, modelMs });
+      if (gateReject) continue;
       if (spec.access === "write_gated") {
         const fileWrite = /^(?:create_file|update_file|patch_file|delete_file|move_file|batch_patch|blob_upload_)/.test(toolName);
+        // Branch is server-generated; model-supplied branch overwritten.
         const mcpBranch = fileWrite
-          ? resolveWriteBranch({ boundBranch: normalizedArgs.branch || boundBranch, taskId: targetTask.taskId })
-          : (boundBranch && boundBranch !== "main" ? boundBranch : null);
+          ? resolveWriteBranch({ boundBranch, taskId: targetTask.taskId })
+          : (boundBranch && boundBranch !== "main" && isValidBranchName(boundBranch) ? boundBranch : null);
+        if (fileWrite) normalizedArgs.branch = mcpBranch;
         const pendingAction = buildPendingAction({
           actionType: "mcp_write_approval",
           knownParams: { toolName, args: normalizedArgs, repo: normalizedArgs.repo || repo, prNumber: normalizedArgs.pr_number || null, branch: mcpBranch, toolCallId: callId },
           missingSlots: ["approval"],
           question: "请通过批准卡片确认是否执行该写操作。",
         });
-        const approvalCard = buildApprovalCard({ pendingAction, toolName, args: normalizedArgs, repo: normalizedArgs.repo || repo, branch: mcpBranch, highImpact: spec.highImpact });
+        const cardWrites = mcpCardWrites(normalizedArgs);
+        const approvalCard = buildApprovalCard({ pendingAction, toolName, args: normalizedArgs, repo: normalizedArgs.repo || repo, branch: mcpBranch, highImpact: spec.highImpact, fileWrites: cardWrites, fileWritePreviews: await buildFileWritePreviews(cardWrites, env) });
         pendingAction.highImpact = approvalCard.highImpact;
         pendingAction.approvalCard = approvalCard;
         executedCalls.push({ toolCallId: callId, tool: toolName, args: normalizedArgs, ok: false, access: "write_gated", awaitingApproval: true, modelMs });
@@ -459,8 +463,7 @@ export async function runChatToolLoop({
   }
 
   if (!finalReply) {
-    // Empty model text (incl. ignored hallucinated tool_calls on the slim
-    // report round) still owes the user a human account of what ran.
+    // Empty model text still owes a human account of what ran.
     finalReply = lastPrResult
       ? summarizePrResult(lastPrResult)
       : fallbackReplyAfterTools({ executedCalls, narration });

@@ -52,6 +52,7 @@ export function humanizeToolError(rawError, context = {}) {
     const detailText = breakdown ? `（${breakdown}）` : "";
     return { machineCode, humanMessage: `模型服务暂时不可用，${retried}${detailText}建议稍后再发一次；你这条消息已经保留，点重试即可重发。` };
   }
+  if (/non_main_branch_required|placeholder_branch/i.test(msg)) return { machineCode, humanMessage: "目标分支不是真实的任务分支（可能是占位符），这次没有写入任何文件。任务分支由服务端生成；请重新发送整批写操作，我会重组为一次全批审批后执行。" };
   if (/task_cancelled|turn_cancelled/i.test(machineCode)) return { machineCode, humanMessage: "这一轮已停止，请重新发送。" };
   if (/task_update_conflict/i.test(machineCode)) return { machineCode, humanMessage: "对话状态刚刚更新，请重新发送。" };
   if (/turn_id_required|turn_id_invalid/i.test(machineCode)) return { machineCode, humanMessage: "这条消息缺少有效的发送标识，未发送；请重新发送一次。" };

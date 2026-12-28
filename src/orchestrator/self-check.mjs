@@ -18,8 +18,10 @@ import { taskBranchName } from "./branch-fallback.mjs";
 import { actor } from "./principal.mjs";
 import { callGithubMcpTool } from "../tools/github.mjs";
 import { createTaskRecord, updateTaskRecord } from "../workflow/task-store.mjs";
-import { parseExplicitExecIntent, parseEchoFileWrite } from "./explicit-exec-intent.mjs";
-import { buildWriteBatchApproval } from "./write-batch.mjs";
+import { hasWriteBatchIntent, parseExplicitExecIntent, parseEchoFileWrite } from "./explicit-exec-intent.mjs";
+import { buildWriteBatchApproval, mcpCardWrites, rejectSickWriteCall } from "./write-batch.mjs";
+import { buildApprovalCard } from "./approval-card.mjs";
+import { buildFileWritePreviews } from "./approval-binding.mjs";
 import { buildTerminalToolSpec } from "../tools/mcp-catalog.mjs";
 import { getProvider } from "../providers/index.mjs";
 import { probeSummary } from "../providers/model-probe.mjs";
@@ -160,6 +162,24 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
     && instructionBatch.approvalCard?.highImpact && batchTouchesInstructionFiles({ fileWrites: [{ path: "AGENTS.md" }] })
     && !batchTouchesInstructionFiles({ commands: ["cat AGENTS.md"] })), {
     highImpact: instructionBatch.approvalCard?.highImpact ?? null,
+  });
+  // 08:44 retest segments: placeholder branch rejected pre-card,
+  // single-file tool rejected under write-batch intent, create_file
+  // card carries preview fields with raw JSON folded away.
+  const sickMessages = [], sickCalls = [], sickEvents = [];
+  const sickCtx = { spec: { access: "write_gated" }, callId: "selfcheck-sick", executedCalls: sickCalls, messages: sickMessages, emitThreadEvents: async (_e, _t, evs) => sickEvents.push(...evs), env, targetTask: task, modelMs: 0 };
+  const placeholderRejected = await rejectSickWriteCall({ ...sickCtx, toolName: "create_file", normalizedArgs: { path, content: "x", branch: "code/task-?" }, writeBatchIntent: true, roundHasWriteIntent: false });
+  const singleRejected = await rejectSickWriteCall({ ...sickCtx, toolName: "create_file", normalizedArgs: { path, content: "x", branch }, writeBatchIntent: hasWriteBatchIntent(trigger), roundHasWriteIntent: false });
+  record("placeholder_branch_rejected", Boolean(placeholderRejected && sickCalls[0]?.error === "placeholder_branch_rejected"), { error: sickCalls[0]?.error || null });
+  record("single_file_write_rejected_regroup", Boolean(singleRejected && sickCalls[1]?.error === "write_batch_regroup_required" && hasWriteBatchIntent(trigger)), { error: sickCalls[1]?.error || null });
+  const createArgs = { repo, path, content: "write-loop self-check " + suffix, branch };
+  const createWrites = mcpCardWrites(createArgs);
+  const createCard = buildApprovalCard({ toolName: "create_file", args: createArgs, repo, branch, fileWrites: createWrites, fileWritePreviews: await buildFileWritePreviews(createWrites, env) });
+  const createPreview = createCard.fileWrites?.[0] || null;
+  record("approval_card_preview_fields", Boolean(createPreview?.path === path && createPreview.bytes > 0
+    && /^[0-9a-f]{64}$/.test(createPreview.sha256 || "") && String(createPreview.preview || "").includes("write-loop self-check")
+    && createCard.detail.includes(path) && !createCard.detail.trimStart().startsWith("{") && createCard.rawDetail), {
+    path: createPreview?.path || null, bytes: createPreview?.bytes ?? null, sha256: createPreview?.sha256 || null,
   });
   record("stop_voids_pending_approval", true, {
     evidence: "cancelTask voids pendingAction and cancels the runner run; approval-decision rejects late approvals on stopped tasks (unit-tested, no live task to stop in self-check)",
