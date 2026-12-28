@@ -182,6 +182,20 @@ test("workspace_exec has one schema definition shared by OpenAI and Gemini route
         maxItems: 20,
         description: "Allowlisted commands to run sequentially (1-20, each at most 512 characters).",
       },
+      fileWrites: {
+        type: "array",
+        maxItems: 20,
+        items: {
+          type: "object",
+          properties: {
+            path: { type: "string", description: "Relative file path to create." },
+            content: { type: "string", description: "Full file content." },
+          },
+          required: ["path", "content"],
+          additionalProperties: false,
+        },
+        description: "Files to create in this batch before commands run. Requires approval; branch is server-generated.",
+      },
       patch_blob_sha: { type: "string", description: "Optional Git blob SHA-1 for a verified patch applied before the commands run. Requires approval." },
       timeout_ms: { type: "integer", description: "Per-command timeout in milliseconds (1000-300000, default 120000)." },
     },

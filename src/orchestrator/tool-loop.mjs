@@ -9,7 +9,8 @@ import { executeWorkspaceTool } from "../workspace/executor.mjs";
 import { authorize } from "./principal.mjs";
 import { buildPendingAction } from "./pending-action.mjs";
 import { batchHasDeploymentCommand, commandBatchNeedsImpactConfirmation, isDeploymentCommand } from "./command-confirmation.mjs";
-import { hasWriteBatchIntent, parseExplicitExecIntent, parseEchoFileWrite, SINGLE_FILE_WRITE_TOOLS, validateExplicitFileWrites } from "./explicit-exec-intent.mjs";
+import { hasWriteBatchIntent, parseExplicitExecIntent, parseCommandFileWrite, SINGLE_FILE_WRITE_TOOLS, validateModelFileWrites } from "./explicit-exec-intent.mjs";
+import { turnBudget, budgetExceededReply, emitTurnStage } from "./turn-budget.mjs";
 import { isTaskLikeMessage } from "../providers/index.mjs";
 import { explicitFileAlreadyExists } from "./explicit-write-batch.mjs";
 import { buildApprovalCard } from "./approval-card.mjs";
@@ -150,9 +151,12 @@ export async function runChatToolLoop({
   let modelUsed = null;
   let lastPrResult = null;
   let evidenceMeta = null;
-  let terminalFailure = null, mountEventEmitted = false;
+  let terminalFailure = null, terminalErrorCode = null, mountEventEmitted = false;
+  const budgetMs = turnBudget(env);
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
     if (await checkCancelled()) break; let detail;
+    if (!explicitExec && Date.now() - turnStartedMs > budgetMs) { terminalFailure = budgetExceededReply(Date.now() - turnStartedMs, budgetMs); terminalErrorCode = "turn_budget_exceeded"; break; }
+    if (taskIntent && !explicitExec) await emitTurnStage(emitThreadEvents, env, targetTask, "model_generating", turnStartedMs, budgetMs);
     const modelStartedMs = Date.now();
     const slimRound = round > 0 && isSlimReportRound({ explicitExec, executedCalls });
     try {
@@ -165,12 +169,12 @@ export async function runChatToolLoop({
           slimRound ? buildReportMessages(messages) : messages,
           slimRound
             ? { maxTokens: 384, timeoutMs: 30000, jsonMode: false, reasoningEffort: "low", signal: abortController.signal, onToken: deltaQueue.onToken(round) }
-            : { tools: visibleTools, timeoutMs: 30000, jsonMode: false, signal: abortController.signal, onToken: deltaQueue.onToken(round) },
+            : { tools: visibleTools, timeoutMs: Math.max(5000, Math.min(30000, budgetMs - (Date.now() - turnStartedMs))), jsonMode: false, signal: abortController.signal, onToken: deltaQueue.onToken(round) },
         ));
       } else {
         const text = await raceCancel(provider.complete(
           slimRound ? buildReportMessages(messages) : messages,
-          slimRound ? { maxTokens: 384, timeoutMs: 30000, jsonMode: false, signal: abortController.signal } : { tools: visibleTools, timeoutMs: 30000, jsonMode: false, signal: abortController.signal },
+          slimRound ? { maxTokens: 384, timeoutMs: 30000, jsonMode: false, signal: abortController.signal } : { tools: visibleTools, timeoutMs: Math.max(5000, Math.min(30000, budgetMs - (Date.now() - turnStartedMs))), jsonMode: false, signal: abortController.signal },
         ));
         detail = { text, tool_calls: [] };
       }
@@ -205,9 +209,10 @@ export async function runChatToolLoop({
     if (!mountEventEmitted && toolCache.status !== "hit") { mountEventEmitted = true; await emitThreadEvents(env, targetTask, [{ type: "tool.mounted", data: { count: allTools.length, tools: allTools.slice(0, 40).map((t) => t.name), cache: toolCache.status, advertisedCount: mountDiagnostics.advertisedCount, mountedCount: mountDiagnostics.mountedCount, duplicateTools: mountDiagnostics.duplicateTools, filteredTools: mountDiagnostics.filteredTools, missingRequired: mountDiagnostics.missingRequired } }]); }
     messages.push({ role: "assistant", content: detail?.text || "", tool_calls: toolCalls });
     const toolStartedMs = Date.now();
+    if (taskIntent) await emitTurnStage(emitThreadEvents, env, targetTask, "validating", turnStartedMs, budgetMs);
     const groups = foldToolCalls(toolCalls);
     const writeFragments = [];
-    const roundHasWriteIntent = scanWriteIntent(groups, { validateCommandBatch, isReadOnlyCommandBatch, parseEchoFileWrite });
+    const roundHasWriteIntent = scanWriteIntent(groups, { validateCommandBatch, isReadOnlyCommandBatch, parseEchoFileWrite: parseCommandFileWrite });
     const blockedWriteCommands = [];
     for (const group of groups) {
       const call = group.call;
@@ -231,12 +236,12 @@ export async function runChatToolLoop({
       if (toolName === "workspace_exec") {
         const execStartedMs = Date.now();
         const rawArgs = call.arguments && typeof call.arguments === "object" ? call.arguments : {};
-        const allowedKeys = call.forcedExplicit ? ["commands", "patch_blob_sha", "timeout_ms", "fileWrites", "source"] : ["commands", "patch_blob_sha", "timeout_ms"];
+        const allowedKeys = ["commands", "patch_blob_sha", "timeout_ms", "fileWrites", "source"];
         const unknownKeys = Object.keys(rawArgs).filter((k) => !allowedKeys.includes(k));
-        let fileWrites = rawArgs.fileWrites === undefined ? null : validateExplicitFileWrites(rawArgs.fileWrites);
-        let source = rawArgs.source === "explicit_write_batch" && fileWrites ? "explicit_write_batch" : null;
+        let fileWrites = rawArgs.fileWrites === undefined ? null : validateModelFileWrites(rawArgs.fileWrites);
+        let source = call.forcedExplicit && rawArgs.source === "explicit_write_batch" && fileWrites ? "explicit_write_batch" : null;
         let cmds = (Array.isArray(rawArgs.commands) ? rawArgs.commands : []).map((c) => String(c)).filter(Boolean);
-        const echoExtract = extractEchoFileWrites(cmds, fileWrites, parseEchoFileWrite);
+        const echoExtract = extractEchoFileWrites(cmds, fileWrites, parseCommandFileWrite);
         cmds = echoExtract.cmds;
         if (echoExtract.fileWrites) { fileWrites = echoExtract.fileWrites; if (echoExtract.source) source = echoExtract.source; }
         const patchBlobSha = typeof rawArgs.patch_blob_sha === "string" && rawArgs.patch_blob_sha ? rawArgs.patch_blob_sha : null;
@@ -244,7 +249,7 @@ export async function runChatToolLoop({
         const execArgs = { commands: cmds, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}), ...(fileWrites ? { fileWrites, source } : {}), ...(timeoutMs !== null ? { timeout_ms: timeoutMs } : {}) };
         const argError = unknownKeys.length ? "workspace_exec_unknown_argument:" + unknownKeys.join(",")
           : !Array.isArray(rawArgs.commands) || !rawArgs.commands.length ? "workspace_exec_commands_required"
-          : rawArgs.fileWrites !== undefined && !fileWrites ? "invalid_explicit_file_writes"
+          : rawArgs.fileWrites !== undefined && !fileWrites ? "invalid_file_writes"
           : patchBlobSha && !/^[0-9a-f]{40}$/.test(patchBlobSha) ? "invalid_patch_blob_sha"
           : timeoutMs !== null && (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 300000) ? "invalid_timeout_ms"
           : null;
@@ -263,14 +268,11 @@ export async function runChatToolLoop({
           ]);
           executedCalls.push({ toolCallId: callId, tool: toolName, args: execArgs, ok: false, error: cmdCheck.reason, access: "workspace_exec", durationMs: Date.now() - execStartedMs, modelMs });
           if (roundHasWriteIntent) blockedWriteCommands.push({ callId, reason: cmdCheck.reason, blockedCommand: cmdCheck.blockedCommand || cmds[0] || "" });
-          messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ error: cmdCheck.reason, message: humanError + " 写批必须一次 workspace_exec 调用把全部命令放进 commands 数组重组后重试，拆碎或含被拒命令的批次不会逐条放行、不会生成审批卡。", blockedCommand: cmdCheck.blockedCommand || "" }) });
+          messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ error: cmdCheck.reason, message: humanError + " 写批必须一次 workspace_exec 调用重组后重试：文件写入放进 fileWrites [{path, content}]，命令放进 commands 数组，不要用重定向/echo/printf/python 写文件；拆碎或含被拒命令的批次不会逐条放行、不会生成审批卡。", blockedCommand: cmdCheck.blockedCommand || "" }) });
           continue;
         }
-        // Compound entries the policy could safely split (a && b) run as
-        // the expanded commands everywhere: execution, card, evidence.
         const execCmds = cmdCheck.commandStrings || cmds;
         execArgs.commands = execCmds;
-        // A patch always forces write approval, even with read-only commands.
         if (!patchBlobSha && !fileWrites && !soleDeploy && !roundHasWriteIntent && isReadOnlyCommandBatch(cmdCheck.commands) && !batchTouchesInstructionFiles({ commands: execCmds })) {
           try {
             const { res, execBranch, output, executionPath, durationMs } = await raceCancel(runReadOnlyWorkspaceExec({
@@ -420,6 +422,7 @@ export async function runChatToolLoop({
       continue;
     }
     if (writeFragments.length && !cancelled && !terminalFailure) {
+      await emitTurnStage(emitThreadEvents, env, targetTask, "awaiting_approval", turnStartedMs, budgetMs);
       const batchResponse = await resolveWriteBatchRound({
         env, repo, targetTask, canonicalThread, boundBranch, fragments: writeFragments,
         executedCalls, messages, persist, emitThreadEvents, modelUsed, boundPayload,
@@ -476,6 +479,7 @@ export async function runChatToolLoop({
   });
   return json({
     kind: "chat",
+    ...(terminalErrorCode ? { error: terminalErrorCode, retryable: true } : {}),
     reply: finalReply,
     toolsMounted: true,
     toolCount: allTools.length, toolCache,

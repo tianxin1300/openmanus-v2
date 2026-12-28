@@ -299,7 +299,7 @@ test("no provider configured at all (provider null) still pops the card", async 
   assert.equal(body.modelUsed, null);
 });
 
-test("model-supplied fileWrites are rejected as unknown argument, never synthesized", async () => {
+test("铁律二 model-supplied fileWrites card as validated intent, source not forged", async () => {
   const env = makeEnv();
   const task = thread("chat-66666666-6666-4666-8666-666666666666");
   await createTaskRecord(env, task);
@@ -316,6 +316,8 @@ test("model-supplied fileWrites are rejected as unknown argument, never synthesi
     executeWorkspace: async () => { throw new Error("must_not_execute"); },
   });
   const body = await res.json();
-  assert.equal(body.approvalCard, undefined, "model cannot forge an explicit write batch");
-  assert.match(body.toolCalls[0].error, /workspace_exec_unknown_argument:fileWrites,source/);
+  assert.ok(body.approvalCard, "model fileWrites converge to one approval card");
+  assert.equal(body.approvalCard.fileWrites[0].path, "docs/a.md");
+  assert.match(body.approvalCard.branch, /^code\/task-/);
+  assert.notEqual(body.pendingAction.knownParams.source, "explicit_write_batch", "model cannot forge explicit source");
 });

@@ -218,7 +218,7 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     const next = await updateTaskRecord(env, task, null, { pendingAction: null, messages: appendTurn(task, turnId, message, reply), lastTurnId: turnId, lastTurnStatus: "complete" }).catch(() => task);
     return json({ kind: "running_chat", taskId, status: next.status, route: "approval_void", task: next, turnId, progress, pendingAction: null, pendingActionCleared: true, reply });
   }
-  if (pending && pending.status === "pending") {
+  if (pending && pending.status === "pending" && !parseExplicitExecIntent(message)) { // new explicit write batch never consumed as approval of the old card
     const decision = inferApprovalDecision(message);
     if (pending.actionType === "command_confirmation" && !looksLikeCancelIntent(message) && (isCommandExplainIntent(message) || isCommandExecuteIntent(message) || decision === "approve")) {
       if (!allowed(user, "task:advance", resource)) return json({ error: "policy_denied" }, 403);
@@ -300,6 +300,7 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     canonicalThread: task,
     provider,
     message,
+    explicitMessage: message,
     historyMsgs: formatHistory((task.messages || []).filter((item) => !turnId || item?.turnId !== turnId)),
     continuityBlock: buildTaskContextBlock(task, progress),
     boundBranch: task.branch || task.boundBranch || null,

@@ -69,7 +69,7 @@ export function formatWorkSummaryText(state, nowMs = Date.now()) {
   if (done) return { label: `工作了${dur}`, diff, diffText, running: false };
   if (isAwaitingApproval(state?.status)) return { label: `等待批准 ${dur}`, diff, diffText, running: false };
   const current = [...(state?.steps || [])].reverse().find((step) => step.status === "in_progress");
-  const rawAction = current ? formatActionLabel(current) : "";
+  const rawAction = current ? formatActionLabel(current) : (state?.stage || "");
   const action = rawAction.length > 60 ? rawAction.slice(0, 59) + "…" : rawAction;
   // Devin line: 正在工作 Xs first, current action only as a short suffix.
   return { label: action ? `正在工作 ${dur} · ${action}` : `正在工作 ${dur}`, diff, diffText, running: true };

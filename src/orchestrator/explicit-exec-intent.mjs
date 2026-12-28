@@ -47,7 +47,13 @@ const WRITE_BATCH_TAIL_COMMANDS = new Set(["git status", "git status --porcelain
 // 2026-12-27，然后 git status): the 08:44 retest sent a near-miss
 // variant, the anchored template missed, and the model fragmented the
 // batch into create_file. Bare content runs to the ，然后 tail or EOL.
-const WRITE_BATCH_RE = /^(?:请|帮我|麻烦你?)?\s*(?:(?:执行|运行|跑一下|跑)\s*)?(?:workspace_exec\s*)?(?:写批\s*[:：]?\s*)?(?:在任务分支(?:上)?\s*)?(?:创建|新建|写入)文件\s+`?([A-Za-z0-9_.\-/]+)`?\s*[，,、]?\s*内容(?:一行|是|为)?\s*[:：]?\s*(?:"([^"\n]*)"|“([^”\n]*)”|'([^'\n]*)'|‘([^’\n]*)’|`([^`\n]*)`|([^，,、;；\n]+?))\s*(?:[，,、;；]\s*然后\s*(?:执行|运行|跑)?\s*(git\s+(?:status|diff|branch)(?:\s+--show-current|\s+--porcelain)?))?\s*[。！!]?\s*$/;
+// Optional trailing report clause (09:08 retest: the trigger sentence
+// sent in an old conversation carried a reporting tail, the anchored
+// template missed, and the model path burned 74s into a bare failure).
+// Reporting asks change nothing about the batch, so they are accepted
+// and dropped; any other extra clause still falls back to the model.
+const REPORT_TAIL_RE = String.raw`(?:[，,、;；]?\s*(?:批准后|执行后|完成后|完了)?\s*(?:请)?\s*(?:回报|汇报|报告|告诉我|回显|显示)\s*(?:实际)?\s*(?:分支|branch)?\s*(?:和|与|\+|、)?\s*(?:SHA|sha|提交)?\s*(?:和|与|\+|、)?\s*(?:分支|branch)?)?`;
+const WRITE_BATCH_RE = new RegExp(String.raw`^(?:请|帮我|麻烦你?)?\s*(?:(?:执行|运行|跑一下|跑)\s*)?(?:workspace_exec\s*)?(?:写批\s*[:：]?\s*)?(?:在任务分支(?:上)?\s*)?(?:创建|新建|写入)文件\s+` + "`?([A-Za-z0-9_.\\-/]+)`?" + String.raw`\s*[，,、]?\s*内容(?:一行|是|为)?\s*[:：]?\s*(?:"([^"\n]*)"|“([^”\n]*)”|'([^'\n]*)'|‘([^’\n]*)’|` + "`([^`\\n]*)`" + String.raw`|([^，,、;；\n]+?))\s*(?:[，,、;；]\s*然后\s*(?:执行|运行|跑)?\s*(git\s+(?:status|diff|branch)(?:\s+--show-current|\s+--porcelain)?))?` + REPORT_TAIL_RE + String.raw`\s*[。！!]?\s*$`);
 
 // Write-batch intent, broader than the anchored template: the user said
 // 写批/workspace_exec 写批, or asked to create/write a file AND run a
@@ -57,8 +63,8 @@ const WRITE_BATCH_RE = /^(?:请|帮我|麻烦你?)?\s*(?:(?:执行|运行|跑一
 export function hasWriteBatchIntent(message) {
   const raw = String(message || "");
   if (/写批/.test(raw)) return true;
-  const writesFile = /(?:创建|新建|写入|写)(?:一个)?文件|create\s+(?:a\s+)?file/i.test(raw);
-  const runsCommand = /git\s+(?:status|diff|branch)\b|然后\s*(?:执行|运行|跑)|workspace_exec/i.test(raw);
+  const writesFile = /(?:创建|新建|写入|写)(?:一个|个)?文件|create\s+(?:a\s+)?file|(?:创建|新建|写入)\s+`?[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]+/i.test(raw);
+  const runsCommand = /git\s+(?:status|diff|branch)\b|然后\s*(?:执行|运行|跑)|workspace_exec|跑一下|执行一下/i.test(raw);
   return writesFile && runsCommand;
 }
 
@@ -118,6 +124,76 @@ export function parseEchoFileWrite(command) {
   const content = (match[1] ?? match[2] ?? match[3] ?? "").trim();
   const writes = validateExplicitFileWrites([{ path: match[4], content }]);
   return writes ? writes[0] : null;
+}
+
+// Model-expressed fileWrites (invariant 2): the model states intent as
+// {path, content}; branch/repo/SHA stay server facts. Content may be
+// multi-line code; paths stay relative, no traversal, no .git internals.
+export function validateModelFileWrites(fileWrites) {
+  if (!Array.isArray(fileWrites) || !fileWrites.length || fileWrites.length > 20) return null;
+  const out = [];
+  for (const write of fileWrites) {
+    if (!write || typeof write !== "object" || Object.keys(write).some((k) => !["path", "content"].includes(k))) return null;
+    const path = typeof write.path === "string" ? write.path.trim() : "";
+    const content = typeof write.content === "string" ? write.content : null;
+    if (!path || path.length > 200 || path.startsWith("/") || path.includes("\\") || content === null || content.length > 20000 || content.includes("\0")) return null;
+    const segs = path.split("/");
+    if (segs.some((seg) => !seg || seg === "." || seg === ".." || seg === ".git")) return null;
+    if (out.some((w) => w.path === path)) return null;
+    out.push({ path, content });
+  }
+  return out;
+}
+
+// Command-layer file writes a model emits when it cannot express
+// fileWrites (09:08: redirection blocked, model detoured to python).
+// Literal path+content forms converge server-side into fileWrites so
+// the batch cards once instead of looping through policy rejections:
+// echo/printf > path, cat > path <<EOF, tee path <<< "x",
+// python -c open(path,'w').write(content), node -e writeFileSync.
+export function parseCommandFileWrite(command) {
+  const cmd = String(command || "").trim();
+  const echo = parseEchoFileWrite(cmd);
+  if (echo) return echo;
+  let m = cmd.match(/^printf\s+(?:"([^"\n]*)"|'([^'\n]*)')\s*>\s*`?([A-Za-z0-9_.\-/]+)`?\s*$/);
+  if (m) {
+    const content = (m[1] ?? m[2] ?? "").replace(/\\n/g, "\n").replace(/\n$/, "");
+    const writes = validateModelFileWrites([{ path: m[3], content }]);
+    return writes ? writes[0] : null;
+  }
+  m = cmd.match(/^cat\s*>\s*`?([A-Za-z0-9_.\-/]+)`?\s*<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\s*\n([\s\S]*?)\n\2\s*$/);
+  if (m) {
+    const writes = validateModelFileWrites([{ path: m[1], content: m[3] }]);
+    return writes ? writes[0] : null;
+  }
+  m = cmd.match(/^tee\s+`?([A-Za-z0-9_.\-/]+)`?\s*<<<\s*(?:"([^"\n]*)"|'([^'\n]*)')\s*$/);
+  if (m) {
+    const writes = validateModelFileWrites([{ path: m[1], content: m[2] ?? m[3] ?? "" }]);
+    return writes ? writes[0] : null;
+  }
+  m = cmd.match(/^(?:python3?|py)\s+-c\s+(?:"([\s\S]*)"|'([\s\S]*)')\s*$/);
+  if (m) {
+    const code = m[1] ?? m[2] ?? "";
+    const open = code.match(/open\(\s*(?:"([^"\n]+)"|'([^'\n]+)')\s*,\s*(?:"w"|'w'|"a"|'a')\s*\)\s*(?:\.write\(\s*(?:"([^"\n]*)"|'([^'\n]*)')\s*\))?/)
+      || code.match(/Path\(\s*(?:"([^"\n]+)"|'([^'\n]+)')\s*\)\.write_text\(\s*(?:"([^"\n]*)"|'([^'\n]*)')\s*\)/);
+    if (open) {
+      const content = (open[3] ?? open[4] ?? "").replace(/\\n/g, "\n").replace(/\n$/, "");
+      const writes = validateModelFileWrites([{ path: open[1] ?? open[2], content }]);
+      return writes ? writes[0] : null;
+    }
+    return null;
+  }
+  m = cmd.match(/^node\s+(?:-e|--eval)\s+(?:"([\s\S]*)"|'([\s\S]*)')\s*$/);
+  if (m) {
+    const code = m[1] ?? m[2] ?? "";
+    const write = code.match(/writeFileSync\(\s*(?:"([^"\n]+)"|'([^'\n]+)')\s*,\s*(?:"([^"\n]*)"|'([^'\n]*)')\s*\)/);
+    if (write) {
+      const content = (write[3] ?? write[4] ?? "").replace(/\\n/g, "\n").replace(/\n$/, "");
+      const writes = validateModelFileWrites([{ path: write[1] ?? write[2], content }]);
+      return writes ? writes[0] : null;
+    }
+  }
+  return null;
 }
 
 function cleanCommand(raw) {

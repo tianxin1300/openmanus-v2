@@ -105,12 +105,38 @@ export function fallbackErrorMessage(data, status) {
   return "请求未能完成，当前操作没有确认成功。请查看任务详情和失败步骤，检查目标仓库及权限后重试。";
 }
 
+// Transport failures (Safari "Load failed", Chrome "Failed to fetch",
+// AbortSignal timeout) never reach the UI raw (invariant 4/7): every
+// fetch rejection becomes a classified human sentence with a next step,
+// so all error.message surfaces are safe by construction.
+export function humanizeTransportError(error) {
+  const name = String(error?.name || "");
+  const raw = String(error?.message || error || "");
+  const timedOut = name === "TimeoutError" || name === "AbortError" || /timed?\s*out/i.test(raw);
+  const err = new Error(timedOut
+    ? "这一轮等待超时（超时分类），没有确认执行成功，也没有生成审批卡。你这条消息已保留，点重试可再发一次。"
+    : "网络连接中断（网络分类），没有确认执行成功，也没有生成审批卡。你这条消息已保留，检查网络后点重试再发一次。");
+  err.code = timedOut ? "transport_timeout" : "transport_network_failed";
+  err.retryable = true;
+  return err;
+}
+
 async function request(path, options = {}) {
-  const response = await fetch(path, {
-    ...options,
-    headers: { "content-type": "application/json", ...(options.headers || {}) },
-  });
-  const data = await response.json().catch(() => ({}));
+  let response;
+  try {
+    response = await fetch(path, {
+      ...options,
+      signal: options.signal || AbortSignal.timeout(30000),
+      headers: { "content-type": "application/json", ...(options.headers || {}) },
+    });
+  } catch (error) {
+    throw humanizeTransportError(error);
+  }
+  const text = await response.text().catch(() => "");
+  let data = {};
+  try { data = text ? JSON.parse(text) : {}; } catch {
+    if (response.ok) throw humanizeTransportError(new Error("non_json_response"));
+  }
   if (!response.ok) {
     const err = new Error(fallbackErrorMessage(data, response.status));
     err.status = response.status;
@@ -184,7 +210,9 @@ export const api = {
     source?.addEventListener("end", () => closeConversationStream(conversationId));
     const pending = request("/api/chat", {
       method: "POST",
-      signal: AbortSignal.timeout(360000),
+      // Server turn budget is 55s to card-or-failure; 90s transport
+      // ceiling leaves margin without a silent multi-minute spin.
+      signal: AbortSignal.timeout(90000),
       body: JSON.stringify({
         message, repo, ...(taskId ? { taskId } : {}),
         ...(requestOptions.threadId ? { threadId: requestOptions.threadId } : {}),

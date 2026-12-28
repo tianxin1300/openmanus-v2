@@ -13,7 +13,7 @@ export { aggregateFileDiff, classifyActionKind, formatActionLabel, formatTaskSte
 const MAX_LINES = 2000;
 // assistant.delta is deliberately absent: deltas only append text and must
 // never trigger a full panel rebuild or an api.task refetch.
-const REFRESH_TYPES = new Set(["status", "step", "ci", "deploy", "exec.started", "exec.finished", "command.started", "output", "command.finished", "tool.call.started", "tool.call.finished", "tool.call.deduplicated", "tool.mount.failed", "tool.approval.requested", "tool.approval.approved", "tool.approval.rejected", "task.spawned"]);
+const REFRESH_TYPES = new Set(["status", "step", "ci", "deploy", "exec.started", "exec.finished", "command.started", "output", "command.finished", "tool.call.started", "tool.call.finished", "tool.call.deduplicated", "tool.mount.failed", "tool.approval.requested", "tool.approval.approved", "tool.approval.rejected", "task.spawned", "turn.stage"]);
 const CI_LABELS = { pending: "进行中", queued: "排队中", in_progress: "进行中", completed: "已完成", success: "已通过", failure: "未通过", cancelled: "已取消", timed_out: "已超时", skipped: "已跳过", failed: "失败", unconfirmed: "未确认" };
 const locCi = (s) => CI_LABELS[String(s || "").toLowerCase()] || "处理中";
 const isPanelFinished = (status, deployStatus = null, lastTurnStatus = null) => (status === "CHAT" && Boolean(lastTurnStatus && lastTurnStatus !== "pending")) || (isTerminalStatus(status) && !isAwaitingApproval(status) && deployStatus !== "pending");
@@ -112,7 +112,8 @@ export function reduceTaskEvent(state, event) {
   // a frozen turn's end is owned by freezeTurnState.
   noteTurnStart(state, atMs);
   if (!state.frozen) state.turnFinishedAt = Number.isFinite(state.turnFinishedAt) ? Math.max(state.turnFinishedAt, atMs) : atMs;
-  if (event.type === "exec.started") {
+  if (event.type === "turn.stage") { state.stage = data.label || data.stage || null; state.stageBudgetMs = data.budgetMs || null; }
+  else if (event.type === "exec.started") {
     const commands = Array.isArray(data.commands) ? data.commands : [];
     state.execCommandCounts[call] = commands.length;
     const cmdText = commands.join(" && ");
@@ -490,7 +491,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     currentTurnId: (taskId) => currentTurnByTask.get(taskId) || "",
     // Only real tool_call rows count as work; step/ci/deploy bookkeeping
     // rows alone must not summon the summary line in a chat turn.
-    hasWork: (taskId, turnId) => Boolean(stateFor(taskId, turnId)?.steps?.some((step) => step.toolCallId)),
+    hasWork: (taskId, turnId) => { const st = stateFor(taskId, turnId); return Boolean(st?.stage || st?.steps?.some((step) => step.toolCallId)); },
     lastSeq: (taskId) => seqByTask.get(taskId) || 0,
     close: (taskId) => streams.close?.(taskId),
     closeAll: () => { streams.closeAll?.(); if (timer) { clearInterval(timer); timer = null; } states.clear(); hosts.clear(); openState.clear(); openStepsByKey.clear(); currentTurnByTask.clear(); seqByTask.clear(); },

@@ -166,7 +166,7 @@ export async function mountMcpTools(env, { listSpecs = listMcpToolSpecs } = {}) 
 export function buildTerminalToolSpec() {
   return {
     name: "workspace_exec",
-    description: "Run allowlisted commands in the workspace and stream output to the terminal panel. When the user explicitly asks to run a command, call this with exactly that command in this turn, even if asked before; never answer from memory. Otherwise prefer direct read tools for branch/log/file queries. Read-only batches run without approval; mutating batches, deployment commands, and any batch with patch_blob_sha open an approval card showing every command.",
+    description: "Run allowlisted commands in the workspace and stream output to the terminal panel. When the user explicitly asks to run a command, call this with exactly that command in this turn, even if asked before; never answer from memory. Otherwise prefer direct read tools for branch/log/file queries. Read-only batches run without approval; mutating batches, deployment commands, and any batch with patch_blob_sha open an approval card showing every command. To create/write files in a batch, put them in fileWrites [{path, content}] in this same call — never use shell redirection, echo/printf > file, python or node inline scripts to write files; those are blocked and detour the batch.",
     inputSchema: {
       type: "object",
       properties: {
@@ -176,6 +176,20 @@ export function buildTerminalToolSpec() {
           minItems: 1,
           maxItems: 20,
           description: "Allowlisted commands to run sequentially (1-20, each at most 512 characters).",
+        },
+        fileWrites: {
+          type: "array",
+          maxItems: 20,
+          items: {
+            type: "object",
+            properties: {
+              path: { type: "string", minLength: 1, maxLength: 200, description: "Relative file path to create." },
+              content: { type: "string", maxLength: 20000, description: "Full file content." },
+            },
+            required: ["path", "content"],
+            additionalProperties: false,
+          },
+          description: "Files to create in this batch before commands run. Requires approval; branch is server-generated.",
         },
         patch_blob_sha: { type: "string", pattern: "^[0-9a-f]{40}$", description: "Optional Git blob SHA-1 for a verified patch applied before the commands run. Requires approval." },
         timeout_ms: { type: "integer", minimum: 1000, maximum: 300000, description: "Per-command timeout in milliseconds (1000-300000, default 120000)." },

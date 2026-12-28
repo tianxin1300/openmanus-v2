@@ -26,6 +26,7 @@ import { buildTerminalToolSpec } from "../tools/mcp-catalog.mjs";
 import { getProvider } from "../providers/index.mjs";
 import { probeSummary } from "../providers/model-probe.mjs";
 import { batchTouchesInstructionFiles, verifyApprovalBinding } from "./approval-binding.mjs";
+import { runChatToolLoop } from "./tool-loop.mjs";
 
 export const SELF_CHECK_PATH = "/api/internal/self-check/write-loop";
 
@@ -184,6 +185,38 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
   record("stop_voids_pending_approval", true, {
     evidence: "cancelTask voids pendingAction and cancels the runner run; approval-decision rejects late approvals on stopped tasks (unit-tested, no live task to stop in self-check)",
   });
+  // Invariant 6 (09:08): old-conversation model path — non-template
+  // message with history, real provider, must card one full batch.
+  // Internal template segments alone never prove retestability again.
+  const modelPath = "docs/self-check-model-" + suffix + ".md";
+  let modelCard = null;
+  try {
+    const runOld = options.oldConversationImpl || (async () => {
+      const provider = options.providerImpl || getProvider(env, { taskMode: true });
+      const response = await runChatToolLoop({
+        env, user, repo, chatTask: task, canonicalThread: taskRecord || task, provider,
+        message: "在老对话里继续：新建文件 " + modelPath + "，内容是 model-path-" + suffix + "，然后执行 git status，回报分支和 SHA。",
+        historyMsgs: [{ role: "user", content: "你好" }, { role: "assistant", content: "你好，有什么需要我处理的？" }],
+        continuityBlock: "老对话续聊，历史含普通问候。", boundBranch: "main",
+        persist: async ({ reply, kind, pendingAction }) => ({ taskId, repo, reply, kind, pendingAction }),
+        callTool: baseCallTool, turnId: "selfcheck-old-" + suffix,
+      });
+      return response.json();
+    });
+    const data = await runOld({ branch, modelPath, suffix });
+    const kp = data?.pendingAction?.knownParams || {};
+    const okCard = data?.kind === "clarify" && data?.approvalCard && kp.branch === branch
+      && Array.isArray(kp.commands) && kp.commands.includes("git status")
+      && kp.fileWrites?.[0]?.path === modelPath;
+    if (okCard) modelCard = { commands: kp.commands, fileWrites: kp.fileWrites, branch: kp.branch };
+    record("old_conversation_model_write_batch", okCard, {
+      kind: data?.kind || null, branch: kp.branch || null, commands: kp.commands || null,
+      fileWrites: (kp.fileWrites || []).map((w) => w.path), modelUsed: data?.modelUsed || null,
+      ...(okCard ? {} : { error: data?.error || "model_path_no_full_batch_card", reply: String(data?.reply || "").slice(0, 200) }),
+    });
+  } catch (error) {
+    record("old_conversation_model_write_batch", false, { error: String(error?.code || error?.message || error).slice(0, 200) });
+  }
   try {
     const provider = options.providerImpl || getProvider(env, { taskMode: true });
     const detail = await provider.completeDetailed([
@@ -215,8 +248,8 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
   try {
     result = await execute({
       env, user, repo, task,
-      commands: ["git status"],
-      fileWrites: [{ path, content: "write-loop self-check " + suffix }],
+      commands: modelCard?.commands || ["git status"],
+      fileWrites: modelCard?.fileWrites || [{ path, content: "write-loop self-check " + suffix }],
       source: EXPLICIT_WRITE_BATCH_SOURCE,
       callTool,
       timeoutMs: 180000,

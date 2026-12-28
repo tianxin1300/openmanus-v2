@@ -193,13 +193,23 @@ export async function rejectBlockedWriteBatch({ fragments, blocked, executedCall
   }
 }
 
-// Model split-batch repair: `echo "<line>" > path` becomes validated
-// fileWrites; remaining commands stay in the batch.
-export function extractEchoFileWrites(cmds, fileWrites, parseEchoFileWrite) {
-  if (fileWrites || !cmds.length) return { cmds, fileWrites, source: undefined };
-  const echoWrites = cmds.map((c) => parseEchoFileWrite(c)).filter(Boolean);
-  if (echoWrites.length !== 1) return { cmds, fileWrites, source: undefined };
-  return { cmds: cmds.filter((c) => !parseEchoFileWrite(c)), fileWrites: echoWrites, source: "explicit_write_batch" };
+// Model split-batch repair (invariant 2): command-layer file writes
+// (echo/printf/cat heredoc/tee/python/node inline) become validated
+// fileWrites; remaining commands stay in the batch. One card, whole
+// batch, git status never dropped.
+export function extractEchoFileWrites(cmds, fileWrites, parseCommandFileWrite) {
+  if (!cmds.length) return { cmds, fileWrites, source: undefined };
+  const writes = [];
+  const rest = [];
+  for (const cmd of cmds) {
+    const write = parseCommandFileWrite(cmd);
+    if (write && !writes.some((w) => w.path === write.path)) writes.push(write);
+    else if (!write) rest.push(cmd);
+  }
+  if (!writes.length) return { cmds, fileWrites, source: undefined };
+  const merged = [...(fileWrites || [])];
+  for (const write of writes) if (!merged.some((w) => w.path === write.path)) merged.push(write);
+  return { cmds: rest, fileWrites: merged, source: "explicit_write_batch" };
 }
 
 // Pre-card gate for sick write calls (08:44 retest): a placeholder

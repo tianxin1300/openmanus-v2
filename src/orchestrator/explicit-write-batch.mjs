@@ -8,7 +8,7 @@
 // the patchBlobSha the existing workspace_exec execution chain applies
 // before running the approved commands.
 import { callGithubMcpTool } from "../tools/github.mjs";
-import { validateExplicitFileWrites } from "./explicit-exec-intent.mjs";
+import { validateExplicitFileWrites, validateModelFileWrites } from "./explicit-exec-intent.mjs";
 
 export const EXPLICIT_WRITE_BATCH_SOURCE = "explicit_write_batch";
 
@@ -27,21 +27,25 @@ function toolError(result, parsed) {
   return null;
 }
 
-// New-file unified diff for the validated single file write. Content is one
-// line by construction (explicit-exec-intent), so the hunk is exactly one
-// added line with a trailing newline.
+// New-file unified diff for validated file writes (explicit template
+// single-line, or model fileWrites multi-line). Every content line is
+// one added line; a trailing newline is normalized in.
 export function buildNewFilePatch(fileWrites) {
-  const writes = validateExplicitFileWrites(fileWrites);
+  const writes = validateExplicitFileWrites(fileWrites) || validateModelFileWrites(fileWrites);
   if (!writes) throw new Error("explicit_file_writes_invalid");
-  return writes.map(({ path, content }) => [
-    "diff --git a/" + path + " b/" + path,
-    "new file mode 100644",
-    "--- /dev/null",
-    "+++ b/" + path,
-    "@@ -0,0 +1 @@",
-    "+" + content,
-    "",
-  ].join("\n")).join("");
+  return writes.map(({ path, content }) => {
+    const body = content.endsWith("\n") || content === "" ? content : content + "\n";
+    const lines = body === "" ? [] : body.slice(0, -1).split("\n");
+    return [
+      "diff --git a/" + path + " b/" + path,
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/" + path,
+      "@@ -0,0 +" + lines.length + " @@",
+      ...lines.map((line) => "+" + line),
+      "",
+    ].join("\n");
+  }).join("");
 }
 
 // Best-effort existence precheck before synthesizing the approval card: a
