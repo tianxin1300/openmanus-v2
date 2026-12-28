@@ -191,6 +191,7 @@ export async function finishPersistentLoopCheck(state, { env, user, repo, deps =
       terminalEventArrived: Boolean(finishedEvent), terminalSeq: finishedEvent?.seq || null,
       terminalTurnId: finishedEvent?.data?.turnId || null, subscriberWatermark: watermark,
       timing, serverWorkDurationMs: finishedEvent?.data?.serverWorkDurationMs ?? null,
+      execution: { after_sha: events[order.finished]?.data?.after_sha || null, changed_paths: events[order.finished]?.data?.changedPaths || [], verified: events[order.finished]?.data?.verified ?? null, patch_blob_sha: events[order.finished]?.data?.patch_blob_sha || null },
       liveLabel, replayLabel, liveReplayIdentical: liveLabel === replayLabel && body === storedBody,
       noZombie, pendingCopyAbsent, bannedTerms: banned,
       samples: {

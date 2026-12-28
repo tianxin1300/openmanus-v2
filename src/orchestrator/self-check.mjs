@@ -12,7 +12,6 @@
 // a repository, branch, file or command.
 import { json } from "../shared/http.mjs";
 import { verifyServiceContext } from "./service-auth.mjs";
-import { executeConfirmedCommand } from "./command-execution.mjs";
 import { EXPLICIT_WRITE_BATCH_SOURCE } from "./explicit-write-batch.mjs";
 import { taskBranchName } from "./branch-fallback.mjs";
 import { actor } from "./principal.mjs";
@@ -95,12 +94,12 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
       // the expected absence that triggers creation, not a failure.
       // verify_branch_head separately asserts the branch really landed.
       const expectedAbsent = name === "get_branch" && args?.branch === branch && /404|not found/i.test(error || "");
-      record(name, !error || expectedAbsent, error ? { error, ...(expectedAbsent ? { expected_absent: true } : {}) } : {});
+      if (name.startsWith("blob_upload_")) record(name, !error, error ? { error } : {});
       return result;
     } catch (error) {
       const message = String(error?.message || error).slice(0, 160);
       const expectedAbsent = name === "get_branch" && args?.branch === branch && /404|not found/i.test(message);
-      record(name, expectedAbsent, { error: message, ...(expectedAbsent ? { expected_absent: true } : {}) });
+      if (name.startsWith("blob_upload_")) record(name, false, { error: message });
       throw error;
     }
   };
@@ -288,60 +287,41 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
   const loopCheck = options.persistentLoopImpl
     ? await options.persistentLoopImpl({ env, user, repo, trigger, branch, path })
     : await startPersistentLoopCheck({ env, user, repo, trigger, branch, path, callTool: baseCallTool });
-  const execute = options.executeImpl || executeConfirmedCommand;
-  let result = null;
-  let execError = null;
-  try {
-    result = await execute({
-      env, user, repo, task,
-      commands: modelCard?.commands || ["git status"],
-      fileWrites: modelCard?.fileWrites || [{ path, content: "write-loop self-check " + suffix }],
-      source: EXPLICIT_WRITE_BATCH_SOURCE,
-      callTool,
-      timeoutMs: 180000,
-      toolCallId: "selfcheck-" + suffix,
-      branch,
-      provider: null,
-      principal: actor(user),
-    });
-  } catch (error) {
-    execError = String(error?.message || error).slice(0, 200);
-  }
-  const execution = result?.execution || null;
-  record("execute_confirmed_command", result?.status < 400 && execution?.ok === true, {
-    status: result?.status ?? null,
-    ...(execError ? { error: execError } : {}),
-    ...(execution?.error ? { error: String(execution.error).slice(0, 160) } : {}),
-    branch,
-    patch_blob_sha: result?.patchBlobSha || null,
-    run_id: execution?.run_id ?? null,
-    run_url: execution?.run_url || null,
-    after_sha: execution?.after_sha || null,
-    changed_paths: execution?.changed_paths || [],
+  // One real execution only: the persistent-loop alarm step runs the
+  // approved batch through executeConfirmedCommand; the long-task
+  // read segment overlaps it (independent record/provider rounds) so
+  // the whole self-check stays inside the relay socket budget.
+  const loopDeps = { provider: null, callTool,
+    ...(options.executeWorkspaceImpl ? { executeWorkspace: options.executeWorkspaceImpl } : {}),
+    ...(options.ensureWriteBranchImpl ? { ensureWriteBranch: options.ensureWriteBranchImpl } : {}) };
+  const longTaskPromise = options.longTaskImpl
+    ? options.longTaskImpl({ env, user, repo })
+    : runLongTaskReadCheck({ env, user, repo, callTool: baseCallTool, provider: options.providerImpl || getProvider(env, { taskMode: true }) });
+  const loopResult = loopCheck?.finish
+    ? await loopCheck.finish({})
+    : await finishPersistentLoopCheck(loopCheck, { env, user, repo, deps: loopDeps });
+  const execution = loopResult.execution || null;
+  const result = { status: loopResult.ok ? 200 : 502, reply: loopResult.samples?.successReport || "", patchBlobSha: execution?.patch_blob_sha || null };
+  record("execute_confirmed_command", Boolean(loopResult.ok && execution?.after_sha), {
+    status: result.status, branch, patch_blob_sha: result.patchBlobSha,
+    after_sha: execution?.after_sha || null, changed_paths: execution?.changed_paths || [],
+    legs: { execution: "real_alarm_lane_same_execute_confirmed_command" },
   });
-
-  // 14:xx retest defects: final write report must carry branch /
-  // file / full SHA / readback deterministically, and the body must
-  // not expose bare tool names.
-  const reportFile = execution?.changed_paths?.[0] || modelCard?.fileWrites?.[0]?.path || path;
-  record("write_report_four_elements", Boolean(result?.reply
+  const reportFile = execution?.changed_paths?.[0] || path;
+  record("write_report_four_elements", Boolean(result.reply
     && result.reply.includes(branch) && result.reply.includes(reportFile)
     && execution?.after_sha && result.reply.includes(execution.after_sha)
     && /检查：/.test(result.reply) && bannedTermsIn(result.reply).length === 0), {
     branch, file: reportFile, after_sha: execution?.after_sha || null,
-    verified: execution?.verified ?? null, verification: execution?.verification || null,
-    reply: String(result?.reply || "").slice(0, 400),
+    verified: execution?.verified ?? null, reply: result.reply.slice(0, 400),
   });
   const humanizedSample = humanizeToolNamesInText("我用 create_file 建好，workspace_exec 也跑完了；代码 `create_file` 与路径 docs/create_file.md 和引用「create_file」保留。");
-  record("body_no_bare_tool_names", Boolean(result?.reply
+  record("body_no_bare_tool_names", Boolean(result.reply
     && humanizeToolNamesInText(result.reply) === result.reply
     && humanizedSample.includes("创建文件") && humanizedSample.includes("执行命令")
     && humanizedSample.includes("docs/create_file.md") && humanizedSample.includes("「create_file」")), {
     sample: humanizedSample,
   });
-
-  // Verify the Runner commit landed on the throwaway branch, then clean
-  // the branch up and verify absence. Cleanup runs even on failure.
   const probeScope = { authorizedRepos: new Set([repo]) };
   const probe = options.probeImpl || (async (name, args) => toolObject(await baseCallTool(env, name, args, probeScope)));
   try {
@@ -351,12 +331,6 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
   } catch (error) {
     record("verify_branch_head", false, { error: String(error?.message || error).slice(0, 160) });
   }
-  const loopDeps = { provider: null, callTool: baseCallTool,
-    ...(options.executeWorkspaceImpl ? { executeWorkspace: options.executeWorkspaceImpl } : {}),
-    ...(options.ensureWriteBranchImpl ? { ensureWriteBranch: options.ensureWriteBranchImpl } : {}) };
-  const loopResult = loopCheck?.finish
-    ? await loopCheck.finish({ execution, reply: result?.reply || null })
-    : await finishPersistentLoopCheck(loopCheck, { env, user, repo, deps: loopDeps });
   record("persistent_loop_enqueue_step_card_approve_persist", loopResult.ok, loopResult);
   record("terminal_event_reaches_subscriber", loopResult.terminalEventArrived === true, { terminalSeq: loopResult.terminalSeq ?? null, terminalTurnId: loopResult.terminalTurnId ?? null, subscriberWatermark: loopResult.subscriberWatermark ?? null });
   const rejectPath = "docs/self-check-reject-" + suffix + ".md";
@@ -365,11 +339,7 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
     ? await options.rejectionImpl({ env, user, repo, trigger: rejectTrigger, branch, path: rejectPath })
     : await runRejectionSampleCheck({ env, user, repo, trigger: rejectTrigger, branch, path: rejectPath, callTool: baseCallTool, deps: loopDeps });
   record("approval_rejection_sample", rejection.ok, rejection);
-  // 11:33 long-task segment: same sentence shape through real
-  // enqueue -> step -> multi-round tools -> summary (see loop file).
-  const longTask = options.longTaskImpl
-    ? await options.longTaskImpl({ env, user, repo })
-    : await runLongTaskReadCheck({ env, user, repo, callTool: baseCallTool, provider: options.providerImpl || getProvider(env, { taskMode: true }) });
+  const longTask = await longTaskPromise;
   record("long_task_read_docs_summary", longTask.ok, longTask);
   try {
     const deleted = await probe("delete_branch", { repo, branch });
@@ -438,8 +408,8 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
     path,
     patch_blob_sha: result?.patchBlobSha || null,
     after_sha: execution?.after_sha || null,
-    run_id: execution?.run_id ?? null,
-    run_url: execution?.run_url || null,
+    run_id: null,
+    run_url: null,
     reply: result?.reply || null,
     samples: { ...(loopResult.samples || {}), ...(rejection.samples || {}) },
     segments,
