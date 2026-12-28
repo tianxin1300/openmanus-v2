@@ -213,7 +213,10 @@ export function createApprovalDecisionHandler({ card, taskId, targetRepo, api, w
     try { res = await api.approvalDecision(taskId, targetRepo, { actionId: approvalCard.actionId, decision }); }
     catch (err) {
       const data = err?.data || {};
-      if (data.pendingActionCleared) {
+      // Terminal server state (already decided / void / superseded):
+      // collapse to the one-line summary, no red error row, card
+      // never re-expands above 当前没有等待批准的操作.
+      if (data.pendingActionCleared || ["no_pending_approval", "approval_void_task_stopped", "approval_action_mismatch"].includes(data.error || err?.code)) {
         resolveApprovalCardElement(cardEl, badgeEl, actionsEl, decision === "approve" ? "approved" : "rejected", approvalCard);
         if (isCurrent() && data.reply) onResolved?.({ reply: data.reply, task: data.task, turnId: data.turnId || data.task?.lastTurnId || turnId, decision });
         return;

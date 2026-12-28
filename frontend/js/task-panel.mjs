@@ -14,10 +14,8 @@ const isPanelFinished = (status, deployStatus = null, chatTurnState = null) => !
 const isPanelRunning = (status, deployStatus = null, chatTurnState = null) => CHAT_TURN_ACTIVE.has(chatTurnState) || (!isPanelFinished(status, deployStatus, chatTurnState) && !isAwaitingApproval(status) && chatTurnState !== "awaiting_approval");
 function pushUniqueLines(target, lines, seenSet = null) {
   for (const raw of lines) {
-    const clean = stripAnsi(raw); if (clean === "") continue;
-    if (seenSet) { if (seenSet.has(clean)) continue; seenSet.add(clean); }
-    target.push(clean);
-  }
+    const clean = stripAnsi(raw); if (clean === "") continue; if (seenSet) { if (seenSet.has(clean)) continue; seenSet.add(clean); }
+    target.push(clean); }
   if (target.length > MAX_LINES) target.splice(0, target.length - MAX_LINES);
 }
 function parseJsonSafe(raw) { if (raw && typeof raw === "object") return raw; try { return JSON.parse(String(raw || "")); } catch { return null; } }
@@ -233,9 +231,11 @@ export function reduceTaskEvent(state, event) {
       ...(event.type.endsWith("rejected") || event.type === "tool.approval.resolved" ? { finishedAt: atMs, durationMs: Number.isFinite(data.durationMs) ? data.durationMs : null } : {}),
     });
     if (data.patch_blob_sha) pushUniqueLines(step.lines, ["patch_blob_sha: " + data.patch_blob_sha], step.seenLines);
+    if (event.type === "tool.approval.requested") { if (!Number.isFinite(state.awaitingSinceMs)) state.awaitingSinceMs = atMs; state.chatTurnState = "awaiting_approval"; } // timer: wait interval opens
+    else if (Number.isFinite(state.awaitingSinceMs)) { state.timerPausedMs = (Number(state.timerPausedMs) || 0) + Math.max(0, atMs - state.awaitingSinceMs); state.awaitingSinceMs = null; if (state.chatTurnState === "awaiting_approval") state.chatTurnState = "executing"; }
   } else if (event.type === "chat.turn.finished") {
     state.chatTurnState = data.state || state.chatTurnState;
-    if (data.state === "awaiting_approval") { state.finishedAt = event.at || new Date().toISOString(); state.turnFinishedAt = atMs; }
+    if (data.state === "awaiting_approval") { state.finishedAt = event.at || new Date().toISOString(); state.turnFinishedAt = atMs; if (!Number.isFinite(state.awaitingSinceMs)) state.awaitingSinceMs = atMs; }
     else if (["done", "failed", "cancelled"].includes(data.state)) { state.finishedAt = event.at || new Date().toISOString(); finalizeRunningSteps(state, atMs); }
   } else if (event.type === "thought") {
     // No real reasoning duration on the event -> no Thought row at all.
@@ -397,7 +397,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     state.steps = []; state.lines = []; state.systemLogs = []; state.streamWarning = null; state.stage = null;
     state.execCommandCounts = {}; state.startedCommandKeys = {}; state.seenLogBatches = new Set();
     state.frozen = false; state.legacy = false; state._turnOriginMs = startedAt;
-    state.turnStartedAt = startedAt; state.turnFinishedAt = null;
+    state.turnStartedAt = startedAt; state.turnFinishedAt = null; state.timerPausedMs = 0; state.awaitingSinceMs = null;
     state.finishedAt = null; state._finishedAtProvisional = false; state.status = "RUNNING"; state.chatTurnState = "planning";
     state.streamingText = ""; state.streamingRound = 0; state.streamingOffset = 0; state.diffStats = null;
     openState.delete(keyOf(taskId, turnId)); openStepsByKey.delete(keyOf(taskId, turnId));

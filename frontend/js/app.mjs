@@ -9,7 +9,8 @@ import { createWorkSummary, createAssistantStream } from "./task-panel.mjs"; imp
 import { createSendQueue } from "./send-queue.mjs"; import { createConversationSwitch, createConversationLoader, createThreadBindingBar, unmountConversationView } from "./conversation-switch.mjs";
 import { createApprovalCardElement, createApprovalDecisionHandler, mountResolvedApprovalLines } from "./approval-card.mjs"; function renderApprovalCard(card, targetRepo, taskId) {
   const conv = $("#conversation"); if (!conv || !card) return;
-  if (card.actionId) conv.querySelector?.(`.approval-card[data-action-id="${CSS.escape(String(card.actionId))}"]`)?.remove?.();
+  // Resolved line terminal (no re-expand on replay); live card keeps position.
+  if (card.actionId) { const esc = CSS.escape(String(card.actionId)); if (conv.querySelector?.(`.approval-card-resolved-line[data-action-id="${esc}"]`) || conv.querySelector?.(`.approval-card[data-action-id="${esc}"]`)) return; }
   const epoch = switcher.current(); const el = createApprovalCardElement({ card, onDecision: createApprovalDecisionHandler({
     card, taskId, targetRepo, api, workSummary, isCurrent: () => switcher.isCurrent(epoch),
     getTurnId: () => activeChatThread?.lastTurnId || currentTask?.lastTurnId || "",
@@ -18,15 +19,13 @@ import { createApprovalCardElement, createApprovalDecisionHandler, mountResolved
       if (res.task) activeChatThread = res.task; syncThreadBindingBar();
       if (res.reply) addMessage("assistant", res.reply, { modelUsed: res.modelUsed, turnId: res.turnId || undefined, at: messageAtFromResult(res) || undefined, ...(res.state === "failed" ? { failedTurn: { taskId, repo: targetRepo, turnId: res.turnId } } : {}) });
     },
-  }) }); if (card.actionId) el.dataset.actionId = String(card.actionId);
-  conv.append(el); conv.scrollTop = conv.scrollHeight;
+  }) }); if (card.actionId) el.dataset.actionId = String(card.actionId); conv.append(el); conv.scrollTop = conv.scrollHeight;
 }
 import { isChatThread, syncThreadUrl, restoreTaskThread, notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove, runTaskDeploy, runAuditRecover, renderConversationLoadError, showToast, createChatTurnRetryHandler } from "./task-actions.mjs";
 const $ = (s) => document.querySelector(s);
 const homeViewEl = $("#home-view"); const chatViewEl = $("#chat-view"); const panel = $("#progress-panel"); const input = $("#message"); const sendBtn = $("#send"); const approveBtn = $("#approve-task"); const approveCancelBtn = $("#approve-cancel"); const deployBtn = $("#deploy-task"); const approvalModeBtn = $("#approval-mode-btn"); const approvalModeMenu = $("#approval-mode-menu"); const homeApprovalBtn = $("#home-approval-mode-btn"); const homeApprovalMenu = $("#home-approval-mode-menu"); const attachmentChipsEl = $("#attachment-chips"); const homeAttachmentChipsEl = $("#home-attachment-chips"); const homeInput = $("#home-message"); const homeSendBtn = $("#home-send"); const topbarTitleEl = $("#topbar-title"); const topbarDotEl = $("#topbar-dot");
 let currentTask = null; let activeChatThreadId = null; let activeChatThread = null, rootThreadId = null, lastWorkTaskId = null, boundBranch = "", boundPr = null, boundBranchState = "none";
-const getActiveThread = () => currentTask || activeChatThread; let lastDiffData = null;
-let sending = false; let conversationLoading = false; let expanded = false;
+const getActiveThread = () => currentTask || activeChatThread; let lastDiffData = null; let sending = false; let conversationLoading = false; let expanded = false;
 const switcher = createConversationSwitch();
 let sendingEpoch = 0;
 const epochGuard = () => { const epoch = switcher.current(); return () => switcher.isCurrent(epoch); };
@@ -302,6 +301,7 @@ $("#chat-more-btn")?.addEventListener("click", () => {
 $("#chat-tools-btn").addEventListener("click", () => toolsSheet.open("main"));
 $("#nav-back").addEventListener("click", () => { const fromRepo = activeChatThread?.repo || currentTask?.repo || repo(); clearConversation(); clearStoredConversationId(fromRepo); clearStoredConversationId(repo()); showHomeView(); });
 async function runPrompt(text, explicitRepo, queuedItem = null) {
+  if (!queuedItem && document.querySelector?.("#conversation .approval-card[data-status=\"pending\"]")) { showToast("上一步还在等你批准：先点卡片的「批准执行」或「拒绝」，处理完再发新消息。这条已留在输入框里。"); if (!input.value) input.value = text; return; } // waiting口径: no new turn over parked card
   const targetRepo = explicitRepo || repo() || allowedRepos[0] || ""; const activeRepo = currentTask?.repo || activeChatThread?.repo || "";
   if (activeRepo && targetRepo && activeRepo !== targetRepo) {
     clearConversation();
@@ -389,7 +389,7 @@ async function runPrompt(text, explicitRepo, queuedItem = null) {
     }
   } catch (error) {
     if (!isCurrent()) return;
-    assistantStream.finish();
+    assistantStream.finish(); if (error?.code === "approval_pending" || error?.data?.error === "approval_pending") { showToast(error.message || "上一步还在等你批准，处理完卡片再发新消息。"); if (!input.value) input.value = text; return; }
     workSummary.refresh({ taskId: conversationId, repo: targetRepo, status: "FAILED", updatedAt: new Date().toISOString() });
     addMessage("assistant", error.message, { retryText: text, turnId });
   } finally {

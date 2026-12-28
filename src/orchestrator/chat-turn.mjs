@@ -9,6 +9,7 @@ import { json } from "../shared/http.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
 import { upsertTurnMessage, storedTurnReply } from "./turn-messages.mjs";
 import { buildChatTurn, isChatTurnActive } from "./chat-loop-runner.mjs";
+import { approvalPendingBlock } from "./approval-card.mjs";
 
 export const TURN_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 import { auditFor } from "../audit/index.mjs";
@@ -209,6 +210,13 @@ async function runChat(request, env, user, turn) {
         return json({ kind: "queued", queued: true, threadId: conversationId, turnId, pendingTurnId: turnId, reply: "还在跑，你这条已排队，跑完接着回。" }, 202);
       }
     }
+  }
+  // Waiting-period intercept: a pending approval card blocks new
+  // messages before anything is appended or enqueued (no turn叠加).
+  if (repo) {
+    const record = await getTaskRecord(env, user.userId, repo, taskId || conversationId).catch(() => null);
+    const block = record && record.userId === user.userId && record.repo === repo ? approvalPendingBlock(record, turnId) : null;
+    if (block) return json({ kind: "chat", approvalPending: true, threadId: conversationId, turnId, reply: block.message, message: block.message, error: block.error, pendingAction: block.pendingAction, approvalCard: block.approvalCard, task: record }, 409);
   }
   const options = {};
   options.ensureConversation = (id, prompt, idempotencyKey) => ensureConversation(env, user, repo, id, prompt, idempotencyKey);

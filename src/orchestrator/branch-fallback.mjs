@@ -36,19 +36,53 @@ export function resolveWriteBranch({ boundBranch = null, taskId = "" } = {}) {
   return taskBranchName(taskId);
 }
 
-// Create the auto task branch from main when it does not exist yet, so the
-// approved batch executes on it instead of falling back to protected main.
+// Dependency order, written down (2026-12-28 13:13 retest): creating
+// the task branch is the precondition of every write. This is the one
+// place that establishes it — read back first, create from main only
+// when missing, then read back again and confirm the head SHA before
+// returning. Callers must await this before carding/executing any
+// dependent write; a bound branch name alone proves nothing (the
+// 12:56 suspended turn's code/task-aa6bc754a07e never existed).
 // An existing branch (bound or previously created) is reused as-is.
-export async function ensureWriteBranch({ env, repo, branch, task, findBranchImpl = null, getBranchImpl = null, createBranchImpl = null }) {
+export async function ensureWriteBranch({ env, repo, branch, task, callTool = null, findBranchImpl = null, getBranchImpl = null, createBranchImpl = null }) {
   const scope = { task: { ...task, repo, branch } };
-  const find = findBranchImpl || ((e, r, b, s) => findBranch(e, r, b, s));
+  const toolObject = (result) => {
+    if (result?.structuredContent && typeof result.structuredContent === "object") return result.structuredContent;
+    const text = result?.content?.find((item) => item?.type === "text")?.text;
+    if (typeof text === "string") { try { return JSON.parse(text); } catch { return { text }; } }
+    return result ?? null;
+  };
+  const callBranchTool = async (name, args) => {
+    const result = await callTool(env, name, args, scope);
+    const parsed = toolObject(result);
+    if (result?.isError || (parsed && typeof parsed.error === "string" && parsed.error)) {
+      throw new Error(parsed?.error || "mcp_tool_error:" + name);
+    }
+    return parsed;
+  };
+  const find = findBranchImpl || (callTool
+    ? async (e, r, b) => { try { const found = await callBranchTool("get_branch", { repo: r, branch: b }); return found?.commit?.sha ? found : null; } catch (err) { if (/404|not found/i.test(String(err?.message || err))) return null; throw err; } }
+    : (e, r, b, s) => findBranch(e, r, b, s));
   const existing = await find(env, repo, branch, scope);
-  if (existing?.commit?.sha) return { branch, headSha: existing.commit.sha, created: false };
-  const get = getBranchImpl || ((e, r, b, s) => getBranch(e, r, b, s));
+  if (existing?.commit?.sha) return { branch, headSha: existing.commit.sha, created: false, verified: true };
+  const get = getBranchImpl || (callTool
+    ? (e, r, b) => callBranchTool("get_branch", { repo: r, branch: b })
+    : (e, r, b, s) => getBranch(e, r, b, s));
   const main = await get(env, repo, DEFAULT_BRANCH, scope);
-  const create = createBranchImpl || ((e, r, b, sha, s) => createBranch(e, r, b, sha, s));
-  const created = await create(env, repo, branch, main?.commit?.sha, scope);
-  return { branch, headSha: created?.headSha || main?.commit?.sha || null, created: true };
+  const mainSha = main?.commit?.sha || null;
+  if (!mainSha) throw new Error("branch_base_sha_unavailable");
+  const create = createBranchImpl || (callTool
+    ? async (e, r, b, sha) => {
+        await callBranchTool("create_branch", { repo: r, branch: b, base_ref: DEFAULT_BRANCH });
+        const created = await callBranchTool("get_branch", { repo: r, branch: b });
+        if (created?.commit?.sha !== sha) throw new Error("branch_base_sha_mismatch");
+        return { branch: b, headSha: created.commit.sha };
+      }
+    : (e, r, b, sha, s) => createBranch(e, r, b, sha, s));
+  const created = await create(env, repo, branch, mainSha, scope);
+  const headSha = created?.headSha || null;
+  if (!headSha) throw new Error("branch_create_readback_missing");
+  return { branch, headSha, created: true, verified: true };
 }
 
 // A bound branch is dead when its PR was merged (the branch is typically

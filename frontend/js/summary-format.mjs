@@ -5,6 +5,10 @@ import { t } from "./i18n.mjs";
 import { formatStepDuration } from "./progress.mjs";
 
 export const isAwaitingApproval = (status) => status === "AWAITING_APPROVAL";
+// Chat turns park as chatTurnState awaiting_approval with status CHAT;
+// both shapes are waiting, and waiting never counts as work time.
+export const stateAwaitingApproval = (state) => isAwaitingApproval(state?.status)
+  || state?.chatTurnState === "awaiting_approval" || Number.isFinite(state?.awaitingSinceMs);
 export const stripAnsi = (value) => String(value ?? "").replace(/\u001B\[[0-?]*[ -/]*[@-~]/g, "");
 const READ_TOOL_RE = /^(?:read_file|get_file|get_file_contents|view_file|cat_file|list_directory|list_files)$/i, SEARCH_TOOL_RE = /^(?:search(?:_.*)?|find_files|grep)$/i, EDIT_TOOL_RE = /^(?:write_file|create_file|update_file|patch_file|edit_file|workspace_edit)$/i;
 export function classifyActionKind({ type = "", tool = "", command = "", kind = "" } = {}) {
@@ -76,14 +80,19 @@ export function formatWorkSummaryText(state, nowMs = Date.now()) {
   if (state?.legacy) return { label: legacySummaryLabel(state), diff: { additions: 0, deletions: 0, hasDiff: false }, diffText: "", running: false };
   const firstStepMs = (state?.steps || []).reduce((m, st) => (Number.isFinite(st.startedAt) && st.startedAt < m ? st.startedAt : m), Infinity);
   const startMs = Number.isFinite(state?.turnStartedAt) ? state.turnStartedAt : (Number.isFinite(firstStepMs) ? firstStepMs : nowMs);
-  const done = Boolean(state?.frozen || (state?.finishedAt && !isAwaitingApproval(state?.status)));
+  const awaiting = stateAwaitingApproval(state);
+  const done = Boolean(state?.frozen || (state?.finishedAt && !awaiting));
   const rawEnd = done ? (Number.isFinite(state?.turnFinishedAt) ? state.turnFinishedAt : (Date.parse(state.finishedAt || "") || startMs)) : nowMs;
   const endMs = Math.max(startMs, rawEnd);
-  const dur = formatWorkDuration(Math.max(0, endMs - startMs - (Number(state?.timerPausedMs) || 0)) / 1000);
+  // Work time excludes every approval wait: settled intervals in
+  // timerPausedMs plus the current open wait (awaitingSinceMs..now).
+  const openWaitMs = awaiting && Number.isFinite(state?.awaitingSinceMs) ? Math.max(0, nowMs - state.awaitingSinceMs) : 0;
+  const pausedMs = (Number(state?.timerPausedMs) || 0) + openWaitMs;
+  const dur = formatWorkDuration(Math.max(0, endMs - startMs - pausedMs) / 1000);
   const diff = aggregateFileDiff(state);
   const diffText = diff.hasDiff && (diff.additions > 0 || diff.deletions > 0) ? ` +${diff.additions} -${diff.deletions}` : "";
   if (done) return { label: `工作了${dur}`, diff, diffText, running: false };
-  if (isAwaitingApproval(state?.status)) return { label: `等待批准 ${dur}`, diff, diffText, running: false };
+  if (awaiting) return { label: `等待批准 ${formatWorkDuration(openWaitMs / 1000)} · 已工作 ${dur}`, diff, diffText, running: false };
   const current = [...(state?.steps || [])].reverse().find((step) => step.status === "in_progress");
   const rawAction = current ? formatActionLabel(current) : (state?.stage || "");
   const action = rawAction.length > 60 ? rawAction.slice(0, 59) + "…" : rawAction;
@@ -108,11 +117,13 @@ export function runtimeLabel(state, nowMs = Date.now()) {
   // Same per-turn end as formatWorkSummaryText: the turn's last event /
   // completion (turnFinishedAt), not a provisional finishedAt seed. A
   // frozen historical turn never reads nowMs.
-  const end = state.frozen || (state.finishedAt && !isAwaitingApproval(state.status))
+  const awaiting = stateAwaitingApproval(state);
+  const end = state.frozen || (state.finishedAt && !awaiting)
     ? (Number.isFinite(state.turnFinishedAt) ? state.turnFinishedAt : Date.parse(state.finishedAt || "")) : nowMs;
-  const seconds = Math.max(0, Math.round((end - start - (Number(state.timerPausedMs) || 0)) / 1000));
+  const openWaitMs = awaiting && Number.isFinite(state.awaitingSinceMs) ? Math.max(0, nowMs - state.awaitingSinceMs) : 0;
+  const seconds = Math.max(0, Math.round((end - start - (Number(state.timerPausedMs) || 0) - openWaitMs) / 1000));
   const text = seconds >= 60 ? `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, "0")}s` : `${seconds}s`;
-  if (isAwaitingApproval(state.status)) return t("bgAwaitingApproval", { time: text });
+  if (awaiting) return t("bgAwaitingApproval", { time: text });
   return t(state.finishedAt ? "bgFinished" : "bgRuntime", { time: text });
 }
 function el(tag, className, text) { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; }
@@ -165,7 +176,12 @@ export function renderWorkSummary(state, { onStop, open = false, nowMs = Date.no
 // time is paused out of the duration; settle puts the row back to
 // waiting so a retryable failure can be clicked again.
 export function resumeApprovalState(state, { toolCallIds = [], commands = [], startedAt = Date.now(), upsertStep } = {}) {
-  if (Number.isFinite(state.turnFinishedAt) && state.turnFinishedAt < startedAt) state.timerPausedMs = (Number(state.timerPausedMs) || 0) + (startedAt - state.turnFinishedAt);
+  // Close the open wait interval into paused time; turnFinishedAt is
+  // only a fallback for states hydrated without approval events.
+  if (Number.isFinite(state.awaitingSinceMs) && state.awaitingSinceMs < startedAt) {
+    state.timerPausedMs = (Number(state.timerPausedMs) || 0) + (startedAt - state.awaitingSinceMs);
+    state.awaitingSinceMs = null;
+  } else if (Number.isFinite(state.turnFinishedAt) && state.turnFinishedAt < startedAt) state.timerPausedMs = (Number(state.timerPausedMs) || 0) + (startedAt - state.turnFinishedAt);
   if (!Number.isFinite(state.turnStartedAt)) state.turnStartedAt = startedAt;
   state.frozen = false; state.finishedAt = null; state._finishedAtProvisional = false; state.turnFinishedAt = null;
   state.status = "RUNNING"; state.chatTurnState = "executing";
@@ -183,5 +199,6 @@ export function resumeApprovalState(state, { toolCallIds = [], commands = [], st
 export function settleApprovalState(state, now = Date.now()) {
   for (const step of state.steps) if (step.status === "in_progress" && /^\[已批准\]/.test(step.title || "")) { step.status = "completed"; step.finishedAt = now; step.title = step.title.replace(/^\[已批准\]/, "[等待批准]"); }
   state.status = "CHAT"; state.chatTurnState = "awaiting_approval"; state.finishedAt = new Date(now).toISOString(); state.turnFinishedAt = now;
+  if (!Number.isFinite(state.awaitingSinceMs)) state.awaitingSinceMs = now;
   return state;
 }

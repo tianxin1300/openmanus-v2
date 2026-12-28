@@ -1,4 +1,5 @@
 import { HIGH_IMPACT_WRITE_TOOLS } from "../tools/mcp-catalog.mjs";
+import { AWAITING_APPROVAL_REPLY, isApprovalPending } from "./pending-action.mjs";
 
 const WRITE_TOOL_LABELS = Object.freeze({
   close_pr: "关闭 PR",
@@ -147,4 +148,12 @@ export function resolveApprovalCard(card, status) {
       ...(Array.isArray(card.commands) ? card.commands : []),
     ].join("\n").slice(0, 2000),
   };
+}
+
+// Waiting-period口径 (13:13): pending card intercepts new messages — never queued/appended over the parked turn; approve/reject/stop first, then send.
+export function approvalPendingBlock(record, turnId = null) {
+  const pending = record?.pendingAction || record?.chatTurn?.pendingAction || null;
+  if (!(isApprovalPending(pending) || record?.chatTurn?.state === "awaiting_approval")) return null;
+  if (turnId && record?.chatTurn?.turnId === turnId) return null;
+  return { error: "approval_pending", message: AWAITING_APPROVAL_REPLY, pendingAction: isApprovalPending(pending) ? pending : null, approvalCard: pending?.approvalCard || null };
 }

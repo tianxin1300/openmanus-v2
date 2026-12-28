@@ -29,11 +29,15 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
     return json({ error: "approval_void_task_stopped", message: "任务已停止，待批卡片已作废，这次批准没有执行任何操作。", pendingActionCleared: true, approvalCard: resolveApprovalCard(task.pendingAction?.approvalCard || null, "void") }, 409);
   }
   const pendingAction = task.pendingAction;
+  // Terminal card state is a server fact the client collapses on:
+  // a stale/duplicate click gets pendingActionCleared + the resolved
+  // card shape, never a bare error that leaves the card expanded
+  // above red text (13:13 retest).
   if (!pendingAction || pendingAction.status !== "pending") {
-    return json({ error: "no_pending_approval", message: "当前没有等待批准的操作。" }, 409);
+    return json({ error: "no_pending_approval", message: "这张审批卡已经处理完了，没有重复执行；结果在对话里，刷新后也保持一致。", pendingAction: null, pendingActionCleared: true, approvalCard: resolveApprovalCard(task.pendingAction?.approvalCard || task.chatTurn?.pendingAction?.approvalCard || null, "void") }, 409);
   }
   if (body.actionId && String(body.actionId) !== String(pendingAction.actionId || "")) {
-    return json({ error: "approval_action_mismatch", message: "审批卡片已过期或与当前待办不匹配，请刷新对话后重试。" }, 409);
+    return json({ error: "approval_action_mismatch", message: "这张审批卡已经过期或被新的待办取代，这次没有执行；请看对话里最新的一张卡。", pendingActionCleared: false, approvalCard: resolveApprovalCard(pendingAction.approvalCard || null, "void") }, 409);
   }
   const baseCard = pendingAction.approvalCard || null;
   const turnId = task.lastTurnId || pendingAction.knownParams?.turnId || null;
