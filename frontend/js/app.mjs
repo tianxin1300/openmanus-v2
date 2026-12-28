@@ -43,8 +43,7 @@ let userSettings = {
   fontSize: localStorage.getItem("v2_font_size") || "md",
   providerOrder: [], defaultProvider: "", defaultModel: "", rotateKeysOn429: true, activeRepo: "",
 };
-const notifiedStates = new Set(); function repo() { return $("#repo").value.trim(); }
-function setRepo(next) { $("#repo").value = next || ""; syncTopbar(); } function renderTopbarRepositories() {
+const notifiedStates = new Set(); function repo() { return $("#repo").value.trim(); } function setRepo(next) { $("#repo").value = next || ""; syncTopbar(); } function renderTopbarRepositories() {
   menus["renderTopbarRepos"]();
   const list = $("#topbar-repo-list"), all = document.createElement("button");
   all.type = "button"; all.className = "popover-item" + (!repo() ? " active" : ""); all.textContent = t("allRepositories");
@@ -53,8 +52,7 @@ function setRepo(next) { $("#repo").value = next || ""; syncTopbar(); } function
 }
 async function refreshGitHubApp() { githubApp = await api.githubApp(); allowedRepos = uniqueRepos((githubApp.repositories || []).filter((item) => item.selected).map((item) => item.fullName)); if (repo() && !allowedRepos.includes(repo())) setRepo(allowedRepos[0] || ""); renderTopbarRepositories(); homeView?.renderGroups?.(); return githubApp; }
 async function startGitHubApp() { try { const result = await api.startGitHubAppConnection(); if (!result.authorizeUrl) throw new Error("暂时无法启动 GitHub 授权，请稍后重试。"); location.assign(result.authorizeUrl); } catch { showToast(t("connectFailed")); } }
-function showHomeView(opts = {}) { homeViewEl.hidden = false; chatViewEl.hidden = true; if (!opts.skipRefresh) homeView.refresh(); }
-function showChatView() { homeViewEl.hidden = true; chatViewEl.hidden = false; } function syncTopbar() {
+function showHomeView(opts = {}) { homeViewEl.hidden = false; chatViewEl.hidden = true; if (!opts.skipRefresh) homeView.refresh(); } function showChatView() { homeViewEl.hidden = true; chatViewEl.hidden = false; } function syncTopbar() {
   const r = repo();
   topbarTitleEl.textContent = r ? (shortRepoName(r) || r) : t("allRepositories");
   topbarTitleEl.title = r || t("allRepositories");
@@ -340,7 +338,7 @@ async function runPrompt(text, explicitRepo, queuedItem = null) {
       approvalMode: userSettings.approvalMode, attachments: sentAttachments, isCurrent,
       onRequestStart: () => { const startedAt = Date.now(); workSummary.resetTurn(conversationId, { turnId, startedAt }); workSummary.track({ taskId: conversationId, repo: targetRepo, status: "RUNNING", chatTurnState: "planning", turnId, createdAt: new Date(startedAt).toISOString(), instruction: text }, { subscribe: false }); },
       onStreamWarning: (m) => { if (isCurrent()) showToast(m); },
-      onStreamEvent: (event) => { if (!isCurrent()) return; const accepted = workSummary.event(conversationId, event); if (!accepted) return; if (event?.type === "assistant.delta") assistantStream.applyDelta(event.data); if (workSummary.hasWork(conversationId)) assistantStream.attachSummary(assistantStream.getSummaryHost() || workSummary.createHost(conversationId)); },
+      onStreamEvent: (event) => { if (!isCurrent()) return; if (event?.type === "tool.approval.requested" && event.data?.approvalCard?.status === "pending") renderApprovalCard(event.data.approvalCard, targetRepo, conversationId); const accepted = workSummary.event(conversationId, event); if (!accepted) return; if (event?.type === "assistant.delta") assistantStream.applyDelta(event.data); if (workSummary.hasWork(conversationId)) assistantStream.attachSummary(assistantStream.getSummaryHost() || workSummary.createHost(conversationId)); },
     });
     const result = await chatRequest;
     if (!isCurrent()) return;
@@ -357,6 +355,7 @@ async function runPrompt(text, explicitRepo, queuedItem = null) {
       if (result.kind === "running_new_task" && result.spawnedTask?.taskId) workSummary.track({ taskId: result.spawnedTask.taskId, repo: targetRepo, status: result.spawnedTask.status || "CONTEXT_BOUND", instruction: text });
       if (typeof result.reply === "string" && result.reply.trim()) addMessage("assistant", result.reply, { at: messageAtFromResult(result, turnId) || undefined, turnId });
       if (result.task) paint(result.task);
+      if (result.approvalCard?.status === "pending") renderApprovalCard(result.approvalCard, targetRepo, result.threadId || result.task?.taskId || conversationId);
       else if (currentTask?.taskId && currentTask?.repo) {
         try { const latest = await api.task(currentTask.taskId, currentTask.repo); if (isCurrent()) paint(latest); } catch {}
       }
@@ -383,6 +382,7 @@ async function runPrompt(text, explicitRepo, queuedItem = null) {
       followTask({ taskId: result.taskId, status: result.status, instruction: text, createdAt: new Date().toISOString() }, targetRepo);
     } else {
       if (typeof result.reply === "string" && result.reply.trim()) addMessage("assistant", result.reply, { at: messageAtFromResult(result, turnId) || undefined, turnId });
+      if (result.approvalCard?.status === "pending") renderApprovalCard(result.approvalCard, targetRepo, result.threadId || result.task?.taskId || conversationId);
       if (currentTask?.taskId && currentTask?.repo) {
         try { const latest = await api.task(currentTask.taskId, currentTask.repo); if (isCurrent()) paint(latest); } catch {}
       }

@@ -321,6 +321,7 @@ export async function runChatToolLoop({
         messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ error: "write_batch_pending", message: humanError }) });
         continue;
       }
+      if (toolName === "dispatch_workflow" && normalizedArgs.target_workflow !== "workspace-runner.yml") { const humanError = "模型只能派发 workspace-runner.yml，目标不在模型工具面内，没有执行。部署/回滚不经模型派发。"; await emitThreadEvents(env, targetTask, [{ type: "tool.call.started", data: { toolCallId: callId, tool: toolName } }, { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: false, durationMs: 0, error: humanError, errorCode: "dispatch_target_not_model_reachable" } }]); executedCalls.push({ toolCallId: callId, tool: toolName, args: normalizedArgs, ok: false, error: "dispatch_target_not_model_reachable", access: "write_gated", modelMs }); messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ error: "dispatch_target_not_model_reachable", message: humanError }) }); continue; }
       const gateReject = await rejectSickWriteCall({ spec, toolName, callId, normalizedArgs, writeBatchIntent, roundHasWriteIntent, executedCalls, messages, emitThreadEvents, env, targetTask, modelMs });
       if (gateReject) continue;
       if (spec.access === "write_gated") {

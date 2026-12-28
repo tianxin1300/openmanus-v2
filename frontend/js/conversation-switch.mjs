@@ -271,15 +271,16 @@ export function createConversationLoader(deps) {
         try { await deps.hydrateHistory(task, targetRepo, isCurrent); } catch {}
         if (!isCurrent()) return;
       }
-      if (task.pendingAction?.approvalCard?.status === "pending") {
-        renderApprovalCard(task.pendingAction.approvalCard, targetRepo, task.taskId);
-      }
+      const pendingCard = task.pendingAction?.approvalCard || task.chatTurn?.pendingAction?.approvalCard;
+      if (pendingCard?.status === "pending") renderApprovalCard(pendingCard, targetRepo, task.taskId);
       if (isCurrent()) stored.set(targetRepo, conversationThreadId);
       syncThreadUrl(targetRepo, conversationThreadId);
       return;
     }
     setThreadState({ activeChatThreadId: conversationThreadId, activeChatThread: null, expanded: true });
     paint(task, { notify: false });
+    const pendingCard = task.pendingAction?.approvalCard || task.chatTurn?.pendingAction?.approvalCard;
+    if (pendingCard?.status === "pending") renderApprovalCard(pendingCard, targetRepo, task.taskId);
     restoreTaskThread({
       task, notifiedStates, addMessage: renderer.addMessage, api, isCurrent,
       onDiffReady: (d) => { if (isCurrent()) setLastDiffData(d); },

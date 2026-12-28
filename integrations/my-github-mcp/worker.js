@@ -210,48 +210,6 @@ function gitOpsRunnerBotContractReserved(runnerWorkflowSource) {
   return (text.includes(ownerGate) || text.includes(botGate)) &&
     !text.includes("openmanus-gateway-app[bot]");
 }
-function workbenchSourceContractValid(source, validator, runnerScript) {
-  const workflowChecks = [
-    /permissions:\s*\{\}/,
-    /^name:\s*workbench-github-write\s*$/m,
-    /contents:\s*write/,
-    /actions:\s*read/,
-    /id-token:\s*write/,
-    /TRIGGER_ACTOR:\s*\$\{\{\s*github\.actor\s*\}\}/,
-    /python3 scripts\/workbench-github-write-validate\.py/,
-    /python3 scripts\/runner-log-stream\.py/,
-    /GATEWAY_RUNNER_LOG_URL:\s*https:\/\//,
-    /git apply --check/,
-    /git push origin --delete/, /actions\/upload-artifact@v4/
-  ];
-  const validatorChecks = [
-    /v\["TRIGGER_ACTOR"\] != ["']github-actions\[bot\]["']/,
-    /mcp-\[0-9a-f\]\{48\}/,
-    /"patch_file"/, /"delete_branch"/, /expected_branch_sha/,
-    /diff_paths != \[\(path, path\)\]/,
-    /Direct main mutation via merge_branch\/rollback is forbidden/
-  ];
-  const runnerChecks = [
-    /ACTIONS_ID_TOKEN_REQUEST_URL/,
-    /ACTIONS_ID_TOKEN_REQUEST_TOKEN/,
-    /openmanus-runner-log-v1/,
-    /source_sequence/,
-    /source_attempt/,
-    /GITHUB_RUN_ID/,
-    /GITHUB_RUN_ATTEMPT/,
-    /GITHUB_SHA/
-  ];
-  const checkoutIndex = String(source || "").indexOf("Checkout trusted validator source");
-  const validationIndex = String(source || "").indexOf("Validate request and task scope");
-  const writeIndex = String(source || "").indexOf("\n  write:");
-  return workflowChecks.every(pattern => pattern.test(source)) &&
-    validatorChecks.every(pattern => pattern.test(String(validator || ""))) &&
-    runnerChecks.every(pattern => pattern.test(String(runnerScript || ""))) &&
-    checkoutIndex >= 0 && validationIndex > checkoutIndex && writeIndex > validationIndex &&
-    /needs:\s*validate/.test(source) &&
-    /Validate negative operation in the reusable Target workflow Job/.test(source) &&
-    (source.match(/^\s+contents:\s*write\s*$/gm) || []).length === 1;
-}
 function workflowRunCorrelationValid(source) {
   const start = String(source || "").indexOf("workflow_dispatch:");
   if (start < 0) return false;
@@ -370,11 +328,7 @@ async function assertDispatchContracts(token, repo, targetWorkflow) {
   const relay = await workflowSource(token, repo, RELAY);
   if (!relaySourceContractValid(relay)) throw new Error("relay_workflow_contract_invalid");
   const target = await workflowSource(token, repo, targetWorkflow);
-  if (targetWorkflow === "workbench-github-write.yml") {
-    const validator = await repositoryFileSource(token, repo, "scripts/workbench-github-write-validate.py");
-    const runnerScript = await repositoryFileSource(token, repo, "scripts/runner-log-stream.py");
-    if (!workbenchSourceContractValid(target, validator, runnerScript)) throw new Error("workbench_write_workflow_contract_invalid");
-  } else if (targetWorkflow === "git-ops-runner.yml") {
+  if (targetWorkflow === "git-ops-runner.yml") {
     const runnerScript = await repositoryFileSource(token, repo, "integrations/my-github-mcp/git-ops-runner.mjs");
     const evidenceSource = await repositoryFileSource(token, repo, "integrations/my-github-mcp/git-ops-evidence.mjs");
     if (!gitOpsRunnerContractValid(target, runnerScript, evidenceSource)) throw new Error("git_ops_runner_contract_invalid");
@@ -511,7 +465,6 @@ async function verifyContext(request, env, toolName, args) {
         context.body_sha256 !== await canonicalBodyDigest(toolName, args) ||
         !Array.isArray(context.allowed_paths) || context.allowed_paths.length > 500 || context.allowed_paths.some(path => !validPath(path)) ||
         (context.expected_branch_sha !== undefined && !/^[0-9a-f]{40}$/.test(String(context.expected_branch_sha))) ||
-        (context.internal_workbench === true && context.repo !== configuredDefaultRepo(env)) ||
         (context.reconcile_only !== undefined && typeof context.reconcile_only !== "boolean")) throw new Error("gateway_context_invalid");
     const aesKey = await deriveContextAesKey(matches[0], "decrypt");
     context.installation_token = new TextDecoder().decode(await crypto.subtle.decrypt(
@@ -629,20 +582,6 @@ async function verifyWorkspaceLogManifest(files) {
   }
   return { files: verified, total_bytes: totalBytes, manifest_sha256: Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(files["workspace-exec-manifest.json"]))), value => value.toString(16).padStart(2, "0")).join("") };
 }
-async function downloadWorkbenchArtifact(token, repo, runId, requestId) {
-  const listing = await gh("/repos/" + repo + "/actions/runs/" + encodeURIComponent(runId) + "/artifacts?per_page=100", token);
-  if (!listing.response.ok) return null;
-  const artifact = (listing.data?.artifacts || []).find(item => item.name === "workbench-result-" + requestId && !item.expired);
-  if (!artifact) return null;
-  const response = await fetch(API + "/repos/" + repo + "/actions/artifacts/" + encodeURIComponent(artifact.id) + "/zip", {
-    headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "my-github-mcp" }
-  });
-  if (!response.ok) return null;
-  const files = await unzipTextEntries(await response.arrayBuffer());
-  let result = null;
-  try { result = JSON.parse(files["workbench-result.json"] || "null"); } catch {}
-  return { result, log: String(files["workbench-run.log"] || "").slice(-12000) };
-}
 async function downloadGitOpsArtifact(token, repo, runId, requestId) {
   const listing = await gh("/repos/" + repo + "/actions/runs/" + encodeURIComponent(runId) + "/artifacts?per_page=100", token);
   if (!listing.response.ok) return null;
@@ -721,47 +660,9 @@ async function dispatchThroughRelay(env, context, targetWorkflow, targetRef, tar
   const repo = requireAllowedRepo(env, context.repo, context);
   if (targetInputs.repo && targetInputs.repo !== repo) throw new Error("repository_outside_authorized_context");
   await assertDispatchContracts(context.installation_token, repo, targetWorkflow);
-  if (targetWorkflow === "workbench-github-write.yml" && repo !== configuredDefaultRepo(env)) throw new Error("workbench_write_is_fixed_to_gateway_repository");
   const inputs = { ...targetInputs };
-  if (targetWorkflow !== "workbench-github-write.yml") {
-    if (inputs.request_id && inputs.request_id !== context.request_id) throw new Error("request_id_mismatch");
-    inputs.request_id = context.request_id;
-  }
-  if (targetWorkflow === "workbench-github-write.yml") {
-    if (context.operation !== "update_file" && context.internal_workbench !== true) throw new Error("workbench_target_requires_server_generated_operation");
-    if (inputs.request_id && inputs.request_id !== context.request_id) throw new Error("request_id_mismatch");
-    if (inputs.repo !== configuredDefaultRepo(env) || inputs.branch !== context.branch ||
-        inputs.expected_head_sha !== context.expected_head_sha ||
-        String(inputs.base_ref || "main") !== String(context.base_ref || "main")) {
-      throw new Error("workbench_target_scope_or_expected_sha_mismatch");
-    }
-    let allowed = [];
-    try { allowed = JSON.parse(String(inputs.allowed_paths_json || "[]")); } catch {}
-    if (!Array.isArray(allowed) || JSON.stringify([...allowed].sort()) !== JSON.stringify([...context.allowed_paths].sort())) {
-      throw new Error("workbench_allowed_paths_mismatch");
-    }
-    if (!["create_branch", "update_file", "patch_file", "delete_file", "delete_branch", "merge_branch", "rollback"].includes(String(inputs.operation || ""))) {
-      throw new Error("unsupported_workbench_operation");
-    }
-    if (!/^[0-9a-f]{40}$/.test(String(inputs.expected_head_sha || "")) ||
-        String(inputs.expected_head_sha) !== String(context.expected_head_sha || "")) {
-      throw new Error("workbench_expected_head_sha_mismatch");
-    }
-    if (["update_file", "patch_file", "delete_file"].includes(String(inputs.operation || ""))) {
-      if (!context.allowed_paths.includes("*") && !context.allowed_paths.includes(String(inputs.path || ""))) throw new Error("workbench_path_outside_manifest");
-      if (String(inputs.expected_blob_sha || "") !== String(context.expected_blob_sha || "")) throw new Error("workbench_blob_sha_mismatch");
-    }
-    if (inputs.operation === "merge_branch") {
-      if (!/^[0-9a-f]{40}$/.test(String(inputs.expected_branch_sha || "")) ||
-          String(inputs.expected_branch_sha) !== String(context.expected_branch_sha || "")) {
-        throw new Error("workbench_expected_branch_sha_mismatch");
-      }
-    }
-    if (["merge_branch", "rollback"].includes(String(inputs.operation || "")) && context.confirmed !== true) {
-      throw new Error("explicit_main_write_confirmation_required");
-    }
-    inputs.request_id = context.request_id;
-  }
+  if (inputs.request_id && inputs.request_id !== context.request_id) throw new Error("request_id_mismatch");
+  inputs.request_id = context.request_id;
   const serialized = JSON.stringify(inputs);
   if (serialized.length > 64000) throw new Error("target_inputs_exceed_workflow_dispatch_limit");
   await assertTargetRefExists(context.installation_token, repo, targetRef);
@@ -834,41 +735,20 @@ async function dispatchThroughRelay(env, context, targetWorkflow, targetRef, tar
     if (targetRun) break;
     await new Promise(resolve => setTimeout(resolve, 750));
   }
-  if (targetWorkflow === "workbench-github-write.yml") {
-    for (let i = 0; i < 8 && targetRun && targetRun.status !== "completed"; i++) {
-      await new Promise(resolve => setTimeout(resolve, 750));
-      targetRun = await findRun(context.installation_token, repo, targetWorkflow, context.request_id, targetBranchFilter);
-    }
-  } else if (targetWorkflow === "git-ops-runner.yml") {
+  if (targetWorkflow === "git-ops-runner.yml") {
     for (let i = 0; i < 45 && targetRun && targetRun.status !== "completed"; i++) {
       await new Promise(resolve => setTimeout(resolve, 1000));
       targetRun = await findRun(context.installation_token, repo, targetWorkflow, context.request_id, targetBranchFilter);
     }
   }
-  let artifact = null;
   let gitOpsArtifact = null;
-  if (targetRun && targetRun.status === "completed" && targetWorkflow === "workbench-github-write.yml") {
-    try { artifact = await downloadWorkbenchArtifact(context.installation_token, repo, targetRun.id, context.request_id); } catch {}
-  }
   if (targetRun && targetRun.status === "completed" && targetWorkflow === "git-ops-runner.yml") {
     try { gitOpsArtifact = await downloadGitOpsArtifact(context.installation_token, repo, targetRun.id, context.request_id); } catch {}
   }
   const relayJobs = await fetchRunJobs(context.installation_token, repo, relayRun?.id);
   const targetJobs = await fetchRunJobs(context.installation_token, repo, targetRun?.id);
-  const result = artifact?.result || null;
   const gitOpsResult = gitOpsArtifact?.result || null;
-  const artifactLog = String(artifact?.log || gitOpsArtifact?.log || "");
-  const expectedOperation = String(inputs.operation || "");
-  const expectedPath = String(inputs.path || "");
-  const artifactPaths = Array.isArray(result?.changed_paths) ? result.changed_paths : [];
-  const artifactValid = !!result &&
-    result.request_id === context.request_id &&
-    result.operation === expectedOperation &&
-    result.branch === context.branch &&
-    /^[0-9a-f]{40}$/.test(String(result.commit_sha || "")) &&
-    (!["update_file", "patch_file", "delete_file"].includes(expectedOperation) || artifactPaths.includes(expectedPath)) &&
-    artifactLog.includes("RESULT_COMMIT_SHA=" + String(result.commit_sha || "")) &&
-    artifactLog.includes("RESULT_REQUEST_ID=" + context.request_id);
+  const artifactLog = String(gitOpsArtifact?.log || "");
   const targetJobsValid = targetJobs.available && targetJobs.jobs.length > 0 &&
     targetJobs.jobs.every(job => job.status === "completed" && job.conclusion === "success");
   let gitOpsArtifactValid = false;
@@ -901,17 +781,10 @@ async function dispatchThroughRelay(env, context, targetWorkflow, targetRef, tar
       })
     });
   }
-  const evidenceValid = targetWorkflow === "workbench-github-write.yml"
-    ? (!(targetRun && targetRun.status === "completed" && targetRun.conclusion === "success") || (artifactValid && targetJobsValid))
-    : targetWorkflow === "git-ops-runner.yml"
+  const evidenceValid = targetWorkflow === "git-ops-runner.yml"
       ? (!!targetRun && targetRun.status === "completed" && targetRun.conclusion === "success" && gitOpsArtifactValid && targetJobsValid)
       : !!targetRun;
-  const evidenceError = evidenceValid ? "" : targetWorkflow === "workbench-github-write.yml"
-    ? [
-        !artifactValid ? "artifact_result_or_log_mismatch" : "",
-        !targetJobsValid ? (targetJobs.error || "target_jobs_missing_or_not_successful") : ""
-      ].filter(Boolean).join(";")
-    : targetWorkflow === "git-ops-runner.yml"
+  const evidenceError = evidenceValid ? "" : targetWorkflow === "git-ops-runner.yml"
       ? [!gitOpsArtifactValid ? "git_ops_result_artifact_invalid_or_missing" : "", !targetJobsValid ? (targetJobs.error || "target_jobs_missing_or_not_successful") : ""].filter(Boolean).join(";")
       : "target_run_not_correlated";
   let status = targetRun?.status || "running";
@@ -920,7 +793,7 @@ async function dispatchThroughRelay(env, context, targetWorkflow, targetRef, tar
     throw new Error("relay_protocol_rejected: Relay Run " + String(relayRun.id || "unknown") +
       " concluded " + String(relayRun.conclusion) + " before target workflow " + targetWorkflow + " was created");
   }
-  if (targetWorkflow !== "workbench-github-write.yml") {
+  {
     if (targetRun) {
       status = targetRun.status || "queued";
       conclusion = targetRun.conclusion || null;
@@ -952,8 +825,8 @@ async function dispatchThroughRelay(env, context, targetWorkflow, targetRef, tar
     status,
     conclusion,
     head_sha: targetRun?.head_sha || null,
-    commit_sha: artifactValid ? result.commit_sha : null,
-    artifact_result: artifactValid ? result : (gitOpsArtifactValid ? gitOpsResult : null),
+    commit_sha: null,
+    artifact_result: gitOpsArtifactValid ? gitOpsResult : null,
     artifact_log: artifactLog.slice(-12000),
     jobs: targetJobs.jobs,
     jobs_available: targetJobs.available,
@@ -1592,32 +1465,7 @@ async function callTool(name, args, context, env) {
       throw new Error("task_manifest_or_expected_sha_missing");
     }
     if (context.expected_blob_sha && !/^[0-9a-f]{40}$/.test(context.expected_blob_sha)) throw new Error("expected_blob_sha_invalid");
-    const contentBytes = enc.encode(args.content);
-    const targetInputs = {
-      operation: "update_file",
-      task_id: context.task_id,
-      repo: context.repo,
-      branch: context.branch,
-      base_ref: context.base_ref || "main",
-      path: args.path,
-      content_b64: encodeB64(contentBytes),
-      message: typeof args.message === "string" && args.message.trim() ? args.message.slice(0, 500) : "Workbench MCP update",
-      expected_head_sha: context.expected_head_sha,
-      expected_blob_sha: context.expected_blob_sha || "",
-      allowed_paths_json: JSON.stringify(context.allowed_paths)
-    };
-    const result = await dispatchThroughRelay(env, context, "workbench-github-write.yml", "main", targetInputs);
-    if (result.status === "completed" && result.conclusion === "success" && result.commit_sha && result.evidence_valid === true) {
-      return { content: [
-        { type: "text", text: "Update committed: " + result.commit_sha },
-        { type: "text", text: "Run logs (tail):\\n" + result.artifact_log },
-        { type: "text", text: "Run evidence: " + JSON.stringify({ relay_run_id: result.relay_run_id, target_run_id: result.target_run_id, head_sha: result.head_sha, commit_sha: result.commit_sha, jobs_available: result.jobs_available, jobs: result.jobs || [], relay_jobs_available: result.relay_jobs_available, relay_jobs: result.relay_jobs || [] }) }
-      ] };
-    }
-    if (result.status === "completed" && result.conclusion && result.conclusion !== "success") {
-      return { content: [{ type: "text", text: "Update failed: " + String(result.conclusion) + " (Relay Run " + String(result.run_id || "pending") + "; target Run " + String(result.target_run_id || "not-created") + ")" }, { type: "text", text: "Run evidence: " + JSON.stringify({ relay_run_id: result.relay_run_id, target_run_id: result.target_run_id, relay_jobs: result.relay_jobs || [], relay_jobs_available: result.relay_jobs_available }) }] };
-    }
-    return { content: [{ type: "text", text: "Update pending: " + result.request_id + (result.evidence_error ? " (evidence incomplete: " + result.evidence_error + ")" : "") + " (Relay Run " + String(result.run_id || "pending") + "; target Run " + String(result.target_run_id || "pending") + ")" }, { type: "text", text: "Run evidence: " + JSON.stringify({ relay_run_id: result.relay_run_id, target_run_id: result.target_run_id, head_sha: result.head_sha, commit_sha: result.commit_sha, jobs_available: result.jobs_available, jobs: result.jobs || [], jobs_error: result.jobs_error || "", evidence_error: result.evidence_error || "" }) }, ...(result.artifact_log ? [{ type: "text", text: "Run logs (tail):\\n" + result.artifact_log }] : [])] };
+    return { content: [{ type: "text", text: JSON.stringify(await genericGitHubTool("update_file", { ...args, branch: context.branch }, context, env)) }] };
   }
   if(OPERATIONAL_TOOL_NAMES.has(name)){const dispatch=(workflow,ref,inputs)=>dispatchThroughRelay(env,context,workflow,ref,inputs);return { content: [{ type: "text", text: JSON.stringify(await handleOperationalTool(name,args,context,env,dispatch)) }] };}
   if(GENERIC_TOOL_NAMES.has(name)){if(context?.direct_bearer!==true)throw new Error("direct_gateway_github_token_context_required");if(name==="get_file_range"){const data=await genericGitHubTool(name,args,context,env);return{content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data};}return{content:[{type:"text",text:JSON.stringify(await genericGitHubTool(name,args,context,env))}]};}

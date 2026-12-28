@@ -35,6 +35,17 @@ export async function startPersistentLoopCheck({ env, user, repo, trigger, branc
       message: trigger, explicitMessage: trigger, env, boundBranch: branch,
     });
     state.turnId = chatTurn.turnId;
+    // Subscriber-end assertion (12:56): live-subscribe BEFORE enqueue
+    // like the frontend waiter; the approval card must ARRIVE on the
+    // subscription, not merely exist in the record.
+    const subEvents = [];
+    let subReader = null;
+    try {
+      const res = await taskRecordStub(env, user.userId, repo, taskId).fetch("https://task.internal/events?after=0&stream=1&live=1");
+      subReader = res.body?.getReader?.() || null;
+      if (subReader) (async () => { const dec = new TextDecoder(); let buf = ""; try { for (;;) { const { done, value } = await subReader.read(); if (done) break; buf += dec.decode(value, { stream: true }); let i; while ((i = buf.indexOf("\n\n")) >= 0) { const frame = buf.slice(0, i); buf = buf.slice(i + 2); const dl = frame.split("\n").find((l) => l.startsWith("data: ")); if (dl) { try { subEvents.push(JSON.parse(dl.slice(6))); } catch {} } } } } catch {} })();
+    } catch {}
+    state.subEvents = subEvents; state.subReader = subReader;
     const saved = await enqueueChatTurn({
       env, existing: record, chatTurn,
       deps: { provider: null, callTool },
@@ -56,10 +67,16 @@ export async function startPersistentLoopCheck({ env, user, repo, trigger, branc
     state.stepOutcome = stepped.outcome || null;
     state.cardBranch = current?.pendingAction?.knownParams?.branch || null;
     state.cardPath = current?.pendingAction?.knownParams?.fileWrites?.[0]?.path || null;
+    await new Promise((r) => setTimeout(r, 500));
+    try { await state.subReader?.cancel?.(); } catch {}
+    const cardEvent = (state.subEvents || []).find((e) => e.type === "tool.approval.requested" && e.data?.approvalCard?.status === "pending");
+    state.cardEventArrived = Boolean(cardEvent);
+    state.cardEventBranch = cardEvent?.data?.approvalCard?.branch || null;
     state.ok = Boolean(state.enqueuedState === "queued"
       && current?.chatTurn?.state === "awaiting_approval"
       && state.cardBranch === branch && state.cardPath === path
-      && current?.pendingAction?.approvalCard);
+      && current?.pendingAction?.approvalCard
+      && state.cardEventArrived && state.cardEventBranch === branch);
     if (!state.ok) state.error = "persistent_loop_no_card:" + (current?.chatTurn?.state || "unknown");
   } catch (error) {
     state.error = String(error?.message || error).slice(0, 200);
@@ -71,6 +88,7 @@ export async function finishPersistentLoopCheck(state, { env, user, repo, execut
   const detail = {
     legs: state.legs, turnId: state.turnId, enqueuedState: state.enqueuedState || null,
     stepOutcome: state.stepOutcome || null, cardBranch: state.cardBranch,
+    cardEventArrived: state.cardEventArrived || false, cardEventBranch: state.cardEventBranch || null,
     ...(state.error ? { error: state.error } : {}),
   };
   if (!state.ok || !state.record) return { ok: false, ...detail };
@@ -206,14 +224,22 @@ export async function runLongTaskReadCheck({ env, user, repo, callTool, provider
     const intermediate = timeline.filter((e, i) => e.type !== "chat.turn.finished" && (finishedIdx < 0 || i < finishedIdx));
     const firstIntermediateMs = intermediate.length ? intermediate[0].atMs : null;
     const visibilityOk = Boolean(intermediate.length >= 1 && firstIntermediateMs !== null && firstIntermediateMs <= 2000);
+    // Replay assertion (12:53): after terminal, fetch through the
+    // replay interface (stored events + record messages, what refresh
+    // renders from) and require the assistant content to be identical
+    // to the live reply — same source, same render path.
+    const replayRecord = await getTaskRecord(env, user.userId, repo, taskId).catch(() => null);
+    const replayMsg = (replayRecord?.messages || []).filter((m) => m.role === "assistant" && m.turnId === turnId).at(-1);
+    const replayOk = Boolean(replayMsg && replayMsg.content === turn.reply);
     const ok = Boolean(enqueuedState === "queued" && turn.state === "done"
-      && String(turn.reply || "").trim().length >= 40 && toolCalls.length >= 1 && visibilityOk);
+      && String(turn.reply || "").trim().length >= 40 && toolCalls.length >= 1 && visibilityOk && replayOk);
     return {
       ok, legs: { ...legs, visibility_stream: "real_live_subscription_before_enqueue" }, enqueuedState, steps, finalState: turn.state || null,
       rounds: turn.round ?? null, toolCalls, modelUsed: turn.modelUsed || null,
       replyExcerpt: String(turn.reply || "").slice(0, 300),
       durationMs: Date.now() - startedMs,
       visibility: { ok: visibilityOk, firstIntermediateMs, intermediateCount: intermediate.length, timeline: timeline.slice(0, 60) },
+      replay: { ok: replayOk, identicalContent: replayOk },
       ...(ok ? {} : { error: turn.error || (!visibilityOk ? "visibility_no_intermediate_event_within_2s" : ("long_task_not_done:" + (turn.state || "unknown"))) }),
     };
   } catch (error) {

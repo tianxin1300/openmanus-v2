@@ -233,7 +233,7 @@ test("Relay embedded Python validator has valid syntax", async () => {
 test("MCP relay source validation matches V2 contract and rejects the frozen comment relay", async () => {
   const worker = await read("../../integrations/my-github-mcp/worker.js");
   const start = worker.indexOf("function relaySourceContractValid(source) {");
-  const end = worker.indexOf("\nfunction workbenchSourceContractValid", start);
+  const end = worker.indexOf("\nfunction gitOpsRunnerBotContractReserved", start);
   assert.ok(start >= 0 && end > start);
   const contract = worker.slice(start, end);
   assert.match(contract, /repository_owner/);

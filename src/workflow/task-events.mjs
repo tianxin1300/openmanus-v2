@@ -40,8 +40,9 @@ export function sanitizeEvent(raw, at = new Date().toISOString()) {
       // ride the event log so a reconnecting client can render the
       // exact card; size-capped, already secret-redacted upstream.
       try { const raw = JSON.stringify(value); if (raw.length <= 24000) clean[key] = JSON.parse(raw); } catch {}
+      continue;
     }
-    else if (key === "reply") clean[key] = clip(value, 8000);
+    if (key === "reply") { clean[key] = clip(value, 8000); continue; }
     if (key === "lines" && Array.isArray(value)) clean.lines = value.slice(0, MAX_LINES).map((line) => clip(line));
     else if (key === "target" && value && typeof value === "object" && !Array.isArray(value)) {
       const targetClean = {};

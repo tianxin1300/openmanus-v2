@@ -62,13 +62,13 @@ export function buildApprovalCard({
   ]);
   if (isCommand) {
     title = isHighImpact ? "高风险命令需批准" : "执行命令需批准";
-    summary = (writes.length
+    summary = "等待批准，尚未执行：" + (writes.length
       ? "即将创建文件 " + writes.map((w) => w.path).join("、") + " 并执行写批"
       : isHighImpact
         ? "即将执行可能修改代码、文件或线上环境的命令"
         : "即将执行可能产生修改副作用的命令")
       + (batch.length > 1 ? "（共 " + batch.length + " 条，批准后整批执行）" : "")
-      + (targetBranch ? "，在分支 " + targetBranch + " 上执行" : "")
+      + (targetBranch ? "，批准后在分支 " + targetBranch + " 上执行" : "")
       + (patchSha ? "，并先应用 patch blob " + patchSha.slice(0, 12) + "…" : "")
       + "。";
     // The card shows every command in the batch; approval covers exactly
@@ -82,17 +82,17 @@ export function buildApprovalCard({
     const label = WRITE_TOOL_LABELS[toolName] || ("执行写操作：" + toolName);
     title = label;
     if (toolName === "close_pr" && args?.pr_number) {
-      summary = "关闭 " + (targetRepo || "当前仓库") + " 的 PR #" + args.pr_number + "（不合并、不删除分支），执行后自动回读状态。";
+      summary = "等待批准，尚未执行：将关闭 " + (targetRepo || "当前仓库") + " 的 PR #" + args.pr_number + "（不合并、不删除分支），执行后自动回读状态。";
     } else if (toolName === "merge_pr" && args?.pr_number) {
-      summary = "合并 " + (targetRepo || "当前仓库") + " 的 PR #" + args.pr_number + "，执行后自动回读状态。";
+      summary = "等待批准，尚未执行：将合并 " + (targetRepo || "当前仓库") + " 的 PR #" + args.pr_number + "，批准后执行并自动回读状态。";
     } else if (toolName === "delete_branch" && args?.branch) {
-      summary = "删除 " + (targetRepo || "当前仓库") + " 的分支 " + args.branch + "，执行后自动回读确认。";
+      summary = "等待批准，尚未执行：将删除 " + (targetRepo || "当前仓库") + " 的分支 " + args.branch + "，批准后执行并自动回读确认。";
     } else if (toolName === "delete_file" && args?.path) {
-      summary = "删除文件 " + args.path + (targetBranch ? "（分支 " + targetBranch + "）" : "") + "，执行后自动回读确认。";
+      summary = "等待批准，尚未执行：将删除文件 " + args.path + (targetBranch ? "（分支 " + targetBranch + "）" : "") + "，批准后执行并自动回读确认。";
     } else if (previews.length) {
-      summary = label + " " + previews.map((w) => w.path).join("、") + (targetBranch ? "，在分支 " + targetBranch + " 上执行" : "") + "，执行后自动回读确认。";
+      summary = "等待批准，尚未执行：将" + label + " " + previews.map((w) => w.path).join("、") + (targetBranch ? "，批准后在分支 " + targetBranch + " 上执行" : "") + "，批准后执行并自动回读确认。";
     } else {
-      summary = "调用写操作工具 " + toolName + (targetRepo ? "（" + targetRepo + "）" : "") + "。";
+      summary = "等待批准，尚未执行：将调用写操作工具 " + toolName + (targetRepo ? "（" + targetRepo + "）" : "") + "。";
     }
     // Human layout first (path/preview/bytes/SHA-256); the raw JSON
     // rides in rawDetail for the card's folded section, never as the

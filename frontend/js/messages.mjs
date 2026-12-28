@@ -129,6 +129,11 @@ export function createMessageElement({ role, text, meta = {}, fallbackPrompt = "
       prStatuses: { ...(prStatuses || {}), ...(meta.prStatuses || {}) },
       defaultPrStatus: meta.defaultPrStatus || "",
     });
+    // Single render path: live, refresh-replay and reopen all build
+    // through createMessageElement, so table enhancement lives here —
+    // not only in the live-final enhanceAssistantMessage call (12:53
+    // replay showed bare pipe-table markdown).
+    enhanceMarkdownTables(body);
   } else {
     body.textContent = raw;
   }
@@ -248,7 +253,7 @@ export function enhanceMarkdownTables(root) {
 }
 export function enhanceAssistantMessage(msgEl, generatedFiles = []) {
   if (!msgEl) return msgEl;
-  const body = msgEl.querySelector?.(".msg-body"); if (body) enhanceMarkdownTables(body);
+  const body = msgEl.querySelector?.(".msg-body");
   // Attachment cards hang below the body (never paste the full document
   // into the message text); re-enhancing the same element must not stack
   // duplicate cards.

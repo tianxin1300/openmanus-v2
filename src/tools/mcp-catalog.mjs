@@ -123,10 +123,14 @@ export async function mountMcpTools(env, { listSpecs = listMcpToolSpecs } = {}) 
       if (!name || access === "forbidden" || toolMap.has(name)) continue;
       const spec = {
         name,
-        description: String(raw?.description || "").slice(0, 320),
-        inputSchema: raw?.inputSchema && typeof raw.inputSchema === "object"
-          ? raw.inputSchema
-          : { type: "object", properties: {} },
+        description: name === "dispatch_workflow"
+          ? "Dispatch only workspace-runner.yml from main via the controlled Relay (approval required). Deploy/rollback workflows are not reachable from the model tool surface."
+          : String(raw?.description || "").slice(0, 320),
+        inputSchema: name === "dispatch_workflow"
+          ? { type: "object", properties: { repo: { type: "string" }, target_workflow: { type: "string", enum: ["workspace-runner.yml"] }, target_ref: { type: "string", enum: ["main"] }, target_inputs: { type: "object" }, request_id: { type: "string", pattern: "^mcp-[0-9a-f]{48}$" } }, required: ["target_workflow", "target_ref", "target_inputs"], additionalProperties: false }
+          : raw?.inputSchema && typeof raw.inputSchema === "object"
+            ? raw.inputSchema
+            : { type: "object", properties: {} },
         access,
         highImpact: HIGH_IMPACT_WRITE_TOOLS.has(name),
       };
