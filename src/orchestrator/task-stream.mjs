@@ -8,5 +8,6 @@ export async function streamTaskEvents(id, request, url, env, user) {
   const cursor = request.headers.get("last-event-id") ?? url.searchParams.get("after");
   const after = Math.max(0, Math.floor(Number(cursor)) || 0);
   const stream = url.searchParams.get("stream") !== "0";
-  return taskRecordStub(env, user.userId, r.repo, id).fetch("https://task.internal/events?after=" + after + (stream ? "&stream=1" : ""));
+  const live = url.searchParams.get("live") === "1";
+  return taskRecordStub(env, user.userId, r.repo, id).fetch("https://task.internal/events?after=" + after + (stream ? "&stream=1" : "") + (live ? "&live=1" : ""));
 }

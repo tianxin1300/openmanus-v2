@@ -312,13 +312,13 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
   const stateFor = (taskId, turnId) => states.get(turnId === undefined ? currentKey(taskId) : keyOf(taskId, turnId));
   // Only the current turn ticks.
   const isCurrentState = (s) => !s.frozen && s.turnId === (currentTurnByTask.get(s.taskId) || "");
-  const hasActiveWork = () => { for (const s of states.values()) if (isCurrentState(s) && s.steps.some((st) => st.status === "in_progress")) return true; return false; };
+  const hasActiveWork = () => { for (const s of states.values()) if (isCurrentState(s) && (s.stage || s.steps.some((st) => st.status === "in_progress"))) return true; return false; };
   function stopTimerIfIdle() { if (timer && !hasActiveWork()) { clearInterval(timer); timer = null; } }
   function renderHost(taskId, turnId) {
     const key = turnId === undefined ? currentKey(taskId) : keyOf(taskId, turnId);
     const host = hosts.get(key), state = states.get(key);
     if (!host || !state) return;
-    if (!state.steps.length) { host.hidden = true; return; }
+    if (!state.steps.length && !state.stage) { host.hidden = true; return; }
     host.hidden = false;
     const isCurrent = key === currentKey(taskId);
     const isRunning = isCurrent && isPanelRunning(state.status, state.deployStatus, state.chatTurnState);
@@ -334,7 +334,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     timer = setInterval(() => {
       if (!hasActiveWork()) { stopTimerIfIdle(); return; }
       for (const [key, state] of states) {
-        if (!isCurrentState(state) || !state.steps.some((s) => s.status === "in_progress")) continue;
+        if (!isCurrentState(state) || !(state.stage || state.steps.some((s) => s.status === "in_progress"))) continue;
         const host = hosts.get(key);
         if (host) {
           const info = formatWorkSummaryText(state);
@@ -347,7 +347,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
   }
   const streams = createTaskStreams({
     // Resume after the watermark, never after=0.
-    urlFor: (taskId, repo, afterSeq) => api.taskEventsUrl(taskId, repo, Number.isSafeInteger(afterSeq) ? afterSeq : (seqByTask.get(taskId) || 0)),
+    urlFor: (taskId, repo, afterSeq, opts) => api.taskEventsUrl(taskId, repo, Number.isSafeInteger(afterSeq) ? afterSeq : (seqByTask.get(taskId) || 0), opts),
     EventSourceImpl,
     onEvent: (taskId, event) => receiveEvent(taskId, event),
     onEnd: (taskId) => { const state = stateFor(taskId); if (state) { applyTaskSummary(state, { updatedAt: new Date().toISOString() }); renderHost(taskId, state.turnId); stopTimerIfIdle(); } onListChanged?.(); },
@@ -394,7 +394,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     }
     currentTurnByTask.set(taskId, turnId);
     const state = ensureState(taskId, turnId);
-    state.steps = []; state.lines = []; state.systemLogs = []; state.streamWarning = null;
+    state.steps = []; state.lines = []; state.systemLogs = []; state.streamWarning = null; state.stage = null;
     state.execCommandCounts = {}; state.startedCommandKeys = {}; state.seenLogBatches = new Set();
     state.frozen = false; state.legacy = false; state._turnOriginMs = startedAt;
     state.turnStartedAt = startedAt; state.turnFinishedAt = null;
@@ -417,7 +417,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     if (existing) { renderHost(taskId, turnId); return existing; }
     const state = states.get(key) || { steps: [] };
     const host = renderWorkSummary(state, { open: Boolean(openState.get(key)) });
-    host.hidden = !state.steps?.length;
+    host.hidden = !state.steps?.length && !state.stage;
     host.addEventListener?.("toggle", () => openState.set(key, Boolean(host.open)));
     mount(taskId, host, turnId);
     return host;
@@ -429,7 +429,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     if (!currentTurnByTask.has(summary.taskId) || summary.turnId || summary.lastTurnId) currentTurnByTask.set(summary.taskId, turnId);
     const state = ensureState(summary.taskId, turnId, summary);
     applyTaskSummary(state, summary);
-    if (subscribe && api?.taskEventsUrl) streams.open(summary.taskId, summary.repo, { restart: resubscribe, afterSeq: seqByTask.get(summary.taskId) || 0 });
+    if (subscribe && api?.taskEventsUrl) streams.open(summary.taskId, summary.repo, { restart: resubscribe, afterSeq: seqByTask.get(summary.taskId) || 0, live: CHAT_TURN_ACTIVE.has(state.chatTurnState) || state.chatTurnState === "awaiting_approval" });
     renderHost(summary.taskId, turnId);
     if (hasActiveWork()) ensureTimer(); else stopTimerIfIdle();
     return state;
@@ -440,7 +440,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     if (!states.has(keyOf(summary.taskId, turnId))) { track(summary, { resubscribe }); return; }
     repoByTask.set(summary.taskId, summary.repo);
     applyTaskSummary(states.get(keyOf(summary.taskId, turnId)), summary);
-    if (resubscribe && api?.taskEventsUrl) streams.open(summary.taskId, summary.repo, { restart: true, afterSeq: seqByTask.get(summary.taskId) || 0 });
+    if (resubscribe && api?.taskEventsUrl) streams.open(summary.taskId, summary.repo, { restart: true, afterSeq: seqByTask.get(summary.taskId) || 0, live: true });
     renderHost(summary.taskId, turnId);
     stopTimerIfIdle();
   }
@@ -450,7 +450,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     const targetRepo = repo || repoByTask.get(taskId) || ""; if (targetRepo) repoByTask.set(taskId, targetRepo);
     const tid = String(turnId || currentTurnByTask.get(taskId) || ""); if (tid) currentTurnByTask.set(taskId, tid);
     const state = resumeApprovalState(ensureState(taskId, tid, { repo: targetRepo }), { toolCallIds, commands, startedAt, upsertStep });
-    if (targetRepo && api?.taskEventsUrl) streams.open(taskId, targetRepo, { restart: true, afterSeq: seqByTask.get(taskId) || 0 });
+    if (targetRepo && api?.taskEventsUrl) streams.open(taskId, targetRepo, { restart: true, afterSeq: seqByTask.get(taskId) || 0, live: true });
     renderHost(taskId, tid); ensureTimer(); return state;
   }
   function settleApproval(taskId, { turnId = "" } = {}) {

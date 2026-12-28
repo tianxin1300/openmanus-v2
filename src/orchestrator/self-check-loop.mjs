@@ -142,6 +142,41 @@ export async function runLongTaskReadCheck({ env, user, repo, callTool, provider
       createdAt: now, updatedAt: now,
     });
     const chatTurn = buildChatTurn({ turnId, mode: "task", user, message, explicitMessage: message, env, boundBranch: "main" });
+    // Visibility assertion (12:25): subscribe live BEFORE enqueue,
+    // exactly like the frontend waiter, and record when each event
+    // actually arrives. Done alone is not a pass: an intermediate
+    // event must arrive before chat.turn.finished, first within 2s.
+    const streamStartedMs = Date.now();
+    const timeline = [];
+    let streamReader = null;
+    try {
+      const streamRes = await taskRecordStub(env, user.userId, repo, taskId)
+        .fetch("https://task.internal/events?after=0&stream=1&live=1");
+      streamReader = streamRes.body?.getReader?.() || null;
+      if (streamReader) {
+        (async () => {
+          const decoder = new TextDecoder();
+          let buffer = "";
+          try {
+            for (;;) {
+              const { done, value } = await streamReader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              let idx;
+              while ((idx = buffer.indexOf("\n\n")) >= 0) {
+                const frame = buffer.slice(0, idx); buffer = buffer.slice(idx + 2);
+                const dataLine = frame.split("\n").find((l) => l.startsWith("data: "));
+                if (!dataLine) continue;
+                try {
+                  const event = JSON.parse(dataLine.slice(6));
+                  if (event?.type) timeline.push({ seq: event.seq ?? null, type: event.type, stage: event.data?.stage || null, tool: event.data?.tool || null, atMs: Date.now() - streamStartedMs });
+                } catch {}
+              }
+            }
+          } catch {}
+        })();
+      }
+    } catch {}
     let current = await enqueueChatTurn({ env, existing: record, chatTurn, deps: { provider, callTool } });
     const enqueuedState = current.chatTurn?.state || null;
     let steps = 0;
@@ -164,14 +199,22 @@ export async function runLongTaskReadCheck({ env, user, repo, callTool, provider
     }
     const turn = current?.chatTurn || {};
     const toolCalls = (turn.executedCalls || []).map((c) => c.tool);
+    // Give the stream a beat to deliver the finished frame, then close.
+    await new Promise((r) => setTimeout(r, 500));
+    try { await streamReader?.cancel?.(); } catch {}
+    const finishedIdx = timeline.findIndex((e) => e.type === "chat.turn.finished");
+    const intermediate = timeline.filter((e, i) => e.type !== "chat.turn.finished" && (finishedIdx < 0 || i < finishedIdx));
+    const firstIntermediateMs = intermediate.length ? intermediate[0].atMs : null;
+    const visibilityOk = Boolean(intermediate.length >= 1 && firstIntermediateMs !== null && firstIntermediateMs <= 2000);
     const ok = Boolean(enqueuedState === "queued" && turn.state === "done"
-      && String(turn.reply || "").trim().length >= 40 && toolCalls.length >= 1);
+      && String(turn.reply || "").trim().length >= 40 && toolCalls.length >= 1 && visibilityOk);
     return {
-      ok, legs, enqueuedState, steps, finalState: turn.state || null,
+      ok, legs: { ...legs, visibility_stream: "real_live_subscription_before_enqueue" }, enqueuedState, steps, finalState: turn.state || null,
       rounds: turn.round ?? null, toolCalls, modelUsed: turn.modelUsed || null,
       replyExcerpt: String(turn.reply || "").slice(0, 300),
       durationMs: Date.now() - startedMs,
-      ...(ok ? {} : { error: turn.error || ("long_task_not_done:" + (turn.state || "unknown")) }),
+      visibility: { ok: visibilityOk, firstIntermediateMs, intermediateCount: intermediate.length, timeline: timeline.slice(0, 60) },
+      ...(ok ? {} : { error: turn.error || (!visibilityOk ? "visibility_no_intermediate_event_within_2s" : ("long_task_not_done:" + (turn.state || "unknown"))) }),
     };
   } catch (error) {
     return { ok: false, legs, error: String(error?.message || error).slice(0, 200), durationMs: Date.now() - startedMs };

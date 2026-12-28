@@ -23,7 +23,7 @@ export function createTaskStreams({
     streams.delete(taskId);
   }
   function connect(taskId, repo, entry) {
-    entry.source = new EventSourceImpl(urlFor(taskId, repo, entry.lastSeq));
+    entry.source = new EventSourceImpl(urlFor(taskId, repo, entry.lastSeq, { live: entry.live }));
     entry.source.addEventListener("task", (message) => {
       if (entry.ended) return;
       let event;
@@ -67,7 +67,7 @@ export function createTaskStreams({
       entry.timer?.unref?.();
     };
   }
-  function open(taskId, repo, { restart = false, afterSeq = 0 } = {}) {
+  function open(taskId, repo, { restart = false, afterSeq = 0, live = false } = {}) {
     if (!EventSourceImpl || !taskId || !repo) return false;
     if (streams.has(taskId)) {
       if (!restart) return true;
@@ -76,7 +76,7 @@ export function createTaskStreams({
     if (streams.size >= max) close(streams.keys().next().value);
     const entry = {
       source: null, lastSeq: Number.isSafeInteger(afterSeq) && afterSeq > 0 ? afterSeq : 0,
-      ended: false, reconnects: 0, gapAt: null, timer: null,
+      ended: false, reconnects: 0, gapAt: null, timer: null, live: Boolean(live),
     };
     streams.set(taskId, entry);
     connect(taskId, repo, entry);

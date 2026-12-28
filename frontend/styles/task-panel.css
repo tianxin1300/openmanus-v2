@@ -1,4 +1,6 @@
 /* Single-line inline work summary embedded in the assistant message flow */
+.msg-pending { color: var(--muted); animation: msg-pending-pulse 1.2s ease-in-out infinite; }
+@keyframes msg-pending-pulse { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
 .work-summary { margin: 0 0 8px; }
 .work-summary[hidden] { display: none; }
 .work-summary-line { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; line-height: 1.4; color: var(--muted); cursor: pointer; list-style: none; user-select: none; font-variant-numeric: tabular-nums; padding: 2px 0; }

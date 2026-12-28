@@ -197,7 +197,8 @@ export function createChatTurnWaiter({ repo, threadId, turnId, afterSeq = 0, onS
     const Source = EventSourceImpl || globalThis.EventSource;
     if (typeof Source !== "function" || !threadId || settled || streamEnded) return;
     closeConversationStream(threadId);
-    source = new Source("/api/tasks/" + encodeURIComponent(threadId) + "/events?repo=" + encodeURIComponent(repo) + (lastSeq ? "&after=" + lastSeq : ""));
+    // live=1: this stream opens BEFORE the enqueue POST, when the previous turn is already done; without it the DO ended the stream at open and no intermediate event ever arrived (12:25).
+    source = new Source("/api/tasks/" + encodeURIComponent(threadId) + "/events?repo=" + encodeURIComponent(repo) + "&live=1" + (lastSeq ? "&after=" + lastSeq : ""));
     conversationStreams.set(threadId, source);
     source.addEventListener("task", (messageEvent) => {
       try {
@@ -220,9 +221,18 @@ export function createChatTurnWaiter({ repo, threadId, turnId, afterSeq = 0, onS
         if (event.type === "chat.turn.finished" && (!expectedTurnId || event.data?.turnId === expectedTurnId)) settle(event.data);
       } catch {}
     });
-    // Terminal stream end: never reconnect; polling still collects
-    // the finished turn if it has not settled yet.
-    source.addEventListener("end", () => { streamEnded = true; source?.close(); if (settled) close(); });
+    // Stream end before this turn settled is NOT terminal (12:25: the
+    // pre-enqueue stream ended instantly and only polling remained).
+    // Reconnect from lastSeq; polling remains the fallback.
+    source.addEventListener("end", () => {
+      source?.close();
+      if (settled) { streamEnded = true; close(); return; }
+      reconnects += 1;
+      if (reconnects > maxReconnects) { streamEnded = true; return; }
+      clearTimeoutImpl(reconnectTimer);
+      reconnectTimer = setTimeoutImpl(() => open(), Math.min(15000, reconnectBaseMs * 2 ** (reconnects - 1)));
+      reconnectTimer?.unref?.();
+    });
     source.onerror = () => {
       if (settled || streamEnded) return;
       source?.close();
@@ -320,8 +330,8 @@ export const api = {
     request("/api/tasks" + (repo ? "?repo=" + encodeURIComponent(repo) : "")),
   taskDiagnostics: (repo) =>
     request("/api/tasks/diagnostics?repo=" + encodeURIComponent(repo)),
-  taskEventsUrl: (id, repo, after = 0) => "/api/tasks/" + encodeURIComponent(id) + "/events?repo=" + encodeURIComponent(repo)
-    + (Number.isSafeInteger(after) && after > 0 ? "&after=" + after : ""),
+  taskEventsUrl: (id, repo, after = 0, { live = false } = {}) => "/api/tasks/" + encodeURIComponent(id) + "/events?repo=" + encodeURIComponent(repo)
+    + (live ? "&live=1" : "") + (Number.isSafeInteger(after) && after > 0 ? "&after=" + after : ""),
   // Stored event log for history hydration: stream=0 returns JSON
   // pages of <=1000 events; page with after=<last seq> until the
   // server's lastSeq is covered (retention caps this at a few pages).

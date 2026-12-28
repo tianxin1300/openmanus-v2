@@ -243,3 +243,5 @@ Write-loop self-check: POST /internal/self-check/write-loop (dispatch-token auth
 <!-- source_sha alignment 2026-12-28 evidence-gate-read-summary -->
 
 <!-- source_sha alignment 2026-12-28 long-task-poll-lease -->
+
+<!-- source_sha alignment 2026-12-28 visibility-live-stream -->

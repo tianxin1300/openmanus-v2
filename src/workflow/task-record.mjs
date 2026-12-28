@@ -4,9 +4,7 @@ import { assertImmutableTaskPatch, deriveCorrelationId } from "../contracts/v1/e
 import { appendEvents, readEvents, clearEvents, taskChangeEvents, streamFinished, sseFrame, registerClaim, acceptClaim, verifyClaimBatch, closeClaim, RUNNER_EVENT_TYPES } from "./task-events.mjs";
 import { scheduleTaskAlarm, clearTaskAlarm, clearAllTaskAlarms, takeDueTaskAlarm } from "./alarm-scheduler.mjs";
 const ALARM_SKIP_STATUSES = new Set(["CHAT", "AWAITING_APPROVAL", "CANCELLED", "FAILED", "DELIVERED", "BLOCKED", "TIMED_OUT", "PARTIALLY_DELIVERED", "EXPIRED"]);
-// Chat lane: an active chatTurn with no fresh step lease gets an
-// immediate alarm; the lease is how a running advance step proves it
-// owns the turn, so duplicate schedules never double-run a round.
+// Chat lane: active chatTurn without a fresh step lease gets an immediate alarm; the lease prevents double-running a round.
 const chatLeaseFresh = (task) => Number(task?.chatTurn?.leaseUntil) > Date.now();
 async function syncChatAlarm(storage, task) {
   // Step-retry backoff (retryAt) wins over the immediate schedule.
@@ -56,16 +54,17 @@ export class TaskRecord {
     for (const sub of this.subscribers) {
       if (!sub.ready) { sub.dirty = true; continue; }
       for (const event of stored) if (event.seq > sub.lastSeq) { this.send(sub, sseFrame(event)); sub.lastSeq = event.seq; }
-      if (streamFinished(task)) this.endStream(sub);
+      // Live subscribers opened before enqueue (12:25 death): end only on a published chat.turn.finished.
+      if (sub.live ? stored.some((event) => event.type === "chat.turn.finished") : streamFinished(task)) this.endStream(sub);
     }
     return stored;
   }
   send(sub, text) { sub.writer.write(new TextEncoder().encode(text)).catch(() => this.dropStream(sub)); }
   dropStream(sub) { this.subscribers.delete(sub); if (!this.subscribers.size && this.heartbeat) { clearInterval(this.heartbeat); this.heartbeat = null; } }
   endStream(sub) { this.send(sub, "event: end\ndata: {}\n\n"); sub.writer.close().catch(() => {}); this.dropStream(sub); }
-  openStream(after) {
+  openStream(after, live = false) {
     const { readable, writable } = new TransformStream();
-    const sub = { writer: writable.getWriter(), lastSeq: after, ready: false, dirty: false };
+    const sub = { writer: writable.getWriter(), lastSeq: after, ready: false, dirty: false, live: Boolean(live) };
     this.subscribers.add(sub);
     this.heartbeat ||= setInterval(() => { for (const s of this.subscribers) this.send(s, ": ping\n\n"); }, 15000);
     this.heartbeat.unref?.();
@@ -78,7 +77,7 @@ export class TaskRecord {
         if (!page.events.length && !sub.dirty) break;
       }
       sub.ready = true;
-      if (streamFinished(await this.state.storage.get("task"))) this.endStream(sub);
+      if (!sub.live && streamFinished(await this.state.storage.get("task"))) this.endStream(sub);
     })().catch(() => this.dropStream(sub));
     return new Response(readable, { headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no" } });
   }
@@ -92,7 +91,7 @@ export class TaskRecord {
     }
     if (request.method === "GET" && url.pathname.endsWith("/events")) {
       const after = Math.max(0, Number(url.searchParams.get("after")) || 0);
-      if (url.searchParams.get("stream") === "1") return this.openStream(after);
+      if (url.searchParams.get("stream") === "1") return this.openStream(after, url.searchParams.get("live") === "1");
       return Response.json(await readEvents(this.state.storage, after));
     }
     if (request.method === "GET" && url.pathname.endsWith("/branch-lock/read")) return Response.json((await this.state.storage.get("branchOwnerLease")) ?? null);

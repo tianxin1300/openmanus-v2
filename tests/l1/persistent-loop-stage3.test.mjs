@@ -309,7 +309,7 @@ test("铁律七 task stream: reconnect backoff with cap and human warning", () =
   assert.ok(warnings.some((w) => /多次中断，已停止自动重连/.test(w)));
   assert.ok(warnings.every((w) => /[\u3400-\u9fff]/.test(w)), "warnings are human copy");
 });
-test("铁律四/七 chat waiter: gap re-pull, terminal no reconnect, reconnect cap keeps polling", async () => {
+test("铁律四/七 chat waiter: gap re-pull, end-before-settle reconnects, reconnect cap keeps polling", async () => {
   FakeEventSource.instances = [];
   const sched = fakeScheduler();
   const seen = [], warnings = [];
@@ -332,9 +332,12 @@ test("铁律四/七 chat waiter: gap re-pull, terminal no reconnect, reconnect c
   second.emit("task", { seq: 6, type: "output", data: {} });
   second.emit("task", { seq: 7, type: "tool.call.finished", data: {} });
   assert.deepEqual(seen, [6, 7]);
+  // 12:25: an end before this turn settled (pre-enqueue stream) must
+  // reconnect, never silently leave polling as the only channel.
   second.emit("end", {});
-  second.onerror?.();
-  assert.equal(sched.timers.length, 0, "terminal end never reconnects");
+  assert.equal(sched.timers.length, 1, "end before settle schedules reconnect");
+  sched.runNext();
+  assert.equal(FakeEventSource.instances.length, 3);
   waiter.close();
   // Reconnect cap: after maxReconnects drops, no timer, human warning.
   FakeEventSource.instances = [];

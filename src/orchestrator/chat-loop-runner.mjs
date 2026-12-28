@@ -1,6 +1,4 @@
-// Persistent chat-turn loop: task-intent turns enqueue a durable
-// chatTurn advanced one model round per DO chat-alarm step; the HTTP
-// request only enqueues (202). Ordinary chat stays synchronous.
+// Persistent chat-turn loop: task turns enqueue a durable chatTurn advanced per DO chat-alarm step; HTTP only enqueues (202).
 import { getProvider, isTaskLikeMessage } from "../providers/index.mjs";
 import { appendTaskEvents, createTaskRecord, getTaskRecord, scheduleChatTurn, updateTaskRecord } from "../workflow/task-store.mjs";
 import { isChatTurnActive, isChatTurnTerminal } from "../contracts/v1/task-state.mjs";
@@ -105,6 +103,8 @@ export async function enqueueChatTurn({ env, existing = null, createBase = null,
     ? await updateTaskRecord(env, existing, recordPatch.status === "CHAT" ? "CHAT" : null, patch)
     : await createTaskRecord(env, { ...createBase, ...patch });
   registerChatLoopDeps(env, saved.taskId, deps);
+  // First intermediate event, emitted at enqueue so a subscriber that opened before the POST sees motion within 2s (12:25).
+  await appendTaskEvents(env, saved, [{ type: "turn.stage", data: { turnId: chatTurn.turnId, stage: "queued", label: "已入队，正在启动", elapsedMs: 0 } }]).catch(() => {});
   await scheduleChatTurn(env, saved).catch(() => {});
   return saved;
 }

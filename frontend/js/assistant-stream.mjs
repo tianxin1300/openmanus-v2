@@ -23,7 +23,16 @@ export function createAssistantStream({ container, createElement } = {}) {
     if (bubble && container.append) container.append(bubble);
     return bubble;
   }
-  function begin(turnId = "") { finish(); activeTurnId = String(turnId || ""); activeRound = 0; appliedOffset = 0; text = ""; }
+  // Pending row at send time (12:25: blank screen until the final
+  // reply). The placeholder is replaced by the first delta / summary
+  // host and removed by finish(); it is not a work summary, so
+  // ordinary chat still shows no task row (invariant 9).
+  function begin(turnId = "") {
+    finish(); activeTurnId = String(turnId || ""); activeRound = 0; appliedOffset = 0; text = "";
+    ensureBubble();
+    if (bodyEl && !text) { bodyEl.textContent = "正在思考…"; bodyEl.classList?.add?.("msg-pending"); }
+    if (container && typeof container.scrollTop === "number" && typeof container.scrollHeight === "number") container.scrollTop = container.scrollHeight;
+  }
   function applyDelta(data = {}) {
     const chunk = typeof data === "string" ? data : String(data?.text ?? ""); if (!chunk) return false;
     const dTurn = typeof data === "object" && data?.turnId ? String(data.turnId) : "";
@@ -46,12 +55,13 @@ export function createAssistantStream({ container, createElement } = {}) {
     if (!chunk) return;
     ensureBubble();
     text += chunk;
-    if (bodyEl) bodyEl.textContent = text;
+    if (bodyEl) { bodyEl.textContent = text; bodyEl.classList?.remove?.("msg-pending"); }
     if (container && typeof container.scrollTop === "number" && typeof container.scrollHeight === "number") container.scrollTop = container.scrollHeight;
   }
   function attachSummary(host) {
     if (!host) return;
     ensureBubble();
+    if (bodyEl && !text) { bodyEl.textContent = ""; bodyEl.classList?.remove?.("msg-pending"); }
     if (summaryHost !== host && bubble) {
       summaryHost = host;
       if (bodyEl?.before) bodyEl.before(host);
