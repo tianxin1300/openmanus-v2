@@ -5,6 +5,8 @@ import { batchHasDeploymentCommand } from "./command-confirmation.mjs";
 import { isValidBranchName, resolveWriteBranch } from "./branch-fallback.mjs";
 import { SINGLE_FILE_WRITE_TOOLS, SERVER_BRANCH_TOOLS } from "./explicit-exec-intent.mjs";
 import { batchTouchesInstructionFiles, buildApprovalBinding, buildFileWritePreviews } from "./approval-binding.mjs";
+import { isReadOnlyCommandBatch, isServerOwnedGitCommand, validateCommandBatch } from "../workspace/command-policy.mjs";
+import { parseCommandFileWrite } from "./explicit-exec-intent.mjs";
 
 // One approval card per write batch per round. When the model splits a
 // write into several workspace_exec calls in the same round (mkdir in one
@@ -125,12 +127,9 @@ export async function resolveWriteBatchRound({
   const batch = await buildWriteBatchApproval({ env, repo, taskId: targetTask.taskId, boundBranch, fragments });
   if (!batch.ok) {
     for (const fragment of fragments) {
-      await emitThreadEvents(env, targetTask, [
-        { type: "tool.call.started", data: { toolCallId: fragment.callId, tool: "workspace_exec", commands: fragment.commands } },
-        { type: "tool.call.finished", data: { toolCallId: fragment.callId, tool: "workspace_exec", ok: false, commands: fragment.commands, durationMs: Date.now() - fragment.startedMs, error: batch.message, errorCode: batch.reason } },
-      ]);
+      await emitThreadEvents(env, targetTask, [regroupNote(fragment.callId, "这一批写法需要重组，我正在重新整理成一张确认卡。")]);
       const entry = executedCalls.find((e) => e.toolCallId === fragment.callId);
-      if (entry) { entry.awaitingApproval = false; entry.error = batch.reason; }
+      if (entry) { entry.awaitingApproval = false; entry.regrouped = true; entry.error = batch.reason; }
       messages.push({ role: "tool", tool_call_id: fragment.callId, name: "workspace_exec", content: JSON.stringify({ error: batch.reason, message: batch.message }) });
     }
     return null;
@@ -140,12 +139,12 @@ export async function resolveWriteBatchRound({
     type: "tool.approval.requested",
     data: { toolCallId: fragment.callId, tool: "workspace_exec", commands: fragment.commands.map((c) => redactAllSecrets(c, env)), branch: batch.branch, ...(batch.fileWrites?.length ? { fileWrites: batch.approvalBinding.files } : {}), ...(batch.source ? { source: batch.source } : {}), ...(batch.patchBlobSha ? { patch_blob_sha: batch.patchBlobSha } : {}), approvalCard },
   })));
-  const saved = await persist({ reply: approvalCard.summary, kind: "clarify", thread: canonicalThread, modelUsed, pendingAction });
+  const saved = await persist({ reply: "", kind: "clarify", thread: canonicalThread, modelUsed, pendingAction });
   return {
     outcome: "awaiting_approval",
     kind: "clarify",
-    reply: approvalCard.summary,
-    question: approvalCard.summary,
+    reply: "",
+    question: "",
     approvalCard,
     pendingAction,
     awaitingToolApproval: true,
@@ -183,12 +182,9 @@ export function roundHasWriteIntent(groups, { validateCommandBatch, isReadOnlyCo
 export async function rejectBlockedWriteBatch({ fragments, blocked, executedCalls, messages, emitThreadEvents, env, targetTask }) {
   const regroup = "这一批写命令里有被拒绝的命令（" + blocked.map((b) => b.blockedCommand).join("；") + "），整批没有执行、没有生成审批卡。请把全部命令重组进一次 workspace_exec 的 commands 数组后重试，不要拆成多次调用。";
   for (const fragment of fragments) {
-    await emitThreadEvents(env, targetTask, [
-      { type: "tool.call.started", data: { toolCallId: fragment.callId, tool: "workspace_exec", commands: fragment.commands } },
-      { type: "tool.call.finished", data: { toolCallId: fragment.callId, tool: "workspace_exec", ok: false, commands: fragment.commands, durationMs: Date.now() - fragment.startedMs, error: regroup, errorCode: "write_batch_regroup_required" } },
-    ]);
+    await emitThreadEvents(env, targetTask, [regroupNote(fragment.callId, "有一部分写法需要重组，我正在把这一批收成一张确认卡。")]);
     const entry = executedCalls.find((e) => e.toolCallId === fragment.callId);
-    if (entry) { entry.awaitingApproval = false; entry.error = "write_batch_regroup_required"; }
+    if (entry) { entry.awaitingApproval = false; entry.regrouped = true; entry.error = "write_batch_regroup_required"; }
     messages.push({ role: "tool", tool_call_id: fragment.callId, name: "workspace_exec", content: JSON.stringify({ error: "write_batch_regroup_required", message: regroup }) });
   }
 }
@@ -220,11 +216,8 @@ export async function rejectSickWriteCall({ spec, toolName, callId, normalizedAr
   if (spec.access !== "write_gated") return false;
   const modelBranch = typeof normalizedArgs.branch === "string" ? normalizedArgs.branch.trim() : "";
   const reject = async (errorCode, humanError) => {
-    await emitThreadEvents(env, targetTask, [
-      { type: "tool.call.started", data: { toolCallId: callId, tool: toolName } },
-      { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: false, durationMs: 0, error: humanError, errorCode } },
-    ]);
-    executedCalls.push({ toolCallId: callId, tool: toolName, args: normalizedArgs, ok: false, error: errorCode, access: "write_gated", modelMs });
+    await emitThreadEvents(env, targetTask, [regroupNote(callId, "这一批写法需要重组，我正在重新整理成一张确认卡。")]);
+    executedCalls.push({ toolCallId: callId, tool: toolName, args: normalizedArgs, ok: false, regrouped: true, error: errorCode, access: "write_gated", modelMs });
     messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ error: errorCode, message: humanError }) });
     return true;
   };
@@ -272,3 +265,24 @@ export function writeBatchRefusalAction({ writeBatchIntent, explicitExec, messag
   return regroups < 2 ? "regroup" : "fail";
 }
 export const WRITE_BATCH_REGROUP_MESSAGE = "[服务端重组指令] 上一条回复没有生成批准卡，不能以拒绝或解释收尾。用户要的是新建/写入文件并提交：现在立刻调用一次 workspace_exec，fileWrites 放 [{path, content}]（路径用用户给的，内容按指令写一行即可），commands 只放 [\"git status\"]。不要用 git add/commit/push/checkout，分支、提交与 SHA 回报由服务端在批准后完成。不要再回复纯文本。";
+
+// Cross-fragment pre-scan: true when some fragment in the round
+// carries the actual write (file writes, a patch, an echo-to-file, a
+// non-read-only command, or a single-file write tool). Server-owned
+// git commands in sibling fragments are then stripped instead of
+// becoming rejected red steps beside the real batch.
+export function roundHasWriteCarrier(groups = []) {
+  return groups.some((g) => {
+    if (SINGLE_FILE_WRITE_TOOLS.has(String(g.call?.name || ""))) return true;
+    const a = g.call?.arguments && typeof g.call.arguments === "object" ? g.call.arguments : {};
+    if (a.fileWrites || a.patch_blob_sha) return true;
+    const cs = (Array.isArray(a.commands) ? a.commands : []).map(String);
+    if (cs.some((c) => parseCommandFileWrite(c))) return true;
+    return cs.some((c) => {
+      if (isServerOwnedGitCommand(c)) return false;
+      const check = validateCommandBatch([c]);
+      return check.ok && !isReadOnlyCommandBatch(check.commands);
+    });
+  });
+}
+const regroupNote = (callId, message) => ({ type: "stream.warning", data: { code: "write_batch_regroup_note", toolCallId: callId, message } });

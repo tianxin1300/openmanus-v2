@@ -19,8 +19,10 @@ export function storedTurnReply(record, turnId) {
   const messages = Array.isArray(record.messages) ? record.messages : [];
   const assistant = messages.find((item) => item?.turnId === turnId && item?.role === "assistant" && typeof item.content === "string" && item.content);
   if (!assistant) return null;
+  // Awaiting approval is not a reply: the card lives in pendingAction
+  // + events, never as an assistant body.
   const complete = record.chatTurn?.turnId === turnId
-    ? ["done", "awaiting_approval"].includes(record.chatTurn.state)
+    ? ["done", "failed", "cancelled"].includes(record.chatTurn.state)
     : assistant.deliveryState === "synced";
   return complete ? assistant : null;
 }

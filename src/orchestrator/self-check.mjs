@@ -28,7 +28,7 @@ import { probeSummary } from "../providers/model-probe.mjs";
 import { batchTouchesInstructionFiles, verifyApprovalBinding } from "./approval-binding.mjs";
 import { runChatToolLoop } from "./tool-loop.mjs";
 import { humanizeToolNamesInText } from "./write-report.mjs";
-import { startPersistentLoopCheck, finishPersistentLoopCheck, runLongTaskReadCheck, runBranchWriteChainCheck, runApprovalTerminalCheck } from "./self-check-loop.mjs";
+import { startPersistentLoopCheck, finishPersistentLoopCheck, runLongTaskReadCheck, runBranchWriteChainCheck, runApprovalTerminalCheck, runRejectionSampleCheck, bannedTermsIn } from "./self-check-loop.mjs";
 
 export const SELF_CHECK_PATH = "/api/internal/self-check/write-loop";
 
@@ -59,7 +59,7 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
   const taskId = "chat-" + uuid;
   const branch = taskBranchName(taskId);
   const path = "docs/self-check-" + suffix + ".md";
-  const user = { userId: "self-check", actorId: "self-check", actorType: "service", authnMethod: "service-token" };
+  const user = { userId: "self-check", actorId: "self-check", actorType: "service", authnMethod: "service-token", capabilitySet: ["chat:send", "task:read", "task:create", "task:approve", "task:advance", "audit:append", "provider:invoke", "workspace:exec"] };
   const task = { userId: user.userId, taskId, repo, branch, selfCheck: true };
   const segments = [];
   const record = (segment, ok, detail = {}) => segments.push({ segment, ok: Boolean(ok), ...detail });
@@ -327,7 +327,7 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
   record("write_report_four_elements", Boolean(result?.reply
     && result.reply.includes(branch) && result.reply.includes(reportFile)
     && execution?.after_sha && result.reply.includes(execution.after_sha)
-    && /回读结果：通过/.test(result.reply)), {
+    && /检查：/.test(result.reply) && bannedTermsIn(result.reply).length === 0), {
     branch, file: reportFile, after_sha: execution?.after_sha || null,
     verified: execution?.verified ?? null, verification: execution?.verification || null,
     reply: String(result?.reply || "").slice(0, 400),
@@ -351,11 +351,20 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
   } catch (error) {
     record("verify_branch_head", false, { error: String(error?.message || error).slice(0, 160) });
   }
+  const loopDeps = { provider: null, callTool: baseCallTool,
+    ...(options.executeWorkspaceImpl ? { executeWorkspace: options.executeWorkspaceImpl } : {}),
+    ...(options.ensureWriteBranchImpl ? { ensureWriteBranch: options.ensureWriteBranchImpl } : {}) };
   const loopResult = loopCheck?.finish
     ? await loopCheck.finish({ execution, reply: result?.reply || null })
-    : await finishPersistentLoopCheck(loopCheck, { env, user, repo, execution, reply: result?.reply || null });
+    : await finishPersistentLoopCheck(loopCheck, { env, user, repo, deps: loopDeps });
   record("persistent_loop_enqueue_step_card_approve_persist", loopResult.ok, loopResult);
   record("terminal_event_reaches_subscriber", loopResult.terminalEventArrived === true, { terminalSeq: loopResult.terminalSeq ?? null, terminalTurnId: loopResult.terminalTurnId ?? null, subscriberWatermark: loopResult.subscriberWatermark ?? null });
+  const rejectPath = "docs/self-check-reject-" + suffix + ".md";
+  const rejectTrigger = "执行 workspace_exec 写批：在任务分支创建文件 " + rejectPath + "，内容一行 \"write-loop self-check reject " + suffix + "\"，然后 git status";
+  const rejection = options.rejectionImpl
+    ? await options.rejectionImpl({ env, user, repo, trigger: rejectTrigger, branch, path: rejectPath })
+    : await runRejectionSampleCheck({ env, user, repo, trigger: rejectTrigger, branch, path: rejectPath, callTool: baseCallTool, deps: loopDeps });
+  record("approval_rejection_sample", rejection.ok, rejection);
   // 11:33 long-task segment: same sentence shape through real
   // enqueue -> step -> multi-round tools -> summary (see loop file).
   const longTask = options.longTaskImpl
@@ -432,6 +441,7 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
     run_id: execution?.run_id ?? null,
     run_url: execution?.run_url || null,
     reply: result?.reply || null,
+    samples: { ...(loopResult.samples || {}), ...(rejection.samples || {}) },
     segments,
   }, ok ? 200 : 502);
 }

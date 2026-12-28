@@ -3,7 +3,7 @@ import { buildTerminalToolSpec, mountMcpTools, normalizePrArgs, parseMcpToolObje
 import { updateTaskRecord, getTaskRecord } from "../workflow/task-store.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
 import { commandPolicyHumanMessage, isReadOnlyCommandBatch, isServerOwnedGitCommand, validateCommandBatch } from "../workspace/command-policy.mjs";
-import { resolveWriteBatchRound, roundHasWriteIntent as scanWriteIntent, rejectBlockedWriteBatch, rejectSickWriteCall, mcpCardWrites, extractEchoFileWrites, writeBatchRefusalAction, WRITE_BATCH_REGROUP_MESSAGE } from "./write-batch.mjs";
+import { resolveWriteBatchRound, roundHasWriteIntent as scanWriteIntent, rejectBlockedWriteBatch, rejectSickWriteCall, mcpCardWrites, extractEchoFileWrites, roundHasWriteCarrier, writeBatchRefusalAction, WRITE_BATCH_REGROUP_MESSAGE } from "./write-batch.mjs";
 import { isValidBranchName, resolveWriteBranch } from "./branch-fallback.mjs";
 import { executeWorkspaceTool } from "../workspace/executor.mjs";
 import { authorize } from "./principal.mjs";
@@ -20,9 +20,9 @@ import { getLatestEventSeq, enforceExecutionEvidence } from "./evidence-gate.mjs
 import { raceWithCancel } from "./cancel-race.mjs";
 import { ensureCallIds, foldToolCalls } from "./tool-loop-dedup.mjs";
 import { createDeltaQueue } from "./delta-queue.mjs";
-import { explicitNarration, isSlimReportRound, buildReportMessages, fallbackReplyAfterTools } from "./tool-loop-report.mjs";
+import { explicitNarration, hasLandedWrite, isSlimReportRound, buildReportMessages, fallbackReplyAfterTools } from "./tool-loop-report.mjs";
 import { humanizeToolError, isProviderError } from "./humanize-error.mjs";
-import { upsertTurnMessage } from "./turn-messages.mjs"; import { finalizeAssistantReply, humanToolLabel } from "./write-report.mjs";
+import { upsertTurnMessage } from "./turn-messages.mjs"; import { buildFailureReport, finalizeAssistantReply, humanToolLabel } from "./write-report.mjs";
 export { emitThreadEvents };
 export function shouldMountChatTools() { return true; }
 export async function runChatToolLoop({
@@ -43,9 +43,8 @@ export async function runChatToolLoop({
   const turnStartedMs = Number(resume?.turnStartedMs) || Date.now();
   const timing = { mountMs: 0, modelMs: [], toolMs: 0 };
   const explicitExec = parseExplicitExecIntent(explicitMessage || message);
-  const mounted = explicitExec
-    ? { ok: true, tools: [], toolMap: new Map(), diagnostics: { advertisedCount: 0, mountedCount: 0, duplicateTools: [], filteredTools: [], missingRequired: [] } }
-    : await mountMcpTools(env, listSpecs ? { listSpecs } : undefined);
+  const reportOnlyResume = hasLandedWrite(resume?.messages || []); // landed write: report only, no tools
+  const mounted = explicitExec || reportOnlyResume ? { ok: true, tools: [], toolMap: new Map(), diagnostics: { advertisedCount: 0, mountedCount: 0, duplicateTools: [], filteredTools: [], missingRequired: [] } } : await mountMcpTools(env, listSpecs ? { listSpecs } : undefined);
   timing.mountMs = Date.now() - turnStartedMs;
   if (!mounted.ok) {
     await emitThreadEvents(env, targetTask, [
@@ -81,7 +80,7 @@ export async function runChatToolLoop({
   const sysPrompt = [
     "你是 OpenManus 工程助手，已挂载 my-github-mcp 工具与 workspace_exec。当前仓库：" + (repo || "未选择") + (boundBranch ? "；分支：" + boundBranch : "；默认分支：main") + "。",
     "先说人话，再干活：动手前用一句话说清打算做什么（例如「我先看一下这个 PR 的状态。」），关键节点插一句进展，干完直接说结果和判断（例如「当前在 main 分支，工作区是干净的。」）。严禁「执行完成」「输出结果是」或以「命令已完成」开头引出原始输出这类模板复述句式，严禁把原始输出/大段日志/ANSI 贴进正文（完整日志收在折叠摘要行里）。生成文档/文件时只用自然语言概述，严禁把整篇文档正文贴进回复（文件以附件卡挂正文下方）。",
-    "规则：1.闲聊/通用问答直接答，不调工具。2.查 PR/分支/文件/Issue/CI 直接调工具取真实数据，勿编造。3.用户明确要求执行某条命令时（如直接发 git branch，或说执行/运行某命令），必须在本轮真实调用 workspace_exec 执行原命令，即使之前执行过、历史里有结果也必须重新执行，严禁凭记忆或历史结果作答；这条优先于 direct 工具偏好。4.非明确命令的只读查询优先用 direct 工具（list_branches/get_branch/list_commits/get_commit/compare_commits/list_directory/get_file_range 等）；direct 覆盖不了（如 git status、grep、测试）才用 workspace_exec 只读命令，无需批准。同一轮模型调用内不要重复发相同只读调用；跨轮重复请求必须重新真实执行。5.写操作/部署/变更命令、以及带 patch_blob_sha 的 workspace_exec，直接调工具触发批准卡片（卡面展示全部命令），未经批准与执行结果勿称已完成。6.写批必须一次 workspace_exec 调用把全部命令放进 commands 数组（例如建目录、写文件、git status 一次给全），严禁拆成多次调用逐条发，严禁在一条命令里用 &&、管道或重定向连接；每条命令是数组里的一个元素。服务端会把同轮拆碎的写调用合并成一张卡，但不要依赖合并。7.写批分支由服务端自动确定（已绑定分支或自动建任务分支，卡面会显示），不要问用户要不要建分支、不要在 main 上写；批准执行后的分支、文件、提交 SHA 与回读结果由服务端确定性汇报，你不要自行填写或省略，也不要在正文提内部工具名，用人话表述（如「创建文件」）。8.仅存在真歧义时简短自然追问，不用菜单话术。",
+    "规则：1.闲聊/通用问答直接答，不调工具。2.查 PR/分支/文件/Issue/CI 直接调工具取真实数据，勿编造。3.用户明确要求执行某条命令时（如直接发 git branch，或说执行/运行某命令），必须在本轮真实调用 workspace_exec 执行原命令，即使之前执行过、历史里有结果也必须重新执行，严禁凭记忆或历史结果作答；这条优先于 direct 工具偏好。4.非明确命令的只读查询优先用 direct 工具（list_branches/get_branch/list_commits/get_commit/compare_commits/list_directory/get_file_range 等）；direct 覆盖不了（如 git status、grep、测试）才用 workspace_exec 只读命令，无需批准。同一轮模型调用内不要重复发相同只读调用；跨轮重复请求必须重新真实执行。5.写操作/部署/变更命令、以及带 patch_blob_sha 的 workspace_exec，直接调工具触发批准卡片（卡面展示全部命令），未经批准与执行结果勿称已完成。6.写批必须一次 workspace_exec 调用把全部命令放进 commands 数组（例如建目录、写文件、git status 一次给全），严禁拆成多次调用逐条发，严禁在一条命令里用 &&、管道或重定向连接；每条命令是数组里的一个元素。服务端会把同轮拆碎的写调用合并成一张卡，但不要依赖合并。7.写批分支由服务端自动确定，不要问用户要不要建分支、不要在 main 上写；批准执行后的结果由服务端用固定的人话格式汇报，你不要自行填写分支、提交编号或检查结论，也不要在正文提内部工具名、命令或工程词，只用一句话说清打算做什么或已经确认了什么。8.仅存在真歧义时简短自然追问，不用菜单话术。",
     continuityBlock ? "\n上下文：\n" + continuityBlock : "",
   ].filter(Boolean).join("\n");
   const freshTurn = !resume?.messages?.length;
@@ -150,7 +149,7 @@ export async function runChatToolLoop({
     const roundCheck = budgetCheck(); if (roundCheck?.exceeded.some((e) => e.limit === "maxDurationMs")) { terminalFailure = budgetExceededReply(roundCheck); terminalErrorCode = "task_budget_exceeded"; break; }
     if (taskIntent && !explicitExec) await emitTurnStage(emitThreadEvents, env, targetTask, "model_generating", turnStartedMs, budget);
     const modelStartedMs = Date.now();
-    const slimRound = round > 0 && isSlimReportRound({ explicitExec, executedCalls });
+    const slimRound = round > 0 && (hasLandedWrite(messages) || isSlimReportRound({ explicitExec, executedCalls }));
     try {
       if (explicitExec && round === 0) {
         detail = { text: "", tool_calls: [explicitCall] };
@@ -197,7 +196,7 @@ export async function runChatToolLoop({
         if (round + 1 >= endRound) return { outcome: "suspended", httpStatus: 202, kind: "chat", reply: "", approvalCard: null, pendingAction: null, modelUsed, toolCalls: executedCalls, toolsMounted: true, toolCount: allTools.length, toolCache, hasToolCalls: Boolean(executedCalls.length), routeLane: "task", generatedFiles, state: stateSnapshot(round + 1), step: stepRecord("model_turn"), ...boundPayload };
         continue;
       }
-      if (refusal) { terminalFailure = "这次没能生成批准卡，文件没有写入、也没有提交。点重试会从这一步继续，服务端会把写入收敛成一张批准卡。"; terminalErrorCode = "write_batch_no_card"; break; }
+      if (refusal) { terminalFailure = buildFailureReport({ what: "这次没做成：我没能把要写的内容整理成一张确认卡，所以文件没有写进去。", repoChanged: false, next: "点重试，我会从这一步接着来；也可以把文件路径和内容再发一次。" }); terminalErrorCode = "write_batch_no_card"; break; }
       const candidateReply = String(detail?.text || "").trim();
       const gated = await enforceExecutionEvidence({ env, task: targetTask, reply: candidateReply, afterSeq: turnStartSeq });
       finalReply = narration && gated.reply && !gated.reply.startsWith(narration)
@@ -213,6 +212,7 @@ export async function runChatToolLoop({
     const groups = foldToolCalls(toolCalls);
     const writeFragments = [];
     const roundHasWriteIntent = scanWriteIntent(groups, { validateCommandBatch, isReadOnlyCommandBatch, parseEchoFileWrite: parseCommandFileWrite });
+    const hasWriteCarrier = roundHasWriteCarrier(groups);
     const blockedWriteCommands = [];
     for (const group of groups) {
       const callCheck = budgetCheck();
@@ -245,15 +245,17 @@ export async function runChatToolLoop({
         const echoExtract = extractEchoFileWrites(cmds, fileWrites, parseCommandFileWrite);
         cmds = echoExtract.cmds;
         if (echoExtract.fileWrites) { fileWrites = echoExtract.fileWrites; if (echoExtract.source) source = echoExtract.source; }
-        if (fileWrites?.length) {
+        let strippedOwnedGit = false;
+        if (fileWrites?.length || hasWriteCarrier) {
           const kept = cmds.filter((c) => !isServerOwnedGitCommand(c));
-          cmds = kept.length ? kept : (echoExtract.source ? kept : ["git status"]);
+          strippedOwnedGit = kept.length !== cmds.length;
+          cmds = kept.length ? kept : (fileWrites?.length && !echoExtract.source ? ["git status"] : kept);
         }
         const patchBlobSha = typeof rawArgs.patch_blob_sha === "string" && rawArgs.patch_blob_sha ? rawArgs.patch_blob_sha : null;
         const timeoutMs = rawArgs.timeout_ms === undefined ? null : Number(rawArgs.timeout_ms);
         const execArgs = { commands: cmds, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}), ...(fileWrites ? { fileWrites, source } : {}), ...(timeoutMs !== null ? { timeout_ms: timeoutMs } : {}) };
         const argError = unknownKeys.length ? "workspace_exec_unknown_argument:" + unknownKeys.join(",")
-          : (!Array.isArray(rawArgs.commands) || !rawArgs.commands.length) && !fileWrites ? "workspace_exec_commands_required"
+          : (!Array.isArray(rawArgs.commands) || !rawArgs.commands.length) && !fileWrites && !strippedOwnedGit ? "workspace_exec_commands_required"
           : rawArgs.fileWrites !== undefined && !fileWrites ? "invalid_file_writes"
           : patchBlobSha && !/^[0-9a-f]{40}$/.test(patchBlobSha) ? "invalid_patch_blob_sha"
           : timeoutMs !== null && (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 300000) ? "invalid_timeout_ms"
@@ -261,15 +263,14 @@ export async function runChatToolLoop({
         const soleDeploy = cmds.length === 1 && isDeploymentCommand(cmds[0]) && !patchBlobSha;
         const cmdCheck = argError ? { ok: false, reason: argError }
           : soleDeploy ? { ok: true, commands: cmds.map((command) => ({ command })), commandStrings: cmds }
-          : !cmds.length && fileWrites ? { ok: true, commands: [], commandStrings: [] }
+          : !cmds.length && (fileWrites || strippedOwnedGit) ? { ok: true, commands: [], commandStrings: [] }
           : validateCommandBatch(cmds);
         if (!cmdCheck.ok) {
           const humanError = commandPolicyHumanMessage(cmdCheck.reason, cmdCheck.blockedCommand || cmds[0] || "");
           await emitThreadEvents(env, targetTask, [
-            { type: "tool.call.started", data: { toolCallId: callId, tool: toolName, commands: cmds, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } },
-            { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: false, commands: cmds, durationMs: Date.now() - execStartedMs, error: humanError, errorCode: cmdCheck.reason } },
+            { type: "stream.warning", data: { code: "write_batch_regroup_note", toolCallId: callId, message: "有一部分写法需要重组，我正在把这一批收成一张确认卡。" } },
           ]);
-          executedCalls.push({ toolCallId: callId, tool: toolName, args: execArgs, ok: false, error: cmdCheck.reason, access: "workspace_exec", durationMs: Date.now() - execStartedMs, modelMs });
+          executedCalls.push({ toolCallId: callId, tool: toolName, args: execArgs, ok: false, regrouped: true, error: cmdCheck.reason, access: "workspace_exec", durationMs: Date.now() - execStartedMs, modelMs });
           if (roundHasWriteIntent) blockedWriteCommands.push({ callId, reason: cmdCheck.reason, blockedCommand: cmdCheck.blockedCommand || cmds[0] || "" });
           messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ error: cmdCheck.reason, message: humanError + " 写批必须一次 workspace_exec 调用重组后重试：文件写入放进 fileWrites [{path, content}]，命令放进 commands 数组，不要用重定向/echo/printf/python 写文件；拆碎或含被拒命令的批次不会逐条放行、不会生成审批卡。", blockedCommand: cmdCheck.blockedCommand || "" }) });
           continue;
@@ -317,10 +318,9 @@ export async function runChatToolLoop({
       if (spec.access === "write_gated" && writeFragments.length) {
         const humanError = "本轮已有写批等待批准，写操作「" + humanToolLabel(toolName) + "」没有执行；请在写批批准后的下一轮再发。";
         await emitThreadEvents(env, targetTask, [
-          { type: "tool.call.started", data: { toolCallId: callId, tool: toolName } },
-          { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: false, durationMs: 0, error: humanError, errorCode: "write_batch_pending" } },
+          { type: "stream.warning", data: { code: "write_batch_regroup_note", toolCallId: callId, message: "这一批先等确认卡处理完，后面的改动下一轮再做。" } },
         ]);
-        executedCalls.push({ toolCallId: callId, tool: toolName, args: normalizedArgs, ok: false, error: "write_batch_pending", access: "write_gated", modelMs });
+        executedCalls.push({ toolCallId: callId, tool: toolName, args: normalizedArgs, ok: false, regrouped: true, error: "write_batch_pending", access: "write_gated", modelMs });
         messages.push({ role: "tool", tool_call_id: callId, name: toolName, content: JSON.stringify({ error: "write_batch_pending", message: humanError }) });
         continue;
       }
@@ -351,12 +351,12 @@ export async function runChatToolLoop({
           { type: "tool.approval.requested", data: { toolCallId: callId, tool: toolName, args: summarizeToolPayload(normalizedArgs, 400), approvalCard } },
         ]);
         await safeAudit(env, targetTask, "mcp.write.approval_requested", { toolName, repo: normalizedArgs.repo || repo, prNumber: normalizedArgs.pr_number || null });
-        const saved = await persist({ reply: approvalCard.summary, kind: "clarify", thread: canonicalThread, modelUsed, pendingAction });
+        const saved = await persist({ reply: "", kind: "clarify", thread: canonicalThread, modelUsed, pendingAction });
         return {
           outcome: "awaiting_approval", httpStatus: 200, state: stateSnapshot(round + 1), step: stepRecord("awaiting_approval"),
           kind: "clarify",
-          reply: approvalCard.summary,
-          question: approvalCard.summary,
+          reply: "",
+          question: "",
           approvalCard,
           pendingAction,
           awaitingToolApproval: true,
@@ -442,7 +442,7 @@ export async function runChatToolLoop({
   timing.totalMs = Date.now() - turnStartedMs;
   if (env.TURN_METRICS) env.TURN_METRICS.timing = timing;
   if (cancelled) {
-    const reply = finalizeAssistantReply("任务已停止：Agent 循环与在途工具调用已终止，不再继续执行后续步骤。已有文件改动仍保留在分支中，可从任务面板删除该记录。", messages);
+    const reply = finalizeAssistantReply("已经停下了，后面的步骤不会再继续。已经写好的文件还留着，没有自动删除。", messages);
     await emitThreadEvents(env, targetTask, [{ type: "tool.call.finished", data: { toolCallId: "cancel-" + crypto.randomUUID().slice(0, 8), tool: "agent_loop", ok: false, error: "task_cancelled" } }]).catch(() => {});
     await safeAudit(env, targetTask, "task.cancelled", { executedToolCalls: executedCalls.length });
     let saved = null;

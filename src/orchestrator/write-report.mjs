@@ -85,7 +85,7 @@ export const TOOL_HUMAN_LABELS = Object.freeze({
   set_variable: "设置变量",
   delete_variable: "删除变量",
   list_variable_names: "列出变量名称",
-  readback: "回读确认",
+  readback: "重新确认",
 });
 
 export function humanToolLabel(toolName) {
@@ -128,25 +128,40 @@ export function humanizeToolNamesInText(text) {
 const FULL_SHA_RE = /^[0-9a-f]{40}$/i;
 export const isFullSha = (value) => FULL_SHA_RE.test(String(value || "").trim());
 
-// The one deterministic final report for a landed write. All four
-// elements are always present; a missing fact is stated as missing
-// instead of being silently dropped (the 14:xx retest defect).
-export function buildWriteReport({ branch = "", files = [], commitSha = "", readback = null, commands = [] } = {}) {
+// The one deterministic final report for a landed write, in plain
+// words a non-engineer can act on: what was done, where the file is,
+// whether it was checked, and the commit number. Engineering detail
+// (commands, hashes of the approval batch, raw output) lives in the
+// folded summary, never in this body. A missing fact is stated as
+// missing instead of being silently dropped.
+export function buildWriteReport({ branch = "", files = [], commitSha = "", readback = null } = {}) {
   const paths = [...new Set((Array.isArray(files) ? files : []).map((p) => String(p || "").trim()).filter(Boolean))];
   const sha = String(commitSha || "").trim();
   const verified = readback === true || readback?.verified === true;
-  const readbackSummary = typeof readback?.summary === "string" ? humanizeToolNamesInText(readback.summary.trim()) : "";
-  const parts = [
-    "已提交到分支「" + (branch || "未取得分支名") + "」。",
-    "文件：" + (paths.length ? paths.join("、") : "无文件改动记录") + "。",
-    "提交 SHA：" + (isFullSha(sha) ? sha : "未取得完整 SHA，不能确认提交") + "。",
-    "回读结果：" + (verified
-      ? "通过" + (readbackSummary ? "（" + readbackSummary.replace(/^回读验证通过[：:]?\s*/, "").replace(/。$/, "") + "）" : "")
-      : "未通过" + (readbackSummary ? "（" + readbackSummary.replace(/^回读验证(?:未通过|异常|失败)[：:]?\s*/, "").replace(/。$/, "") + "）" : "（没有回读证据，不能确认已落盘）")) + "。",
-  ];
-  const cmds = (Array.isArray(commands) ? commands : []).map((c) => String(c).trim()).filter(Boolean);
-  if (cmds.length) parts.push("同批命令（" + cmds.join("、") + "）也已跑完，完整日志收在上面的折叠摘要里。");
-  return parts.join("");
+  const fileText = paths.length === 1 ? "`" + paths[0] + "`"
+    : paths.length ? paths.map((p) => "`" + p + "`").join("、") : "这次没有留下文件改动记录";
+  return [
+    paths.length ? "已经写好了。" : "已经处理好了。",
+    "",
+    "- 文件：" + fileText,
+    "- 位置：" + (branch ? "任务分支 `" + branch + "`，还没有合进主分支" : "还没拿到保存位置，所以不能确认它存在哪里"),
+    "- 检查：" + (verified
+      ? "我重新打开确认过，文件在，内容也对得上。"
+      : "没能确认。我重新打开时没对上，所以先别把这次当成已经完成。"),
+    "- 提交编号：" + (isFullSha(sha) ? "`" + sha + "`" : "还没拿到，所以不能确认这次提交已经保存下来。"),
+  ].join("\n");
+}
+
+// Failure body, always the same three answers: what did not happen,
+// whether the repository was changed, and what to do next. Error
+// codes stay in the folded detail / logs, never in this body.
+export function buildFailureReport({ what = "这一步没做成。", repoChanged = null, next = "点重试，我会从这一步接着来；也可以把要求换个说法再发一次。" } = {}) {
+  const changed = repoChanged === true
+    ? "仓库已经被改动过一部分，我没有自动撤销；上面的记录里能看到改了什么。"
+    : repoChanged === false
+      ? "仓库没有被改动。"
+      : "我没能确认仓库有没有被改动，所以先别假设它还是原样。";
+  return [String(what).trim(), "", "- 仓库有没有被改动：" + changed, "- 下一步怎么办：" + String(next).trim()].join("\n");
 }
 
 // Extract write evidence from a persisted tool result (approval
@@ -160,8 +175,12 @@ export function writeEvidenceFromToolResult(result) {
   const files = result.changed_paths || result.changedPaths || result.files
     || (result.path ? [result.path] : []);
   const hasFiles = Array.isArray(files) && files.length > 0;
+  // Non-file approved writes (close/merge PR, delete branch): the
+  // server already composed the deterministic body in `message`.
+  if (!hasFiles && result.decision === "approved" && result.verified === true && typeof result.message === "string" && result.message) {
+    return { branch, files: [], commitSha, message: result.message, readback: { verified: true, summary: result.verification || "" } };
+  }
   if (!branch || (!hasFiles && !isFullSha(commitSha))) return null;
-  if (!hasFiles && result.verified !== true) return null;
   return {
     branch,
     files: hasFiles ? files : [],
@@ -170,23 +189,15 @@ export function writeEvidenceFromToolResult(result) {
       verified: result.verified === true || result.readback?.verified === true,
       summary: result.verification || result.readback?.summary || "",
     },
-    commands: Array.isArray(result.commands) ? result.commands : [],
   };
 }
 
-function reportAlreadyComplete(reply, evidence) {
-  return Boolean(evidence.branch && reply.includes(evidence.branch)
-    && isFullSha(evidence.commitSha) && reply.includes(evidence.commitSha)
-    && evidence.files.every((f) => reply.includes(f))
-    && /回读/.test(reply));
-}
-
-// Final-body gate for model report rounds: humanize bare tool names,
-// then append the server-assembled write report for every landed
-// write in this turn that the model text does not already carry in
-// full. The model may narrate around it; it cannot omit the facts.
+// Final-body gate for a turn that landed a write: the body is the
+// deterministic report and nothing else. Model prose is dropped, not
+// merged, so a pending-approval sentence or an engineering term from
+// the report round can never ride along in the same message.
 export function finalizeAssistantReply(reply, messages = []) {
-  let text = humanizeToolNamesInText(String(reply ?? ""));
+  const reports = [];
   const seen = new Set();
   for (const message of Array.isArray(messages) ? messages : []) {
     if (message?.role !== "tool") continue;
@@ -197,8 +208,32 @@ export function finalizeAssistantReply(reply, messages = []) {
     const key = evidence.branch + "\0" + evidence.commitSha + "\0" + evidence.files.join(",");
     if (seen.has(key)) continue;
     seen.add(key);
-    if (reportAlreadyComplete(text, evidence)) continue;
-    text = (text.trim() ? text.trim() + "\n\n" : "") + buildWriteReport(evidence);
+    reports.push(evidence.message || buildWriteReport(evidence));
   }
-  return text;
+  if (reports.length) return reports.join("\n\n");
+  return humanizeToolNamesInText(String(reply ?? ""));
 }
+
+// File paths + plain action for one approval, shared by the resolved
+// summary line (live and replay read the same event fields) and the
+// card copy. Create vs edit is only claimed when the card itself
+// says so; otherwise the neutral 写入文件 is used.
+export function approvalFileInfo(pendingAction = null) {
+  const kp = pendingAction?.knownParams || {};
+  const card = pendingAction?.approvalCard || {};
+  const paths = [...new Set([
+    ...(Array.isArray(kp.fileWrites) ? kp.fileWrites.map((w) => w?.path) : []),
+    ...(Array.isArray(card.fileWrites) ? card.fileWrites.map((w) => w?.path) : []),
+    ...(Array.isArray(kp.args?.patches) ? kp.args.patches.map((w) => w?.path) : []),
+    kp.args?.path, kp.args?.to_path,
+  ].map((p) => String(p || "").trim()).filter(Boolean))];
+  const toolName = String(kp.toolName || card.toolName || "");
+  const action = toolName === "create_file" ? "新建文件"
+    : toolName === "delete_file" ? "删除文件"
+    : toolName === "move_file" ? "移动文件"
+    : ["update_file", "patch_file", "batch_patch"].includes(toolName) ? "修改文件"
+    : paths.length ? "写入文件" : humanToolLabel(toolName || "workspace_exec");
+  return { filePaths: paths, action };
+}
+
+export const rejectionReply = () => "好，我没做。\n\n- 仓库有没有被改动：没有。\n- 下一步怎么办：想继续时再发一次就行。";

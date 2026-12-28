@@ -15,7 +15,7 @@ import { githubAppAccess } from "./github-app.mjs";
 import { buildApprovalCard } from "./approval-card.mjs";
 import { ensureWriteBranch, isValidBranchName, resolveWriteBranch } from "./branch-fallback.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
-import { buildWriteReport, humanToolLabel, humanizeToolNamesInText, isFullSha } from "./write-report.mjs";
+import { buildFailureReport, buildWriteReport, humanToolLabel, isFullSha } from "./write-report.mjs";
 import { json } from "../shared/http.mjs";
 import {
   READBACK_TOOL_MAP,
@@ -40,6 +40,7 @@ export async function executeApprovedMcpWrite({
   persist,
   callTool = callGithubMcpTool,
   deferReport = false,
+  approvedAlreadyEmitted = false,
   ensureWriteBranchImpl = ensureWriteBranch,
 }) {
   const targetTask = conversationThread || task;
@@ -73,7 +74,7 @@ export async function executeApprovedMcpWrite({
   const execStartedMs = Date.now();
   const writeTarget = extractTargetMeta(args, targetRepo);
   await emitThreadEvents(env, targetTask, [
-    { type: "tool.approval.approved", data: { toolCallId: execCallId, tool: toolName, target: writeTarget, args: summarizeToolPayload(args, 400) } },
+    ...(approvedAlreadyEmitted ? [] : [{ type: "tool.approval.approved", data: { toolCallId: execCallId, tool: toolName, target: writeTarget, args: summarizeToolPayload(args, 400) } }]),
     { type: "tool.call.started", data: { toolCallId: execCallId, tool: toolName, target: writeTarget, args: summarizeToolPayload(args, 400) } },
   ]);
 
@@ -100,15 +101,12 @@ export async function executeApprovedMcpWrite({
     if (execResult?.isError || (parsedExec && typeof parsedExec.error === "string" && parsedExec.error)) {
       throw new Error(parsedExec?.error || "mcp_tool_error:" + toolName);
     }
-    await emitThreadEvents(env, targetTask, [
-      { type: "tool.call.finished", data: { toolCallId: execCallId, tool: toolName, ok: true, target: writeTarget, durationMs: Date.now() - execStartedMs, result: summarizeToolPayload(parsedExec, 500) } },
-    ]);
   } catch (err) {
     const safeErr = redactAllSecrets(err instanceof Error ? err.message : String(err), env).slice(0, 240);
     await emitThreadEvents(env, targetTask, [
       { type: "tool.call.finished", data: { toolCallId: execCallId, tool: toolName, ok: false, target: writeTarget, durationMs: Date.now() - execStartedMs, error: safeErr } },
     ]);
-    const failReply = "写操作「" + humanToolLabel(toolName) + "」没有完成：" + humanizeToolError(safeErr).humanMessage;
+    const failReply = buildFailureReport({ what: "「" + humanToolLabel(toolName) + "」没做成：" + humanizeToolError(safeErr).humanMessage, repoChanged: false, next: "点重试，我会从这一步接着来；如果还是不行，把要求换个说法再发一次。" });
     const saved = await persist({ reply: failReply, kind: "chat", thread: targetTask, modelUsed: null, pendingAction: null, execution: { ok: false, toolName, result: { ok: false, decision: "approved", tool: toolName, error: safeErr, message: failReply } } });
     return json({
       kind: "chat", ok: false, execStatus: 502, reply: failReply, verified: false, pendingAction: null, pendingActionCleared: true,
@@ -135,15 +133,23 @@ export async function executeApprovedMcpWrite({
     }
   } catch (err) {
     const safeErr = redactAllSecrets(err instanceof Error ? err.message : String(err), env).slice(0, 240);
-    verification = { verified: false, verifyTool: "readback", data: null, summary: "回读验证异常：" + safeErr };
+    verification = { verified: false, verifyTool: "readback", data: null, summary: "重新打开检查时出了问题，没能确认结果。" };
     await emitThreadEvents(env, targetTask, [
       { type: "tool.call.finished", data: { toolCallId: verifyCallId, parentToolCallId: execCallId, tool: "readback", ok: false, target: writeTarget, durationMs: Date.now() - verifyStartedMs, error: safeErr } },
     ]);
   }
 
   const gate = assertWriteCompletionEvidence({ toolName, execResult, verification });
+  const gateFiles = [...new Set([
+    ...(Array.isArray(parsedExec?.changed_paths) ? parsedExec.changed_paths : []),
+    ...(Array.isArray(args.patches) ? args.patches.map((patch) => patch?.path) : []),
+    args.path, args.to_path,
+  ].map((path) => String(path || "").trim()).filter(Boolean))];
   if (!gate.ok) {
-    const reply = "写操作已调用但未通过回读验证，不能报告完成：" + verification.summary;
+    await emitThreadEvents(env, targetTask, [
+      { type: "tool.call.finished", data: { toolCallId: execCallId, tool: toolName, ok: false, target: writeTarget, changedPaths: gateFiles, verified: false, branch: args.branch || null, durationMs: Date.now() - execStartedMs, error: gate.reason } },
+    ]);
+    const reply = buildFailureReport({ what: "这一步我做完了动作，但重新打开检查时没对上，所以不能说它已经完成。", repoChanged: null, next: "先别重复发同样的要求；告诉我你看到的结果，我先核对仓库里现在到底是什么状态。" });
     const saved = await persist({ reply, kind: "chat", thread: targetTask, modelUsed: null, pendingAction: null, execution: { ok: false, toolName, result: { ok: false, decision: "approved", tool: toolName, verified: false, error: gate.reason, message: reply } } });
     return json({
       kind: "chat", ok: false, execStatus: 502, reply, verified: false, verificationError: gate.reason, pendingAction: null, pendingActionCleared: true,
@@ -175,6 +181,9 @@ export async function executeApprovedMcpWrite({
       if (isFullSha(head?.commit?.sha)) commitSha = head.commit.sha;
     } catch { /* report states the missing SHA honestly */ }
   }
+  await emitThreadEvents(env, targetTask, [
+    { type: "tool.call.finished", data: { toolCallId: execCallId, tool: toolName, ok: true, target: writeTarget, changedPaths: writeFiles, verified: isVerified, branch: args.branch || null, ...(commitSha ? { after_sha: commitSha } : {}), durationMs: Date.now() - execStartedMs, result: summarizeToolPayload(parsedExec, 500) } },
+  ]);
   let reply;
   if (fileWrite) {
     reply = buildWriteReport({
@@ -182,10 +191,16 @@ export async function executeApprovedMcpWrite({
       readback: { verified: isVerified, summary: verification.summary },
     });
   } else {
-    reply = "已" + humanToolLabel(toolName) + "。" + humanizeToolNamesInText(verification.summary || "")
-      + (isFullSha(commitSha) && !String(verification.summary || "").includes(commitSha) ? "提交 SHA：" + commitSha + "。" : "");
+    const what = toolName === "close_pr" && args.pr_number ? "关闭 PR #" + args.pr_number
+      : toolName === "merge_pr" && args.pr_number ? "合并 PR #" + args.pr_number
+      : humanToolLabel(toolName);
+    reply = [
+      "已经处理好了。", "",
+      "- 做了什么：" + what,
+      "- 检查：" + (isVerified ? "我重新确认过，现在的状态对得上。" : "没能确认，所以先别把这次当成已经完成。"),
+      "- 提交编号：" + (isFullSha(commitSha) ? "`" + commitSha + "`" : "这次没有新的提交编号。"),
+    ].join("\n");
   }
-  if (!isVerified && !reply.includes("未回读") && !reply.includes("回读结果：未通过")) reply = reply + "（未回读）";
 
   const clearedPr = toolName === "close_pr" && readbackPr?.state === "closed";
   if (clearedPr && targetTask?.taskId && env?.TASKS) {
