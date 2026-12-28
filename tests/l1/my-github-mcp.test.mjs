@@ -87,15 +87,9 @@ test("external MCP handshake compatibility: version negotiation, ping, notificat
   assert.equal(denied.status, 401); assert.equal(denied.headers.get("WWW-Authenticate"), "Bearer");
 });
 test("mcp_auth log records slot name only, secondary hit identified", async () => {
-  const env = makeEnv({ MCP_DISPATCH_TOKEN_SECONDARY: "secondary-test-value" });
-  const lines = []; const orig = console.log; console.log = (...a) => lines.push(a.join(" "));
-  try {
-    const res = await mcpWorker.fetch(new Request("https://mcp.internal/mcp", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer secondary-test-value", "User-Agent": "openai-mcp/1.0.0" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }) }), env);
-    assert.equal(res.status, 200);
-  } finally { console.log = orig; }
-  const entry = lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).find((e) => e?.event === "mcp_auth");
-  assert.equal(entry?.slot, "secondary"); assert.equal(entry?.ua, "openai-mcp/1.0.0");
-  assert.ok(!lines.join(" ").includes("secondary-test-value"));
+  const env = makeEnv({ MCP_DISPATCH_TOKEN_SECONDARY: "secondary-test-value" }); const lines = []; const orig = console.log; console.log = (...a) => lines.push(a.join(" "));
+  try { const res = await mcpWorker.fetch(new Request("https://mcp.internal/mcp", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer secondary-test-value", "User-Agent": "openai-mcp/1.0.0" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }) }), env); assert.equal(res.status, 200); } finally { console.log = orig; }
+  const entry = lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).find((e) => e?.event === "mcp_auth"); assert.equal(entry?.slot, "secondary"); assert.equal(entry?.ua, "openai-mcp/1.0.0"); assert.ok(!lines.join(" ").includes("secondary-test-value"));
 });
 test("tools/list declares 79 tools with strict schemas and includes blob upload operations", async () => {
   const env = makeEnv();
