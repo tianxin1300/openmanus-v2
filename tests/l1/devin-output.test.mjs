@@ -324,7 +324,7 @@ test("backend returns 202 queued for a second turn while one is pending and stor
     instruction: "git branch",
     messages: [{ role: "user", content: "git branch", at: new Date().toISOString(), turnId: pendingTurnId, deliveryState: "pending" }],
     steps: [], diff: [], branch: null, pr: null,
-    lastTurnId: pendingTurnId, lastTurnStatus: "pending",
+    lastTurnId: pendingTurnId, chatTurn: { turnId: pendingTurnId, state: "planning", mode: "task", steps: [] },
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   });
   const res = await handleChatTurn(new Request("https://v2.example.test/api/chat", {

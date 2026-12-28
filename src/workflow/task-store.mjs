@@ -27,8 +27,9 @@ export async function appendTaskEvents(env, task, events) {
   // Stamp the owning turn on every event that does not already carry one,
   // so the frontend summary line can group strictly per turn (one row per
   // turn, timer from that turn) instead of accumulating the conversation.
-  const stamped = task.lastTurnId
-    ? events.map((event) => (event?.data?.turnId ? event : { ...event, data: { turnId: task.lastTurnId, ...(event?.data || {}) } }))
+  const stampTurnId = task.chatTurn?.turnId || task.lastTurnId;
+  const stamped = stampTurnId
+    ? events.map((event) => (event?.data?.turnId ? event : { ...event, data: { turnId: stampTurnId, ...(event?.data || {}) } }))
     : events;
   try {
     const response = await stubFor(env, task.userId, task.repo, task.taskId).fetch("https://task.internal/events/append", {
@@ -76,7 +77,8 @@ export function summarizeTask(task) {
     approvalExpiresAt: task.approvalExpiresAt || null,
     expiredAt: task.expiredAt || null,
     streamWarning: task.streamWarning || null,
-    lastTurnStatus: task.lastTurnStatus || null,
+    chatTurnState: task.chatTurn?.state || null,
+    chatTurnId: task.chatTurn?.turnId || null,
     needsDeploy: Boolean(task.needsDeploy),
     modelUsed: task.modelUsed || null,
     deployedVersionId: task.deployedVersionId || null,
@@ -300,11 +302,18 @@ export async function updateTaskRecord(env, task, status = null, patch = {}) {
       throw new Error(errBody.reason || "immutable_context_field");
     }
     if (errBody?.error === "task_cancelled") throw new Error("task_cancelled");
+    if (String(errBody?.error || "").startsWith("invalid_chat_turn")) throw new Error(errBody.error);
     await new Promise((resolve) => setTimeout(resolve, Math.min(120, 10 * (attempt + 1))));
   }
   throw new Error("task_update_conflict");
 }
 
+
+export async function scheduleChatTurn(env, task) {
+  if (!env?.TASKS || !task?.userId || !task?.repo || !task?.taskId) return;
+  const response = await stubFor(env, task.userId, task.repo, task.taskId).fetch("https://task.internal/chat/schedule", { method: "POST" });
+  if (!response.ok) throw new Error("task_chat_schedule_http_" + response.status);
+}
 
 export async function scheduleDeployFollowUp(env, task, delayMs = 15000) {
   if (!env?.TASKS || !task?.userId || !task?.repo || !task?.taskId) return;

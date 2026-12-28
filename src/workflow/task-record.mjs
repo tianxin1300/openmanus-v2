@@ -1,22 +1,28 @@
-import { assertTransition } from "./state-machine.mjs";
+import { assertTransition, assertChatTurnTransition, isChatTurnActive, isChatTurnTerminal, CHAT_TURN_STATES } from "./state-machine.mjs";
 import { finalizeWorkspaceExec } from "../workspace/runner-alarm.mjs";
 import { assertImmutableTaskPatch, deriveCorrelationId } from "../contracts/v1/execution-context.mjs";
-import {
-  appendEvents, readEvents, clearEvents, taskChangeEvents, streamFinished, sseFrame,
-  registerClaim, acceptClaim, verifyClaimBatch, closeClaim, RUNNER_EVENT_TYPES,
-} from "./task-events.mjs";
+import { appendEvents, readEvents, clearEvents, taskChangeEvents, streamFinished, sseFrame, registerClaim, acceptClaim, verifyClaimBatch, closeClaim, RUNNER_EVENT_TYPES } from "./task-events.mjs";
 import { scheduleTaskAlarm, clearTaskAlarm, clearAllTaskAlarms, takeDueTaskAlarm } from "./alarm-scheduler.mjs";
-const ALARM_SKIP_STATUSES = new Set([
-  "CHAT",
-  "AWAITING_APPROVAL",
-  "CANCELLED",
-  "FAILED",
-  "DELIVERED",
-  "BLOCKED",
-  "TIMED_OUT",
-  "PARTIALLY_DELIVERED",
-  "EXPIRED",
-]);
+const ALARM_SKIP_STATUSES = new Set(["CHAT", "AWAITING_APPROVAL", "CANCELLED", "FAILED", "DELIVERED", "BLOCKED", "TIMED_OUT", "PARTIALLY_DELIVERED", "EXPIRED"]);
+// Chat lane: an active chatTurn with no fresh step lease gets an
+// immediate alarm; the lease is how a running advance step proves it
+// owns the turn, so duplicate schedules never double-run a round.
+const chatLeaseFresh = (task) => Number(task?.chatTurn?.leaseUntil) > Date.now();
+async function syncChatAlarm(storage, task) {
+  if (isChatTurnActive(task?.chatTurn?.state) && !chatLeaseFresh(task)) await scheduleTaskAlarm(storage, "chat", Date.now() + 1);
+  else if (!isChatTurnActive(task?.chatTurn?.state)) await clearTaskAlarm(storage, "chat");
+}
+function chatTurnPatchError(current, next) {
+  if (!next) return null;
+  if (!CHAT_TURN_STATES.includes(next.state)) return "invalid_chat_turn_state:" + next.state;
+  const prev = current?.chatTurn;
+  if (!prev || prev.state === next.state) return null;
+  if (next.state === "queued" && (isChatTurnTerminal(prev.state) || prev.state === "awaiting_approval")) return null;
+  if (prev.turnId && next.turnId && prev.turnId !== next.turnId) {
+    return next.state === "queued" || !isChatTurnActive(prev.state) ? null : "invalid_chat_turn_transition:" + prev.state + "->" + next.state + ":new_turn";
+  }
+  try { assertChatTurnTransition(prev.state, next.state); return null; } catch (err) { return err.message; }
+}
 // Server-assigned monotonic message sequence. The DO is the single writer, so
 // seq is the one ordering truth; `at` is display-only. A late message from an
 // old turn anchors to its turn's user message (+0.5) instead of jumping to
@@ -53,18 +59,9 @@ export class TaskRecord {
     }
     return stored;
   }
-  send(sub, text) {
-    sub.writer.write(new TextEncoder().encode(text)).catch(() => this.dropStream(sub));
-  }
-  dropStream(sub) {
-    this.subscribers.delete(sub);
-    if (!this.subscribers.size && this.heartbeat) { clearInterval(this.heartbeat); this.heartbeat = null; }
-  }
-  endStream(sub) {
-    this.send(sub, "event: end\ndata: {}\n\n");
-    sub.writer.close().catch(() => {});
-    this.dropStream(sub);
-  }
+  send(sub, text) { sub.writer.write(new TextEncoder().encode(text)).catch(() => this.dropStream(sub)); }
+  dropStream(sub) { this.subscribers.delete(sub); if (!this.subscribers.size && this.heartbeat) { clearInterval(this.heartbeat); this.heartbeat = null; } }
+  endStream(sub) { this.send(sub, "event: end\ndata: {}\n\n"); sub.writer.close().catch(() => {}); this.dropStream(sub); }
   openStream(after) {
     const { readable, writable } = new TransformStream();
     const sub = { writer: writable.getWriter(), lastSeq: after, ready: false, dirty: false };
@@ -97,19 +94,13 @@ export class TaskRecord {
       if (url.searchParams.get("stream") === "1") return this.openStream(after);
       return Response.json(await readEvents(this.state.storage, after));
     }
-    if (request.method === "GET" && url.pathname.endsWith("/branch-lock/read")) {
-      return Response.json((await this.state.storage.get("branchOwnerLease")) ?? null);
-    }
-    if (request.method === "GET" && url.pathname.endsWith("/claim/pointer")) {
-      return Response.json((await this.state.storage.get("claimPointer")) ?? null);
-    }
+    if (request.method === "GET" && url.pathname.endsWith("/branch-lock/read")) return Response.json((await this.state.storage.get("branchOwnerLease")) ?? null);
+    if (request.method === "GET" && url.pathname.endsWith("/claim/pointer")) return Response.json((await this.state.storage.get("claimPointer")) ?? null);
     if (request.method === "GET" && url.pathname.endsWith("/claim/read")) {
       const toolCallId = url.searchParams.get("tool_call_id") || "";
       return Response.json((await this.state.storage.get("claim:" + toolCallId)) ?? null);
     }
-    if (request.method === "GET" && url.pathname.endsWith("/index/list")) {
-      return Response.json({ tasks: (await this.state.storage.get("index")) ?? [] });
-    }
+    if (request.method === "GET" && url.pathname.endsWith("/index/list")) return Response.json({ tasks: (await this.state.storage.get("index")) ?? [] });
     if (request.method === "GET" && url.pathname.endsWith("/index/catalog")) {
       let taskIds = (await this.state.storage.get("catalog")) ?? null;
       if (!Array.isArray(taskIds)) {
@@ -138,9 +129,7 @@ export class TaskRecord {
       await this.state.storage.put("index", tasks);
       return Response.json({ ok: true, count: tasks.length });
     }
-    if (request.method === "GET" && url.pathname.endsWith("/settings/read")) {
-      return Response.json((await this.state.storage.get("settings")) ?? null);
-    }
+    if (request.method === "GET" && url.pathname.endsWith("/settings/read")) return Response.json((await this.state.storage.get("settings")) ?? null);
     if (request.method === "GET") {
       const stored = (await this.state.storage.get("task")) ?? null;
       if (!stored) return Response.json(null);
@@ -315,12 +304,14 @@ export class TaskRecord {
         correlationId: task.correlationId || deriveCorrelationId({ taskId: task.taskId, parentContext: task.executionContext }),
       };
       await this.state.storage.put("task", stored);
+      await syncChatAlarm(this.state.storage, stored);
       return Response.json(stored, { status: 201 });
     }
     if (url.pathname.endsWith("/upsert")) {
       const task = await request.json();
       const stored = { ...task, ...(Array.isArray(task?.messages) ? { messages: assignMessageSeq(task.messages) } : {}) };
       await this.state.storage.put("task", stored);
+      await syncChatAlarm(this.state.storage, stored);
       return Response.json(stored, { status: 200 });
     }
     if (url.pathname.endsWith("/delete")) {
@@ -332,8 +323,8 @@ export class TaskRecord {
       await this.state.storage.delete("task");
       return Response.json({ deleted: true, taskId: body.taskId });
     }
-    if (url.pathname.endsWith("/start")) {
-      await scheduleTaskAlarm(this.state.storage, "task-start", Date.now() + 1);
+    if (url.pathname.endsWith("/chat/schedule") || url.pathname.endsWith("/start")) {
+      await scheduleTaskAlarm(this.state.storage, url.pathname.endsWith("/chat/schedule") ? "chat" : "task-start", Date.now() + 1);
       return Response.json({ scheduled: true }, { status: 202 });
     }
     if (url.pathname.endsWith("/ci/schedule") || url.pathname.endsWith("/deploy/schedule")) {
@@ -350,20 +341,14 @@ export class TaskRecord {
       const allowChatTurnReset = (current.threadType === "chat" || String(current.taskId || "").startsWith("chat-")) && update.status === "CHAT" && update.patch?.turnReset === true && Boolean(update.patch?.lastTurnId) && update.patch.lastTurnId !== current.cancelledTurnId;
       if (current.status === "CANCELLED" && update.status !== "CANCELLED" && !allowChatTurnReset) return Response.json({ error: "task_cancelled" }, { status: 409 });
       const immutableCheck = assertImmutableTaskPatch(current, update.patch || {});
-      if (!immutableCheck.ok) {
-        return Response.json({ error: "immutable_context_field", field: immutableCheck.field, reason: immutableCheck.reason }, { status: 409 });
-      }
+      if (!immutableCheck.ok) return Response.json({ error: "immutable_context_field", field: immutableCheck.field, reason: immutableCheck.reason }, { status: 409 });
       if (update.status && update.status !== current.status && !allowChatTurnReset) assertTransition(current.status, update.status);
+      const chatTurnError = Object.hasOwn(update.patch || {}, "chatTurn") ? chatTurnPatchError(current, update.patch.chatTurn) : null;
+      if (chatTurnError) return Response.json({ error: chatTurnError }, { status: 409 });
       const nowIso = new Date().toISOString();
       const patch = { ...(update.patch || {}) };
       if (Array.isArray(patch.messages)) patch.messages = assignMessageSeq(patch.messages);
-      const next = {
-        ...current,
-        ...Object.fromEntries(Object.entries(patch).filter(([k]) => k !== "turnReset")),
-        status: update.status ?? current.status,
-        version: current.version + 1,
-        updatedAt: nowIso,
-      };
+      const next = { ...current, ...Object.fromEntries(Object.entries(patch).filter(([k]) => k !== "turnReset")), status: update.status ?? current.status, version: current.version + 1, updatedAt: nowIso };
       if (next.status !== current.status) next.statusChangedAt = nowIso;
       if (next.status === "AWAITING_APPROVAL" && !next.approvalExpiresAt) {
         const { computeApprovalExpiresAt } = await import("../orchestrator/approval-expiry.mjs");
@@ -381,6 +366,7 @@ export class TaskRecord {
         const { scheduleApprovalExpiryAlarm } = await import("../orchestrator/approval-expiry.mjs");
         await scheduleApprovalExpiryAlarm(this.state, next, Date.parse(nowIso));
       }
+      if (next.status !== "CANCELLED") await syncChatAlarm(this.state.storage, next);
       const changeEvents = taskChangeEvents(current, next);
       if (changeEvents.length) {
         try {
@@ -424,6 +410,7 @@ export class TaskRecord {
       if (task.status === "AWAITING_APPROVAL" && task.ci?.status === "pending" && !Number.isFinite(schedule.ci)) await scheduleTaskAlarm(this.state.storage, "ci", now + 1);
       if (task.status === "AWAITING_APPROVAL" && !Number.isFinite(schedule["approval-expiry"])) await scheduleTaskAlarm(this.state.storage, "approval-expiry", Math.max(now + 1, Date.parse(task.approvalExpiresAt || "") || now + 1));
       if (!ALARM_SKIP_STATUSES.has(task.status) && exec?.status !== "pending" && !Number.isFinite(schedule["task-start"])) await scheduleTaskAlarm(this.state.storage, "task-start", now + 1);
+      if (isChatTurnActive(task.chatTurn?.state) && !chatLeaseFresh(task) && !Number.isFinite(schedule.chat)) await scheduleTaskAlarm(this.state.storage, "chat", now + 1);
       due = await takeDueTaskAlarm(this.state.storage, now + 2);
     }
     if (!due) return;
@@ -481,6 +468,18 @@ export class TaskRecord {
         });
         if (!result.expired) await scheduleApprovalExpiryAlarm(this.state, result.task || task);
       } else await clearTaskAlarm(this.state.storage, "approval-expiry");
+      return;
+    }
+    if (due.lane === "chat") {
+      task = await this.state.storage.get("task") || task;
+      if (!isChatTurnActive(task.chatTurn?.state)) { await clearTaskAlarm(this.state.storage, "chat"); return; }
+      if (chatLeaseFresh(task)) { await scheduleTaskAlarm(this.state.storage, "chat", Number(task.chatTurn.leaseUntil) + 1); return; }
+      const { advanceChatTurn } = await import("../orchestrator/chat-loop-runner.mjs");
+      const step = await advanceChatTurn(this.env, task);
+      if (Number(step?.rescheduleAt) > Date.now()) { await scheduleTaskAlarm(this.state.storage, "chat", step.rescheduleAt); return; }
+      const after = await this.state.storage.get("task");
+      if (isChatTurnActive(after?.chatTurn?.state)) await scheduleTaskAlarm(this.state.storage, "chat", chatLeaseFresh(after) ? Number(after.chatTurn.leaseUntil) + 1 : Date.now() + 1);
+      else await clearTaskAlarm(this.state.storage, "chat");
       return;
     }
     if (due.lane === "task-start" && !ALARM_SKIP_STATUSES.has(task.status)) {

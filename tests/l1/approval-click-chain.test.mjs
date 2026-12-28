@@ -4,7 +4,9 @@ import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs"
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { AuditRecord } from "../../src/audit/audit-record.mjs";
 import { createTaskRecord, getTaskRecord } from "../../src/workflow/task-store.mjs";
-import { handleChat } from "../../src/orchestrator/entry.mjs";
+import { handleChat as handleChatEntry } from "../../src/orchestrator/entry.mjs";
+import { settleQueuedChat } from "../helpers/queued-chat.mjs";
+const handleChat = async (req, env, ...rest) => settleQueuedChat(env, await handleChatEntry(req, env, ...rest));
 import { decideTaskApproval } from "../../src/orchestrator/approval-decision.mjs";
 import { createApprovalCardElement, createApprovalDecisionHandler } from "../../frontend/js/approval-card.mjs";
 import { createWorkSummary, formatWorkSummaryText } from "../../frontend/js/task-panel.mjs";
@@ -136,7 +138,7 @@ function wireCard({ env, task, card, turnId, decideOptions, replies }) {
     api: { taskEventsUrl: (id, repo, after = 0) => "/api/tasks/" + id + "/events?repo=" + repo + (after ? "&after=" + after : "") },
     getRepo: () => REPO, EventSourceImpl: FakeEventSource,
   });
-  summary.track({ taskId: task.taskId, repo: REPO, status: "CHAT", lastTurnStatus: "complete", turnId, instruction: TRIGGER }, { subscribe: false });
+  summary.track({ taskId: task.taskId, repo: REPO, status: "CHAT", chatTurnState: "awaiting_approval", turnId, instruction: TRIGGER }, { subscribe: false });
   const host = summary.createHost(task.taskId, turnId);
   const requests = [];
   globalThis.fetch = async (url, opts) => {
@@ -194,7 +196,7 @@ test("DOM click approve: button feedback, summary ticking, Runner executes, bran
   assert.match(requests[0].url, /\/approval-decision\?repo=/);
   assert.deepEqual(JSON.parse(requests[0].opts.body), { actionId: body.approvalCard.actionId, decision: "approve" }, "pendingAction id aligned");
   const state = summary.state(task.taskId, turnId);
-  assert.equal(state.lastTurnStatus, "running", "summary resumed on click");
+  assert.equal(state.chatTurnState, "executing", "summary resumed on click");
   assert.match(formatWorkSummaryText(state).label, /正在工作/, "summary row ticking during execution");
   assert.ok(FakeEventSource.all.length >= 1, "event stream pre-opened before POST");
   releaseRunner();

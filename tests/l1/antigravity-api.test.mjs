@@ -489,7 +489,8 @@ test("/api/chat returns direct single-agent-loop model reply with tools mounted"
     const body = await res.json();
     assert.equal(body.kind, "chat");
     assert.equal(call, 1);
-    assert.equal(body.toolsMounted, true);
+    assert.equal(body.toolsMounted, false, "ordinary chat mounts no tools (invariant 9)");
+    assert.deepEqual(body.toolCalls, []);
     assert.match(body.reply, /const delay = ms/);
   } finally {
     globalThis.fetch = origFetch;

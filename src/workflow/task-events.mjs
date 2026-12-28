@@ -2,7 +2,7 @@
 export const EVENT_RETENTION = 5000;
 export const CLAIM_WINDOW_MS = 30 * 60 * 1000;
 export const STREAM_TOKEN_TTL_MS = 15 * 60 * 1000;
-const EVENT_TYPES = new Set(["status", "step", "ci", "deploy", "exec.started", "exec.finished", "command.started", "output", "command.finished", "stream.warning", "tool.mounted", "tool.mount.failed", "tool.call.started", "tool.call.finished", "tool.call.deduplicated", "tool.approval.requested", "tool.approval.approved", "tool.approval.rejected", "router.classified", "task.spawned", "assistant.delta"]);
+const EVENT_TYPES = new Set(["status", "step", "ci", "deploy", "exec.started", "exec.finished", "command.started", "output", "command.finished", "stream.warning", "tool.mounted", "tool.mount.failed", "tool.call.started", "tool.call.finished", "tool.call.deduplicated", "tool.approval.requested", "tool.approval.approved", "tool.approval.rejected", "tool.approval.resolved", "router.classified", "task.spawned", "assistant.delta", "turn.stage", "chat.turn.finished"]);
 const MAX_LINE = 2000;
 const MAX_LINES = 200;
 const META_KEY = "evMeta";
@@ -16,7 +16,14 @@ export function sanitizeEvent(raw, at = new Date().toISOString()) {
   if (!raw || typeof raw !== "object" || !EVENT_TYPES.has(raw.type)) return null;
   const data = raw.data && typeof raw.data === "object" && !Array.isArray(raw.data) ? raw.data : {};
   const clean = {};
-  for (const [key, value] of Object.entries(data).slice(0, 20)) {
+  for (const [key, value] of Object.entries(data).slice(0, 24)) {
+    if (["approvalCard", "pendingAction", "modelUsed", "generatedFiles"].includes(key) && value && typeof value === "object") {
+      // Structured terminal payloads (approval card / pending action)
+      // ride the event log so a reconnecting client can render the
+      // exact card; size-capped, already secret-redacted upstream.
+      try { const raw = JSON.stringify(value); if (raw.length <= 24000) clean[key] = JSON.parse(raw); } catch {}
+    }
+    else if (key === "reply") clean[key] = clip(value, 8000);
     if (key === "lines" && Array.isArray(value)) clean.lines = value.slice(0, MAX_LINES).map((line) => clip(line));
     else if (key === "target" && value && typeof value === "object" && !Array.isArray(value)) {
       const targetClean = {};
@@ -117,9 +124,14 @@ export function taskChangeEvents(current, next, nowMs = Date.now()) {
 }
 
 const TERMINAL = new Set(["AWAITING_APPROVAL", "CANCELLED", "FAILED", "DELIVERED", "BLOCKED", "TIMED_OUT", "PARTIALLY_DELIVERED", "EXPIRED"]);
+const CHAT_TURN_ACTIVE = new Set(["queued", "planning", "model_turn", "tool_call", "executing", "verifying"]);
 export function streamFinished(task) {
   if (!task) return true;
-  if (task.status === "CHAT") return task.lastTurnStatus !== "pending";
+  // A live chat turn keeps the stream open whatever the task status is;
+  // awaiting_approval / terminal chat turns finish it (the decision
+  // path reopens the stream before executing).
+  if (CHAT_TURN_ACTIVE.has(task.chatTurn?.state)) return false;
+  if (task.status === "CHAT") return true;
   return TERMINAL.has(task.status) && task.deployStatus !== "pending" && task.ci?.status !== "pending";
 }
 

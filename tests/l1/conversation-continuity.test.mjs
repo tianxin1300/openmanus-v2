@@ -8,7 +8,9 @@ import {
   resolveAncestorContext,
   buildContinuityPromptBlock,
 } from "../../src/orchestrator/continuity.mjs";
-import { handleChat, startTask } from "../../src/orchestrator/entry.mjs";
+import { handleChat as handleChatEntry, startTask } from "../../src/orchestrator/entry.mjs";
+import { settleQueuedChat } from "../helpers/queued-chat.mjs";
+const handleChat = async (req, env, ...rest) => settleQueuedChat(env, await handleChatEntry(req, env, ...rest));
 import { handleChatTurn } from "../../src/orchestrator/chat-turn.mjs";
 import { locateFileAcrossCandidates } from "../../src/tools/github.mjs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";

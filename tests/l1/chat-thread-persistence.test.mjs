@@ -34,6 +34,8 @@ class FakeStorage {
   async get(k) { return this.map.has(k) ? structuredClone(this.map.get(k)) : undefined; }
   async put(k, v) { this.map.set(k, structuredClone(v)); }
   async setAlarm(t) { this.alarm = t; }
+  async delete(k) { this.map.delete(k); }
+  async deleteAlarm() { this.alarm = null; }
 }
 
 class FakeNamespace {
@@ -112,7 +114,7 @@ test("chat and clarify threads persist in TaskRecord without branch, PR, taskId,
     assert.equal(d1.taskId, undefined);
     assert.ok(d1.threadId?.startsWith("chat-"));
     assert.equal(d1.threadStatus, "CHAT");
-    assert.deepEqual(mcpCalls, ["tools/list"]);
+    assert.deepEqual(mcpCalls, [], "ordinary chat mounts no tools (invariant 9)");
     assert.equal(tasks.objects.get(`user-1\u0000${repo}\u0000${d1.threadId}`)?.storage.alarm, null);
 
     // Turn 2: follow-up appends to same threadId with prior history
@@ -337,7 +339,7 @@ test("provider HTTP failure returns a human reply and retains the prewritten use
     assert.equal(record.messages.filter((item) => item.turnId === turnId && item.role === "user").length, 1);
     assert.equal(record.messages.find((item) => item.turnId === turnId && item.role === "user")?.deliveryState, "pending");
     assert.equal(record.messages.find((item) => item.turnId === turnId && item.role === "assistant")?.deliveryState, "failed");
-    assert.equal(record.lastTurnStatus, "failed");
+    assert.equal(record.chatTurn.state, "failed");
     assert.equal(record.messages.find((item) => item.turnId === turnId && item.role === "assistant")?.content, failure.reply);
   } finally { globalThis.fetch = originalFetch; }
 });
