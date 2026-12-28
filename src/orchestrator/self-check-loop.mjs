@@ -1,3 +1,4 @@
+// source_sha alignment 2026-12-28 deterministic-report-approval-1430
 // Persistent-loop self-check segment (segment 3, invariant 6):
 // enqueue -> alarm step -> approval card -> approval decision ->
 // persisted finish, on a throwaway TaskRecord with the explicit
