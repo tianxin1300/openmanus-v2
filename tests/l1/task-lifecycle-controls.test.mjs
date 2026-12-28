@@ -9,7 +9,9 @@ import { cancelTask, deleteTask, clearFinishedTasks, readTask } from "../../src/
 import { classifyStaleTask, reconcileStaleTask } from "../../src/orchestrator/stale-tasks.mjs";
 import { resolveLiveBoundBranch, isBranchNotFoundError } from "../../src/orchestrator/branch-fallback.mjs";
 import { raceWithCancel } from "../../src/orchestrator/cancel-race.mjs";
-import { handleChat } from "../../src/orchestrator/entry.mjs";
+import { handleChat as handleChatEntry } from "../../src/orchestrator/entry.mjs";
+import { settleQueuedChat } from "../helpers/queued-chat.mjs";
+const handleChat = async (req, env, ...rest) => settleQueuedChat(env, await handleChatEntry(req, env, ...rest));
 import { auditFor } from "../../src/audit/index.mjs";
 import { createWorkSummary } from "../../frontend/js/task-panel.mjs";
 
@@ -288,7 +290,7 @@ test("frontend wiring exposes stop button, clear-finished and stop-first delete"
       api: { taskEventsUrl: () => "/e", cancel: async (id, repo) => { cancelled.push([id, repo]); } },
       EventSourceImpl: class { addEventListener() {} close() {} },
     });
-    ws.track({ taskId: "lc-stop-ui", repo: REPO, status: "RUNNING", turnId: "turn-stop", lastTurnStatus: "running" }, { subscribe: false });
+    ws.track({ taskId: "lc-stop-ui", repo: REPO, status: "RUNNING", turnId: "turn-stop", chatTurnState: "executing" }, { subscribe: false });
     ws.event("lc-stop-ui", { seq: 1, type: "tool.call.started", data: { toolCallId: "tc-stop", tool: "workspace_exec", commands: ["git branch"], turnId: "turn-stop" } });
     const host = ws.createHost("lc-stop-ui", "turn-stop");
     assert.equal(host.hidden, false, "running summary row is visible");

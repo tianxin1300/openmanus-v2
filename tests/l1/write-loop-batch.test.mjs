@@ -4,7 +4,11 @@ import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs"
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { AuditRecord } from "../../src/audit/audit-record.mjs";
 import { createTaskRecord, taskRecordStub } from "../../src/workflow/task-store.mjs";
-import { handleChat } from "../../src/orchestrator/entry.mjs";
+import { handleChat as handleChatEntry } from "../../src/orchestrator/entry.mjs";
+import { settleQueuedChat } from "../helpers/queued-chat.mjs";
+// Task turns enqueue (202 queued_task); settle drives the alarm step
+// to the terminal/awaiting result these assertions were written for.
+const handleChat = async (req, env, ...rest) => settleQueuedChat(env, await handleChatEntry(req, env, ...rest));
 import { decideTaskApproval } from "../../src/orchestrator/approval-decision.mjs";
 import { expandCompoundCommand, validateCommandBatch } from "../../src/workspace/command-policy.mjs";
 import { ensureWriteBranch, resolveWriteBranch } from "../../src/orchestrator/branch-fallback.mjs";

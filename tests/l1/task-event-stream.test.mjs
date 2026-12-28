@@ -84,9 +84,9 @@ test("TaskRecord persists status, CI and deploy changes as ordered events with r
 
 test("chat event streams stay open only while the current turn is pending", async () => {
   const { streamFinished } = await import("../../src/workflow/task-events.mjs");
-  assert.equal(streamFinished({ status: "CHAT", lastTurnStatus: "pending" }), false);
-  assert.equal(streamFinished({ status: "CHAT", lastTurnStatus: "complete" }), true);
-  assert.equal(streamFinished({ status: "CHAT", lastTurnStatus: "failed" }), true);
+  assert.equal(streamFinished({ status: "CHAT", chatTurn: { state: "planning" } }), false);
+  assert.equal(streamFinished({ status: "CHAT", chatTurn: { state: "done" } }), true);
+  assert.equal(streamFinished({ status: "CHAT", chatTurn: { state: "failed" } }), true);
 });
 
 test("taskChangeEvents ignores unchanged state", () => {

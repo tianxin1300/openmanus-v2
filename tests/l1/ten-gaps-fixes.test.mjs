@@ -23,7 +23,9 @@ import { serverSteps, normalizePureChineseTitle, sanitizePlan } from "../../src/
 import { extractTargetFilename, resolveUniqueLongDocPath } from "../../src/orchestrator/longdoc-gate.mjs";
 import { createWorkSummary, createTaskState, formatTaskStepMeta, reduceTaskEvent } from "../../frontend/js/task-panel.mjs";
 import { STATUS_LABELS, renderProgress, localizeStatusLabel } from "../../frontend/js/progress.mjs";
-import { handleChat } from "../../src/orchestrator/entry.mjs";
+import { handleChat as handleChatEntry } from "../../src/orchestrator/entry.mjs";
+import { settleQueuedChat } from "../helpers/queued-chat.mjs";
+const handleChat = async (req, env, ...rest) => settleQueuedChat(env, await handleChatEntry(req, env, ...rest));
 import { githubAppAccess } from "../../src/orchestrator/github-app.mjs";
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 

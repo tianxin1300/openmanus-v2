@@ -180,7 +180,7 @@ test("command card dedupes, silences tool.mounted noise, one row per tool_call_i
   assert.equal(state.lines.filter((line) => line === "main").length, 1);
   reduceTaskEvent(state, { seq: 11, type: "command.started", at: "2026-01-01T00:00:10.000Z", data: { toolCallId: "tc-2", index: 0, command: "echo hi" } });
   assert.equal(state.steps.find((s) => s.key === "tool:tc-2").status, "in_progress");
-  applyTaskSummary(state, { status: "CHAT", lastTurnStatus: "complete", updatedAt: "2026-01-01T00:00:18.000Z" });
+  applyTaskSummary(state, { status: "CHAT", chatTurnState: "done", updatedAt: "2026-01-01T00:00:18.000Z" });
   assert.equal(state.finishedAt, "2026-01-01T00:00:18.000Z");
   assert.equal(state.steps.some((s) => s.status === "in_progress"), false);
   assert.match(runtimeLabel(state), /用时|Took/);

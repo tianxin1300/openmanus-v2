@@ -194,7 +194,7 @@ test("same-round duplicates execute once and each id gets a deduplicated result"
       throw new Error("unexpected:" + name);
     },
   });
-  const body = await res.json();
+  const body = res; // structured step result
   assert.equal(body.reply, "done");
   assert.deepEqual(calls.sort(), ["get_pr", "list_branches"]);
   assert.equal(execCalls, 0, "git branch must not reach the Runner");
@@ -236,7 +236,7 @@ test("cross-round identical reads execute again for real (no read cache)", async
     executeWorkspace: async () => { throw new Error("runner_must_not_run"); },
     callTool: async (_e, name, args) => { calls.push(name); return mcpResult({ name: args.branch, commit: { sha: SHA } }); },
   });
-  const body = await res.json();
+  const body = res;
   assert.equal(body.reply, "main");
   assert.deepEqual(calls, ["get_branch", "get_branch"], "second round must really execute again");
   assert.equal(body.toolCalls.length, 2);
@@ -262,7 +262,7 @@ test("direct failure does not silently fall back to the Runner", async () => {
     executeWorkspace: async () => { execCalls += 1; return { ok: true, status: "completed", logs: ["main"] }; },
     callTool: async () => { throw new Error("github_api_http_500"); },
   });
-  const body = await res.json();
+  const body = res;
   assert.equal(execCalls, 0);
   assert.match(body.reply, /这条命令没跑成功/);
 });
@@ -290,7 +290,7 @@ test("unmappable read-only batch falls back to Runner; sensitive path is blocked
     },
     callTool: async () => { throw new Error("direct_must_not_run"); },
   });
-  const body = await res.json();
+  const body = res;
   assert.equal(execCalls, 1);
   assert.equal(body.toolCalls[0].executionPath, "runner");
 
@@ -305,7 +305,7 @@ test("unmappable read-only batch falls back to Runner; sensitive path is blocked
     executeWorkspace: async () => { execCalls += 1; return { ok: true, status: "completed", logs: [] }; },
     callTool: async () => { throw new Error("direct_must_not_run"); },
   });
-  const body2 = await res2.json();
+  const body2 = res2;
   assert.equal(execCalls, 1, "blocked batch must not reach Runner or direct API");
   assert.match(body2.reply, /这条命令没跑成功/);
   assert.equal(body2.reply.includes('direct_read_blocked'), false);

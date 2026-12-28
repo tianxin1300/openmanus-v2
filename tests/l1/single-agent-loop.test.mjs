@@ -5,7 +5,11 @@ import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs"
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { AuditRecord } from "../../src/audit/audit-record.mjs";
 import { taskRecordStub } from "../../src/workflow/task-store.mjs";
-import { handleChat } from "../../src/orchestrator/entry.mjs";
+import { handleChat as handleChatEntry } from "../../src/orchestrator/entry.mjs";
+import { settleQueuedChat } from "../helpers/queued-chat.mjs";
+// Task turns enqueue (202 queued_task); settle drives the alarm step
+// to the terminal/awaiting result these assertions were written for.
+const handleChat = async (req, env, ...rest) => settleQueuedChat(env, await handleChatEntry(req, env, ...rest));
 import { decideTaskApproval } from "../../src/orchestrator/approval-decision.mjs";
 import { classifyWorkspaceCommand, isReadOnlyWorkspaceCommand } from "../../src/workspace/command-policy.mjs";
 
@@ -300,7 +304,7 @@ test("acceptance 5: '你好' returns normal chat reply with zero tool calls and 
     provider: {
       provider: "stub", model: "s1", lastUsed: { provider: "stub", model: "s1" },
       async completeDetailed(_messages, opts) {
-        sawTools = opts.tools.length > 0;
+        sawTools = (opts.tools?.length || 0) > 0; // ordinary chat: no tools option at all
         return { text: "你好！有什么我可以帮你查看或处理的？", tool_calls: [] };
       },
     },
