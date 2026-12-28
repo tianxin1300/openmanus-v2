@@ -224,3 +224,4 @@ Write-loop self-check: POST /internal/self-check/write-loop (dispatch-token auth
 <!-- source_sha alignment 2026-12-28 task-model-ranking -->
 <!-- source_sha alignment 2026-12-28 stop-report-visibility -->
 <!-- source_sha alignment 2026-12-28 write-batch-gate -->
+<!-- source_sha alignment 2026-12-28 invariants -->

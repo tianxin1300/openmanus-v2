@@ -291,7 +291,7 @@ test("acceptance 4: '帮我看看这个项目有什么问题' lets model choose 
   assert.match(body.reply, /CI|PR #94/);
 });
 
-test("acceptance 5: '你好' returns normal chat reply with zero tool calls while tools remain mounted", async () => {
+test("acceptance 5: '你好' returns normal chat reply with zero tool calls and no tools mounted (铁律九)", async () => {
   const env = makeEnv();
   let sawTools = false;
   const res = await handleChat(chatReq("你好"), env, USER, {
@@ -300,14 +300,14 @@ test("acceptance 5: '你好' returns normal chat reply with zero tool calls whil
     provider: {
       provider: "stub", model: "s1", lastUsed: { provider: "stub", model: "s1" },
       async completeDetailed(_messages, opts) {
-        sawTools = opts.tools.length >= SPECS.length + 1;
+        sawTools = opts.tools.length > 0;
         return { text: "你好！有什么我可以帮你查看或处理的？", tool_calls: [] };
       },
     },
   });
   assert.equal(res.status, 200);
   const body = await res.json();
-  assert.equal(sawTools, true);
+  assert.equal(sawTools, false, 'ordinary chat mounts no tools');
   assert.equal(body.toolCalls.length, 0);
   assert.match(body.reply, /你好/);
 });

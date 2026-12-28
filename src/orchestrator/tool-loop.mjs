@@ -10,9 +10,10 @@ import { authorize } from "./principal.mjs";
 import { buildPendingAction } from "./pending-action.mjs";
 import { batchHasDeploymentCommand, commandBatchNeedsImpactConfirmation, isDeploymentCommand } from "./command-confirmation.mjs";
 import { hasWriteBatchIntent, parseExplicitExecIntent, parseEchoFileWrite, SINGLE_FILE_WRITE_TOOLS, validateExplicitFileWrites } from "./explicit-exec-intent.mjs";
+import { isTaskLikeMessage } from "../providers/index.mjs";
 import { explicitFileAlreadyExists } from "./explicit-write-batch.mjs";
 import { buildApprovalCard } from "./approval-card.mjs";
-import { batchTouchesInstructionFiles, buildFileWritePreviews } from "./approval-binding.mjs";
+import { batchTouchesInstructionFiles, buildApprovalBinding, buildFileWritePreviews } from "./approval-binding.mjs";
 import { json } from "../shared/http.mjs";
 import { emitThreadEvents, extractReadOutcome, extractTargetMeta, safeAudit, summarizePrResult, prObjectFromReadback, runReadOnlyWorkspaceExec } from "./tool-loop-helpers.mjs";
 import { getLatestEventSeq, enforceExecutionEvidence } from "./evidence-gate.mjs";
@@ -83,10 +84,11 @@ export async function runChatToolLoop({
     }, 503);
   }
   const toolCache = env.TURN_METRICS?.toolListCache || { status: "unknown" }, allTools = [...mounted.tools, buildTerminalToolSpec()];
-  // Write-batch intent: single-file write tools are not offered to the
-  // model (08:44 create_file fragmented the batch); gate below rejects.
   const writeBatchIntent = hasWriteBatchIntent(explicitMessage || message);
-  const visibleTools = writeBatchIntent ? allTools.filter((t) => !SINGLE_FILE_WRITE_TOOLS.has(t.name)) : allTools;
+  const taskIntent = Boolean(explicitExec || writeBatchIntent || isTaskLikeMessage(explicitMessage || message)
+    || (boundBranch && boundBranch !== "main") || boundPayload?.boundPr);
+  const visibleTools = !taskIntent ? []
+    : writeBatchIntent ? allTools.filter((t) => !SINGLE_FILE_WRITE_TOOLS.has(t.name)) : allTools;
   const toolMap = new Map(mounted.toolMap);
   toolMap.set("workspace_exec", allTools[allTools.length - 1]);
   const mountDiagnostics = mounted.diagnostics || { advertisedCount: mounted.tools.length, mountedCount: mounted.tools.length, duplicateTools: [], filteredTools: [], missingRequired: [] };
@@ -152,13 +154,11 @@ export async function runChatToolLoop({
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
     if (await checkCancelled()) break; let detail;
     const modelStartedMs = Date.now();
-    // Non-explicit tasks keep tools mounted for multi-step follow-up.
     const slimRound = round > 0 && isSlimReportRound({ explicitExec, executedCalls });
     try {
       if (explicitExec && round === 0) {
         detail = { text: "", tool_calls: [explicitCall] };
       } else if (explicitExec && !provider) {
-        // Zero-model path: deterministic fallback below reports what ran.
         detail = { text: "", tool_calls: [] };
       } else if (typeof provider?.completeDetailed === "function") {
         detail = await raceCancel(provider.completeDetailed(
@@ -177,9 +177,6 @@ export async function runChatToolLoop({
     } catch (err) {
       await deltaQueue.flush();
       if (err instanceof Error && err.message === "task_cancelled") { cancelled = true; break; }
-      // Report round (or any later round) provider failure must not discard
-      // work already executed this turn: answer from the executed record
-      // plus the human provider note instead of throwing the turn away.
       const doneCalls = executedCalls.filter((call) => !call.awaitingApproval);
       if (doneCalls.length && isProviderError(err)) {
         console.error("provider_report_failed", JSON.stringify({ code: err.code || "", detail: String(err.detail || err.message || "").slice(0, 300), attemptCount: err.attemptCount || 0 }));
@@ -193,8 +190,6 @@ export async function runChatToolLoop({
     const modelMs = Date.now() - modelStartedMs;
     timing.modelMs.push(modelMs);
     modelUsed = provider?.lastUsed || modelUsed || (detail?.provider ? { provider: detail.provider, model: detail.model } : null);
-    // A slim report round mounts no tools; ignore any tool_calls a provider
-    // hallucinates anyway and finish on its text.
     let toolCalls = slimRound ? [] : ensureCallIds(detail?.tool_calls, { turnId: turnId || targetTask.taskId, round });
 
     if (!toolCalls.length) {
@@ -236,9 +231,6 @@ export async function runChatToolLoop({
       if (toolName === "workspace_exec") {
         const execStartedMs = Date.now();
         const rawArgs = call.arguments && typeof call.arguments === "object" ? call.arguments : {};
-        // Single schema (buildTerminalToolSpec): commands[] only, no legacy
-        // singular `command` compatibility; unknown fields are rejected
-        // instead of silently dropped.
         const allowedKeys = call.forcedExplicit ? ["commands", "patch_blob_sha", "timeout_ms", "fileWrites", "source"] : ["commands", "patch_blob_sha", "timeout_ms"];
         const unknownKeys = Object.keys(rawArgs).filter((k) => !allowedKeys.includes(k));
         let fileWrites = rawArgs.fileWrites === undefined ? null : validateExplicitFileWrites(rawArgs.fileWrites);
@@ -319,9 +311,10 @@ export async function runChatToolLoop({
       }
 
       const normalizedArgs = normalizePrArgs(toolName, call.arguments, repo);
-      // Signed blob tools are bound to this conversation's repo so the
-      // approved {user, task, repo} scope always aligns at execution.
-      if (toolName.startsWith("blob_upload_")) normalizedArgs.repo = repo;
+      // Invariant 1: repo is a server fact. Model-supplied repo is
+      // overwritten with this conversation's repo on every call whose
+      // schema accepts one, so card, scope and execution always agree.
+      if (spec.inputSchema?.properties?.repo) normalizedArgs.repo = repo;
       if (spec.access === "write_gated" && writeFragments.length) {
         // One approval gate per round: the workspace write batch already
         // collected wins this round; the MCP write is told to come back
@@ -344,14 +337,17 @@ export async function runChatToolLoop({
           ? resolveWriteBranch({ boundBranch, taskId: targetTask.taskId })
           : (boundBranch && boundBranch !== "main" && isValidBranchName(boundBranch) ? boundBranch : null);
         if (fileWrite) normalizedArgs.branch = mcpBranch;
+        const cardWrites0 = mcpCardWrites(normalizedArgs);
+        const approvalBinding = await buildApprovalBinding({ commands: [toolName, mcpBranch || ""], fileWrites: cardWrites0 });
         const pendingAction = buildPendingAction({
           actionType: "mcp_write_approval",
-          knownParams: { toolName, args: normalizedArgs, repo: normalizedArgs.repo || repo, prNumber: normalizedArgs.pr_number || null, branch: mcpBranch, toolCallId: callId },
+          knownParams: { toolName, args: normalizedArgs, repo, prNumber: normalizedArgs.pr_number || null, branch: mcpBranch, toolCallId: callId, approvalBinding },
           missingSlots: ["approval"],
           question: "请通过批准卡片确认是否执行该写操作。",
         });
-        const cardWrites = mcpCardWrites(normalizedArgs);
-        const approvalCard = buildApprovalCard({ pendingAction, toolName, args: normalizedArgs, repo: normalizedArgs.repo || repo, branch: mcpBranch, highImpact: spec.highImpact, fileWrites: cardWrites, fileWritePreviews: await buildFileWritePreviews(cardWrites, env) });
+        const cardWrites = cardWrites0;
+        const instructionWrite = batchTouchesInstructionFiles({ fileWrites: cardWrites });
+        const approvalCard = buildApprovalCard({ pendingAction, toolName, args: normalizedArgs, repo, branch: mcpBranch, highImpact: Boolean(spec.highImpact || instructionWrite), fileWrites: cardWrites, fileWritePreviews: await buildFileWritePreviews(cardWrites, env), approvalBinding });
         pendingAction.highImpact = approvalCard.highImpact;
         pendingAction.approvalCard = approvalCard;
         executedCalls.push({ toolCallId: callId, tool: toolName, args: normalizedArgs, ok: false, access: "write_gated", awaitingApproval: true, modelMs });

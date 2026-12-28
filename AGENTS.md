@@ -1,3 +1,5 @@
+> **铁律优先**：先读 [docs/INVARIANTS.md](docs/INVARIANTS.md)。任何实现与铁律冲突，以铁律为准改实现；验收未满足铁律不许报完成、不许叫用户复测。
+
 # Mandatory V2 Rules
 1. Add capabilities as one complete vertical slice; do not create duplicate paths or competing sources of truth.
 2. Replacement means deletion. Remove superseded functions and paths in the same PR; no compatibility layer. List removed functions and exact line counts.

@@ -10,6 +10,7 @@ import { resolveWriteBranch } from "./branch-fallback.mjs";
 import { upsertTurnMessage } from "./turn-messages.mjs";
 import { verifyApprovalBinding } from "./approval-binding.mjs";
 import { resolveApprovalCard } from "./approval-card.mjs";
+import { mcpCardWrites } from "./write-batch.mjs";
 
 export async function decideTaskApproval(id, request, url, env, user, options = {}) {
   const r = await owned(id, url, env, user, "task:approve");
@@ -95,6 +96,21 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
   }
 
   if (pendingAction.actionType === "mcp_write_approval") {
+    // Invariant 3: MCP writes are approval-bound too. Legacy cards
+    // without a binding still execute (issued before this gate); bound
+    // cards re-verify tool/branch/content hash before execution.
+    const boundBinding = pendingAction.knownParams?.approvalBinding || baseCard?.approvalBinding;
+    if (boundBinding) {
+      const kp = pendingAction.knownParams || {};
+      const check = await verifyApprovalBinding(boundBinding, {
+        commands: [kp.toolName || "", kp.branch || ""], fileWrites: mcpCardWrites(kp.args || {}),
+      });
+      if (!check.ok) {
+        const reply = "批准的内容和现在要执行的不一致（" + check.reasons.join("；") + "），整批已拒绝、没有执行。请重新发起，核对新审批卡后再批准。";
+        const saved = await persistDecision({ reply, kind: "chat", pendingAction: null });
+        return json({ kind: "chat", ok: false, execStatus: 409, decision: "approve", reply, approvalCard: resolveApprovalCard(baseCard, "void"), pendingAction: null, pendingActionCleared: true, threadId: saved.taskId, repo: saved.repo, task: saved, hasEvents: false });
+      }
+    }
     return executeApprovedMcpWrite({
       env,
       user,
