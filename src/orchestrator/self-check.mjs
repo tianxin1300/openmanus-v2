@@ -206,7 +206,7 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
     const data = await runOld({ branch, modelPath, suffix });
     const kp = data?.pendingAction?.knownParams || {};
     const okCard = data?.kind === "clarify" && data?.approvalCard && kp.branch === branch
-      && Array.isArray(kp.commands) && kp.commands.includes("git status")
+      && Array.isArray(kp.commands) && kp.commands.some((c) => /^git status\b/.test(String(c)))
       && kp.fileWrites?.[0]?.path === modelPath;
     if (okCard) modelCard = { commands: kp.commands, fileWrites: kp.fileWrites, branch: kp.branch };
     record("old_conversation_model_write_batch", okCard, {

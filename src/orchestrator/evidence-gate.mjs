@@ -406,7 +406,13 @@ export function evaluateClaimAgainstEvidence(reply, evidence) {
 
   let firstReadMismatch = null;
   let firstMissingReadOutcome = null;
+  // Read-grounded description: a summary of file contents the model
+  // actually read this turn ("PR #113 已合并" inside a docs summary)
+  // is description, not a claim that this turn performed the write.
+  // First-person mutation claims still require write evidence.
+  const fileReadGrounded = finishedReads.some((r) => ["get_file", "get_file_range", "list_directory", "read_file"].includes(r.tool));
   const unverifiedClaims = claims.filter((claim) => {
+    if (!claim.firstPerson && fileReadGrounded && verifiedWrites.length === 0) return false;
     if (verifiedWrites.some((w) => writeMatchesClaim(w, claim))) return false;
     const readVerdict = evaluateReadOutcomeForClaim(finishedReads, claim);
     if (readVerdict.grounded) return false;

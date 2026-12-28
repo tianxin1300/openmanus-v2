@@ -128,3 +128,16 @@ test("铁律四/七 terminal copy: state conflict and unknown errors give next s
   const empty = humanizeToolError("");
   assert.doesNotMatch(empty.humanMessage, /审计记录|失败步骤/);
 });
+
+test("铁律四 read-grounded docs summary is description, first-person write claim still blocked", async () => {
+  const { evaluateClaimAgainstEvidence, summarizeExecutionEvidence } = await import("../../src/orchestrator/evidence-gate.mjs");
+  const events = [
+    { type: "tool.call.finished", data: { tool: "list_directory", toolCallId: "tc-1", ok: true, args: { repo: REPO, path: "docs" } } },
+    { type: "tool.call.finished", data: { tool: "get_file", toolCallId: "tc-2", ok: true, args: { repo: REPO, path: "docs/INVARIANTS.md" } } },
+  ];
+  const evidence = summarizeExecutionEvidence(events);
+  const summary = evaluateClaimAgainstEvidence("汇总：PR #113 已合并，旧分支已删除，部署已完成。", evidence);
+  assert.equal(summary.blocked, false, JSON.stringify(summary));
+  const claim = evaluateClaimAgainstEvidence("我已删除旧分支并完成部署。", evidence);
+  assert.equal(claim.blocked, true, "first-person mutation without write evidence stays blocked");
+});
