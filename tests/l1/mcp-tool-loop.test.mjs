@@ -101,8 +101,8 @@ test("assistant.delta tokens coalesce without backpressure and flush in order be
     persist: async ({ reply }) => ({ ...thread, reply }),
     listSpecs: async () => SAMPLE_SPECS,
   });
-  assert.equal(response.status, 200);
-  assert.equal((await response.json()).reply, "你好");
+  assert.equal(response.httpStatus, 200);
+  assert.equal(response.reply, "你好");
   assert.deepEqual(observed, [[]], "tokens are not persisted one-by-one on the model path");
   const deltas = (await listTaskEvents(env, thread, 0)).events.filter((event) => event.type === "assistant.delta");
   assert.equal(deltas.map((event) => event.data.text).join(""), "你好");
@@ -208,8 +208,8 @@ test("runChatToolLoop treats workspace_exec failure as terminal without retrying
       return { ok: false, status: "failed", error: "github_mcp_tool_error:request_id_mismatch", logs: ["github_mcp_tool_error:request_id_mismatch"] };
     },
   });
-  const body = await res.json();
-  assert.equal(res.status, 200);
+  const body = res; // structured step result
+  assert.equal(res.httpStatus, 200);
   assert.equal(modelRounds, 1);
   assert.equal(execCalls, 1);
   assert.match(body.reply, /这条命令没跑成功/);
@@ -238,8 +238,8 @@ test("runChatToolLoop lets the model summarize successful read-only workspace_ex
     listSpecs: async () => SAMPLE_SPECS,
     executeWorkspace: async () => ({ ok: true, status: "completed", logs: ["working tree clean"], branch: "main" }),
   });
-  const body = await res.json();
-  assert.equal(res.status, 200);
+  const body = res;
+  assert.equal(res.httpStatus, 200);
   assert.equal(modelRounds, 2);
   assert.equal(body.reply, "工作区是干净的，没有未提交的改动。");
   assert.doesNotMatch(body.reply, /命令已完成，输出：/);
@@ -256,8 +256,8 @@ test("runChatToolLoop surfaces honest failure when tools/list fails and logs too
     persist: async ({ reply }) => ({ ...thread, reply }),
     listSpecs: async () => { throw new Error("mcp_unreachable"); },
   });
-  assert.equal(res.status, 503);
-  const body = await res.json();
+  assert.equal(res.httpStatus, 503);
+  const body = res;
   assert.equal(body.toolsMounted, false);
   assert.equal(body.toolMountFailed, true);
   assert.match(body.reply, /未挂载|无法拉取/);
@@ -299,8 +299,8 @@ test("runChatToolLoop executes read tool closed loop and records events", async 
       return { content: [{ type: "text", text: JSON.stringify({ number: 90, state: "open", merged: false, title: "Test PR 90" }) }] };
     },
   });
-  const body = await res.json();
-  assert.equal(res.status, 200);
+  const body = res;
+  assert.equal(res.httpStatus, 200);
   assert.equal(body.toolsMounted, true);
   assert.match(body.reply, /PR #90/);
   assert.equal(body.toolCalls.length, 1);
@@ -326,7 +326,7 @@ test("runChatToolLoop blocks fake write claim without execution evidence", async
     persist: async ({ reply }) => ({ ...thread, reply }),
     listSpecs: async () => SAMPLE_SPECS,
   });
-  const body = await res.json();
+  const body = res;
   assert.doesNotMatch(body.reply, /服务端拦截|write_file/);
   assert.match(body.reply, /还没真正执行/);
 });
@@ -343,7 +343,7 @@ test("write gate intercepts close_pr, then approved write runs readback verifica
     listSpecs: async () => SAMPLE_SPECS,
     callTool: async () => { throw new Error("must_not_execute_before_approval"); },
   });
-  const firstBody = await first.json();
+  const firstBody = first;
   assert.equal(firstBody.pendingAction.actionType, "mcp_write_approval");
   assert.equal(firstBody.awaitingToolApproval, true);
   assert.equal(firstBody.approvalCard?.status, "pending");
@@ -452,7 +452,7 @@ test("runChatToolLoop preserves tool cache state while emitting mount diagnostic
     persist: async ({ reply }) => ({ ...thread, reply }),
     listSpecs: async () => [...SAMPLE_SPECS, SAMPLE_SPECS[0]],
   });
-  const body = await res.json();
+  const body = res;
   assert.equal(body.toolCache.status, "miss");
   assert.equal(body.hasEvents, true);
   const events = await listTaskEvents(env, thread, 0);
@@ -476,7 +476,7 @@ test("runChatToolLoop suppresses mount events on tool cache hits", async () => {
     persist: async ({ reply }) => ({ ...thread, reply }),
     listSpecs: async () => SAMPLE_SPECS,
   });
-  const body = await res.json();
+  const body = res;
   assert.equal(body.toolCache.status, "hit");
   assert.equal(body.hasEvents, false);
   const events = await listTaskEvents(env, thread, 0);

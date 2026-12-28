@@ -9,6 +9,7 @@ import { listKeyBindings } from "../../src/orchestrator/settings.mjs";
 import { computeDiffRows, buildDiffChunks, countRowStats, summarizeDiffFiles } from "../../frontend/js/diff-core.mjs";
 import { shortModelName, fileTypeLabel } from "../../frontend/js/icons.mjs";
 import { clearTurnCaches } from "../../src/shared/turn-budget.mjs";
+import { settleQueuedChat } from "../helpers/queued-chat.mjs";
 
 const b64u = (v) => Buffer.from(typeof v === "string" ? v : JSON.stringify(v)).toString("base64url");
 
@@ -112,7 +113,7 @@ test("semantic routing: plain chat Q&A returns pure text with no branch, task, o
     assert.equal(data.kind, "chat");
     assert.equal(data.taskId, undefined);
     assert.equal(data.pr, undefined);
-    assert.deepEqual(mcpCalls.map((c) => c.method), ["tools/list"]);
+    assert.deepEqual(mcpCalls.map((c) => c.method), [], "ordinary chat mounts no tools (invariant 9)");
   } finally {
     restore();
   }
@@ -140,7 +141,7 @@ test("single agent loop: ambiguous request gets contextual reply in 1 model call
     assert.match(data.reply, /分析|修改/);
     assert.equal(modelCalls, 1, "single agent loop calls model directly without separate classifier round");
     assert.equal(data.taskId, undefined);
-    assert.deepEqual(mcpCalls.map((c) => c.method), ["tools/list"]);
+    assert.deepEqual(mcpCalls.map((c) => c.method), [], "ordinary chat mounts no tools (invariant 9)");
   } finally {
     restore();
   }
@@ -167,8 +168,10 @@ test("single agent loop: explicit change request mounts tools and enters model l
       headers: { "content-type": "application/json", "Cf-Access-Jwt-Assertion": access.jwt },
       body: JSON.stringify({ message: "在 docs/guide.md 新增一行说明", repo: "tianxin1300/openmanus-v2", conversationId: "chat-00000000-0000-4000-8000-000000000415", threadId: "chat-00000000-0000-4000-8000-000000000415", turnId: "00000000-0000-4000-8000-000000000415" }),
     }), env);
-    assert.equal(res.status, 200, await res.clone().text());
-    const data = await res.json();
+    assert.equal(res.status, 202, "task turn enqueues; alarm step runs the loop");
+    const settled = await settleQueuedChat(env, res);
+    assert.equal(settled.status, 200);
+    const data = await settled.json();
     assert.equal(data.kind, "chat");
     assert.equal(data.toolsMounted, true);
     assert.equal(sawTools, true);

@@ -91,7 +91,7 @@ test("铁律九 普通对话不挂工具：你好零工具，任务意图才挂"
     listSpecs: async () => [{ name: "create_file", description: "x", inputSchema: { type: "object", properties: { repo: { type: "string" } } } }],
   });
   assert.deepEqual(seenTools, [], "ordinary chat mounts no tools");
-  const body = await res.json();
+  const body = res; // structured step result
   assert.equal(body.reply, "你好！");
   assert.equal(body.hasToolCalls, false);
 });

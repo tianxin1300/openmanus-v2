@@ -5,7 +5,9 @@ import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { AuditRecord } from "../../src/audit/audit-record.mjs";
 import { createTaskRecord, getTaskRecord } from "../../src/workflow/task-store.mjs";
 import { handleChatTurn } from "../../src/orchestrator/chat-turn.mjs";
-import { handleChat } from "../../src/orchestrator/entry.mjs";
+import { handleChat as handleChatEntry } from "../../src/orchestrator/entry.mjs";
+import { settleQueuedChat } from "../helpers/queued-chat.mjs";
+const handleChat = async (req, env, ...rest) => settleQueuedChat(env, await handleChatEntry(req, env, ...rest));
 import { humanizeToolError } from "../../src/orchestrator/humanize-error.mjs";
 import { clearProviderNegativeCache } from "../../src/providers/router.mjs";
 import { dedupeMessages, upsertMessageElement, setQueuedStatus, clearQueuedStatus } from "../../frontend/js/messages.mjs";
@@ -85,7 +87,7 @@ test("provider all unavailable: reply and persisted copy are the same human sent
   assert.equal(assistants.length, 1);
   assert.equal(assistants[0].content, body.reply);
   assert.equal(record.messages.filter((m) => m.turnId === TURN_ID && m.role === "user").length, 1);
-  assert.equal(record.lastTurnStatus, "failed");
+  assert.equal(record.chatTurn.state, "failed");
 });
 
 test("humanize: attemptCount=0 invents no retry count; Chinese-wrapped raw codes never pass through", () => {
@@ -153,7 +155,7 @@ test("missing/invalid turnId is a human 400; pending same turnId is 202 queued w
     status: "CHAT", version: 1, instruction: "你好",
     messages: [{ role: "user", content: "你好", at: now, turnId: TURN_ID, deliveryState: "pending" }],
     attachments: [], steps: [], diff: [], branch: null, pr: null, error: null,
-    lastTurnId: TURN_ID, lastTurnStatus: "pending", createdAt: now, updatedAt: now,
+    lastTurnId: TURN_ID, chatTurn: { turnId: TURN_ID, state: "queued", mode: "chat", steps: [] }, createdAt: now, updatedAt: now,
   });
   let modelCalls = 0;
   const queued = await withFetch(async () => { modelCalls += 1; throw new Error("must not call model"); },

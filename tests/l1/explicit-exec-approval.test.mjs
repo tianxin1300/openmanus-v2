@@ -4,7 +4,11 @@ import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs"
 import { TaskRecord, assignMessageSeq } from "../../src/workflow/task-record.mjs";
 import { AuditRecord } from "../../src/audit/audit-record.mjs";
 import { createTaskRecord, taskRecordStub } from "../../src/workflow/task-store.mjs";
-import { handleChat } from "../../src/orchestrator/entry.mjs";
+import { handleChat as handleChatEntry } from "../../src/orchestrator/entry.mjs";
+import { settleQueuedChat } from "../helpers/queued-chat.mjs";
+// Task turns enqueue (202 queued_task); settle drives the alarm step
+// to the terminal/awaiting result these assertions were written for.
+const handleChat = async (req, env, ...rest) => settleQueuedChat(env, await handleChatEntry(req, env, ...rest));
 import { decideTaskApproval } from "../../src/orchestrator/approval-decision.mjs";
 import { parseExplicitExecIntent } from "../../src/orchestrator/explicit-exec-intent.mjs";
 import { OpenAICompatibleProvider } from "../../src/providers/openai-compatible.mjs";
@@ -304,7 +308,7 @@ test("direct_main_write is not mounted to chat; singular command argument is rej
     text: "",
     tool_calls: [{ id: "tc-legacy", name: "workspace_exec", arguments: { command: "git branch" } }],
   }));
-  const res = await handleChat(chatReq("看看", { threadId: task.taskId, turnId: "dddddddd-dddd-4ddd-8ddd-ddddddddddd1" }), env, USER, {
+  const res = await handleChat(chatReq("看看分支", { threadId: task.taskId, turnId: "dddddddd-dddd-4ddd-8ddd-ddddddddddd1" }), env, USER, {
     provider,
     listSpecs: async () => SPECS,
     callTool: async () => mcpResult([]),

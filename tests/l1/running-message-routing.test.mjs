@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { createTaskRecord, getTaskRecord, taskRecordStub } from "../../src/workflow/task-store.mjs";
-import { handleRunningTaskMessage } from "../../src/orchestrator/running-message.mjs";
+import { handleRunningTaskMessage as handleRunningEntry } from "../../src/orchestrator/running-message.mjs";
+import { settleQueuedChat } from "../helpers/queued-chat.mjs";
+const handleRunningTaskMessage = async (body, env, ...rest) => settleQueuedChat(env, await handleRunningEntry(body, env, ...rest));
 
 const REPO = "tianxin1300/openmanus-v2";
 const USER = { userId: "user-1", actorId: "user-1", actorType: "user", authnMethod: "cloudflare-access" };
@@ -182,7 +184,7 @@ test("confirmed command handler delegates to the shared workspace executor and r
   const source = await readFile(new URL("../../src/orchestrator/running-message.mjs", import.meta.url), "utf8");
   const executor = await readFile(new URL("../../src/orchestrator/command-execution.mjs", import.meta.url), "utf8");
   assert.match(source, /executeConfirmedCommand/);
-  assert.match(source, /runChatToolLoop/);
+  assert.match(source, /enqueueChatTurn/); // task turns enqueue; alarm advances the loop
   assert.doesNotMatch(source, /looksLikePastedCommand/);
   assert.doesNotMatch(source, /buildCommandConfirmationQuestion/);
   assert.match(executor, /executeWorkspace = executeWorkspaceTool/);

@@ -51,7 +51,7 @@ test("hydrate freezes old turns: duration pinned to last event, never grows with
 
   // Task summary (cumulative diff / fresh updatedAt) must not unfreeze
   // or extend a historical row, nor hang diffStats on it.
-  applyTaskSummary(turn1, { status: "CHAT", lastTurnStatus: "complete", updatedAt: iso(Date.now()), additions: 999, deletions: 1 });
+  applyTaskSummary(turn1, { status: "CHAT", chatTurnState: "done", updatedAt: iso(Date.now()), additions: 999, deletions: 1 });
   assert.equal(turn1.frozen, true);
   assert.equal(turn1.finishedAt, iso(T0 + 40000));
   assert.equal(turn1.diffStats, null, "diffStats only hangs on the current turn");
@@ -113,7 +113,7 @@ test("replayed turn-less old events never pollute the new turn's timer", () => {
   ws.hydrate("chat-replay", oldEvents, [], { repo: "o/r" });
   const sendAt = Date.now();
   ws.resetTurn("chat-replay", { turnId: "turn-new", startedAt: sendAt });
-  ws.track({ taskId: "chat-replay", repo: "o/r", status: "RUNNING", lastTurnStatus: "running", turnId: "turn-new" }, { subscribe: false });
+  ws.track({ taskId: "chat-replay", repo: "o/r", status: "RUNNING", chatTurnState: "executing", turnId: "turn-new" }, { subscribe: false });
   // Full-log replay after the send (the old after=0 path): seq dedupe
   // drops the originals, and even a fresh-seq copy of an old turn-less
   // event routes to legacy, not into the live turn.

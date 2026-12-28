@@ -4,7 +4,9 @@ import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs"
 import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { createTaskRecord, taskRecordStub } from "../../src/workflow/task-store.mjs";
 import { inferApprovalDecision } from "../../src/orchestrator/running-semantic-router.mjs";
-import { handleRunningTaskMessage } from "../../src/orchestrator/running-message.mjs";
+import { handleRunningTaskMessage as handleRunningEntry } from "../../src/orchestrator/running-message.mjs";
+import { settleQueuedChat } from "../helpers/queued-chat.mjs";
+const handleRunningTaskMessage = async (body, env, ...rest) => settleQueuedChat(env, await handleRunningEntry(body, env, ...rest));
 
 async function listTaskEvents(env, task, after = 0) {
   const r = await taskRecordStub(env, task.userId, task.repo, task.taskId).fetch("https://task-record/events?after=" + after);

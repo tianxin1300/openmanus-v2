@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { handleChat, startTask } from "../../src/orchestrator/entry.mjs";
+import { handleChat as handleChatEntry, startTask } from "../../src/orchestrator/entry.mjs";
+import { settleQueuedChat } from "../helpers/queued-chat.mjs";
+const handleChat = async (req, env, ...rest) => settleQueuedChat(env, await handleChatEntry(req, env, ...rest));
 import { executeCodeTask } from "../../src/orchestrator/runner.mjs";
 import { humanizeToolError } from "../../src/orchestrator/humanize-error.mjs";
 import { applyWorkspaceChanges } from "../../src/workspace/file-ops.mjs";
@@ -170,7 +172,7 @@ test("chat command confirmation handler uses workspace_exec and the production d
   const principal = await readFile(new URL("../../src/orchestrator/principal.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(principal, /workspace:exec/);
   assert.match(execution, /"workspace:exec"/);
-  assert.match(entry, /runChatToolLoop/);
+  assert.match(entry, /enqueueChatTurn/); // loop runs from the chat alarm, not the request
   assert.doesNotMatch(entry, /fast-lane/);
   assert.match(decision, /executeConfirmedCommand/);
   assert.match(execution, /executeWorkspace = executeWorkspaceTool/);
