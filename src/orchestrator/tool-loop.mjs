@@ -15,7 +15,6 @@ import { isTaskLikeMessage } from "../providers/index.mjs";
 import { explicitFileAlreadyExists } from "./explicit-write-batch.mjs";
 import { buildApprovalCard } from "./approval-card.mjs";
 import { batchTouchesInstructionFiles, buildApprovalBinding, buildFileWritePreviews } from "./approval-binding.mjs";
-import { json } from "../shared/http.mjs";
 import { emitThreadEvents, extractReadOutcome, extractTargetMeta, safeAudit, summarizePrResult, prObjectFromReadback, runReadOnlyWorkspaceExec } from "./tool-loop-helpers.mjs";
 import { getLatestEventSeq, enforceExecutionEvidence } from "./evidence-gate.mjs";
 import { raceWithCancel } from "./cancel-race.mjs";
@@ -26,39 +25,25 @@ import { humanizeToolError, isProviderError } from "./humanize-error.mjs";
 import { upsertTurnMessage } from "./turn-messages.mjs";
 export { emitThreadEvents };
 const MAX_TOOL_ROUNDS = 6;
-export function shouldMountChatTools() {
-  return true;
-}
+export function shouldMountChatTools() { return true; }
+// Persistent step engine: resume carries a previous step's durable state;
+// maxRoundsThisStep bounds this invocation (alarm runner passes 1).
 export async function runChatToolLoop({
-  env,
-  user,
-  repo,
-  chatTask,
-  canonicalThread,
-  provider,
-  message,
-  explicitMessage = null,
-  historyMsgs = [],
-  continuityBlock = "",
-  boundBranch = null,
-  boundPayload = {},
-  persist,
-  listSpecs,
-  callTool = callGithubMcpTool,
-  executeWorkspace = executeWorkspaceTool,
-  runnerDispatch = null,
-  turnId = null,
+  env, user, repo, chatTask, canonicalThread, provider, message, explicitMessage = null,
+  historyMsgs = [], continuityBlock = "", boundBranch = null, boundPayload = {}, persist,
+  listSpecs, callTool = callGithubMcpTool, executeWorkspace = executeWorkspaceTool,
+  runnerDispatch = null, turnId = null, resume = null, maxRoundsThisStep = Infinity,
 }) {
   const targetTask = canonicalThread || chatTask;
   const abortController = new AbortController(); let cancelled = false;
   const checkCancelled = async () => {
     if (cancelled) return true;
     if (!targetTask?.taskId || !env?.TASKS || !repo) return false; const fresh = await getTaskRecord(env, user.userId, repo, targetTask.taskId).catch(() => null);
-    if (fresh?.status === "CANCELLED") { cancelled = true; abortController.abort(); }
+    if (fresh?.status === "CANCELLED" || (fresh?.chatTurn?.state === "cancelled" && fresh.chatTurn.turnId === turnId)) { cancelled = true; abortController.abort(); }
     return cancelled;
   };
   const raceCancel = (promise) => raceWithCancel(promise, checkCancelled);
-  const turnStartedMs = Date.now();
+  const turnStartedMs = Number(resume?.turnStartedMs) || Date.now();
   const timing = { mountMs: 0, modelMs: [], toolMs: 0 };
   const explicitExec = parseExplicitExecIntent(explicitMessage || message);
   const mounted = explicitExec
@@ -71,7 +56,10 @@ export async function runChatToolLoop({
     ]);
     await safeAudit(env, targetTask, "mcp.tools.mount_failed", { error: mounted.error });
     const saved = await persist({ reply: mounted.message, kind: "chat", thread: canonicalThread, modelUsed: null, pendingAction: null });
-    return json({
+    return {
+      outcome: "failed", httpStatus: 503, approvalCard: null, pendingAction: null, toolCalls: [],
+      state: { messages: resume?.messages || [], executedCalls: resume?.executedCalls || [], round: resume?.round || 0, generatedFiles: resume?.generatedFiles || [], turnStartedMs },
+      step: { round: resume?.round || 0, state: "failed", model: null, toolCalls: [], result: mounted.message, errorClass: mounted.error, durationMs: Date.now() - turnStartedMs, at: new Date().toISOString() },
       kind: "chat",
       error: mounted.error,
       message: mounted.message,
@@ -82,7 +70,7 @@ export async function runChatToolLoop({
       modelUsed: null,
       ...boundPayload,
       ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
-    }, 503);
+    };
   }
   const toolCache = env.TURN_METRICS?.toolListCache || { status: "unknown" }, allTools = [...mounted.tools, buildTerminalToolSpec()];
   const writeBatchIntent = hasWriteBatchIntent(explicitMessage || message);
@@ -100,15 +88,16 @@ export async function runChatToolLoop({
     "规则：1.闲聊/通用问答直接答，不调工具。2.查 PR/分支/文件/Issue/CI 直接调工具取真实数据，勿编造。3.用户明确要求执行某条命令时（如直接发 git branch，或说执行/运行某命令），必须在本轮真实调用 workspace_exec 执行原命令，即使之前执行过、历史里有结果也必须重新执行，严禁凭记忆或历史结果作答；这条优先于 direct 工具偏好。4.非明确命令的只读查询优先用 direct 工具（list_branches/get_branch/list_commits/get_commit/compare_commits/list_directory/get_file_range 等）；direct 覆盖不了（如 git status、grep、测试）才用 workspace_exec 只读命令，无需批准。同一轮模型调用内不要重复发相同只读调用；跨轮重复请求必须重新真实执行。5.写操作/部署/变更命令、以及带 patch_blob_sha 的 workspace_exec，直接调工具触发批准卡片（卡面展示全部命令），未经批准与执行结果勿称已完成。6.写批必须一次 workspace_exec 调用把全部命令放进 commands 数组（例如建目录、写文件、git status 一次给全），严禁拆成多次调用逐条发，严禁在一条命令里用 &&、管道或重定向连接；每条命令是数组里的一个元素。服务端会把同轮拆碎的写调用合并成一张卡，但不要依赖合并。7.写批分支由服务端自动确定（已绑定分支或自动建任务分支，卡面会显示），不要问用户要不要建分支、不要在 main 上写；批准执行后汇报实际分支和 commit SHA。8.仅存在真歧义时简短自然追问，不用菜单话术。",
     continuityBlock ? "\n上下文：\n" + continuityBlock : "",
   ].filter(Boolean).join("\n");
-  const messages = [
+  const freshTurn = !resume?.messages?.length;
+  const messages = freshTurn ? [
     { role: "system", content: sysPrompt },
     ...historyMsgs,
     { role: "user", content: message },
-  ];
-  const turnStartSeq = await getLatestEventSeq(env, targetTask);
-  const executedCalls = [], generatedFiles = [];
+  ] : [...resume.messages];
+  const turnStartSeq = Number.isSafeInteger(resume?.turnStartSeq) ? resume.turnStartSeq : await getLatestEventSeq(env, targetTask);
+  const executedCalls = [...(resume?.executedCalls || [])], generatedFiles = [...(resume?.generatedFiles || [])];
   const deltaQueue = createDeltaQueue({ emit: (events) => emitThreadEvents(env, targetTask, events), turnId });
-  const narration = explicitExec ? explicitNarration(explicitExec.commands, explicitExec.fileWrites) : "";
+  const narration = resume?.narration ?? (explicitExec ? explicitNarration(explicitExec.commands, explicitExec.fileWrites) : "");
   let explicitCall = null;
   if (explicitExec) {
     explicitCall = {
@@ -117,13 +106,13 @@ export async function runChatToolLoop({
       arguments: { commands: explicitExec.commands, ...(explicitExec.fileWrites ? { fileWrites: explicitExec.fileWrites, source: explicitExec.source } : {}) },
       forcedExplicit: true,
     };
-    if (explicitExec.fileWrites?.length && await explicitFileAlreadyExists({ env, user, repo, task: targetTask, branch: boundBranch && boundBranch !== "main" ? boundBranch : "main", fileWrites: explicitExec.fileWrites, callTool })) {
+    if (freshTurn && explicitExec.fileWrites?.length && await explicitFileAlreadyExists({ env, user, repo, task: targetTask, branch: boundBranch && boundBranch !== "main" ? boundBranch : "main", fileWrites: explicitExec.fileWrites, callTool })) {
       const reply = "文件 " + explicitExec.fileWrites[0].path + " 已经存在，我没有合成这批写操作，也没有改动仓库；换个新路径再发，或者直接说要怎么改这个已有文件。";
       const saved = await persist({ reply, kind: "chat", thread: canonicalThread, modelUsed: null, pendingAction: null });
-      return json({ kind: "chat", reply, toolsMounted: false, hasToolCalls: false, toolCalls: [], modelUsed: null, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
+      return { outcome: "done", httpStatus: 200, kind: "chat", reply, approvalCard: null, pendingAction: null, toolsMounted: false, hasToolCalls: false, toolCalls: [], modelUsed: null, state: { messages, executedCalls, round: 0, generatedFiles, turnStartedMs, narration, turnStartSeq }, step: { round: 0, state: "done", model: null, toolCalls: [], result: reply, durationMs: Date.now() - turnStartedMs, at: new Date().toISOString() }, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) };
     }
-    await deltaQueue.narrate(narration, 0);
-    await safeAudit(env, targetTask, "tool.call.forced_explicit", { tool_call_id: explicitCall.id, tool_name: "workspace_exec", commands: explicitExec.commands, ...(explicitExec.fileWrites ? { fileWrites: explicitExec.fileWrites.map((w) => ({ path: w.path, bytes: new TextEncoder().encode(w.content).length })), source: explicitExec.source } : {}) });
+    if (freshTurn) await deltaQueue.narrate(narration, 0);
+    if (freshTurn) await safeAudit(env, targetTask, "tool.call.forced_explicit", { tool_call_id: explicitCall.id, tool_name: "workspace_exec", commands: explicitExec.commands, ...(explicitExec.fileWrites ? { fileWrites: explicitExec.fileWrites.map((w) => ({ path: w.path, bytes: new TextEncoder().encode(w.content).length })), source: explicitExec.source } : {}) });
   }
   const augmentContent = (content, extra) => {
     try {
@@ -148,12 +137,19 @@ export async function runChatToolLoop({
     }
   };
   let finalReply = "";
-  let modelUsed = null;
-  let lastPrResult = null;
+  let modelUsed = resume?.modelUsed || null;
+  let lastPrResult = resume?.lastPrResult || null;
+  // Durable per-round step record + resume snapshot for the runner.
+  let curRound = resume?.round || 0, curToolCalls = [], curExecStart = executedCalls.length, curRoundStartedMs = Date.now();
+  const stateSnapshot = (nextRound) => ({ messages, executedCalls, round: nextRound, generatedFiles, turnStartedMs, modelUsed, lastPrResult, narration, turnStartSeq });
+  const stepRecord = (state, extra = {}) => ({ round: curRound, state, model: modelUsed, toolCalls: curToolCalls.map((c) => ({ id: c.id || "", name: c.name || "", arguments: c.arguments ?? null })), result: executedCalls.slice(curExecStart).map((c) => c.result || c.error || (c.awaitingApproval ? "awaiting_approval" : "")).filter(Boolean).join("\n").slice(0, 2000), ...(extra.errorClass ? { errorClass: extra.errorClass } : {}), durationMs: Date.now() - curRoundStartedMs, at: new Date().toISOString() });
   let evidenceMeta = null;
   let terminalFailure = null, terminalErrorCode = null, mountEventEmitted = false;
   const budgetMs = turnBudget(env);
-  for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
+  const startRound = Math.max(0, Number(resume?.round) || 0);
+  const endRound = Math.min(MAX_TOOL_ROUNDS, startRound + Math.max(1, maxRoundsThisStep));
+  for (let round = startRound; round < endRound; round += 1) {
+    curRound = round; curToolCalls = []; curExecStart = executedCalls.length; curRoundStartedMs = Date.now();
     if (await checkCancelled()) break; let detail;
     if (!explicitExec && Date.now() - turnStartedMs > budgetMs) { terminalFailure = budgetExceededReply(Date.now() - turnStartedMs, budgetMs); terminalErrorCode = "turn_budget_exceeded"; break; }
     if (taskIntent && !explicitExec) await emitTurnStage(emitThreadEvents, env, targetTask, "model_generating", turnStartedMs, budgetMs);
@@ -187,14 +183,17 @@ export async function runChatToolLoop({
         finalReply = fallbackReplyAfterTools({ executedCalls, narration }) + "\n\n" + humanizeToolError(err).humanMessage;
         break;
       }
+      err.chatStep = stepRecord("failed", { errorClass: err.code || err.message || "provider_error" });
+      err.chatState = stateSnapshot(round);
       throw err;
     }
-    // Narration/model text must be durable before any tool event of this round.
+    // Narration durable before this round's tool events.
     await deltaQueue.flush();
     const modelMs = Date.now() - modelStartedMs;
     timing.modelMs.push(modelMs);
     modelUsed = provider?.lastUsed || modelUsed || (detail?.provider ? { provider: detail.provider, model: detail.model } : null);
     let toolCalls = slimRound ? [] : ensureCallIds(detail?.tool_calls, { turnId: turnId || targetTask.taskId, round });
+    curToolCalls = toolCalls;
 
     if (!toolCalls.length) {
       const candidateReply = String(detail?.text || "").trim();
@@ -259,8 +258,7 @@ export async function runChatToolLoop({
           : !cmds.length && fileWrites ? { ok: true, commands: [], commandStrings: [] }
           : validateCommandBatch(cmds);
         if (!cmdCheck.ok) {
-          // Plain-language failure on the event itself: the summary row
-          // shows why, never a bare red dot with a machine code.
+          // Plain-language failure on the event itself.
           const humanError = commandPolicyHumanMessage(cmdCheck.reason, cmdCheck.blockedCommand || cmds[0] || "");
           await emitThreadEvents(env, targetTask, [
             { type: "tool.call.started", data: { toolCallId: callId, tool: toolName, commands: cmds, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } },
@@ -288,7 +286,6 @@ export async function runChatToolLoop({
               terminalFailure = "这条命令没跑成功：" + humanizeToolError(toolError, { repo }).humanMessage;
               break;
             }
-            // Let the model summarize tool output naturally instead of dumping raw stdout templates.
           } catch (err) {
             if (err instanceof Error && err.message === "task_cancelled") { cancelled = true; break; }
             const safeErr = redactAllSecrets(err instanceof Error ? err.message : String(err), env).slice(0, 240);
@@ -302,7 +299,7 @@ export async function runChatToolLoop({
           if (terminalFailure) break;
           continue;
         }
-        // Write fragment: merged into ONE card after the round (write-batch.mjs).
+        // Write fragment: merged into ONE card after the round.
         writeFragments.push({
           callId, commands: execCmds, patchBlobSha, fileWrites, source, timeoutMs,
           highImpact: batchHasDeploymentCommand(execCmds) || commandBatchNeedsImpactConfirmation(execCmds),
@@ -313,14 +310,10 @@ export async function runChatToolLoop({
       }
 
       const normalizedArgs = normalizePrArgs(toolName, call.arguments, repo);
-      // Invariant 1: repo is a server fact. Model-supplied repo is
-      // overwritten with this conversation's repo on every call whose
-      // schema accepts one, so card, scope and execution always agree.
+      // Invariant 1: repo is a server fact; model-supplied repo is overwritten.
       if (spec.inputSchema?.properties?.repo) normalizedArgs.repo = repo;
       if (spec.access === "write_gated" && writeFragments.length) {
-        // One approval gate per round: the workspace write batch already
-        // collected wins this round; the MCP write is told to come back
-        // next round instead of silently dropping either side.
+        // One approval gate per round; MCP write returns next round.
         const humanError = "本轮已有 workspace_exec 写批等待批准，写操作「" + toolName + "」没有执行；请在写批批准后的下一轮再发。";
         await emitThreadEvents(env, targetTask, [
           { type: "tool.call.started", data: { toolCallId: callId, tool: toolName } },
@@ -334,7 +327,7 @@ export async function runChatToolLoop({
       if (gateReject) continue;
       if (spec.access === "write_gated") {
         const fileWrite = /^(?:create_file|update_file|patch_file|delete_file|move_file|batch_patch|blob_upload_)/.test(toolName);
-        // Branch is server-generated; model-supplied branch overwritten.
+        // Branch is server-generated.
         const mcpBranch = fileWrite
           ? resolveWriteBranch({ boundBranch, taskId: targetTask.taskId })
           : (boundBranch && boundBranch !== "main" && isValidBranchName(boundBranch) ? boundBranch : null);
@@ -358,7 +351,8 @@ export async function runChatToolLoop({
         ]);
         await safeAudit(env, targetTask, "mcp.write.approval_requested", { toolName, repo: normalizedArgs.repo || repo, prNumber: normalizedArgs.pr_number || null });
         const saved = await persist({ reply: approvalCard.summary, kind: "clarify", thread: canonicalThread, modelUsed, pendingAction });
-        return json({
+        return {
+          outcome: "awaiting_approval", httpStatus: 200, state: stateSnapshot(round + 1), step: stepRecord("awaiting_approval"),
           kind: "clarify",
           reply: approvalCard.summary,
           question: approvalCard.summary,
@@ -374,7 +368,7 @@ export async function runChatToolLoop({
           modelUsed,
           ...boundPayload,
           ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
-        });
+        };
       }
 
       // Read-only MCP tool execution with full event stream trail.
@@ -419,6 +413,7 @@ export async function runChatToolLoop({
     timing.toolMs += Date.now() - toolStartedMs;
     if (writeFragments.length && blockedWriteCommands.length && !cancelled) {
       await rejectBlockedWriteBatch({ fragments: writeFragments, blocked: blockedWriteCommands, executedCalls, messages, emitThreadEvents, env, targetTask });
+      if (round + 1 >= endRound && round + 1 < MAX_TOOL_ROUNDS) return { outcome: "suspended", httpStatus: 202, kind: "chat", reply: "", approvalCard: null, pendingAction: null, modelUsed, toolCalls: executedCalls, toolsMounted: true, toolCount: allTools.length, toolCache, hasToolCalls: true, routeLane: "task", state: stateSnapshot(round + 1), step: stepRecord("tool_call"), ...boundPayload };
       continue;
     }
     if (writeFragments.length && !cancelled && !terminalFailure) {
@@ -428,12 +423,16 @@ export async function runChatToolLoop({
         executedCalls, messages, persist, emitThreadEvents, modelUsed, boundPayload,
         timing, turnStartedMs, toolCount: allTools.length, toolCache,
       });
-      if (batchResponse) return batchResponse;
+      if (batchResponse) return { ...batchResponse, httpStatus: 200, state: stateSnapshot(round + 1), step: stepRecord("awaiting_approval") };
+      if (round + 1 >= endRound && round + 1 < MAX_TOOL_ROUNDS) return { outcome: "suspended", httpStatus: 202, kind: "chat", reply: "", approvalCard: null, pendingAction: null, modelUsed, toolCalls: executedCalls, toolsMounted: true, toolCount: allTools.length, toolCache, hasToolCalls: true, routeLane: "task", state: stateSnapshot(round + 1), step: stepRecord("tool_call"), ...boundPayload };
       continue;
     }
     if (cancelled || finalReply) break; if (terminalFailure) {
       finalReply = narration ? narration + "\n\n" + terminalFailure : terminalFailure;
       break;
+    }
+    if (round + 1 >= endRound && round + 1 < MAX_TOOL_ROUNDS) {
+      return { outcome: "suspended", httpStatus: 202, kind: "chat", reply: "", approvalCard: null, pendingAction: null, modelUsed, toolCalls: executedCalls, toolsMounted: true, toolCount: allTools.length, toolCache, hasToolCalls: Boolean(executedCalls.length), routeLane: "task", generatedFiles, state: stateSnapshot(round + 1), step: stepRecord(curToolCalls.length ? "tool_call" : "model_turn"), ...boundPayload };
     }
   }
   await deltaQueue.flush();
@@ -450,7 +449,7 @@ export async function runChatToolLoop({
       try { const fresh = await getTaskRecord(env, user.userId, repo, targetTask.taskId).catch(() => null); if (fresh) saved = await updateTaskRecord(env, fresh, "CANCELLED", { messages: upsertTurnMessage(fresh.messages || [], { role: "assistant", content: reply, ...(turnId ? { turnId } : {}), at: new Date().toISOString() }), pendingAction: null }); }
       catch { /* record already terminal; the cancel itself is persisted */ }
     }
-    return json({ kind: "chat", cancelled: true,
+    return { outcome: "cancelled", httpStatus: 200, approvalCard: null, pendingAction: null, state: stateSnapshot(curRound + 1), step: stepRecord("cancelled", { errorClass: "task_cancelled" }), kind: "chat", cancelled: true,
       reply,
       toolsMounted: true,
       toolCount: allTools.length,
@@ -458,7 +457,7 @@ export async function runChatToolLoop({
       modelUsed,
       ...boundPayload,
       ...(saved ? { threadId: saved.taskId, threadStatus: saved.status || "CANCELLED", repo: saved.repo, task: saved, hasEvents: true } : {}),
-    });
+    };
   }
 
   if (!finalReply) {
@@ -477,7 +476,9 @@ export async function runChatToolLoop({
     pendingAction: null,
     ...(nextBoundPr ? { boundPr: nextBoundPr } : {}),
   });
-  return json({
+  return {
+    outcome: terminalErrorCode ? "failed" : "done", httpStatus: 200, approvalCard: null, pendingAction: null,
+    state: stateSnapshot(curRound + 1), step: stepRecord(terminalErrorCode ? "failed" : "done", terminalErrorCode ? { errorClass: terminalErrorCode } : {}),
     kind: "chat",
     ...(terminalErrorCode ? { error: terminalErrorCode, retryable: true } : {}),
     reply: finalReply,
@@ -493,7 +494,7 @@ export async function runChatToolLoop({
     hasToolCalls: Boolean(executedCalls.length),
     ...(generatedFiles.length ? { generatedFiles } : {}),
     ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: Boolean(executedCalls.length) } : {}),
-  });
+  };
 }
 
 export { executeApprovedMcpWrite } from "./tool-loop-write.mjs";

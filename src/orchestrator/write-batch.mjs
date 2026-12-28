@@ -1,5 +1,4 @@
 import { redactAllSecrets } from "../providers/keys.mjs";
-import { json } from "../shared/http.mjs";
 import { buildPendingAction } from "./pending-action.mjs";
 import { buildApprovalCard } from "./approval-card.mjs";
 import { batchHasDeploymentCommand } from "./command-confirmation.mjs";
@@ -142,7 +141,8 @@ export async function resolveWriteBatchRound({
     data: { toolCallId: fragment.callId, tool: "workspace_exec", commands: fragment.commands.map((c) => redactAllSecrets(c, env)), branch: batch.branch, ...(batch.fileWrites?.length ? { fileWrites: batch.approvalBinding.files } : {}), ...(batch.source ? { source: batch.source } : {}), ...(batch.patchBlobSha ? { patch_blob_sha: batch.patchBlobSha } : {}), approvalCard },
   })));
   const saved = await persist({ reply: approvalCard.summary, kind: "clarify", thread: canonicalThread, modelUsed, pendingAction });
-  return json({
+  return {
+    outcome: "awaiting_approval",
     kind: "clarify",
     reply: approvalCard.summary,
     question: approvalCard.summary,
@@ -158,7 +158,7 @@ export async function resolveWriteBatchRound({
     modelUsed,
     ...boundPayload,
     ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
-  });
+  };
 }
 
 // Round pre-scan: any workspace_exec call carrying write intent (non

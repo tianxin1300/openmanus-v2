@@ -66,7 +66,7 @@ export const TASK_FAILOVER_ORDER = FAILOVER_ORDER;
 // Coding / terminal / task turns route to the task model ranking;
 // ordinary chat keeps the existing order. Conservative keyword gate:
 // greetings and general questions never match.
-const TASK_MESSAGE_RE = /(workspace_exec|git\s+(status|branch|commit|push|pull|diff|log|checkout|merge|rebase)|mkdir|npm\s+(test|run|install)|pnpm|yarn|node\s+\S+\.mjs|python3?\s|执行|运行|跑一下|跑一遍|命令|终端|代码|编程|写文件|创建文件|新建文件|修改文件|文件|新增|添加一行|删除文件|更新文件|改代码|修(复|bug|好)|bug|报错|测试|部署|提交|分支|仓库|repo|pull request|\bPR\b|commit|push|合并|审批卡|任务分支|exec loop|probe)/i;
+const TASK_MESSAGE_RE = /(workspace_exec|git\s+(status|branch|commit|push|pull|diff|log|checkout|merge|rebase)|mkdir|npm\s+(test|run|install)|pnpm|yarn|node\s+\S+\.mjs|python3?\s|执行|运行|跑一下|跑一遍|命令|终端|代码|编程|写文件|创建文件|新建文件|修改文件|文件|新增|添加一行|删除文件|更新文件|改代码|修(复|bug|好)|bug|报错|测试|部署|提交|分支|仓库|repo|pull request|\bPR\b|commit|push|合并|审批卡|任务分支|exec loop|probe|建文件|建个文件|建目录|应用补丁|补丁|看看[^。！？?]*项目|项目[^。！？?]*问题|检查[^。！？?]*项目)/i;
 export function isTaskLikeMessage(message) {
   return TASK_MESSAGE_RE.test(String(message || ""));
 }

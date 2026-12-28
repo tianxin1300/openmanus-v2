@@ -469,7 +469,7 @@ export async function cancelTask(id, url, env, user, options = {}) {
   const { runnerRunId, runnerCancelled, residualProcesses } = await stopRunnerExecution(env, user, r.repo, r.task, options);
   const stopReport = { voidedApprovals, runnerRunId, runnerCancelled, residualProcesses };
   console.log(JSON.stringify({ event: "task_stop_report", taskId: id, ...stopReport }));
-  const next = await updateTaskRecord(env, r.task, "CANCELLED", { cancelRequestedAt: new Date().toISOString(), cancelledTurnId: r.task.lastTurnId || "cancelled", lastTurnStatus: "cancelled", pendingAction: null, stopReport });
+  const next = await updateTaskRecord(env, r.task, "CANCELLED", { cancelRequestedAt: new Date().toISOString(), cancelledTurnId: r.task.chatTurn?.turnId || r.task.lastTurnId || "cancelled", ...((r.task.chatTurn && !["done","failed","cancelled"].includes(r.task.chatTurn.state)) ? { chatTurn: { ...r.task.chatTurn, state: "cancelled", pendingAction: null, leaseId: null, leaseUntil: null, updatedAt: new Date().toISOString() } } : {}), pendingAction: null, stopReport });
   return json({ taskId: id, status: next.status, ...stopReport });
 }
 

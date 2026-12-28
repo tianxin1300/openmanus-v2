@@ -19,8 +19,8 @@ export function storedTurnReply(record, turnId) {
   const messages = Array.isArray(record.messages) ? record.messages : [];
   const assistant = messages.find((item) => item?.turnId === turnId && item?.role === "assistant" && typeof item.content === "string" && item.content);
   if (!assistant) return null;
-  const complete = record.lastTurnId === turnId
-    ? record.lastTurnStatus === "complete"
+  const complete = record.chatTurn?.turnId === turnId
+    ? ["done", "awaiting_approval"].includes(record.chatTurn.state)
     : assistant.deliveryState === "synced";
   return complete ? assistant : null;
 }

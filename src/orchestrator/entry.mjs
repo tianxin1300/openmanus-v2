@@ -3,7 +3,7 @@ import { parseModelJson } from "../providers/keys.mjs";
 import { assertPolicyBinding } from "../policy/index.mjs";
 import { actor, authorize } from "./principal.mjs";
 import { bindExecutionContext, deriveCorrelationId, isValidRef } from "../contracts/v1/execution-context.mjs";
-import { createTaskRecord, scheduleTask, getTaskRecord, updateTaskRecord, removeTaskIndexEntry } from "../workflow/task-store.mjs";
+import { createTaskRecord, scheduleTask, getTaskRecord, updateTaskRecord, removeTaskIndexEntry, appendTaskEvents } from "../workflow/task-store.mjs";
 import { auditFor, registerCorrelationTask } from "../audit/index.mjs";
 import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
 import { json, readJson } from "../shared/http.mjs";
@@ -13,7 +13,8 @@ import { githubAppAccess } from "./github-app.mjs";
 import { LONGDOC_SYSTEM_RULES, extractLongDocSpec } from "./longdoc.mjs";
 import { resolveAncestorContext, buildContinuityPromptBlock, extractPrNumberHint, isChatOrClarify, normalizeAttachments, formatAttachmentSummary } from "./continuity.mjs";
 import { extractPrReferences, resolvePrTargetContext, looksLikeDeleteIntent, isApprovalPending, AWAITING_APPROVAL_REPLY } from "./pending-action.mjs";
-import { shouldMountChatTools, runChatToolLoop } from "./tool-loop.mjs";
+import { buildChatTurn, enqueueChatTurn, isTaskIntentMessage } from "./chat-loop-runner.mjs";
+import { createDeltaQueue } from "./delta-queue.mjs";
 import { parseExplicitExecIntent } from "./explicit-exec-intent.mjs";
 import { completeWithStepHeartbeat } from "./step-heartbeat.mjs";
 import { handleRunningTaskMessage } from "./running-message.mjs";
@@ -187,7 +188,7 @@ export async function handleChat(request, env, user, options = {}) {
     persistChatTurn({
       env, user, repo, chatTask, existingThread: thread || canonicalThread,
       instruction: message, userPrompt, reply, kind, attachments: parsedAtt.items,
-      modelUsed, canPersistChat, turnId: body.turnId,
+      modelUsed, canPersistChat, turnId: body.turnId, keepChatTurn: true,
       turnMeta: { ...turnMeta, pendingAction, ...(boundPr !== undefined ? { boundPr } : {}) },
     });
 
@@ -203,23 +204,31 @@ export async function handleChat(request, env, user, options = {}) {
     });
   }
 
-  // Single Agent Loop: all repo conversations go directly to the model with all tools mounted.
-  if (repo && shouldMountChatTools()) {
-    return runChatToolLoop({
-      env, user, repo, chatTask, canonicalThread, provider,
-      message: userPrompt,
-      explicitMessage: message,
-      historyMsgs,
-      continuityBlock,
-      boundBranch: liveBranch.branch,
-      boundPayload,
-      persist: persistToolTurn,
-      listSpecs: options.listSpecs,
-      callTool: options.callTool,
-      executeWorkspace: options.executeWorkspace,
-      runnerDispatch: options.runnerDispatch,
-       turnId: body.turnId,
+  // Task intent enqueues a durable chatTurn and returns 202; the DO
+  // chat alarm advances it one model round per step (no loop in the
+  // HTTP request). Ordinary chat falls through to synchronous
+  // zero-tool streaming below (invariant 9).
+  if (repo && isTaskIntentMessage({ message: userPrompt, explicitMessage: message, boundBranch: liveBranch.branch, boundPayload })) {
+    const chatTurn = buildChatTurn({
+      turnId: body.turnId || null, mode: "task", resultKindBase: "chat", user,
+      message: userPrompt, explicitMessage: message, historyMsgs, continuityBlock,
+      boundBranch: liveBranch.branch, boundPayload, turnMeta,
+      preferredProvider, preferredModel, providerOrder, rotateKeysOn429,
+      attachments: parsedAtt.items,
     });
+    const isReset = canonicalThread?.status === "CANCELLED" && body.turnId && body.turnId !== canonicalThread.cancelledTurnId;
+    const saved = await enqueueChatTurn({
+      env, existing: canonicalThread, chatTurn,
+      createBase: canonicalThread ? null : {
+        taskId: chatTask.taskId, parentTaskId: turnMeta.parentTaskId ?? null, threadType: "chat",
+        userId: user.userId, repo, ref: turnMeta.boundBranch || "main", correlationId: chatTask.correlationId,
+        status: "CHAT", version: 1, attachments: [], steps: [], diff: [], branch: null, pr: null, error: null,
+        createdAt: chatTurn.startedAt, updatedAt: chatTurn.startedAt,
+      },
+      recordPatch: isReset ? { status: "CHAT", turnReset: true } : {},
+      deps: { provider, listSpecs: options.listSpecs, callTool: options.callTool, executeWorkspace: options.executeWorkspace, runnerDispatch: options.runnerDispatch },
+    });
+    return json({ kind: "queued_task", threadId: saved.taskId, turnId: body.turnId || null, task: saved, repo, ...boundPayload }, 202);
   }
 
   const plainMsgs = [
@@ -227,18 +236,28 @@ export async function handleChat(request, env, user, options = {}) {
     ...historyMsgs,
     { role: "user", content: userPrompt },
   ];
-  let plainOffset = 0;
+  const plainStartedMs = Date.now();
+  const deltaQueue = createDeltaQueue({
+    emit: (events) => appendTaskEvents(env, { userId: user.userId, repo, taskId: chatTask.taskId, chatTurn: { turnId: body.turnId || null } }, events),
+    turnId: body.turnId || null,
+  });
   const reply = typeof provider.completeDetailed === "function"
-    ? (await provider.completeDetailed(plainMsgs, { timeoutMs: 30000, jsonMode: false, onToken: async (delta) => { const t = String(delta || ""); if (!t) return; const offset = plainOffset; plainOffset += t.length; await auditFor(env, chatTask).write(buildEventEnvelope(chatTask, "assistant.delta", { text: t, turnId: body.turnId || null, round: 0, offset })).catch(() => {}); } })).text
+    ? (await provider.completeDetailed(plainMsgs, { timeoutMs: 30000, jsonMode: false, onToken: deltaQueue.onToken(0) })).text
     : await provider.complete(plainMsgs);
+  await deltaQueue.flush();
   const modelUsed = provider.lastUsed || { provider: provider.provider, model: provider.model };
   const saved = await persistChatTurn({
     env, user, repo, chatTask, existingThread: canonicalThread,
     instruction: message, userPrompt, reply, kind: "chat",
     attachments: parsedAtt.items, modelUsed, canPersistChat, turnId: body.turnId,
     turnMeta: { ...turnMeta, pendingAction: null },
+    chatTurn: {
+      ...buildChatTurn({ turnId: body.turnId || null, mode: "chat", user, message: userPrompt, explicitMessage: message, historyMsgs, continuityBlock, boundBranch: liveBranch.branch, boundPayload, turnMeta, preferredProvider, preferredModel, providerOrder, rotateKeysOn429, attachments: parsedAtt.items, state: "done", startedAt: new Date(plainStartedMs).toISOString() }),
+      round: 1, reply, modelUsed, updatedAt: new Date().toISOString(),
+      steps: [{ round: 0, state: "done", model: modelUsed, toolCalls: [], result: String(reply || "").slice(0, 2000), durationMs: Date.now() - plainStartedMs, at: new Date().toISOString() }],
+    },
   });
-  return json({ kind: "chat", routeLane: "chat", hasToolCalls: false, reply, modelUsed, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
+  return json({ kind: "chat", routeLane: "chat", toolsMounted: false, hasToolCalls: false, toolCalls: [], reply, modelUsed, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved } : {}) });
 }
 
 function formatHistoryMessages(messages) {
@@ -262,7 +281,7 @@ function formatConversationContext(messages) {
   return "\n\nPrior conversation context:\n" + hist.map((m) => (m.role === "assistant" ? "Assistant: " : "User: ") + m.content).join("\n");
 }
 
-async function persistChatTurn({ env, user, repo, chatTask, existingThread, instruction, userPrompt, reply, kind, attachments, modelUsed, canPersistChat, turnId = "", turnMeta = {} }) {
+async function persistChatTurn({ env, user, repo, chatTask, existingThread, instruction, userPrompt, reply, kind, attachments, modelUsed, canPersistChat, turnId = "", turnMeta = {}, chatTurn = null, keepChatTurn = false }) {
   if (!canPersistChat) throw new Error("chat_persistence_unavailable");
   const now = new Date().toISOString();
   // Symmetric upsert: one user + one assistant per turnId, however many
@@ -282,15 +301,16 @@ async function persistChatTurn({ env, user, repo, chatTask, existingThread, inst
     ...(turnMeta.inheritPr ? { inheritPr: turnMeta.inheritPr } : {}),
     ...(Array.isArray(turnMeta.associatedPrNumbers) && turnMeta.associatedPrNumbers.length ? { associatedPrNumbers: turnMeta.associatedPrNumbers } : {}),
     ...(Object.hasOwn(turnMeta, "pendingAction") ? { pendingAction: turnMeta.pendingAction } : {}),
+    ...(chatTurn && !keepChatTurn ? { chatTurn } : {}),
   };
   if (existingThread) {
     const mergedAtt = [...(existingThread.attachments || []), ...attachments].slice(-8);
-    return updateTaskRecord(env, existingThread, null, { messages: nextTurns, instruction: userPrompt.slice(0, 140), attachments: mergedAtt, modelUsed, ...(modelUsed?.rotation ? { rotationNoticeKey: `${modelUsed.rotation.from}->${modelUsed.rotation.to}` } : {}), lastTurnId: turnId || null, lastTurnStatus: "complete", lastError: null, ...metaPatch, updatedAt: now });
+    return updateTaskRecord(env, existingThread, null, { messages: nextTurns, instruction: userPrompt.slice(0, 140), attachments: mergedAtt, modelUsed, ...(modelUsed?.rotation ? { rotationNoticeKey: `${modelUsed.rotation.from}->${modelUsed.rotation.to}` } : {}), lastTurnId: turnId || null, lastError: null, ...metaPatch, updatedAt: now });
   }
   return createTaskRecord(env, {
     taskId: chatTask.taskId, parentTaskId: turnMeta.parentTaskId ?? null, threadType: "chat", userId: user.userId, repo, ref: turnMeta.boundBranch || "main",
     correlationId: chatTask.correlationId, status: "CHAT", version: 1, instruction: instruction.slice(0, 140),
-    messages: nextTurns, attachments, steps: [], diff: [], branch: null, pr: null, error: null, modelUsed, lastTurnId: turnId || null, lastTurnStatus: "complete", ...metaPatch, createdAt: now, updatedAt: now,
+    messages: nextTurns, attachments, steps: [], diff: [], branch: null, pr: null, error: null, modelUsed, lastTurnId: turnId || null, ...metaPatch, createdAt: now, updatedAt: now,
   });
 }
 

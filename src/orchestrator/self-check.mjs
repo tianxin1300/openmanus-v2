@@ -193,7 +193,7 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
   try {
     const runOld = options.oldConversationImpl || (async () => {
       const provider = options.providerImpl || getProvider(env, { taskMode: true });
-      const response = await runChatToolLoop({
+      return runChatToolLoop({
         env, user, repo, chatTask: task, canonicalThread: taskRecord || task, provider,
         message: "在老对话里继续：新建文件 " + modelPath + "，内容是 model-path-" + suffix + "，然后执行 git status，回报分支和 SHA。",
         historyMsgs: [{ role: "user", content: "你好" }, { role: "assistant", content: "你好，有什么需要我处理的？" }],
@@ -201,7 +201,6 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
         persist: async ({ reply, kind, pendingAction }) => ({ taskId, repo, reply, kind, pendingAction }),
         callTool: baseCallTool, turnId: "selfcheck-old-" + suffix,
       });
-      return response.json();
     });
     const data = await runOld({ branch, modelPath, suffix });
     const kp = data?.pendingAction?.knownParams || {};

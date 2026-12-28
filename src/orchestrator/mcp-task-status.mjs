@@ -51,7 +51,7 @@ export async function handleMcpTaskStatus(request, env) {
     branch: task.branch || null,
     ref: summary.ref,
     thread_type: summary.threadType,
-    last_turn_status: summary.lastTurnStatus,
+    chat_turn_state: summary.chatTurnState,
     stream_warning: summary.streamWarning,
     pr_number: summary.prNumber,
     pr_url: summary.prUrl,
