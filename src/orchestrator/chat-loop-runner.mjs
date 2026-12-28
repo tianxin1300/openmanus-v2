@@ -463,3 +463,5 @@ async function runPlainChatStep(env, task, turn, deps) {
 }
 
 // source_sha alignment 2026-12-28 persistent-loop-stage2
+
+// source_sha alignment 2026-12-28 persistent-loop-stage2
