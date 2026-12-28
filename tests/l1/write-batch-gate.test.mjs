@@ -77,5 +77,6 @@ test("create_file card shows path/preview/bytes/SHA-256, raw JSON folded", async
 test("non_main_branch_required humanizes with next step, no bare code", () => {
   const { humanMessage } = humanizeToolError("github_mcp_tool_error:non_main_branch_required");
   assert.match(humanMessage, /占位符/);
-  assert.match(humanMessage, /重新发送整批/);
+  assert.match(humanMessage, /服务端生成并自动创建/);
+  assert.doesNotMatch(humanMessage, /重新发送整批|原始错误/);
 });

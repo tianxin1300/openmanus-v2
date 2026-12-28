@@ -82,7 +82,23 @@ test("self-check runs approved-write path, records segments, cleans branch", asy
       execution: { ok: true, branch: input.branch, after_sha: "b".repeat(40), run_id: 123, run_url: "https://example.invalid/run/123", changed_paths: [input.fileWrites[0].path] },
     };
   };
-  const callTool = async (e, name) => name === "get_file" ? { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "file_not_found" }) }] } : mcpResult({ upload_id: "blob-upload-x", sha: "a".repeat(40) });
+  const callTool = (() => {
+    const state = { branchCreated: false, patched: false };
+    return async (e, name, args = {}) => {
+      if (name === "get_file" && String(args.path || "").includes("self-check-chain")) {
+        const suffix = String(args.path).match(/self-check-chain-([0-9a-f]+)\.md/)?.[1] || "";
+        return { content: [{ type: "text", text: (state.patched ? "chain-done " : "chain ") + suffix + "\n" }] };
+      }
+      if (name === "get_file") return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "file_not_found" }) }] };
+      if (name === "get_branch" && args.branch !== "main" && !state.branchCreated) throw new Error("github_api_http_404:Branch not found");
+      if (name === "get_branch") return mcpResult({ name: args.branch, commit: { sha: state.patched ? "b".repeat(40) : "a".repeat(40) } });
+      if (name === "create_branch") { state.branchCreated = true; return mcpResult({ branch: args.branch, head_sha: "a".repeat(40) }); }
+      if (name === "create_file") return mcpResult({ commit: { sha: "c".repeat(40) } });
+      if (name === "batch_patch") { state.patched = true; return mcpResult({ commit_sha: "b".repeat(40) }); }
+      if (name === "delete_branch") return mcpResult({ deleted: true, verified_absent: true });
+      return mcpResult({ upload_id: "blob-upload-x", sha: "a".repeat(40) });
+    };
+  })();
   const probeImpl = async (name, args) => {
     if (name === "get_branch") return { commit: { sha: "b".repeat(40) } };
     if (name === "delete_branch") return { deleted: true, verified_absent: true };
@@ -101,6 +117,7 @@ test("self-check runs approved-write path, records segments, cleans branch", asy
     "create_task_record", "explicit_template_parse", "approval_card_generation",
     "approval_card_preview_hash", "approval_binding_tamper_rejected", "instruction_file_forces_approval", "placeholder_branch_rejected", "single_file_write_rejected_regroup", "approval_card_preview_fields", "stop_voids_pending_approval", "old_conversation_model_write_batch",
     "model_tool_call_generation",
+    "mcp_branch_write_chain", "approval_terminal_timer_waiting",
     "blob_upload_start", "blob_upload_append", "blob_upload_finalize",
     "execute_confirmed_command", "verify_branch_head", "persistent_loop_enqueue_step_card_approve_persist", "long_task_read_docs_summary", "cleanup_delete_branch",
     "audit_record_retained",
