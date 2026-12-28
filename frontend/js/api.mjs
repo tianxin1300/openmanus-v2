@@ -147,6 +147,108 @@ async function request(path, options = {}) {
   return data;
 }
 
+
+export const CHAT_TURN_ACTIVE_STATES = ["queued", "planning", "model_turn", "tool_call", "executing", "verifying"];
+export function isChatTurnActiveState(state) { return CHAT_TURN_ACTIVE_STATES.includes(state); }
+export function chatTurnFinishedResult(queued, data, task) {
+  const kind = data?.kind || (data?.state === "awaiting_approval" ? "clarify" : "chat");
+  return {
+    ...queued, ...data, kind, queuedTask: true,
+    threadId: queued?.threadId || task?.taskId, turnId: data?.turnId || queued?.turnId || null,
+    reply: data?.reply || "", approvalCard: data?.approvalCard || null,
+    pendingAction: data?.pendingAction || null, modelUsed: data?.modelUsed || null,
+    generatedFiles: data?.generatedFiles || [], hasToolCalls: Boolean(data?.toolCallCount || data?.approvalCard),
+    routeLane: "task", task: task || queued?.task || null,
+  };
+}
+function finishedDataFromTask(task, turnId) {
+  const turn = task?.chatTurn;
+  if (!turn || (turnId && turn.turnId !== turnId)) return null;
+  if (isChatTurnActiveState(turn.state)) return null;
+  return {
+    turnId: turn.turnId, state: turn.state, reply: turn.reply || "",
+    approvalCard: turn.pendingAction?.approvalCard || task.pendingAction?.approvalCard || null,
+    pendingAction: turn.pendingAction || task.pendingAction || null,
+    modelUsed: turn.modelUsed || task.modelUsed || null,
+    kind: turn.resultKindBase === "running" ? (turn.state === "awaiting_approval" ? "running_clarify" : "running_chat") : (turn.state === "awaiting_approval" ? "clarify" : "chat"),
+    generatedFiles: turn.generatedFiles || [], error: turn.error || undefined,
+    toolCallCount: (turn.executedCalls || []).length,
+  };
+}
+// Waits for one queued turn's terminal event. EventSource drops get a
+// visible warning plus automatic reconnect from the last applied seq;
+// polling the task record is the fallback that cannot lose the finish.
+export function createChatTurnWaiter({ repo, threadId, turnId, afterSeq = 0, onStreamEvent, onStreamWarning, pollMs = 1500, fetchTask, EventSourceImpl } = {}) {
+  let source = null, lastSeq = Number.isSafeInteger(afterSeq) && afterSeq > 0 ? afterSeq : 0;
+  let settled = false, resolveFinished = null, reconnectTimer = null, warned = false;
+  const finished = new Promise((resolve) => { resolveFinished = resolve; });
+  const settle = (data) => { if (!settled && data) { settled = true; resolveFinished(data); } };
+  function open() {
+    const Source = EventSourceImpl || globalThis.EventSource;
+    if (typeof Source !== "function" || !threadId || settled) return;
+    closeConversationStream(threadId);
+    source = new Source("/api/tasks/" + encodeURIComponent(threadId) + "/events?repo=" + encodeURIComponent(repo) + (lastSeq ? "&after=" + lastSeq : ""));
+    conversationStreams.set(threadId, source);
+    source.addEventListener("task", (messageEvent) => {
+      try {
+        const event = JSON.parse(messageEvent.data);
+        if (Number.isSafeInteger(event.seq)) lastSeq = Math.max(lastSeq, event.seq);
+        onStreamEvent?.(event);
+        if (event.type === "chat.turn.finished" && (!turnId || event.data?.turnId === turnId)) settle(event.data);
+      } catch {}
+    });
+    source.addEventListener("end", () => { if (settled) close(); });
+    source.onerror = () => {
+      if (settled) return;
+      if (!warned) { warned = true; onStreamWarning?.("连接中断，任务仍在服务端继续，正在自动重连…"); }
+      source?.close();
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => { warned = false; open(); }, 1000);
+      reconnectTimer?.unref?.();
+    };
+  }
+  function close() {
+    settled = true;
+    clearTimeout(reconnectTimer);
+    if (conversationStreams.get(threadId) === source) closeConversationStream(threadId);
+    else source?.close();
+    source = null;
+  }
+  async function wait(queued) {
+    const pollId = queued?.taskId || queued?.threadId || threadId;
+    const loadTask = fetchTask || ((id) => request("/api/tasks/" + encodeURIComponent(id) + "?repo=" + encodeURIComponent(repo)));
+    let polling = true;
+    const poll = (async () => {
+      while (polling && !settled) {
+        await new Promise((r) => { const t = setTimeout(r, pollMs); t?.unref?.(); });
+        if (!polling || settled) break;
+        const task = await loadTask(pollId).catch(() => null);
+        const data = finishedDataFromTask(task, turnId || queued?.turnId);
+        if (data) { settle(data); break; }
+      }
+    })();
+    const data = await finished;
+    polling = false;
+    void poll;
+    const task = await loadTask(pollId).catch(() => null);
+    return chatTurnFinishedResult(queued, data, task);
+  }
+  return { open, close, wait, get lastSeq() { return lastSeq; } };
+}
+// Refresh/hydrate: a still-active chatTurn re-subscribes and waits for
+// its terminal event, then renders through the normal result path.
+export async function resumeActiveChatTurn({ task, repo, afterSeq = 0, onStreamEvent, onStreamWarning, isCurrent, onResult, pollMs } = {}) {
+  const turn = task?.chatTurn;
+  if (!task?.taskId || !turn || !isChatTurnActiveState(turn.state)) return null;
+  const waiter = createChatTurnWaiter({ repo, threadId: task.taskId, turnId: turn.turnId, afterSeq, onStreamEvent, onStreamWarning, pollMs });
+  waiter.open();
+  try {
+    const result = await waiter.wait({ kind: "queued_task", threadId: task.taskId, taskId: task.taskId, turnId: turn.turnId, task });
+    if (!isCurrent || isCurrent()) onResult?.(result);
+    return result;
+  } finally { waiter.close(); }
+}
+
 export const api = {
   session: () => request("/api/session"),
   settings: () => request("/api/settings"),
@@ -191,43 +293,40 @@ export const api = {
     }
     return events;
   },
-  chat: (message, repo, taskId, options = {}) => withConversation(repo, taskId, options, (requestOptions) => {
+  chat: (message, repo, taskId, options = {}) => withConversation(repo, taskId, options, async (requestOptions) => {
     const conversationId = requestOptions.conversationId || requestOptions.threadId;
     // Open the event stream BEFORE the POST so early narration/tool events
     // cannot race past an unopened EventSource; after=lastSeq resumes from
     // what this client already applied instead of replaying the whole turn.
     requestOptions.onRequestStart?.();
-    const Source = globalThis.EventSource;
-    closeConversationStream(conversationId);
-    const afterSeq = Number.isSafeInteger(requestOptions.afterSeq) && requestOptions.afterSeq > 0 ? requestOptions.afterSeq : 0;
-    const source = typeof Source === "function" && conversationId
-      ? new Source("/api/tasks/" + encodeURIComponent(conversationId) + "/events?repo=" + encodeURIComponent(repo) + (afterSeq ? "&after=" + afterSeq : ""))
-      : null;
-    if (source) conversationStreams.set(conversationId, source);
-    source?.addEventListener("task", (messageEvent) => {
-      try { requestOptions.onStreamEvent?.(JSON.parse(messageEvent.data)); } catch {}
-    });
-    source?.addEventListener("end", () => closeConversationStream(conversationId));
-    const pending = request("/api/chat", {
-      method: "POST",
-      // Server turn budget is 55s to card-or-failure; 90s transport
-      // ceiling leaves margin without a silent multi-minute spin.
-      signal: AbortSignal.timeout(90000),
-      body: JSON.stringify({
-        message, repo, ...(taskId ? { taskId } : {}),
-        ...(requestOptions.threadId ? { threadId: requestOptions.threadId } : {}),
-        ...(requestOptions.turnId ? { turnId: requestOptions.turnId } : {}),
-        ...(requestOptions.conversationId ? { conversationId: requestOptions.conversationId } : {}),
-        ...(requestOptions.rootThreadId ? { rootThreadId: requestOptions.rootThreadId } : {}),
-        ...(requestOptions.parentTaskId ? { parentTaskId: requestOptions.parentTaskId } : {}),
-        ...(requestOptions.ref ? { ref: requestOptions.ref } : {}),
-        ...(requestOptions.preferredProvider ? { preferredProvider: requestOptions.preferredProvider } : {}),
-        ...(requestOptions.preferredModel ? { preferredModel: requestOptions.preferredModel } : {}),
-        ...(requestOptions.approvalMode ? { approvalMode: requestOptions.approvalMode } : {}),
-        ...(Array.isArray(requestOptions.attachments) && requestOptions.attachments.length ? { attachments: requestOptions.attachments } : {}),
-      }),
-    });
-    return pending.finally(() => { if (conversationStreams.get(conversationId) === source) closeConversationStream(conversationId); else source?.close(); });
+    const waiter = createChatTurnWaiter({ repo, threadId: conversationId, turnId: requestOptions.turnId, afterSeq: requestOptions.afterSeq, onStreamEvent: requestOptions.onStreamEvent, onStreamWarning: requestOptions.onStreamWarning, pollMs: requestOptions.pollMs });
+    waiter.open();
+    try {
+      const result = await request("/api/chat", {
+        method: "POST",
+        signal: AbortSignal.timeout(90000),
+        body: JSON.stringify({
+          message, repo, ...(taskId ? { taskId } : {}),
+          ...(requestOptions.threadId ? { threadId: requestOptions.threadId } : {}),
+          ...(requestOptions.turnId ? { turnId: requestOptions.turnId } : {}),
+          ...(requestOptions.conversationId ? { conversationId: requestOptions.conversationId } : {}),
+          ...(requestOptions.rootThreadId ? { rootThreadId: requestOptions.rootThreadId } : {}),
+          ...(requestOptions.parentTaskId ? { parentTaskId: requestOptions.parentTaskId } : {}),
+          ...(requestOptions.ref ? { ref: requestOptions.ref } : {}),
+          ...(requestOptions.preferredProvider ? { preferredProvider: requestOptions.preferredProvider } : {}),
+          ...(requestOptions.preferredModel ? { preferredModel: requestOptions.preferredModel } : {}),
+          ...(requestOptions.approvalMode ? { approvalMode: requestOptions.approvalMode } : {}),
+          ...(Array.isArray(requestOptions.attachments) && requestOptions.attachments.length ? { attachments: requestOptions.attachments } : {}),
+        }),
+      });
+      // Task turns enqueue (202 queued_task): keep the EventSource open
+      // and wait for this turnId's chat.turn.finished (poll fallback),
+      // then hand the caller the same result shape as a sync turn.
+      if (result?.kind !== "queued_task") return result;
+      return await waiter.wait(result);
+    } finally {
+      waiter.close();
+    }
   }),
   task: (id, repo, options = {}) =>
     request("/api/tasks/" + encodeURIComponent(id) + "?repo=" + encodeURIComponent(repo), { signal: options.signal }),

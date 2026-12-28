@@ -30,6 +30,7 @@
 .approval-card[data-risk="high"] .approval-card-badge { color: #fca5a5; border-color: rgba(248, 113, 113, 0.45); }
 .approval-card[data-status="approved"] .approval-card-badge { color: #4ade80; border-color: rgba(74, 222, 128, 0.45); }
 .approval-card[data-status="rejected"] .approval-card-badge { color: var(--muted-soft); }
+.approval-card-resolved-line { margin: 8px 0; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--muted); font-size: 12px; }
 .approval-card-summary { font-size: 13px; line-height: 1.5; }
 .approval-card-meta { font-size: 11px; color: var(--muted); word-break: break-all; }
 .approval-card-detail { margin: 0; padding: 8px; border-radius: 8px; background: #050506; border: 1px solid var(--border); font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all; color: #d4d4d8; max-height: 140px; overflow: auto; }

@@ -108,21 +108,36 @@ export async function executeConfirmedCommand({ env, user, repo, task, commands,
   const output = (execution.logs || []).map((line) => redactAllSecrets(String(line), env)).join("\n").trim();
   const link = execution.run_url ? "\n\n执行记录：" + execution.run_url : "";
   const afterSha = execution.after_sha || execution.afterSha || null;
-  const explicitWriteBatch = source === EXPLICIT_WRITE_BATCH_SOURCE;
-  const summarized = !explicitWriteBatch && provider?.complete ? String(await provider.complete([
-    { role: "system", content: "用一两句自然中文向用户说明命令执行结果和判断，必须写清实际执行分支和 commit SHA（有 afterSha 时）。不要使用以“命令已完成”开头引出原始输出的模板句式，不要贴原始终端输出或大段日志（完整日志已收进折叠摘要行）。" },
-    { role: "user", content: JSON.stringify({ repo, branch, afterSha, commands: batch, patch_blob_sha: patchBlobSha, ok: Boolean(execution.ok), status: execution.status, error: execution.error || null, outputPreview: output.slice(0, 1200) }) },
-  ], { timeoutMs: 20000 }).catch(() => "")).trim() : "";
+  const beforeSha = execution.before_sha || execution.beforeSha || null;
+  const changedPaths = (Array.isArray(execution.changed_paths) ? execution.changed_paths : Array.isArray(execution.changedPaths) ? execution.changedPaths : []).map(String).filter(Boolean);
   const writePaths = (Array.isArray(fileWrites) ? fileWrites : []).map((w) => w?.path).filter(Boolean);
+  const explicitWriteBatch = source === EXPLICIT_WRITE_BATCH_SOURCE;
+  // Invariant 4: commit state is a server fact. When files landed and
+  // the branch head moved, the report is deterministic — the model
+  // never narrates submission state (it once called a committed file
+  // "untracked / nothing to commit" from a stale git status line).
+  const committedReport = deterministicCommitReport({ branch, beforeSha, afterSha, writePaths, changedPaths, commands: batch, ok: Boolean(execution.ok) });
+  let summarized = !explicitWriteBatch && !committedReport && provider?.complete ? String(await provider.complete([
+    { role: "system", content: "用一两句自然中文向用户说明命令执行结果和判断，必须写清实际执行分支和 commit SHA（有 afterSha 时）。changedPaths 里的文件已经落盘，禁止说它们未跟踪或暂无可提交。不要使用以“命令已完成”开头引出原始输出的模板句式，不要贴原始终端输出或大段日志（完整日志已收进折叠摘要行）。" },
+    { role: "user", content: JSON.stringify({ repo, branch, beforeSha, afterSha, changedPaths, commands: batch, patch_blob_sha: patchBlobSha, ok: Boolean(execution.ok), status: execution.status, error: execution.error || null, outputPreview: output.slice(0, 1200) }) },
+  ], { timeoutMs: 20000 }).catch(() => "")).trim() : "";
+  if (changedPaths.length && /未跟踪|暂无可提交|没有可提交|nothing to commit/i.test(summarized)) summarized = "";
   const fallback = explicitWriteBatch
     ? (execution.ok
-      ? "已在分支「" + branch + "」创建文件 " + (writePaths.join("、") || "（见批准卡）") + (afterSha ? "，最新 commit " + afterSha : "") + "，" + batch.join("、") + " 也跑完了，完整日志收在上面的折叠摘要里。"
+      ? "文件已提交到分支「" + branch + "」：" + (writePaths.join("、") || "（见批准卡）") + (afterSha ? "，commit " + afterSha : "") + "，" + batch.join("、") + " 也跑完了，完整日志收在上面的折叠摘要里。"
       : "这批没跑成功：" + humanizeToolError(execution.error || execution.status || "unknown_error", { repo }).humanMessage + "（分支「" + branch + "」" + (afterSha ? "，最新 commit " + afterSha : "") + "），详细日志收在上面的折叠摘要里。")
     : execution.ok
       ? "命令已经在分支「" + branch + "」跑完了" + (afterSha ? "，最新 commit " + String(afterSha).slice(0, 12) : "") + "，完整日志收在上面的折叠摘要里。"
       : "这条命令没跑成功：" + humanizeToolError(execution.error || execution.status || "unknown_error", { repo }).humanMessage + "，详细日志收在上面的折叠摘要里。";
-  const reply = summarized || fallback;
-  return { kind: "chat", status: execution.ok ? 200 : 502, reply: reply + link, patchBlobSha, execution: { ...execution, branch, after_sha: afterSha, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } };
+  const reply = committedReport || summarized || fallback;
+  return { kind: "chat", status: execution.ok ? 200 : 502, reply: reply + link, patchBlobSha, execution: { ...execution, branch, before_sha: beforeSha, after_sha: afterSha, changed_paths: changedPaths, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } };
+}
+
+export function deterministicCommitReport({ branch, beforeSha, afterSha, writePaths = [], changedPaths = [], commands = [], ok = false } = {}) {
+  const paths = [...new Set([...changedPaths, ...writePaths].filter(Boolean))];
+  if (!ok || !paths.length || !afterSha || !beforeSha || afterSha === beforeSha) return null;
+  return "文件已提交到分支「" + branch + "」，commit " + afterSha + "。已提交文件：" + paths.join("、") + "。"
+    + (commands.length ? commands.join("、") + " 也跑完了，" : "") + "完整日志收在上面的折叠摘要里。";
 }
 
 export async function handleConfirmedChatCommand({
@@ -147,7 +162,7 @@ export async function handleConfirmedChatCommand({
       ...batch.map((cmd, index) => ({ type: "command.started", data: { toolCallId: callId, index, command: cmd } })),
       ...(outputLines.length ? [{ type: "output", data: { toolCallId: callId, index: 0, stream: "stdout", lines: outputLines } }] : []),
       ...batch.map((cmd, index) => ({ type: "command.finished", data: { toolCallId: callId, index, command: cmd, exitCode: exec.ok ? 0 : 1 } })),
-      { type: "exec.finished", data: { toolCallId: callId, status: exec.status || (exec.ok ? "completed" : "failed"), runUrl: exec.run_url || null, durationMs: exec.duration_ms ?? null } },
+      { type: "exec.finished", data: { toolCallId: callId, status: exec.status || (exec.ok ? "completed" : "failed"), runUrl: exec.run_url || null, durationMs: exec.duration_ms ?? null, ...(Number.isFinite(exec.dispatch_ms) ? { dispatch_ms: exec.dispatch_ms } : {}), ...(Number.isFinite(exec.runner_ms) ? { runner_ms: exec.runner_ms } : {}), ...(Number.isFinite(exec.return_ms) ? { return_ms: exec.return_ms } : {}), before_sha: exec.before_sha || null, afterSha: exec.after_sha || null, changedPaths: exec.changed_paths || [] } },
     ]);
   }
   return json({

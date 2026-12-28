@@ -1,6 +1,7 @@
 import { t } from "./i18n.mjs";
 
 export function createApprovalCardElement({ card, onDecision }) {
+  if (card?.status && card.status !== "pending") return createResolvedApprovalLine({ card });
   const el = document.createElement("div");
   el.className = "approval-card";
   const status = String(card?.status || "pending");
@@ -126,13 +127,78 @@ export function createApprovalCardElement({ card, onDecision }) {
   return el;
 }
 
-export function resolveApprovalCardElement(cardEl, badgeEl, actionsEl, status) {
-  if (!cardEl) return;
-  cardEl.dataset.status = status;
-  if (badgeEl) {
-    badgeEl.textContent = status === "approved" ? t("approvalStatusApproved") : t("approvalStatusRejected");
+export function resolvedApprovalText({ decision, status, commands = [], tool, toolName, branch } = {}) {
+  const value = decision || status || "";
+  const label = value === "approved" || value === "approve" ? "已批准" : value === "void" ? "已作废" : "已拒绝";
+  const count = Array.isArray(commands) ? commands.length : 0;
+  const what = count ? count + " 条命令" : (toolName || tool || "写操作");
+  return label + " · " + what + (branch ? " · 分支 " + branch : "");
+}
+export function createResolvedApprovalLine({ card = null, decision, commands, tool, branch, actionId, turnId } = {}) {
+  const el = document.createElement("div");
+  el.className = "approval-card-resolved-line";
+  const value = decision || card?.status || "rejected";
+  el.dataset.status = value === "approve" ? "approved" : value;
+  const id = actionId || card?.actionId;
+  if (id) el.dataset.actionId = String(id);
+  if (turnId) el.dataset.turnId = String(turnId);
+  el.textContent = resolvedApprovalText({
+    decision: value, commands: commands || card?.commands || [],
+    tool, toolName: card?.toolName, branch: branch || card?.branch,
+  });
+  return el;
+}
+// Terminal cards collapse in place to one summary line, keeping their
+// timeline position; the result message is appended after it.
+export function resolveApprovalCardElement(cardEl, badgeEl, actionsEl, status, card = null) {
+  if (!cardEl) return null;
+  const line = createResolvedApprovalLine({ card, decision: status, actionId: cardEl.dataset?.actionId });
+  if (typeof cardEl.replaceWith === "function") cardEl.replaceWith(line);
+  else if (cardEl.parentElement?.replaceChild) cardEl.parentElement.replaceChild(line, cardEl);
+  else { cardEl.dataset.status = status; actionsEl?.remove(); return cardEl; }
+  return line;
+}
+// Rebuild resolved lines from the persisted event log (refresh path):
+// one line per actionId (last decision wins), seq order preserved.
+export function resolvedApprovalLinesFromEvents(events = []) {
+  const byKey = new Map();
+  for (const event of [...(Array.isArray(events) ? events : [])].sort((a, b) => (a.seq || 0) - (b.seq || 0))) {
+    if (event?.type !== "tool.approval.resolved") continue;
+    const data = event.data || {};
+    const key = String(data.actionId || data.toolCallId || event.seq);
+    byKey.set(key, {
+      actionId: data.actionId || null, toolCallId: data.toolCallId || null,
+      decision: data.decision || "rejected", branch: data.branch || null,
+      commands: Array.isArray(data.commands) ? data.commands : [],
+      tool: data.tool || "workspace_exec", turnId: data.turnId || "", seq: event.seq,
+      text: resolvedApprovalText(data),
+    });
   }
-  actionsEl?.remove();
+  return [...byKey.values()].sort((a, b) => a.seq - b.seq);
+}
+// Mount rebuilt lines into the timeline: before the result (assistant)
+// message of the same turn when present, else appended in seq order.
+// Already-mounted lines/cards for the action are never duplicated and
+// a resolved card never re-expands.
+export function mountResolvedApprovalLines(events, doc = globalThis.document) {
+  const conv = doc?.querySelector?.("#conversation");
+  if (!conv) return [];
+  const mounted = [];
+  for (const line of resolvedApprovalLinesFromEvents(events)) {
+    if (line.actionId) {
+      const esc = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(String(line.actionId)) : String(line.actionId).replace(/["\\]/g, "\\$&");
+      if (conv.querySelector?.(`.approval-card-resolved-line[data-action-id="${esc}"]`)) continue;
+      conv.querySelector?.(`.approval-card[data-action-id="${esc}"]`)?.remove?.();
+    }
+    const el = createResolvedApprovalLine(line);
+    const escTurn = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(line.turnId) : line.turnId.replace(/["\\]/g, "\\$&");
+    const resultMsg = line.turnId ? conv.querySelector?.(`.message.assistant[data-turn-id="${escTurn}"]`) : null;
+    if (resultMsg && typeof conv.insertBefore === "function") conv.insertBefore(el, resultMsg);
+    else if (resultMsg?.before) resultMsg.before(el);
+    else conv.append(el);
+    mounted.push(el);
+  }
+  return mounted;
 }
 
 // Full click chain for one card: feedback first (summary ticks, stream
@@ -148,7 +214,7 @@ export function createApprovalDecisionHandler({ card, taskId, targetRepo, api, w
     catch (err) {
       const data = err?.data || {};
       if (data.pendingActionCleared) {
-        resolveApprovalCardElement(cardEl, badgeEl, actionsEl, decision === "approve" ? "approved" : "rejected");
+        resolveApprovalCardElement(cardEl, badgeEl, actionsEl, decision === "approve" ? "approved" : "rejected", approvalCard);
         if (isCurrent() && data.reply) onResolved?.({ reply: data.reply, task: data.task, turnId: data.turnId || data.task?.lastTurnId || turnId, decision });
         return;
       }
@@ -159,7 +225,7 @@ export function createApprovalDecisionHandler({ card, taskId, targetRepo, api, w
       if (decision === "approve") workSummary.settleApproval(taskId, { turnId });
       throw new Error(res.reply || "这次没执行成功，可以再点一次批准重试。");
     }
-    resolveApprovalCardElement(cardEl, badgeEl, actionsEl, res.decision === "approve" ? "approved" : "rejected");
+    resolveApprovalCardElement(cardEl, badgeEl, actionsEl, res.decision === "approve" ? "approved" : "rejected", approvalCard);
     if (!isCurrent()) return;
     if (res.task) workSummary.track(res.task, { resubscribe: true });
     onResolved?.({ ...res, turnId: res.turnId || res.task?.lastTurnId || turnId, decision });

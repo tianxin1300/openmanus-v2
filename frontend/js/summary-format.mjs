@@ -80,7 +80,9 @@ export function formatTaskStepMeta(step = {}, nowMs = Date.now()) {
   const dur = Number.isFinite(step.durationMs) && step.durationMs >= 0 && step.status !== "in_progress"
     ? formatStepDuration(step.durationMs)
     : (step.status === "in_progress" && Number.isFinite(step.startedAt) ? `${Math.max(0, Math.round((nowMs - step.startedAt) / 1000))}s` : "");
-  return [failure, exit, dur].filter(Boolean).join(" · ");
+  const segments = [step.dispatchMs, step.runnerMs, step.returnMs].some((v) => Number.isFinite(v))
+    ? "派发 " + formatStepDuration(step.dispatchMs || 0) + " · Runner " + formatStepDuration(step.runnerMs || 0) + " · 返回 " + formatStepDuration(step.returnMs || 0) : "";
+  return [failure, exit, dur, segments].filter(Boolean).join(" · ");
 }
 export function runtimeLabel(state, nowMs = Date.now()) {
   if (state?.legacy) return legacySummaryLabel(state);
@@ -150,7 +152,7 @@ export function resumeApprovalState(state, { toolCallIds = [], commands = [], st
   if (Number.isFinite(state.turnFinishedAt) && state.turnFinishedAt < startedAt) state.timerPausedMs = (Number(state.timerPausedMs) || 0) + (startedAt - state.turnFinishedAt);
   if (!Number.isFinite(state.turnStartedAt)) state.turnStartedAt = startedAt;
   state.frozen = false; state.finishedAt = null; state._finishedAtProvisional = false; state.turnFinishedAt = null;
-  state.status = "RUNNING"; state.lastTurnStatus = "running";
+  state.status = "RUNNING"; state.chatTurnState = "executing";
   const ids = (Array.isArray(toolCallIds) ? toolCallIds : []).map(String).filter(Boolean);
   let touched = false;
   for (const step of state.steps) {
@@ -164,6 +166,6 @@ export function resumeApprovalState(state, { toolCallIds = [], commands = [], st
 }
 export function settleApprovalState(state, now = Date.now()) {
   for (const step of state.steps) if (step.status === "in_progress" && /^\[已批准\]/.test(step.title || "")) { step.status = "completed"; step.finishedAt = now; step.title = step.title.replace(/^\[已批准\]/, "[等待批准]"); }
-  state.status = "CHAT"; state.lastTurnStatus = "complete"; state.finishedAt = new Date(now).toISOString(); state.turnFinishedAt = now;
+  state.status = "CHAT"; state.chatTurnState = "awaiting_approval"; state.finishedAt = new Date(now).toISOString(); state.turnFinishedAt = now;
   return state;
 }

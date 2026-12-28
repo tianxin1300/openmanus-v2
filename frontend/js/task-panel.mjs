@@ -1,9 +1,5 @@
-// Single-line collapsible work summary in the assistant flow: ONE row
-// per turn, states/hosts keyed by conversationId+turnId. A new turn
-// freezes the previous row; reopened conversations rebuild rows via
-// hydrate() (history-hydrate.mjs), freezing history at its last event.
-// Turn-less events route by toolCallId/window to their owner or the
-// legacy bucket — never silently into the current turn.
+// Single-line work summary: ONE row per turn (conversationId+turnId);
+// hydrate() rebuilds history rows; turn-less events never join current.
 import { t } from "./i18n.mjs"; import { isTerminalStatus } from "./progress.mjs";
 import { createTaskStreams } from "./task-stream.mjs"; import { createEventRouter, createHistoryHydrator, freezeTurnState, groupEventsByTurn, LEGACY_TURN_ID, ORIGIN_TOLERANCE_MS } from "./history-hydrate.mjs";
 export { groupEventsByTurn, LEGACY_TURN_ID };
@@ -13,11 +9,13 @@ export { aggregateFileDiff, classifyActionKind, formatActionLabel, formatTaskSte
 const MAX_LINES = 2000;
 // assistant.delta is deliberately absent: deltas only append text and must
 // never trigger a full panel rebuild or an api.task refetch.
-const REFRESH_TYPES = new Set(["status", "step", "ci", "deploy", "exec.started", "exec.finished", "command.started", "output", "command.finished", "tool.call.started", "tool.call.finished", "tool.call.deduplicated", "tool.mount.failed", "tool.approval.requested", "tool.approval.approved", "tool.approval.rejected", "task.spawned", "turn.stage"]);
+const REFRESH_TYPES = new Set(["status", "step", "ci", "deploy", "exec.started", "exec.finished", "command.started", "output", "command.finished", "tool.call.started", "tool.call.finished", "tool.call.deduplicated", "tool.mount.failed", "tool.approval.requested", "tool.approval.approved", "tool.approval.rejected", "tool.approval.resolved", "chat.turn.finished", "task.spawned", "turn.stage"]);
 const CI_LABELS = { pending: "进行中", queued: "排队中", in_progress: "进行中", completed: "已完成", success: "已通过", failure: "未通过", cancelled: "已取消", timed_out: "已超时", skipped: "已跳过", failed: "失败", unconfirmed: "未确认" };
 const locCi = (s) => CI_LABELS[String(s || "").toLowerCase()] || "处理中";
-const isPanelFinished = (status, deployStatus = null, lastTurnStatus = null) => (status === "CHAT" && Boolean(lastTurnStatus && lastTurnStatus !== "pending")) || (isTerminalStatus(status) && !isAwaitingApproval(status) && deployStatus !== "pending");
-const isPanelRunning = (status, deployStatus = null, lastTurnStatus = null) => !isPanelFinished(status, deployStatus, lastTurnStatus) && !isAwaitingApproval(status);
+const CHAT_TURN_ACTIVE = new Set(["queued", "planning", "model_turn", "tool_call", "executing", "verifying"]);
+export const chatTurnStateOf = (summary = {}) => summary.chatTurnState || summary.chatTurn?.state || null;
+const isPanelFinished = (status, deployStatus = null, chatTurnState = null) => !CHAT_TURN_ACTIVE.has(chatTurnState) && ((status === "CHAT" && Boolean(chatTurnState)) || (isTerminalStatus(status) && !isAwaitingApproval(status) && deployStatus !== "pending"));
+const isPanelRunning = (status, deployStatus = null, chatTurnState = null) => CHAT_TURN_ACTIVE.has(chatTurnState) || (!isPanelFinished(status, deployStatus, chatTurnState) && !isAwaitingApproval(status) && chatTurnState !== "awaiting_approval");
 function pushUniqueLines(target, lines, seenSet = null) {
   for (const raw of lines) {
     const clean = stripAnsi(raw); if (clean === "") continue;
@@ -86,7 +84,7 @@ export function createTaskState(summary = {}) {
     taskId: summary.taskId, repo: summary.repo,
     title: summary.customTitle || summary.instruction || "",
     status: summary.status || "", deployStatus: summary.deployStatus || null,
-    lastTurnStatus: summary.lastTurnStatus || null,
+    chatTurnState: chatTurnStateOf(summary),
     createdAt: summary.createdAt || null, finishedAt: null,
     turnId: summary.turnId || summary.lastTurnId || "",
     // Timer origin is this turn only; createdAt seeds only turn-less
@@ -143,7 +141,7 @@ export function reduceTaskEvent(state, event) {
     });
   } else if (event.type === "exec.finished") {
     const key = stepKeyForCall(call, event.seq);
-    const patch = { toolCallId: call, status: data.status === "completed" ? "completed" : "failed", durationMs: data.durationMs ?? null, durationSource: "exec", finishedAt: atMs, callFinished: true };
+    const patch = { toolCallId: call, status: data.status === "completed" ? "completed" : "failed", durationMs: data.durationMs ?? null, durationSource: "exec", finishedAt: atMs, callFinished: true, dispatchMs: Number.isFinite(data.dispatch_ms) ? data.dispatch_ms : null, runnerMs: Number.isFinite(data.runner_ms) ? data.runner_ms : null, returnMs: Number.isFinite(data.return_ms) ? data.return_ms : null };
     if (data.afterSha) patch.commitSha = String(data.afterSha).slice(0, 8);
     if (data.runUrl) patch.url = data.runUrl;
     upsertStep(state, key, patch);
@@ -152,7 +150,7 @@ export function reduceTaskEvent(state, event) {
     state.streamWarning = msg; if (!state.systemLogs.includes(msg)) pushUniqueLines(state.systemLogs, [msg]);
   } else if (event.type === "status") {
     state.status = data.to || state.status;
-    state.finishedAt = isPanelFinished(state.status, state.deployStatus, state.lastTurnStatus) ? (event.at || new Date().toISOString()) : null;
+    state.finishedAt = isPanelFinished(state.status, state.deployStatus, state.chatTurnState) ? (event.at || new Date().toISOString()) : null;
     state._finishedAtProvisional = !event.at && Boolean(state.finishedAt);
     if (state.finishedAt) finalizeRunningSteps(state, atMs);
   } else if (event.type === "step") {
@@ -162,7 +160,7 @@ export function reduceTaskEvent(state, event) {
     if (event.type === "deploy") {
       state.deployStatus = data.status || state.deployStatus;
       if (state.deployStatus === "pending") { state.finishedAt = null; state._finishedAtProvisional = false; }
-      else if (isPanelFinished(state.status, state.deployStatus, state.lastTurnStatus)) {
+      else if (isPanelFinished(state.status, state.deployStatus, state.chatTurnState)) {
         if (event.at) { state.finishedAt = event.at; state._finishedAtProvisional = false; }
         else if (!state.finishedAt) { state.finishedAt = new Date().toISOString(); state._finishedAtProvisional = true; }
       }
@@ -207,7 +205,7 @@ export function reduceTaskEvent(state, event) {
     const patch = {
       toolCallId: call, kind: existing?.kind || (tool === "workspace_exec" ? "command" : classifyActionKind({ tool })), tool,
       status: ok ? "completed" : "failed", finishedAt: atMs, callFinished: true,
-      durationMs: Number.isFinite(data.durationMs) ? data.durationMs : null, durationSource: "tool",
+      durationMs: Number.isFinite(data.durationMs) ? data.durationMs : null, durationSource: "tool", dispatchMs: Number.isFinite(data.dispatch_ms) ? data.dispatch_ms : null, runnerMs: Number.isFinite(data.runner_ms) ? data.runner_ms : null, returnMs: Number.isFinite(data.return_ms) ? data.return_ms : null,
       ...(commands.length && !existing?.title ? { title: commands.join(" && ") } : {}),
     };
     if (parsed?.after_sha || parsed?.sha || parsed?.commit_sha) patch.commitSha = String(parsed.after_sha || parsed.sha || parsed.commit_sha).slice(0, 8);
@@ -220,9 +218,10 @@ export function reduceTaskEvent(state, event) {
     const step = upsertStep(state, key, patch);
     if (!step.title) step.title = commands.length ? commands.join(" && ") : tool;
     pushUniqueLines(step.lines, [String(rawTxt).slice(0, 1200)], step.seenLines);
-  } else if (event.type === "tool.approval.requested" || event.type === "tool.approval.approved" || event.type === "tool.approval.rejected") {
-    const tag = event.type.endsWith("requested") ? "等待批准" : event.type.endsWith("approved") ? "已批准" : "已拒绝";
-    const status = event.type.endsWith("requested") || event.type.endsWith("approved") ? "in_progress" : "failed";
+  } else if (event.type === "tool.approval.requested" || event.type === "tool.approval.approved" || event.type === "tool.approval.rejected" || event.type === "tool.approval.resolved") {
+    const resolvedDecision = event.type === "tool.approval.resolved" ? String(data.decision || "") : "";
+    const tag = event.type.endsWith("requested") ? "等待批准" : (event.type.endsWith("approved") || resolvedDecision === "approved" || resolvedDecision === "approve") ? "已批准" : resolvedDecision === "void" ? "已作废" : "已拒绝";
+    const status = event.type.endsWith("requested") || event.type.endsWith("approved") ? "in_progress" : resolvedDecision === "approved" || resolvedDecision === "approve" ? "completed" : "failed";
     const commands = Array.isArray(data.commands) ? data.commands : (data.command ? [data.command] : []);
     const tool = String(data.tool || "workspace_exec");
     const existing = state.steps.find((item) => item.key === stepKeyForCall(call, event.seq));
@@ -230,9 +229,13 @@ export function reduceTaskEvent(state, event) {
     const step = upsertStep(state, stepKeyForCall(call, event.seq), {
       toolCallId: call, kind: tool === "workspace_exec" ? "command" : classifyActionKind({ tool }), tool,
       title: `[${tag}] ${baseTitle}`, status, startedAt: atMs,
-      ...(event.type.endsWith("rejected") ? { finishedAt: atMs, durationMs: Number.isFinite(data.durationMs) ? data.durationMs : null } : {}),
+      ...(event.type.endsWith("rejected") || event.type === "tool.approval.resolved" ? { finishedAt: atMs, durationMs: Number.isFinite(data.durationMs) ? data.durationMs : null } : {}),
     });
     if (data.patch_blob_sha) pushUniqueLines(step.lines, ["patch_blob_sha: " + data.patch_blob_sha], step.seenLines);
+  } else if (event.type === "chat.turn.finished") {
+    state.chatTurnState = data.state || state.chatTurnState;
+    if (data.state === "awaiting_approval") { state.finishedAt = event.at || new Date().toISOString(); state.turnFinishedAt = atMs; }
+    else if (["done", "failed", "cancelled"].includes(data.state)) { state.finishedAt = event.at || new Date().toISOString(); finalizeRunningSteps(state, atMs); }
   } else if (event.type === "thought") {
     // No real reasoning duration on the event -> no Thought row at all.
     if (Number.isFinite(data.durationMs) && data.durationMs > 0) {
@@ -278,9 +281,9 @@ export function applyTaskSummary(state, summary = {}) {
   if (state.frozen) return state;
   if (summary.status) state.status = summary.status;
   if (Object.hasOwn(summary, "deployStatus")) state.deployStatus = summary.deployStatus || null;
-  if (Object.hasOwn(summary, "lastTurnStatus")) state.lastTurnStatus = summary.lastTurnStatus || null;
+  if (Object.hasOwn(summary, "chatTurnState") || summary.chatTurn) state.chatTurnState = chatTurnStateOf(summary);
   const stats = diffStatsOf(summary); if (stats) state.diffStats = stats;
-  if (isPanelFinished(state.status, state.deployStatus, state.lastTurnStatus)) {
+  if (isPanelFinished(state.status, state.deployStatus, state.chatTurnState)) {
     // Only updatedAt / event-set finishedAt is a real completion time;
     // a provisional finishedAt only marks done until events arrive.
     const authoritativeEndMs = Date.parse(summary.updatedAt || (state._finishedAtProvisional ? "" : state.finishedAt) || "");
@@ -306,7 +309,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
   const keyOf = (taskId, turnId = "") => taskId + "\u0000" + (turnId || "");
   const currentKey = (taskId) => keyOf(taskId, currentTurnByTask.get(taskId) || "");
   const stateFor = (taskId, turnId) => states.get(turnId === undefined ? currentKey(taskId) : keyOf(taskId, turnId));
-  // Only the current turn ticks; frozen/legacy rows never re-label.
+  // Only the current turn ticks.
   const isCurrentState = (s) => !s.frozen && s.turnId === (currentTurnByTask.get(s.taskId) || "");
   const hasActiveWork = () => { for (const s of states.values()) if (isCurrentState(s) && s.steps.some((st) => st.status === "in_progress")) return true; return false; };
   function stopTimerIfIdle() { if (timer && !hasActiveWork()) { clearInterval(timer); timer = null; } }
@@ -317,7 +320,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     if (!state.steps.length) { host.hidden = true; return; }
     host.hidden = false;
     const isCurrent = key === currentKey(taskId);
-    const isRunning = isCurrent && isPanelRunning(state.status, state.deployStatus, state.lastTurnStatus);
+    const isRunning = isCurrent && isPanelRunning(state.status, state.deployStatus, state.chatTurnState);
     const onStop = isRunning && api?.cancel ? () => api.cancel(taskId, state.repo).then(() => {
       applyTaskSummary(state, { status: "CANCELLED", updatedAt: new Date().toISOString() });
       streams.close?.(taskId); renderHost(taskId, state.turnId); stopTimerIfIdle(); onListChanged?.();
@@ -342,7 +345,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     timer.unref?.();
   }
   const streams = createTaskStreams({
-    // Resume after the watermark, never after=0 (the history bug).
+    // Resume after the watermark, never after=0.
     urlFor: (taskId, repo) => api.taskEventsUrl(taskId, repo, seqByTask.get(taskId) || 0),
     EventSourceImpl,
     onEvent: (taskId, event) => receiveEvent(taskId, event),
@@ -375,8 +378,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     if (hasActiveWork()) ensureTimer(); else stopTimerIfIdle();
     return true;
   }
-  // New turn: freeze the previous row at its last event (a still-
-  // running previous turn stays live) and start fresh from origin.
+  // New turn: freeze the previous row, start fresh from origin.
   function resetTurn(taskId, opts = {}) {
     streams.close?.(taskId);
     const turnId = String(opts.turnId || "");
@@ -384,7 +386,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     const previous = stateFor(taskId);
     if (previous && previous.turnId !== turnId) {
       const stillRunning = previous.steps.some((st) => st.status === "in_progress")
-        && !isPanelFinished(previous.status, previous.deployStatus, previous.lastTurnStatus);
+        && !isPanelFinished(previous.status, previous.deployStatus, previous.chatTurnState);
       if (!stillRunning && previous.steps.length) freezeTurnState(previous, previous.turnFinishedAt);
       renderHost(taskId, previous.turnId);
     }
@@ -394,7 +396,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     state.execCommandCounts = {}; state.startedCommandKeys = {}; state.seenLogBatches = new Set();
     state.frozen = false; state.legacy = false; state._turnOriginMs = startedAt;
     state.turnStartedAt = startedAt; state.turnFinishedAt = null;
-    state.finishedAt = null; state._finishedAtProvisional = false; state.status = "RUNNING"; state.lastTurnStatus = "running";
+    state.finishedAt = null; state._finishedAtProvisional = false; state.status = "RUNNING"; state.chatTurnState = "planning";
     state.streamingText = ""; state.streamingRound = 0; state.streamingOffset = 0; state.diffStats = null;
     openState.delete(keyOf(taskId, turnId)); openStepsByKey.delete(keyOf(taskId, turnId));
     hosts.delete(keyOf(taskId, turnId));
@@ -460,7 +462,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     if (!target || !api?.clearFinishedTasks) return { deleted: 0 };
     const result = await api.clearFinishedTasks(target);
     for (const [key, s] of states) {
-      if (s.repo === target && isPanelFinished(s.status, s.deployStatus, s.lastTurnStatus)) {
+      if (s.repo === target && isPanelFinished(s.status, s.deployStatus, s.chatTurnState)) {
         streams.close?.(s.taskId); states.delete(key); hosts.delete(key); openState.delete(key);
       }
     }
@@ -474,10 +476,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     setCurrentTurn: (taskId, turnId) => currentTurnByTask.set(taskId, turnId),
     currentTurnId: (taskId) => currentTurnByTask.get(taskId) || "",
   });
-  // Explicit history migration for a reopened conversation: rebuild
-  // and freeze every historical turn from the stored event log and
-  // advance the watermark (see history-hydrate.mjs). The loader calls
-  // this after restoring messages, then mounts hosts on the bubbles.
+  // Rebuild/freeze historical turns from the stored event log.
   function hydrate(taskId, events, messages = [], opts = {}) {
     if (opts.repo) repoByTask.set(taskId, opts.repo);
     const result = hydrator.hydrate(taskId, events, messages, opts);
@@ -489,8 +488,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     has: (taskId, turnId) => Boolean(stateFor(taskId, turnId)),
     state: (taskId, turnId) => stateFor(taskId, turnId),
     currentTurnId: (taskId) => currentTurnByTask.get(taskId) || "",
-    // Only real tool_call rows count as work; step/ci/deploy bookkeeping
-    // rows alone must not summon the summary line in a chat turn.
+    // Only real tool_call rows count as work.
     hasWork: (taskId, turnId) => { const st = stateFor(taskId, turnId); return Boolean(st?.stage || st?.steps?.some((step) => step.toolCallId)); },
     lastSeq: (taskId) => seqByTask.get(taskId) || 0,
     close: (taskId) => streams.close?.(taskId),

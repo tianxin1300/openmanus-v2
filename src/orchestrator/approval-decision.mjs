@@ -11,6 +11,7 @@ import { upsertTurnMessage } from "./turn-messages.mjs";
 import { verifyApprovalBinding } from "./approval-binding.mjs";
 import { resolveApprovalCard } from "./approval-card.mjs";
 import { mcpCardWrites } from "./write-batch.mjs";
+import { chatTurnDecisionPatch } from "./chat-loop-runner.mjs";
 
 export async function decideTaskApproval(id, request, url, env, user, options = {}) {
   const r = await owned(id, url, env, user, "task:approve");
@@ -45,11 +46,16 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
     const patch = {
       messages,
       pendingAction: nextPending,
+      ...chatTurnDecisionPatch(target, reply, nextPending),
       ...(boundPr !== undefined ? { boundPr } : {}),
       ...(boundBranch !== undefined ? { boundBranch } : {}),
       updatedAt: now,
     };
     return updateTaskRecord(env, target, null, patch);
+  };
+
+  const emitResolved = async (decisionValue, branch, commands, tool) => {
+    await emitThreadEvents(env, task, [{ type: "tool.approval.resolved", data: { turnId, actionId: pendingAction.actionId, toolCallId: pendingAction.knownParams?.toolCallId || null, decision: decisionValue, branch: branch || null, commands: commands || [], tool: tool || "workspace_exec" } }]).catch(() => {});
   };
 
   if (decision === "reject") {
@@ -61,6 +67,7 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
     const reply = "已拒绝执行「" + toolLabel + "」，未对仓库或 PR 做任何修改。";
     const resolvedCard = resolveApprovalCard(baseCard, "rejected");
     const saved = await persistDecision({ reply, kind: "chat", pendingAction: null });
+    await emitResolved("rejected", pendingAction.knownParams?.branch || task.branch || task.boundBranch || null, pendingAction.knownParams?.commands || [], pendingAction.knownParams?.toolName);
     return json({
       kind: "chat",
       ok: true,
@@ -108,10 +115,11 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
       if (!check.ok) {
         const reply = "批准的内容和现在要执行的不一致（" + check.reasons.join("；") + "），整批已拒绝、没有执行。请重新发起，核对新审批卡后再批准。";
         const saved = await persistDecision({ reply, kind: "chat", pendingAction: null });
+        await emitResolved("void", kp.branch || task.branch || null, [], kp.toolName);
         return json({ kind: "chat", ok: false, execStatus: 409, decision: "approve", reply, approvalCard: resolveApprovalCard(baseCard, "void"), pendingAction: null, pendingActionCleared: true, threadId: saved.taskId, repo: saved.repo, task: saved, hasEvents: false });
       }
     }
-    return executeApprovedMcpWrite({
+    const mcpRes = await executeApprovedMcpWrite({
       env,
       user,
       repo: r.repo,
@@ -123,6 +131,8 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
       persist: persistDecision,
       callTool: options.callTool,
     });
+    await emitResolved("approved", pendingAction.knownParams?.branch || task.branch || null, [], pendingAction.knownParams?.toolName);
+    return mcpRes;
   }
 
   if (pendingAction.actionType === "command_confirmation") {
@@ -146,6 +156,7 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
     if (!bindingCheck.ok) {
       const reply = "批准的内容和现在要执行的不一致（" + bindingCheck.reasons.join("；") + "），整批已拒绝、没有执行任何命令。请重新发起写批，核对新审批卡后再批准。";
       const saved = await persistDecision({ reply, kind: "chat", pendingAction: null });
+      await emitResolved("void", branch, commands);
       return json({ kind: "chat", ok: false, execStatus: 409, decision: "approve", reply, approvalCard: resolveApprovalCard(baseCard, "void"), pendingAction: null, pendingActionCleared: true, threadId: saved.taskId, repo: saved.repo, task: saved, hasEvents: false });
     }
     const startedMs = Date.now();
@@ -175,9 +186,10 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
         ...(exec ? commands.map((cmd, index) => ({ type: "command.started", data: { toolCallId: callId, index, command: cmd } })) : []),
         ...(outputLines.length ? [{ type: "output", data: { toolCallId: callId, index: 0, stream: "stdout", lines: outputLines } }] : []),
         ...(exec ? commands.map((cmd, index) => ({ type: "command.finished", data: { toolCallId: callId, index, command: cmd, exitCode: exec.ok ? 0 : 1 } })) : []),
-        ...toolCallIds.map((id) => ({ type: "tool.call.finished", data: { toolCallId: id, tool: "workspace_exec", ok: execResult.status < 400, commands, branch, ...(exec?.after_sha ? { after_sha: exec.after_sha } : {}), ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}), durationMs: exec?.duration_ms ?? (Date.now() - startedMs), ...(execResult.status >= 400 ? { error: String(execResult.reply || "exec_failed").slice(0, 240) } : { result: outputLines.join("\n").slice(0, 500) || "完成" }) } })),
+        ...toolCallIds.map((id) => ({ type: "tool.call.finished", data: { toolCallId: id, tool: "workspace_exec", ok: execResult.status < 400, commands, branch, ...(exec?.after_sha ? { after_sha: exec.after_sha } : {}), ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}), durationMs: exec?.duration_ms ?? (Date.now() - startedMs), ...(Number.isFinite(exec?.dispatch_ms) ? { dispatch_ms: exec.dispatch_ms } : {}), ...(Number.isFinite(exec?.runner_ms) ? { runner_ms: exec.runner_ms } : {}), ...(Number.isFinite(exec?.return_ms) ? { return_ms: exec.return_ms } : {}), ...(execResult.status >= 400 ? { error: String(execResult.reply || "exec_failed").slice(0, 240) } : { result: outputLines.join("\n").slice(0, 500) || "完成" }) } })),
       ]).catch(() => {});
     }
+    if (!retryable) await emitResolved("approved", branch, commands);
     // The decision is consumed and the outcome persisted: HTTP 200
     // with ok/execStatus in the body. A non-2xx here made the
     // frontend throw away the human reply (silent click bug).

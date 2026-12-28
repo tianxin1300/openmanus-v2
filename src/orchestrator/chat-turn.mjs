@@ -8,6 +8,9 @@ import { createTaskRecord, getTaskRecord, updateTaskRecord, hasTaskCatalogEntry 
 import { json } from "../shared/http.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
 import { upsertTurnMessage, storedTurnReply } from "./turn-messages.mjs";
+import { buildChatTurn, isChatTurnActive, isTaskIntentMessage } from "./chat-loop-runner.mjs";
+import { isApprovalPending } from "./pending-action.mjs";
+import { parseExplicitExecIntent } from "./explicit-exec-intent.mjs";
 
 export const TURN_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 import { auditFor } from "../audit/index.mjs";
@@ -37,7 +40,8 @@ async function ensureConversation(env, user, repo, id, message, turnId) {
         taskId: id, parentTaskId: null, threadType: "chat", userId: user.userId, repo, ref: "main",
         correlationId: crypto.randomUUID(), rootThreadId: id, status: "CHAT", version: 1, instruction: message.slice(0, 140),
         messages: [userTurn], attachments: [], steps: [], diff: [], branch: null, pr: null, error: null,
-        lastTurnId: turnId, lastTurnStatus: "pending", createdAt: now, updatedAt: now,
+        lastTurnId: turnId, chatTurn: buildChatTurn({ turnId, mode: isTaskIntentMessage({ message }) ? "task" : "chat", user, message, explicitMessage: message, startedAt: now }),
+        createdAt: now, updatedAt: now,
       });
     } catch (error) {
       if (/^task_index_upsert_http_/.test(error instanceof Error ? error.message : String(error))) throw error;
@@ -55,20 +59,23 @@ async function ensureConversation(env, user, repo, id, message, turnId) {
   const stored = storedTurnReply(existing, turnId);
   if (stored) return { kind: "complete", record: existing, reply: stored.content };
   const pendingAgeMs = Date.now() - (Date.parse(existing.updatedAt || "") || 0);
-  if (preExisting && existing.lastTurnStatus === "pending" && existing.lastTurnId && turnId && pendingAgeMs < 10 * 60 * 1000) {
+  if (preExisting && isChatTurnActive(existing.chatTurn?.state) && existing.chatTurn?.turnId && turnId && pendingAgeMs < 10 * 60 * 1000) {
     // Same turnId still running elsewhere, or a different live turn: either
     // way this submission is queued with its original id, never re-run.
-    return { kind: "queued", status: 202, pendingTurnId: existing.lastTurnId };
+    return { kind: "queued", status: 202, pendingTurnId: existing.chatTurn.turnId };
   }
   if (existing.status === "CANCELLED" && isChatRecord && turnId === existing.cancelledTurnId) {
     return { error: "turn_cancelled", status: 409, message: "这一轮已停止，请重新发送。" };
   }
   const isChatReset = existing.status === "CANCELLED" && isChatRecord && Boolean(turnId) && turnId !== existing.cancelledTurnId;
-  const staleSameTurn = existing.lastTurnStatus === "pending" && existing.lastTurnId === turnId;
+  const staleSameTurn = isChatTurnActive(existing.chatTurn?.state) && existing.chatTurn?.turnId === turnId;
   if (isChatReset || staleSameTurn || !(existing.messages || []).some((item) => item?.turnId === turnId && item.role === "user")) {
     const messages = (existing.messages || []).some((item) => item?.turnId === turnId && item.role === "user")
       ? existing.messages : [...(existing.messages || []), userTurn];
-    await updateTaskRecord(env, existing, isChatReset ? "CHAT" : null, { messages, instruction: message.slice(0, 140), lastTurnId: turnId, lastTurnStatus: "pending", lastError: null, ...(isChatReset ? { turnReset: true } : {}), updatedAt: now });
+    // A waiting message during a pending approval must not overwrite
+    // the parked awaiting_approval turn; entry replies deterministically.
+    const keepParked = isApprovalPending(existing.pendingAction) && !parseExplicitExecIntent(message) && existing.chatTurn?.state === "awaiting_approval";
+    await updateTaskRecord(env, existing, isChatReset ? "CHAT" : null, { messages, instruction: message.slice(0, 140), lastTurnId: turnId, ...(keepParked ? {} : { chatTurn: buildChatTurn({ turnId, mode: isTaskIntentMessage({ message }) ? "task" : "chat", user, message, explicitMessage: message, startedAt: now }) }), lastError: null, ...(isChatReset ? { turnReset: true } : {}), updatedAt: now });
   }
   return true;
 }
@@ -79,7 +86,12 @@ async function keepFailedTurn(env, user, repo, id, message, reply, modelUsed = n
   const at = new Date().toISOString();
   let messages = upsertTurnMessage(record.messages || [], { role: "user", content: message, at, ...(turnId ? { turnId } : {}), deliveryState: "pending" });
   messages = upsertTurnMessage(messages, { role: "assistant", content: reply, kind: "chat", ...(turnId ? { turnId } : {}), deliveryState: "failed", ...(modelUsed ? { modelUsed } : {}), at });
-  return updateTaskRecord(env, record, null, { messages, lastTurnId: turnId || null, lastTurnStatus: "failed", lastError: reply, ...(modelUsed ? { modelUsed } : {}), updatedAt: at });
+  const keepParked = record.chatTurn?.state === "awaiting_approval" && record.chatTurn.turnId !== turnId;
+  const chatTurn = keepParked ? record.chatTurn
+    : record.chatTurn?.turnId === turnId && !["done", "failed", "cancelled"].includes(record.chatTurn.state)
+      ? { ...record.chatTurn, state: "failed", reply, error: reply, leaseId: null, leaseUntil: null, updatedAt: at }
+      : { ...buildChatTurn({ turnId: turnId || null, mode: "chat", message, explicitMessage: message, state: "failed", startedAt: at }), reply, error: reply, updatedAt: at };
+  return updateTaskRecord(env, record, null, { messages, lastTurnId: turnId || null, chatTurn, lastError: reply, ...(modelUsed ? { modelUsed } : {}), updatedAt: at });
 }
 
 function guardProvider(provider, turn, preferredModel, noticedRotationKey = "") {
@@ -187,7 +199,7 @@ async function runChat(request, env, user, turn) {
       const stored = storedTurnReply(record, turnId);
       if (stored) return json({ kind: "chat", deduplicated: true, threadId: conversationId, turnId, reply: stored.content, modelUsed: stored.modelUsed || record.modelUsed || null, task: record });
       const pendingAgeMs = Date.now() - (Date.parse(record.updatedAt || "") || 0);
-      if (record.lastTurnStatus === "pending" && record.lastTurnId === turnId && pendingAgeMs < 10 * 60 * 1000
+      if (isChatTurnActive(record.chatTurn?.state) && record.chatTurn?.turnId === turnId && pendingAgeMs < 10 * 60 * 1000
         && (record.messages || []).some((item) => item?.turnId === turnId && item.role === "user")) {
         return json({ kind: "queued", queued: true, threadId: conversationId, turnId, pendingTurnId: turnId, reply: "还在跑，你这条已排队，跑完接着回。" }, 202);
       }
