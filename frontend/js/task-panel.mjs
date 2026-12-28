@@ -1,9 +1,8 @@
 // Single-line work summary: ONE row per turn (conversationId+turnId); hydrate() rebuilds history rows; turn-less events never join current.
 import { t, humanErrorText } from "./i18n.mjs"; import { isTerminalStatus } from "./progress.mjs"; import { createTaskStreams } from "./task-stream.mjs"; import { createEventRouter, createHistoryHydrator, freezeTurnState, groupEventsByTurn, LEGACY_TURN_ID, ORIGIN_TOLERANCE_MS } from "./history-hydrate.mjs";
 export { groupEventsByTurn, LEGACY_TURN_ID };
-import { classifyActionKind, diffStatsOf, eventKindOf, formatWorkSummaryText, isAwaitingApproval, patchSummaryNode, renderWorkSummary, resumeApprovalState, settleApprovalState, stripAnsi } from "./summary-format.mjs";
+import { classifyActionKind, diffStatsOf, eventKindOf, finalizeRunningSteps, findStepForOutput, formatWorkSummaryText, isAwaitingApproval, noteTurnStart, parseJsonSafe, patchSummaryNode, applyTimingFields, pushUniqueLines, renderWorkSummary, resumeApprovalState, settleApprovalState, stepKeyForCall, stripAnsi, toolCallIdOf, upsertStep } from "./summary-format.mjs";
 export { createAssistantStream } from "./assistant-stream.mjs"; export { aggregateFileDiff, classifyActionKind, eventKindOf, formatActionLabel, formatTaskStepMeta, formatWorkDuration, formatWorkSummaryText, renderWorkSummary, runtimeLabel, stripAnsi, timelineKindLabel } from "./summary-format.mjs";
-const MAX_LINES = 2000;
 // assistant.delta is deliberately absent: deltas only append text and must never trigger a full panel rebuild or an api.task refetch.
 const REFRESH_TYPES = new Set(["status", "step", "ci", "deploy", "exec.started", "exec.finished", "command.started", "output", "command.finished", "tool.call.started", "tool.call.finished", "tool.call.deduplicated", "tool.mount.failed", "tool.approval.requested", "tool.approval.approved", "tool.approval.rejected", "tool.approval.resolved", "chat.turn.finished", "task.spawned", "turn.stage"]);
 const CI_LABELS = { pending: "进行中", queued: "排队中", in_progress: "进行中", completed: "已完成", success: "已通过", failure: "未通过", cancelled: "已取消", timed_out: "已超时", skipped: "已跳过", failed: "失败", unconfirmed: "未确认" };
@@ -12,67 +11,6 @@ const CHAT_TURN_ACTIVE = new Set(["queued", "planning", "model_turn", "tool_call
 export const chatTurnStateOf = (summary = {}) => summary.chatTurnState || summary.chatTurn?.state || null;
 const isPanelFinished = (status, deployStatus = null, chatTurnState = null) => !CHAT_TURN_ACTIVE.has(chatTurnState) && ((status === "CHAT" && Boolean(chatTurnState)) || (isTerminalStatus(status) && !isAwaitingApproval(status) && deployStatus !== "pending"));
 const isPanelRunning = (status, deployStatus = null, chatTurnState = null) => CHAT_TURN_ACTIVE.has(chatTurnState) || (!isPanelFinished(status, deployStatus, chatTurnState) && !isAwaitingApproval(status) && chatTurnState !== "awaiting_approval");
-function pushUniqueLines(target, lines, seenSet = null) {
-  for (const raw of lines) {
-    const clean = stripAnsi(raw); if (clean === "") continue; if (seenSet) { if (seenSet.has(clean)) continue; seenSet.add(clean); }
-    target.push(clean); }
-  if (target.length > MAX_LINES) target.splice(0, target.length - MAX_LINES);
-}
-function parseJsonSafe(raw) { if (raw && typeof raw === "object") return raw; try { return JSON.parse(String(raw || "")); } catch { return null; } }
-const toolCallIdOf = (data = {}) => String(data.toolCallId || data.tool_call_id || "").trim(); function finalizeRunningSteps(state, endMs) {
-  const failed = state.status === "FAILED" || state.status === "TIMED_OUT"; for (const s of state.steps) {
-    if (s.status !== "in_progress") continue; s.status = failed ? "failed" : "completed";
-    s.finishedAt = endMs; if (s.durationMs === null && s.startedAt) s.durationMs = Math.max(0, endMs - s.startedAt);
-  }
-  // Monotonic: stale summary ends never shrink below the last event.
-  state.turnFinishedAt = Number.isFinite(state.turnFinishedAt) ? Math.max(state.turnFinishedAt, endMs) : endMs;
-}
-function upsertStep(state, key, patch) {
-  let step = state.steps.find((item) => item.key === key); if (!step) {
-    step = {
-      key, toolCallId: patch.toolCallId || "", kind: patch.kind || "", eventKind: patch.eventKind || "action", tool: patch.tool || "", query: patch.query || "", title: "", status: "pending",
-      durationMs: null, durationFromExec: false,
-      // Finished-only row (replay): origin = finish - durationMs.
-      startedAt: patch.startedAt || (Number.isFinite(patch.durationMs) && patch.finishedAt ? patch.finishedAt - patch.durationMs : state._eventAtMs || Date.now()),
-      finishedAt: null, error: "",
-      lines: [], seenBatches: new Set(), seenLines: new Set(), branch: "", commitSha: "", path: "",
-      additions: null, deletions: null, url: null, exitCode: undefined,
-    }; state.steps.push(step);
-  }
-  // startedAt only moves earlier; an exec.finished durationMs outranks
-  // later helper events (command.finished must not erase it).
-  const { startedAt, durationMs, durationSource, ...rest } = patch;
-  // Out-of-order: a late started event must not flip a finished
-  // tool_call back to in_progress (per-command finishes don't set
-  // callFinished, so multi-command execs can still mark it running).
-  if (step.callFinished && rest.status === "in_progress") delete rest.status;
-  Object.assign(step, rest);
-  if (Number.isFinite(startedAt)) step.startedAt = Math.min(step.startedAt || startedAt, startedAt);
-  if (Number.isFinite(durationMs) && !(step.durationFromExec && durationSource !== "exec")) {
-    step.durationMs = durationMs;
-    if (durationSource === "exec") step.durationFromExec = true;
-  }
-  if (step.status === "completed" || step.status === "failed") {
-    if (!step.finishedAt) step.finishedAt = Date.now();
-    if (step.durationMs === null && step.startedAt) step.durationMs = Math.max(0, step.finishedAt - step.startedAt);
-  }
-  if (Number.isFinite(step.startedAt)) noteTurnStart(state, step.startedAt);
-  return step;
-}
-// Origin insurance: events/steps predating this turn's origin beyond
-// tolerance never drag its timer start back (the 251-minute bug).
-function noteTurnStart(state, atMs) {
-  if (!Number.isFinite(atMs)) return;
-  if (Number.isFinite(state._turnOriginMs) && atMs < state._turnOriginMs - ORIGIN_TOLERANCE_MS) return;
-  state.turnStartedAt = Number.isFinite(state.turnStartedAt) ? Math.min(state.turnStartedAt, atMs) : atMs;
-}
-// One summary row per tool_call_id; all its events update the same step.
-const stepKeyForCall = (callId, seq) => `tool:${callId || seq}`;
-function findStepForOutput(state, callId) {
-  if (!callId) return null;
-  return state.steps.find((i) => i.key === stepKeyForCall(callId))
-    || upsertStep(state, stepKeyForCall(callId), { toolCallId: callId, kind: "command", title: "", status: "in_progress" });
-}
 export function createTaskState(summary = {}) {
   const state = {
     taskId: summary.taskId, repo: summary.repo,
@@ -88,7 +26,7 @@ export function createTaskState(summary = {}) {
     turnFinishedAt: null,
     // frozen: historical turn pinned to its last event; legacy: untimed.
     frozen: false, legacy: (summary.turnId || summary.lastTurnId || "") === LEGACY_TURN_ID,
-    lastSeq: 0, execCommandCounts: {}, startedCommandKeys: {}, toolMountCount: null,
+    lastSeq: 0, execCommandCounts: {}, startedCommandKeys: {}, toolMountCount: null, serverWorkDurationMs: null, serverActiveMs: null, serverAwaitingMs: null, timingAnchorMs: null,
     steps: [], lines: [], systemLogs: [], seenLogBatches: new Set(), streamWarning: null, streamingText: "", streamingOffset: 0,
     // Cumulative task diff hangs only on the current turn.
     diffStats: (summary.turnId || summary.lastTurnId || "") === LEGACY_TURN_ID ? null : diffStatsOf(summary),
@@ -100,13 +38,13 @@ export function reduceTaskEvent(state, event) {
   state.lastSeq = event.seq;
   const data = event.data || {}, call = toolCallIdOf(data), atMs = Date.parse(event.at || "") || Date.now();
   const eventKind = eventKindOf(event);
-  state._eventAtMs = atMs;
+  state._eventAtMs = atMs; applyTimingFields(state, data, atMs);
   // Turn bounds from this turn's own events (origin-guarded min/max);
   // a frozen turn's end is owned by freezeTurnState.
   noteTurnStart(state, atMs);
   if (!state.frozen) state.turnFinishedAt = Number.isFinite(state.turnFinishedAt) ? Math.max(state.turnFinishedAt, atMs) : atMs;
   if (event.type === "turn.stage") {
-    state.stage = data.label || data.stage || null; state.stageBudgetMs = data.budgetMs || null;
+    state.stage = data.label || data.stage || null; state.stageBudgetMs = data.budgetMs || null; applyTimingFields(state, data, atMs);
     // Plan stage: summary suffix only, no Thought 0ms row.
   }
   else if (event.type === "exec.started") {
@@ -223,7 +161,9 @@ export function reduceTaskEvent(state, event) {
     const commands = Array.isArray(data.commands) ? data.commands : (data.command ? [data.command] : []);
     const tool = String(data.tool || "workspace_exec");
     const existing = state.steps.find((item) => item.key === stepKeyForCall(call, event.seq));
-    const baseTitle = commands.length ? commands.join(" && ") : (existing?.title?.replace(/^\[[^\]]+\]\s*/, "") || tool);
+    const filePaths = Array.isArray(data.filePaths) ? data.filePaths.map(String).filter(Boolean) : [];
+    const baseTitle = filePaths.length ? ((data.action || "写入文件") + " " + filePaths.join("、")) : commands.length ? commands.join(" && ") : (existing?.title?.replace(/^\[[^\]]+\]\s*/, "") || tool);
+    applyTimingFields(state, data, atMs); if (event.type === "tool.approval.approved") state.serverWorkDurationMs = null;
     const step = upsertStep(state, stepKeyForCall(call, event.seq), {
       toolCallId: call, eventKind, kind: tool === "workspace_exec" ? "command" : classifyActionKind({ tool }), tool,
       title: `[${tag}] ${baseTitle}`, status, startedAt: atMs,
@@ -234,8 +174,12 @@ export function reduceTaskEvent(state, event) {
     else if (Number.isFinite(state.awaitingSinceMs)) { state.timerPausedMs = (Number(state.timerPausedMs) || 0) + Math.max(0, atMs - state.awaitingSinceMs); state.awaitingSinceMs = null; if (state.chatTurnState === "awaiting_approval") state.chatTurnState = "executing"; }
   } else if (event.type === "chat.turn.finished") {
     state.chatTurnState = data.state || state.chatTurnState;
+    state.stage = null; applyTimingFields(state, data, atMs); // terminal settle: no zombie stage
     if (data.state === "awaiting_approval") { state.finishedAt = event.at || new Date().toISOString(); state.turnFinishedAt = atMs; if (!Number.isFinite(state.awaitingSinceMs)) state.awaitingSinceMs = atMs; }
-    else if (["done", "failed", "cancelled"].includes(data.state)) { state.awaitingSinceMs = null; state.finishedAt = event.at || new Date().toISOString(); finalizeRunningSteps(state, atMs); }
+    else if (["done", "failed", "cancelled"].includes(data.state)) { state.awaitingSinceMs = null;
+      const endIso = event.at || new Date().toISOString();
+      if (!state.finishedAt || Date.parse(endIso) >= Date.parse(state.finishedAt)) state.finishedAt = endIso;
+      finalizeRunningSteps(state, Math.max(atMs, state.turnFinishedAt || 0)); }
   } else if (event.type === "thought") {
     if (stripAnsi(data.text || "").trim() && Number.isFinite(data.durationMs) && data.durationMs > 0) {
       upsertStep(state, `thought:${call || event.seq}`, { toolCallId: call, kind: "thought", eventKind: "plan", title: stripAnsi(data.text || ""), status: "completed", durationMs: data.durationMs, durationSource: "thought", startedAt: atMs, finishedAt: atMs });
@@ -278,6 +222,11 @@ export function applyTaskSummary(state, summary = {}) {
   // Frozen turns are capped by their own last event: summary
   // status/updatedAt/diff must not unfreeze, extend, or add diffStats.
   if (state.frozen) return state;
+  // A stale active snapshot never resurrects a settled terminal row.
+  const incomingState = chatTurnStateOf(summary);
+  if (["done", "failed", "cancelled"].includes(state.chatTurnState) && incomingState && !["done", "failed", "cancelled"].includes(incomingState)) return state;
+  const timing = summary.chatTurn?.timing;
+  if (timing && typeof timing === "object") applyTimingFields(state, { serverWorkDurationMs: timing.workDurationMs, timingActiveMs: timing.activeMs, timingAwaitingMs: timing.awaitingMs, timingStartedAtMs: timing.startedAtMs }, Number.isFinite(timing.finishedAtMs) ? timing.finishedAtMs : Date.now());
   if (summary.status) state.status = summary.status;
   if (Object.hasOwn(summary, "deployStatus")) state.deployStatus = summary.deployStatus || null;
   if (Object.hasOwn(summary, "chatTurnState") || summary.chatTurn) state.chatTurnState = chatTurnStateOf(summary);
@@ -292,9 +241,10 @@ export function applyTaskSummary(state, summary = {}) {
       state._finishedAtProvisional = false;
     } else if (!state.finishedAt) { state.finishedAt = new Date().toISOString(); state._finishedAtProvisional = true; }
     const knownEndMs = Number.isFinite(authoritativeEndMs) ? authoritativeEndMs : state.turnFinishedAt;
+    if (["done", "failed", "cancelled"].includes(state.chatTurnState)) state.stage = null;
     finalizeRunningSteps(state, Math.max(state.turnStartedAt || 0, Number.isFinite(knownEndMs) ? knownEndMs : Date.now()));
     if (!Number.isFinite(knownEndMs)) state.turnFinishedAt = null; // end still unknown; events will set it
-  } else {
+  } else if (!["done", "failed", "cancelled"].includes(state.chatTurnState)) {
     state.finishedAt = null;
     state.turnFinishedAt = null;
     state._finishedAtProvisional = false;
@@ -311,7 +261,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
   const stateFor = (taskId, turnId) => states.get(turnId === undefined ? currentKey(taskId) : keyOf(taskId, turnId));
   // Only the current turn ticks.
   const isCurrentState = (s) => !s.frozen && s.turnId === (currentTurnByTask.get(s.taskId) || "");
-  const hasActiveWork = () => { for (const s of states.values()) if (isCurrentState(s) && (s.stage || s.steps.some((st) => st.status === "in_progress"))) return true; return false; };
+  const hasActiveWork = () => { for (const s of states.values()) if (!s.frozen && (s.stage || s.steps.some((st) => st.status === "in_progress"))) return true; return false; };
   function stopTimerIfIdle() { if (timer && !hasActiveWork()) { clearInterval(timer); timer = null; } }
   function renderHost(taskId, turnId) {
     const key = turnId === undefined ? currentKey(taskId) : keyOf(taskId, turnId);
@@ -333,7 +283,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     timer = setInterval(() => {
       if (!hasActiveWork()) { stopTimerIfIdle(); return; }
       for (const [key, state] of states) {
-        if (!isCurrentState(state) || !(state.stage || state.steps.some((s) => s.status === "in_progress"))) continue;
+        if (state.frozen || !(state.stage || state.steps.some((s) => s.status === "in_progress"))) continue;
         const host = hosts.get(key);
         if (host) {
           const info = formatWorkSummaryText(state);
@@ -349,7 +299,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     urlFor: (taskId, repo, afterSeq, opts) => api.taskEventsUrl(taskId, repo, Number.isSafeInteger(afterSeq) ? afterSeq : (seqByTask.get(taskId) || 0), opts),
     EventSourceImpl,
     onEvent: (taskId, event) => receiveEvent(taskId, event),
-    onEnd: (taskId) => { const state = stateFor(taskId); if (state) { applyTaskSummary(state, { updatedAt: new Date().toISOString() }); renderHost(taskId, state.turnId); stopTimerIfIdle(); } onListChanged?.(); },
+    onEnd: (taskId) => { const state = stateFor(taskId); if (state) { renderHost(taskId, state.turnId); stopTimerIfIdle(); } onListChanged?.(); },
     onWarning: (taskId, message) => { const state = stateFor(taskId); if (state) { applyTaskSummary(state, { streamWarning: message }); renderHost(taskId, state.turnId); } },
   });
   function ensureState(taskId, turnId, summary = {}) {
@@ -396,7 +346,7 @@ export function createWorkSummary({ api, getRepo, onTaskEvent, onListChanged, Ev
     state.steps = []; state.lines = []; state.systemLogs = []; state.streamWarning = null; state.stage = null;
     state.execCommandCounts = {}; state.startedCommandKeys = {}; state.seenLogBatches = new Set();
     state.frozen = false; state.legacy = false; state._turnOriginMs = startedAt;
-    state.turnStartedAt = startedAt; state.turnFinishedAt = null; state.timerPausedMs = 0; state.awaitingSinceMs = null;
+    state.turnStartedAt = null; state.turnFinishedAt = null; state.timerPausedMs = 0; state.awaitingSinceMs = null; state.serverWorkDurationMs = null; state.serverActiveMs = null; state.serverAwaitingMs = null; state.timingAnchorMs = null;
     state.finishedAt = null; state._finishedAtProvisional = false; state.status = "RUNNING"; state.chatTurnState = "planning";
     state.streamingText = ""; state.streamingRound = 0; state.streamingOffset = 0; state.diffStats = null;
     openState.delete(keyOf(taskId, turnId)); openStepsByKey.delete(keyOf(taskId, turnId));

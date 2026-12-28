@@ -41,48 +41,41 @@ export function buildApprovalCard({
     .filter((w) => w?.path).map((w) => ({ path: String(w.path), content: String(w.content ?? "") }));
   const previews = Array.isArray(fileWritePreviews) && fileWritePreviews.length ? fileWritePreviews : writes.map((w) => ({ path: w.path, bytes: new TextEncoder().encode(w.content).length, sha256: "", preview: w.content, previewTruncated: false, omittedChars: 0 }));
   const previewLines = previews.flatMap((w) => [
-    "写入文件 " + w.path + "（" + w.bytes + " 字节" + (w.sha256 ? "，SHA-256 " + w.sha256 : "") + "）",
+    "文件 " + w.path + "（" + w.bytes + " 字节" + (w.sha256 ? "，内容指纹 SHA-256 " + w.sha256 : "") + "）",
     "内容预览：\n" + w.preview + (w.previewTruncated ? "\n…（预览截断，省略 " + w.omittedChars + " 个字符）" : ""),
   ]);
+  // Card body answers three plain questions: what will happen, where
+  // it will be written, and what happens after approval. Commands,
+  // branch mechanics, byte counts and hashes stay in detail below.
+  const where = targetBranch ? "写到任务分支 `" + targetBranch + "`，不会直接改主分支" : "写到当前仓库";
+  const after = "你批准后我才会动手；做完会重新打开检查一遍，再把结果告诉你。拒绝的话，什么都不会改。";
   if (isCommand) {
-    title = isHighImpact ? "高风险命令需批准" : "执行命令需批准";
-    summary = "等待批准，尚未执行：" + (writes.length
-      ? "即将创建文件 " + writes.map((w) => w.path).join("、") + " 并执行写批"
+    title = isHighImpact ? "这一步影响比较大，需要你批准" : "需要你批准";
+    summary = (writes.length
+      ? "我准备新建文件 " + writes.map((w) => "`" + w.path + "`").join("、") + "。"
       : isHighImpact
-        ? "即将执行可能修改代码、文件或线上环境的命令"
-        : "即将执行可能产生修改副作用的命令")
-      + (batch.length > 1 ? "（共 " + batch.length + " 条，批准后整批执行）" : "")
-      + (targetBranch ? "，批准后将先确认或创建分支 " + targetBranch + " 并回读，再在该分支上执行" : "")
-      + (patchSha ? "，并先应用 patch blob " + patchSha.slice(0, 12) + "…" : "")
-      + "。";
-    // The card shows every command in the batch; approval covers exactly
-    // this list (plus the patch), nothing is truncated away.
+        ? "我准备做一件可能影响代码、文件或线上环境的事。"
+        : "我准备做一件会改动仓库的事。")
+      + "\n写到哪：" + where + "。\n批准后会怎样：" + after;
     detail = [
       ...previewLines,
+      ...(targetBranch ? ["目标分支 " + targetBranch] : []),
       ...(patchSha ? ["patch_blob_sha: " + patchSha] : []),
       ...batch.map((c, i) => (batch.length > 1 || writes.length ? (i + 1) + ". " : "") + c),
     ].join("\n");
   } else {
     const label = humanToolLabel(toolName);
     title = label;
-    if (toolName === "close_pr" && args?.pr_number) {
-      summary = "等待批准，尚未执行：将关闭 " + (targetRepo || "当前仓库") + " 的 PR #" + args.pr_number + "（不合并、不删除分支），执行后自动回读状态。";
-    } else if (toolName === "merge_pr" && args?.pr_number) {
-      summary = "等待批准，尚未执行：将合并 " + (targetRepo || "当前仓库") + " 的 PR #" + args.pr_number + "，批准后执行并自动回读状态。";
-    } else if (toolName === "delete_branch" && args?.branch) {
-      summary = "等待批准，尚未执行：将删除 " + (targetRepo || "当前仓库") + " 的分支 " + args.branch + "，批准后执行并自动回读确认。";
-    } else if (toolName === "delete_file" && args?.path) {
-      summary = "等待批准，尚未执行：将删除文件 " + args.path + (targetBranch ? "（分支 " + targetBranch + "）" : "") + "，批准后执行并自动回读确认。";
-    } else if (previews.length) {
-      summary = "等待批准，尚未执行：将" + label + " " + previews.map((w) => w.path).join("、") + (targetBranch ? "，批准后将先确认或创建分支 " + targetBranch + " 并回读，再写文件" : "") + "，执行后自动回读确认。";
-    } else {
-      summary = "等待批准，尚未执行：将" + label + (targetRepo ? "（" + targetRepo + "）" : "") + "，执行后自动回读确认。";
-    }
-    // Human layout first (path/preview/bytes/SHA-256); the raw JSON
-    // rides in rawDetail for the card's folded section, never as the
-    // main detail (08:44 retest card showed bare JSON).
+    let what;
+    if (toolName === "close_pr" && args?.pr_number) what = "我准备关闭 PR #" + args.pr_number + "，不合并，也不删除它的分支。";
+    else if (toolName === "merge_pr" && args?.pr_number) what = "我准备合并 PR #" + args.pr_number + "。";
+    else if (toolName === "delete_branch" && args?.branch) what = "我准备删除分支 `" + args.branch + "`。";
+    else if (toolName === "delete_file" && args?.path) what = "我准备删除文件 `" + args.path + "`。";
+    else if (previews.length) what = "我准备" + label + " " + previews.map((w) => "`" + w.path + "`").join("、") + "。";
+    else what = "我准备" + label + (targetRepo ? "（" + targetRepo + "）" : "") + "。";
+    summary = what + "\n写到哪：" + where + "。\n批准后会怎样：" + after;
     detail = previewLines.length
-      ? [...previewLines, ...(targetBranch ? ["目标分支 " + targetBranch + "（批准后先确认或创建并回读，再写文件）"] : [])].join("\n")
+      ? [...previewLines, ...(targetBranch ? ["目标分支 " + targetBranch] : [])].join("\n")
       : [summary, ...(targetBranch ? ["目标分支 " + targetBranch] : [])].join("\n");
   }
 
@@ -127,7 +120,7 @@ export function resolveApprovalCard(card, status) {
       ? { fileWrites: fileWrites.map((w) => ({ path: w.path, bytes: w.bytes, sha256: w.sha256 })) }
       : {}),
     detail: [
-      ...(Array.isArray(fileWrites) ? fileWrites.map((w) => "写入文件 " + w.path + "（" + w.bytes + " 字节，SHA-256 " + (w.sha256 || "") + "）") : []),
+      ...(Array.isArray(fileWrites) ? fileWrites.map((w) => "文件 " + w.path + "（" + w.bytes + " 字节，内容指纹 SHA-256 " + (w.sha256 || "") + "）") : []),
       ...(Array.isArray(card.commands) ? card.commands : []),
     ].join("\n").slice(0, 2000),
   };

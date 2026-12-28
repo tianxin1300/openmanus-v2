@@ -74,7 +74,7 @@ export async function buildApprovalBinding({ commands = [], fileWrites = [], pat
 }
 
 export async function verifyApprovalBinding(binding, current = {}) {
-  if (!binding?.batchSha256) return { ok: false, reasons: ["审批绑定缺失（旧卡片），需要重新审批"] };
+  if (!binding?.batchSha256) return { ok: false, reasons: ["这张卡太旧了，需要重新确认"] };
   const reasons = [];
   const now = await buildApprovalBinding(current);
   const boundByPath = new Map((binding.files || []).map((f) => [f.path, f]));
@@ -82,12 +82,12 @@ export async function verifyApprovalBinding(binding, current = {}) {
   for (const [path, bound] of boundByPath) {
     const cur = nowByPath.get(path);
     if (!cur) reasons.push("文件 " + path + " 已消失");
-    else if (cur.sha256 !== bound.sha256 || cur.bytes !== bound.bytes) reasons.push("文件 " + path + " 内容已变化（批准时 SHA-256 " + bound.sha256.slice(0, 12) + "…，现在 " + cur.sha256.slice(0, 12) + "…）");
+    else if (cur.sha256 !== bound.sha256 || cur.bytes !== bound.bytes) reasons.push("文件 " + path + " 的内容已经变了");
   }
   for (const path of nowByPath.keys()) {
     if (!boundByPath.has(path)) reasons.push("新增了未批准的文件 " + path);
   }
-  if (!reasons.length && now.batchSha256 !== binding.batchSha256) reasons.push("整批命令已变化");
+  if (!reasons.length && now.batchSha256 !== binding.batchSha256) reasons.push("要做的内容已经变了");
   return { ok: reasons.length === 0, reasons };
 }
 

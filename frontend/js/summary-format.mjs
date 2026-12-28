@@ -59,6 +59,17 @@ export function formatActionLabel(step = {}) {
   return title || t("bgStepFallback");
 }
 export function formatWorkDuration(seconds) { const s = Math.max(0, Math.round(Number(seconds) || 0)); return s >= 60 ? `${Math.floor(s / 60)}分${s % 60}秒` : `${s}秒`; }
+// One duration truth: the server's workDurationMs at finish, ticking
+// from the server's activeMs anchor while running. Client send/click
+// times never enter the calculation; legacy states without server
+// timing fall back to the event-derived estimate below.
+export function serverWorkMs(state, nowMs = Date.now()) {
+  if (Number.isFinite(state?.serverWorkDurationMs) && (state?.frozen || state?.finishedAt)) return Math.max(0, state.serverWorkDurationMs);
+  if (Number.isFinite(state?.serverActiveMs) && Number.isFinite(state?.timingAnchorMs)) {
+    return Math.max(0, state.serverActiveMs + (stateAwaitingApproval(state) ? 0 : Math.max(0, nowMs - state.timingAnchorMs)));
+  }
+  return null;
+}
 export function aggregateFileDiff(state) {
   // Task-level diff (summary.diff) is authoritative when present; summing
   // step stats on top of it would double-count the same file edits.
@@ -89,7 +100,8 @@ export function legacySummaryLabel(state) {
 export function formatWorkSummaryText(state, nowMs = Date.now()) {
   if (state?.legacy) return { label: legacySummaryLabel(state), diff: { additions: 0, deletions: 0, hasDiff: false }, diffText: "", running: false };
   const firstStepMs = (state?.steps || []).reduce((m, st) => (Number.isFinite(st.startedAt) && st.startedAt < m ? st.startedAt : m), Infinity);
-  const startMs = Number.isFinite(state?.turnStartedAt) ? state.turnStartedAt : (Number.isFinite(firstStepMs) ? firstStepMs : nowMs);
+  let startMs = Number.isFinite(state?.turnStartedAt) ? state.turnStartedAt : (Number.isFinite(firstStepMs) ? firstStepMs : nowMs);
+  if (Number.isFinite(state?._turnOriginMs) && startMs < state._turnOriginMs - ORIGIN_TOLERANCE_MS) startMs = state._turnOriginMs;
   const awaiting = stateAwaitingApproval(state);
   const done = Boolean(state?.frozen || (state?.finishedAt && !awaiting));
   const rawEnd = done ? (Number.isFinite(state?.turnFinishedAt) ? state.turnFinishedAt : (Date.parse(state.finishedAt || "") || startMs)) : nowMs;
@@ -98,7 +110,8 @@ export function formatWorkSummaryText(state, nowMs = Date.now()) {
   // timerPausedMs plus the current open wait (awaitingSinceMs..now).
   const openWaitMs = awaiting && Number.isFinite(state?.awaitingSinceMs) ? Math.max(0, nowMs - state.awaitingSinceMs) : 0;
   const pausedMs = (Number(state?.timerPausedMs) || 0) + openWaitMs;
-  const dur = formatWorkDuration(Math.max(0, endMs - startMs - pausedMs) / 1000);
+  const serverMs = serverWorkMs(state, nowMs);
+  const dur = formatWorkDuration((serverMs !== null ? serverMs : Math.max(0, endMs - startMs - pausedMs)) / 1000);
   const diff = aggregateFileDiff(state);
   const diffText = diff.hasDiff && (diff.additions > 0 || diff.deletions > 0) ? ` +${diff.additions} -${diff.deletions}` : "";
   if (done) return { label: `工作了${dur}`, diff, diffText, running: false };
@@ -132,7 +145,8 @@ export function runtimeLabel(state, nowMs = Date.now()) {
   const end = state.frozen || (state.finishedAt && !awaiting)
     ? (Number.isFinite(state.turnFinishedAt) ? state.turnFinishedAt : Date.parse(state.finishedAt || "")) : nowMs;
   const openWaitMs = awaiting && Number.isFinite(state.awaitingSinceMs) ? Math.max(0, nowMs - state.awaitingSinceMs) : 0;
-  const seconds = Math.max(0, Math.round((end - start - (Number(state.timerPausedMs) || 0) - openWaitMs) / 1000));
+  const serverMs = serverWorkMs(state, nowMs);
+  const seconds = Math.max(0, Math.round((serverMs !== null ? serverMs : (end - start - (Number(state.timerPausedMs) || 0) - openWaitMs)) / 1000));
   const text = seconds >= 60 ? `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, "0")}s` : `${seconds}s`;
   if (awaiting) return t("bgAwaitingApproval", { time: text });
   return t(state.finishedAt ? "bgFinished" : "bgRuntime", { time: text });
@@ -187,15 +201,21 @@ export function renderWorkSummary(state, { onStop, open = false, nowMs = Date.no
 // time is paused out of the duration; settle puts the row back to
 // waiting so a retryable failure can be clicked again.
 export function resumeApprovalState(state, { toolCallIds = [], commands = [], startedAt = Date.now(), upsertStep } = {}) {
-  // Close the open wait interval into paused time; turnFinishedAt is
-  // only a fallback for states hydrated without approval events.
-  if (Number.isFinite(state.awaitingSinceMs) && state.awaitingSinceMs < startedAt) {
+  if (Number.isFinite(state.serverActiveMs)) {
+    // Server timing present: freeze the accumulated work at the click
+    // and tick from here; the finished event's serverWorkDurationMs
+    // replaces this estimate verbatim.
+    const ticked = serverWorkMs(state, startedAt);
+    if (ticked !== null) state.serverActiveMs = ticked;
+    state.timingAnchorMs = startedAt;
+    state.serverWorkDurationMs = null;
+  } else if (Number.isFinite(state.awaitingSinceMs) && state.awaitingSinceMs < startedAt) {
     state.timerPausedMs = (Number(state.timerPausedMs) || 0) + (startedAt - state.awaitingSinceMs);
     state.awaitingSinceMs = null;
   } else if (Number.isFinite(state.turnFinishedAt) && state.turnFinishedAt < startedAt) state.timerPausedMs = (Number(state.timerPausedMs) || 0) + (startedAt - state.turnFinishedAt);
-  if (!Number.isFinite(state.turnStartedAt)) state.turnStartedAt = startedAt;
+  state.awaitingSinceMs = null;
   state.frozen = false; state.finishedAt = null; state._finishedAtProvisional = false; state.turnFinishedAt = null;
-  state.status = "RUNNING"; state.chatTurnState = "executing";
+  state.status = "RUNNING"; state.chatTurnState = "executing"; state.stage = null;
   const ids = (Array.isArray(toolCallIds) ? toolCallIds : []).map(String).filter(Boolean);
   let touched = false;
   for (const step of state.steps) {
@@ -209,7 +229,82 @@ export function resumeApprovalState(state, { toolCallIds = [], commands = [], st
 }
 export function settleApprovalState(state, now = Date.now()) {
   for (const step of state.steps) if (step.status === "in_progress" && /^\[已批准\]/.test(step.title || "")) { step.status = "completed"; step.finishedAt = now; step.title = step.title.replace(/^\[已批准\]/, "[等待批准]"); }
-  state.status = "CHAT"; state.chatTurnState = "awaiting_approval"; state.finishedAt = new Date(now).toISOString(); state.turnFinishedAt = now;
+  const ticked = serverWorkMs(state, now);
+  if (ticked !== null) { state.serverActiveMs = ticked; state.timingAnchorMs = now; }
+  state.status = "CHAT"; state.chatTurnState = "awaiting_approval"; state.stage = null;
+  state.finishedAt = new Date(now).toISOString(); state.turnFinishedAt = now;
   if (!Number.isFinite(state.awaitingSinceMs)) state.awaitingSinceMs = now;
   return state;
+}
+
+export function applyTimingFields(state, data, atMs) {
+  if (Number.isFinite(data?.serverWorkDurationMs)) state.serverWorkDurationMs = data.serverWorkDurationMs;
+  if (Number.isFinite(data?.timingActiveMs)) { state.serverActiveMs = data.timingActiveMs; state.timingAnchorMs = atMs; }
+  if (Number.isFinite(data?.timingAwaitingMs)) state.serverAwaitingMs = data.timingAwaitingMs;
+  if (Number.isFinite(data?.timingStartedAtMs)) state.turnStartedAt = data.timingStartedAtMs;
+}
+
+// Step-row helpers (moved from task-panel for the line budget).
+export const ORIGIN_TOLERANCE_MS = 2 * 60 * 1000;
+const MAX_LINES = 2000;
+export function pushUniqueLines(target, lines, seenSet = null) {
+  for (const raw of lines) {
+    const clean = stripAnsi(raw); if (clean === "") continue; if (seenSet) { if (seenSet.has(clean)) continue; seenSet.add(clean); }
+    target.push(clean); }
+  if (target.length > MAX_LINES) target.splice(0, target.length - MAX_LINES);
+}
+export function parseJsonSafe(raw) { if (raw && typeof raw === "object") return raw; try { return JSON.parse(String(raw || "")); } catch { return null; } }
+export const toolCallIdOf = (data = {}) => String(data.toolCallId || data.tool_call_id || "").trim(); export function finalizeRunningSteps(state, endMs) {
+  const failed = state.status === "FAILED" || state.status === "TIMED_OUT"; for (const s of state.steps) {
+    if (s.status !== "in_progress") continue; s.status = failed ? "failed" : "completed";
+    s.finishedAt = endMs; if (s.durationMs === null && s.startedAt) s.durationMs = Math.max(0, endMs - s.startedAt);
+  }
+  // Monotonic: stale summary ends never shrink below the last event.
+  state.turnFinishedAt = Number.isFinite(state.turnFinishedAt) ? Math.max(state.turnFinishedAt, endMs) : endMs;
+}
+export function upsertStep(state, key, patch) {
+  let step = state.steps.find((item) => item.key === key); if (!step) {
+    step = {
+      key, toolCallId: patch.toolCallId || "", kind: patch.kind || "", eventKind: patch.eventKind || "action", tool: patch.tool || "", query: patch.query || "", title: "", status: "pending",
+      durationMs: null, durationFromExec: false,
+      // Finished-only row (replay): origin = finish - durationMs.
+      startedAt: patch.startedAt || (Number.isFinite(patch.durationMs) && patch.finishedAt ? patch.finishedAt - patch.durationMs : state._eventAtMs || Date.now()),
+      finishedAt: null, error: "",
+      lines: [], seenBatches: new Set(), seenLines: new Set(), branch: "", commitSha: "", path: "",
+      additions: null, deletions: null, url: null, exitCode: undefined,
+    }; state.steps.push(step);
+  }
+  // startedAt only moves earlier; an exec.finished durationMs outranks
+  // later helper events (command.finished must not erase it).
+  const { startedAt, durationMs, durationSource, ...rest } = patch;
+  // Out-of-order: a late started event must not flip a finished
+  // tool_call back to in_progress (per-command finishes don't set
+  // callFinished, so multi-command execs can still mark it running).
+  if (step.callFinished && rest.status === "in_progress") delete rest.status;
+  Object.assign(step, rest);
+  if (Number.isFinite(startedAt)) step.startedAt = Math.min(step.startedAt || startedAt, startedAt);
+  if (Number.isFinite(durationMs) && !(step.durationFromExec && durationSource !== "exec")) {
+    step.durationMs = durationMs;
+    if (durationSource === "exec") step.durationFromExec = true;
+  }
+  if (step.status === "completed" || step.status === "failed") {
+    if (!step.finishedAt) step.finishedAt = Date.now();
+    if (step.durationMs === null && step.startedAt) step.durationMs = Math.max(0, step.finishedAt - step.startedAt);
+  }
+  if (Number.isFinite(step.startedAt)) noteTurnStart(state, step.startedAt);
+  return step;
+}
+// Origin insurance: events/steps predating this turn's origin beyond
+// tolerance never drag its timer start back (the 251-minute bug).
+export function noteTurnStart(state, atMs) {
+  if (!Number.isFinite(atMs)) return;
+  if (Number.isFinite(state._turnOriginMs) && atMs < state._turnOriginMs - ORIGIN_TOLERANCE_MS) return;
+  state.turnStartedAt = Number.isFinite(state.turnStartedAt) ? Math.min(state.turnStartedAt, atMs) : atMs;
+}
+// One summary row per tool_call_id; all its events update the same step.
+export const stepKeyForCall = (callId, seq) => `tool:${callId || seq}`;
+export function findStepForOutput(state, callId) {
+  if (!callId) return null;
+  return state.steps.find((i) => i.key === stepKeyForCall(callId))
+    || upsertStep(state, stepKeyForCall(callId), { toolCallId: callId, kind: "command", title: "", status: "in_progress" });
 }

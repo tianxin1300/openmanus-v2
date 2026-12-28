@@ -24,7 +24,8 @@ export const LEGACY_TURN_ID = "__legacy__";
 export const WINDOW_TOLERANCE_MS = 5 * 60 * 1000;
 // An event earlier than the current turn's origin by more than this is
 // history, not this turn, however it was delivered.
-export const ORIGIN_TOLERANCE_MS = 2 * 60 * 1000;
+import { ORIGIN_TOLERANCE_MS } from "./summary-format.mjs";
+export { ORIGIN_TOLERANCE_MS };
 
 const toolCallIdOf = (data = {}) => String(data.toolCallId || data.tool_call_id || "").trim();
 const eventAtMs = (event) => {
@@ -102,7 +103,7 @@ export function freezeTurnState(state, endMs) {
   if (!state) return state;
   const end = Number.isFinite(endMs) ? endMs
     : (Number.isFinite(state.turnFinishedAt) ? state.turnFinishedAt : state.turnStartedAt);
-  state.frozen = true;
+  state.frozen = true; state.stage = null;
   if (state.turnId === LEGACY_TURN_ID) state.legacy = true;
   if (Number.isFinite(end)) {
     state.turnFinishedAt = end;

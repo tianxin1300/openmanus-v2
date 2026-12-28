@@ -14,11 +14,12 @@ import { createApprovalCardElement, createApprovalDecisionHandler, mountResolved
   const epoch = switcher.current(); const el = createApprovalCardElement({ card, onDecision: createApprovalDecisionHandler({
     card, taskId, targetRepo, api, workSummary, isCurrent: () => switcher.isCurrent(epoch),
     getTurnId: () => activeChatThread?.lastTurnId || currentTask?.lastTurnId || "",
+    onStreamEvent: (event) => { if (!switcher.isCurrent(epoch)) return; if (event?.type === "tool.approval.requested" && event.data?.approvalCard?.status === "pending") renderApprovalCard(event.data.approvalCard, targetRepo, taskId); if (event?.type === "assistant.delta") assistantStream.applyDelta(event.data); if (workSummary.hasWork(taskId)) assistantStream.attachSummary(assistantStream.getSummaryHost() || workSummary.createHost(taskId)); },
     onResolved: (res) => {
       if (res.boundPrCleared || res.boundPr?.state === "closed") { boundPr = null; if (currentTask?.pr) currentTask.pr = null; } else if (res.boundPr) boundPr = res.boundPr;
-      if (res.task) activeChatThread = res.task; syncThreadBindingBar();
-      if (res.reply) addMessage("assistant", res.reply, { modelUsed: res.modelUsed, turnId: res.turnId || undefined, at: messageAtFromResult(res) || undefined, ...(res.state === "failed" ? { failedTurn: { taskId, repo: targetRepo, turnId: res.turnId } } : {}) });
-    },
+      if (res.task) activeChatThread = res.task; syncThreadBindingBar(); assistantStream.finish({ keepSummary: false });
+      if (res.reply) { const msgEl = addMessage("assistant", res.reply, { modelUsed: res.modelUsed, turnId: res.turnId || undefined, at: messageAtFromResult(res) || undefined, ...(res.state === "failed" ? { failedTurn: { taskId, repo: targetRepo, turnId: res.turnId } } : {}) }); if (workSummary.hasWork(taskId, res.turnId || undefined)) { const host = workSummary.createHost(taskId, res.turnId || undefined); msgEl?.querySelector?.(".msg-body")?.before?.(host); } }
+      if (res.approvalCard?.status === "pending") renderApprovalCard(res.approvalCard, targetRepo, taskId); },
   }) }); if (card.actionId) el.dataset.actionId = String(card.actionId); conv.append(el); conv.scrollTop = conv.scrollHeight;
 }
 import { isChatThread, syncThreadUrl, restoreTaskThread, notifyTaskTransition, runTaskCancel, runShowDiff, runTaskApprove, runTaskDeploy, runAuditRecover, renderConversationLoadError, showToast, createChatTurnRetryHandler } from "./task-actions.mjs";
@@ -289,7 +290,7 @@ const conversationLoader = createConversationLoader({
     const live = isChatTurnActiveState(task.chatTurn?.state) || task.chatTurn?.state === "awaiting_approval" || task.status === "AWAITING_APPROVAL" || task.pendingAction?.approvalCard?.status === "pending";
     const result = events.length ? workSummary.hydrate(taskId, events, task.messages || [], { repo: targetRepo, liveTurnId: live ? (task.chatTurn?.turnId || task.lastTurnId || "") : "" }) : null;
     if (result && isCurrent()) mountHistoryHosts({ workSummary, taskId, turnIds: result.turnIds, legacyTurnId: result.legacyTurnId });
-    if (isChatTurnActiveState(task.chatTurn?.state)) void resumeActiveChatTurn({ task: { ...task, taskId }, repo: targetRepo, afterSeq: workSummary.lastSeq(taskId), isCurrent, onStreamWarning: (m) => showToast(m), onStreamEvent: (event) => { if (isCurrent()) workSummary.event(taskId, event); }, onResult: (res) => { if (res.task) workSummary.refresh(res.task); if (res.reply) addMessage("assistant", res.reply, { modelUsed: res.modelUsed, turnId: res.turnId || undefined }); if (res.approvalCard?.status === "pending") renderApprovalCard(res.approvalCard, targetRepo, taskId); } }); },
+    if (isChatTurnActiveState(task.chatTurn?.state)) void resumeActiveChatTurn({ task: { ...task, taskId }, repo: targetRepo, afterSeq: workSummary.lastSeq(taskId), isCurrent, onStreamWarning: (m) => showToast(m), onStreamEvent: (event) => { if (!isCurrent()) return; workSummary.event(taskId, event); if (event?.type === "assistant.delta") assistantStream.applyDelta(event.data); if (workSummary.hasWork(taskId)) assistantStream.attachSummary(assistantStream.getSummaryHost() || workSummary.createHost(taskId)); }, onResult: (res) => { if (res.task) workSummary.refresh(res.task); if (res.reply) addMessage("assistant", res.reply, { modelUsed: res.modelUsed, turnId: res.turnId || undefined }); if (res.approvalCard?.status === "pending") renderApprovalCard(res.approvalCard, targetRepo, taskId); } }); },
   actions: { isChatThread, restoreTaskThread, renderConversationLoadError, syncThreadUrl, showToast },
 });
 const loadTaskById = (id, targetRepo, opts) => conversationLoader.load(id, targetRepo, opts);
@@ -336,7 +337,7 @@ async function runPrompt(text, explicitRepo, queuedItem = null) {
       ref: boundBranch || currentTask?.branch || undefined,
       preferredProvider: selectedModel.provider || undefined, preferredModel: selectedModel.model || undefined,
       approvalMode: userSettings.approvalMode, attachments: sentAttachments, isCurrent,
-      onRequestStart: () => { const startedAt = Date.now(); workSummary.resetTurn(conversationId, { turnId, startedAt }); workSummary.track({ taskId: conversationId, repo: targetRepo, status: "RUNNING", chatTurnState: "planning", turnId, createdAt: new Date(startedAt).toISOString(), instruction: text }, { subscribe: false }); },
+      onRequestStart: () => { workSummary.resetTurn(conversationId, { turnId }); workSummary.track({ taskId: conversationId, repo: targetRepo, status: "RUNNING", chatTurnState: "planning", turnId, instruction: text }, { subscribe: false }); },
       onStreamWarning: (m) => { if (isCurrent()) showToast(m); },
       onStreamEvent: (event) => { if (!isCurrent()) return; if (event?.type === "tool.approval.requested" && event.data?.approvalCard?.status === "pending") renderApprovalCard(event.data.approvalCard, targetRepo, conversationId); const accepted = workSummary.event(conversationId, event); if (!accepted) return; if (event?.type === "assistant.delta") assistantStream.applyDelta(event.data); if (workSummary.hasWork(conversationId)) assistantStream.attachSummary(assistantStream.getSummaryHost() || workSummary.createHost(conversationId)); },
     });
@@ -348,8 +349,7 @@ async function runPrompt(text, explicitRepo, queuedItem = null) {
       setQueuedStatus(turnId);
       return;
     }
-    const liveSummaryHost = assistantStream.finish({ keepSummary: false });
-    void liveSummaryHost;
+    assistantStream.finish({ keepSummary: false });
     if (result.task) workSummary.refresh({ ...result.task, chatTurnState: result.task.chatTurn?.state || result.state || "done" });
     if (activeTaskId && ["running_chat", "running_clarify", "running_correction", "running_cancelled", "running_new_task"].includes(result.kind)) {
       if (result.kind === "running_new_task" && result.spawnedTask?.taskId) workSummary.track({ taskId: result.spawnedTask.taskId, repo: targetRepo, status: result.spawnedTask.status || "CONTEXT_BOUND", instruction: text });

@@ -184,6 +184,9 @@ function finishedDataFromTask(task, turnId, notBeforeMs = 0) {
     generatedFiles: turn.generatedFiles || [], error: turn.error || undefined,
     retryable: turn.state === "failed", failedStep: turn.failedStep || null,
     toolCallCount: (turn.executedCalls || []).length,
+    timingStartedAtMs: turn.timing?.startedAtMs ?? null, timingActiveMs: turn.timing?.activeMs ?? null,
+    timingAwaitingMs: turn.timing?.awaitingMs ?? null, timingFinishedAtMs: turn.timing?.finishedAtMs ?? null,
+    serverWorkDurationMs: turn.timing?.workDurationMs ?? null,
   };
 }
 // Waits for one queued turn's terminal event. EventSource drops get a
@@ -316,6 +319,7 @@ export async function waitChatTurn({ repo, threadId, turnId, task = null, afterS
 }
 
 export const api = {
+  waitChatTurn,
   session: () => request("/api/session"),
   settings: () => request("/api/settings"),
   updateSettings: (patch) =>
@@ -426,9 +430,9 @@ export const api = {
   approvalDecision: (id, repo, payload) =>
     request("/api/tasks/" + encodeURIComponent(id) + "/approval-decision?repo=" + encodeURIComponent(repo), {
       method: "POST",
-      // Same ceiling as chat: an approved Runner batch can legitimately
-      // take minutes, but a hung request must eventually surface.
-      signal: AbortSignal.timeout(360000),
+      // Decision ack only: execution runs on the alarm lane and the
+      // waiter collects chat.turn.finished, so this stays short.
+      signal: AbortSignal.timeout(60000),
       body: JSON.stringify(payload || {}),
     }),
   // Failed-turn retry from the failed step: POST re-queues the same

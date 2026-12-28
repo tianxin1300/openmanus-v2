@@ -33,8 +33,6 @@ export function createApprovalCardElement({ card, onDecision }) {
 
   const metaParts = [];
   if (card?.repo) metaParts.push(String(card.repo));
-  if (card?.branch) metaParts.push(String(card.branch));
-  if (card?.toolName) metaParts.push(humanToolName(card.toolName));
   if (metaParts.length) {
     const meta = document.createElement("div");
     meta.className = "approval-card-meta";
@@ -42,42 +40,33 @@ export function createApprovalCardElement({ card, onDecision }) {
     el.append(meta);
   }
 
-  // Structured file writes first: path, bytes, SHA-256, preview.
+  // Card body stays human: summary + file paths. Commands, branch,
+  // bytes, content fingerprint and previews live in the folded detail.
+  const detailLines = [];
+  if (card?.branch) detailLines.push("保存位置：任务分支 `" + card.branch + "`，还没有合进主分支。");
   for (const w of Array.isArray(card?.fileWrites) ? card.fileWrites : []) {
     const box = document.createElement("div");
     box.className = "approval-card-file";
     const head = document.createElement("div");
     head.className = "approval-card-file-head";
-    head.textContent = "写入文件 " + w.path + "（" + w.bytes + " 字节" + (w.sha256 ? "，SHA-256 " + w.sha256 : "") + "）";
+    head.textContent = "文件 " + w.path;
     box.append(head);
-    if (w.preview) {
-      const preview = document.createElement("pre");
-      preview.className = "approval-card-detail";
-      preview.textContent = "内容预览：\n" + w.preview + (w.previewTruncated ? "\n…（预览截断，省略 " + w.omittedChars + " 个字符）" : "");
-      box.append(preview);
-    }
     el.append(box);
+    detailLines.push("文件 " + w.path + "（" + w.bytes + " 字节" + (w.sha256 ? "，内容指纹 SHA-256 " + w.sha256 : "") + "）");
+    if (w.preview) detailLines.push("内容预览：\n" + w.preview + (w.previewTruncated ? "\n…（预览截断，省略 " + w.omittedChars + " 个字符）" : ""));
   }
-  if (Array.isArray(card?.commands) && card.commands.length) {
-    const cmds = document.createElement("pre");
-    cmds.className = "approval-card-detail";
-    cmds.textContent = card.commands.map((c, i) => (i + 1) + ". " + c).join("\n");
-    el.append(cmds);
-  } else if (card?.detail && !(card.fileWrites || []).length) {
-    const detail = document.createElement("pre");
-    detail.className = "approval-card-detail";
-    detail.textContent = String(card.detail);
-    el.append(detail);
-  }
-  if (card?.rawDetail) {
+  if (Array.isArray(card?.commands) && card.commands.length) detailLines.push(card.commands.map((c, i) => (i + 1) + ". " + c).join("\n"));
+  else if (card?.detail) detailLines.push(String(card.detail));
+  if (card?.rawDetail) detailLines.push(String(card.rawDetail));
+  if (detailLines.length) {
     const fold = document.createElement("details");
     fold.className = "approval-card-raw";
     const label = document.createElement("summary");
-    label.textContent = "原始参数";
-    const raw = document.createElement("pre");
-    raw.className = "approval-card-detail";
-    raw.textContent = String(card.rawDetail);
-    fold.append(label, raw);
+    label.textContent = "看看具体内容";
+    const detail = document.createElement("pre");
+    detail.className = "approval-card-detail";
+    detail.textContent = detailLines.join("\n\n");
+    fold.append(label, detail);
     el.append(fold);
   }
 
@@ -129,14 +118,15 @@ export function createApprovalCardElement({ card, onDecision }) {
 
 const TOOL_HUMAN = { workspace_exec: "执行命令", create_file: "创建文件", update_file: "修改文件", patch_file: "修改文件", batch_patch: "批量修改文件", delete_file: "删除文件", move_file: "移动文件", create_branch: "创建分支", delete_branch: "删除分支", merge_pr: "合并 PR", close_pr: "关闭 PR" };
 export const humanToolName = (name) => TOOL_HUMAN[name] || "写操作";
-export function resolvedApprovalText({ decision, status, commands = [], tool, toolName, branch } = {}) {
+export function resolvedApprovalText({ decision, status, commands = [], tool, toolName, branch, filePaths, fileWrites, action } = {}) {
   const value = decision || status || "";
   const label = value === "approved" || value === "approve" ? "已批准" : value === "void" ? "已作废" : "已拒绝";
-  const count = Array.isArray(commands) ? commands.length : 0;
-  const what = count ? count + " 条命令" : humanToolName(toolName || tool);
-  return label + " · " + what + (branch ? " · 分支 " + branch : "");
+  const paths = (Array.isArray(filePaths) && filePaths.length ? filePaths : (Array.isArray(fileWrites) ? fileWrites.map((w) => w?.path) : []))
+    .map(String).filter(Boolean);
+  const what = paths.length ? (action || "写入文件") + " " + paths.join("、") : humanToolName(toolName || tool);
+  return label + " · " + what;
 }
-export function createResolvedApprovalLine({ card = null, decision, commands, tool, branch, actionId, turnId } = {}) {
+export function createResolvedApprovalLine({ card = null, decision, commands, tool, branch, actionId, turnId, filePaths, action } = {}) {
   const el = document.createElement("div");
   el.className = "approval-card-resolved-line";
   const value = decision || card?.status || "rejected";
@@ -145,8 +135,8 @@ export function createResolvedApprovalLine({ card = null, decision, commands, to
   if (id) el.dataset.actionId = String(id);
   if (turnId) el.dataset.turnId = String(turnId);
   el.textContent = resolvedApprovalText({
-    decision: value, commands: commands || card?.commands || [],
-    tool, toolName: card?.toolName, branch: branch || card?.branch,
+    decision: value, commands: commands || card?.commands || [], filePaths, action,
+    fileWrites: card?.fileWrites || [], tool, toolName: card?.toolName, branch: branch || card?.branch,
   });
   return el;
 }
@@ -170,7 +160,7 @@ export function resolvedApprovalLinesFromEvents(events = []) {
     const key = String(data.actionId || data.toolCallId || event.seq);
     byKey.set(key, {
       actionId: data.actionId || null, toolCallId: data.toolCallId || null,
-      decision: data.decision || "rejected", branch: data.branch || null,
+      decision: data.decision || "rejected", branch: data.branch || null, filePaths: data.filePaths || [], action: data.action || "",
       commands: Array.isArray(data.commands) ? data.commands : [],
       tool: data.tool || "workspace_exec", turnId: data.turnId || "", seq: event.seq,
       text: resolvedApprovalText(data),
@@ -213,7 +203,7 @@ export function mountResolvedApprovalLines(events, doc = globalThis.document) {
 // Full click chain for one card: feedback first (summary ticks, stream
 // pre-opened by resumeApproval), POST, then resolve/settle. Errors are
 // rethrown to the card's error row — never swallowed (23:41 bug).
-export function createApprovalDecisionHandler({ card, taskId, targetRepo, api, workSummary, isCurrent, getTurnId, onResolved }) {
+export function createApprovalDecisionHandler({ card, taskId, targetRepo, api, workSummary, isCurrent, getTurnId, onResolved, onStreamEvent }) {
   return async ({ approvalCard, decision, cardEl, badgeEl, actionsEl }) => {
     if (!taskId || !targetRepo || !approvalCard.actionId) throw new Error("这张审批卡缺少任务信息，没法提交；请刷新对话后重试。");
     const turnId = getTurnId?.() || "";
@@ -252,10 +242,11 @@ export function createApprovalDecisionHandler({ card, taskId, targetRepo, api, w
     if (res.task) workSummary.track(res.task, { resubscribe: true });
     let final = res;
     if ((res.resumed || res.chatTurnState) && typeof api.waitChatTurn === "function") {
-      final = { ...res, ...(await api.waitChatTurn({ repo: targetRepo, threadId: taskId, turnId: res.turnId || turnId, task: res.task || null, afterSeq, notBeforeMs, onStreamEvent: (event) => workSummary.event?.(taskId, event) })) };
+      final = { ...res, ...(await api.waitChatTurn({ repo: targetRepo, threadId: taskId, turnId: res.turnId || turnId, task: res.task || null, afterSeq, notBeforeMs, onStreamEvent: (event) => { workSummary.event?.(taskId, event); onStreamEvent?.(event); } })) };
       if (!isCurrent()) return;
       if (final.task) workSummary.track(final.task, { resubscribe: true });
     }
+    if (final.chatTurnState === "awaiting_approval" && final.approvalCard) workSummary.settleApproval(taskId, { turnId: final.turnId || turnId });
     onResolved?.({ ...final, turnId: final.turnId || final.task?.lastTurnId || turnId, decision });
   };
 }
