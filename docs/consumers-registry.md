@@ -8,10 +8,10 @@ docs/INVARIANTS.md 铁律十二先报方案等用户批准。未在此表登记�
 
 | 变量 | 所在 Worker | 使用方 |
 |---|---|---|
-| MCP_DISPATCH_TOKEN_SECONDARY | my-github-mcp | ChatGPT Connector（静态令牌）、Muse 直写脚本、GPT/谷歌执行号 |
-| MCP_DISPATCH_TOKEN | my-github-mcp、openmanus-v2 | openmanus-v2 服务端调 MCP、内部自检 relay |
+| MCP_DISPATCH_TOKEN_SECONDARY | my-github-mcp | 内部：Muse 直写脚本；openmanus-v2 以其 MCP_DISPATCH_TOKEN 槽位持有同一现行值调用。外部使用方：无已核实记录（2026-12-28 核实） |
+| MCP_DISPATCH_TOKEN | my-github-mcp、openmanus-v2 | my-github-mcp 侧为原值槽位（12-27 未动）；ChatGPT Connector 命中槽位待日志验证，按排除法推定此槽（见下）。openmanus-v2 侧同名槽位持有 secondary 现行值（12-27 同步），内部调用命中 secondary |
 | DIRECT_MAIN_WRITE_APPROVALS | my-github-mcp | Muse 直写、GPT/谷歌执行号（批准凭据明文在用户本地 credentials 目录） |
-| MCP_VERIFY_TOKEN | my-github-mcp | 外部只读验证（仅 tools/list） |
+| MCP_VERIFY_TOKEN | 代码有槽位，my-github-mcp 未绑定（2026-12-28 settings 只读核实） | 无使用方，当前不可命中 |
 
 ## 内部使用方
 
@@ -29,5 +29,8 @@ docs/INVARIANTS.md 铁律十二先报方案等用户批准。未在此表登记�
 
 2026-12-27 晚 MCP_DISPATCH_TOKEN_SECONDARY 与
 DIRECT_MAIN_WRITE_APPROVALS 被临时覆盖后删除、重新 provision，
-旧值不可恢复；ChatGPT Connector 持旧 secondary 的影响当时未
-识别。此后 Secret 只读，先批后动。
+旧值不可恢复。2026-12-28 日志核实：ChatGPT 来源请求
+12-26 至 12-28 全部 200/202 无 401，且用户未改 Connector 配置，
+故其凭据不是已废旧 secondary；verify 槽位未绑定，排除后推定
+命中 primary 原值槽位，待槽位日志上线后实证。此后 Secret 只读，
+先批后动。
