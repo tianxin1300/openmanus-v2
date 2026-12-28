@@ -1,4 +1,4 @@
-// source_sha alignment 2026-12-28 branch-dependency-approval-terminal
+// source_sha alignment 2026-12-28 branch-dependency-approval-terminal-2
 // source_sha alignment: probe summary dedupe
 // source_sha alignment: probe ranking batch
 import { sealSecret } from "./sealed-box.js";

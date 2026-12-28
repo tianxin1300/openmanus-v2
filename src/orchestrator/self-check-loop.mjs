@@ -249,7 +249,7 @@ export async function runLongTaskReadCheck({ env, user, repo, callTool, provider
 
 // source_sha alignment 2026-12-28 long-task-enqueue-race
 
-// source_sha alignment 2026-12-28 long-task-enqueue-race-3
+// source_sha alignment 2026-12-28 branch-dependency-approval-terminal
 
 // 13:13 retest chain, real production MCP: ensure branch (create +
 // read-back) -> write file -> read back -> batch_patch -> branch head
