@@ -276,7 +276,7 @@ export function createChatTurnWaiter({ repo, threadId, turnId, afterSeq = 0, not
     let polling = true;
     const poll = (async () => {
       while (polling && !settled) {
-        await new Promise((r) => { const t = setTimeout(r, pollMs); t?.unref?.(); });
+        await new Promise((r) => setTimeout(r, pollMs)); // no unref: an awaited waiter must keep its loop alive
         if (!polling || settled) break;
         const task = await loadTask(pollId).catch(() => null);
         const data = finishedDataFromTask(task, queued?.turnId || turnId, notBeforeMs);
