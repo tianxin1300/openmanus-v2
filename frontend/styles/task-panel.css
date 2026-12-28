@@ -63,3 +63,8 @@
 .md-table th, .md-table td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; }
 .md-table th { background: rgba(255,255,255,0.04); font-weight: 600; }
 /* source_sha alignment approval-click-chain */
+.work-summary-kind { flex: none; font-size: 10px; line-height: 1; padding: 2px 5px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); }
+.work-summary-step[data-event-kind="plan"] .work-summary-kind { color: #93c5fd; }
+.work-summary-step[data-event-kind="model"] .work-summary-kind { color: #c4b5fd; }
+.work-summary-step[data-event-kind="result"] .work-summary-kind { color: #4ade80; }
+.work-summary-step[data-event-kind="system"] .work-summary-kind { color: var(--muted-soft); }

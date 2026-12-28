@@ -14,6 +14,7 @@ import { runChatToolLoop, emitThreadEvents } from "./tool-loop.mjs";
 import { createDeltaQueue } from "./delta-queue.mjs";
 import { humanizeToolError, isProviderError } from "./humanize-error.mjs";
 import { upsertTurnMessage } from "./turn-messages.mjs";
+import { taskBudget, budgetUsage, budgetExceeded, budgetExceededReply, foldBudgetSegment, openBudgetSegment } from "./task-budget.mjs";
 
 export { isChatTurnActive, isChatTurnTerminal };
 
@@ -30,7 +31,7 @@ export function buildChatTurn({
   historyMsgs = [], continuityBlock = "", boundBranch = null, boundPayload = {}, turnMeta = {},
   preferredProvider = "", preferredModel = "", providerOrder = undefined, rotateKeysOn429 = true,
   attachments = [], state = "queued", startedAt = new Date().toISOString(),
-  maxModelAttempts = 8, maxStepRetries = 3,
+  maxModelAttempts = 8, maxStepRetries = 3, env = null, budget = null,
 } = {}) {
   return {
     turnId: turnId || null, state, mode, resultKindBase, round: 0, steps: [],
@@ -45,6 +46,11 @@ export function buildChatTurn({
     // failures accumulate across manual retries) and automatic runner
     // step retries; failedStep is the durable resume point.
     attempt: 0, maxModelAttempts, stepAttempts: 0, maxStepRetries,
+    // Segment 3 task budget: caps + active-time accounting. The
+    // segment clock only runs outside awaiting_approval.
+    budget: taskBudget(env || {}, budget), budgetActiveMs: 0,
+    budgetSegmentStartedAt: ["done", "failed", "cancelled", "awaiting_approval"].includes(state) ? null : (Date.parse(startedAt) || Date.now()),
+    budgetBaseRound: 0, budgetBaseToolCalls: 0, awaitingSince: null,
     failedStep: null, retryAt: null, retryRequestedAt: null,
     leaseId: null, leaseUntil: null,
   };
@@ -105,12 +111,10 @@ export async function enqueueChatTurn({ env, existing = null, createBase = null,
   await scheduleChatTurn(env, saved).catch(() => {});
   return saved;
 }
-
 function resultKindFor(chatTurn, outcome, kind) {
   if (chatTurn.resultKindBase === "running") return outcome === "awaiting_approval" ? "running_clarify" : "running_chat";
   return kind || (outcome === "awaiting_approval" ? "clarify" : "chat");
 }
-
 async function emitTurnFinished(env, task, chatTurn, result) {
   await appendTaskEvents(env, task, [{
     type: "chat.turn.finished",
@@ -120,12 +124,12 @@ async function emitTurnFinished(env, task, chatTurn, result) {
       modelUsed: result.modelUsed || null, kind: resultKindFor(chatTurn, result.outcome, result.kind),
       ...(result.error ? { error: result.error } : {}),
       ...(chatTurn.state === "failed" ? { retryable: true, failedStep: chatTurn.failedStep || null, attempt: chatTurn.attempt || 0 } : {}),
+      ...(result.budgetExceeded ? { budgetLimit: result.budgetExceeded.exceeded.map((e) => e.limit).join(","), budgetUsed: result.budgetExceeded.exceeded[0]?.used ?? null, budgetMax: result.budgetExceeded.exceeded[0]?.max ?? null, completedSteps: result.budgetExceeded.usage?.completedSteps ?? null } : {}),
       ...(result.generatedFiles?.length ? { generatedFiles: result.generatedFiles } : {}),
       ...(result.toolCalls?.length ? { toolCallCount: result.toolCalls.length } : {}),
     },
   }]).catch(() => {});
 }
-
 // Explicit template turns (server-synthesized write batch, zero model
 // calls) report deterministically after approval; model turns resume
 // into a report round. One decision path for both (segment 2).
@@ -146,7 +150,6 @@ export function willResumeAfterApproval(task, pendingAction = null) {
     && chatTurn.messages?.length && !isExplicitTemplateTurn(chatTurn)
     && awaitingCallIds(chatTurn).length);
 }
-
 // Approval decision consumed the parked turn. The execution outcome
 // lands as tool message(s) answering the awaiting call(s) and the
 // executedCalls entries settle; then either the turn resumes
@@ -161,7 +164,7 @@ export function chatTurnDecisionPatch(task, outcome = {}) {
   const { decision = "approved", reply = null, pendingAction = null, ok = decision === "approved" } = outcome;
   const now = new Date().toISOString();
   if (pendingAction) {
-    return { chatTurn: { ...chatTurn, state: "awaiting_approval", reply: reply ?? chatTurn.reply, pendingAction, leaseId: null, leaseUntil: null, updatedAt: now } };
+    return { chatTurn: { ...chatTurn, state: "awaiting_approval", reply: reply ?? chatTurn.reply, pendingAction, ...foldBudgetSegment(chatTurn, Date.now()), awaitingSince: chatTurn.awaitingSince || now, leaseId: null, leaseUntil: null, updatedAt: now } };
   }
   const callIds = awaitingCallIds(chatTurn, outcome);
   const toolName = outcome.toolName || (chatTurn.executedCalls || []).find((c) => callIds.includes(String(c.toolCallId)))?.tool || "workspace_exec";
@@ -192,12 +195,14 @@ export function chatTurnDecisionPatch(task, outcome = {}) {
       ...chatTurn, state: resume ? "executing" : "done", messages, executedCalls,
       steps: [...(chatTurn.steps || []), step],
       reply: resume ? null : (reply ?? chatTurn.reply), error: null, failedStep: null,
+      // Approval wait ends here: resume opens a fresh budget segment
+      // (the wait was never counted); a settled turn stays folded.
+      ...(resume ? openBudgetSegment(chatTurn, Date.now()) : foldBudgetSegment(chatTurn, Date.now())), awaitingSince: null,
       attempt: 0, stepAttempts: 0, retryAt: null,
       pendingAction: null, leaseId: null, leaseUntil: null, updatedAt: now,
     },
   };
 }
-
 // Post-decision wiring every approval path shares: a resumed turn is
 // scheduled on the chat alarm (deps registered for a same-isolate
 // step); a settled turn emits chat.turn.finished so subscribers
@@ -217,14 +222,12 @@ export async function afterApprovalDecision(env, saved, { reply = "", kind = "ch
   }
   return { turnId: chatTurn.turnId, resumed: false, chatTurnState: chatTurn.state };
 }
-
 function limitOf(env, chatTurn, envKey, field, fallback) {
   const fromEnv = Number(env?.[envKey]);
   if (Number.isSafeInteger(fromEnv) && fromEnv > 0) return fromEnv;
   const own = Number(chatTurn?.[field]);
   return Number.isSafeInteger(own) && own > 0 ? own : fallback;
 }
-
 // Manual retry of a failed turn from its failed step: durable
 // messages/executedCalls are kept verbatim, so completed tool calls
 // never re-run; only the failed round is re-entered. The step-retry
@@ -241,6 +244,11 @@ export async function retryChatTurn(env, task, { turnId = null, deps = {} } = {}
   const now = new Date().toISOString();
   const nextTurn = {
     ...chatTurn, state: "queued", reply: null, error: null, pendingAction: null,
+    // Manual retry is the real retry entry: fresh budget window from
+    // the failed step, completed tool calls kept and never re-run.
+    budget: taskBudget(env || {}, chatTurn.budget), budgetActiveMs: 0, budgetSegmentStartedAt: Date.now(),
+    budgetBaseRound: chatTurn.round || 0,
+    budgetBaseToolCalls: (chatTurn.executedCalls || []).filter((c) => !c?.deduplicated).length, awaitingSince: null,
     attempt: (chatTurn.attempt || 0) >= maxModelAttempts ? 0 : (chatTurn.attempt || 0),
     stepAttempts: 0, retryAt: null, retryRequestedAt: now,
     leaseId: null, leaseUntil: null, updatedAt: now,
@@ -250,7 +258,6 @@ export async function retryChatTurn(env, task, { turnId = null, deps = {} } = {}
   await scheduleChatTurn(env, saved).catch(() => {});
   return { ok: true, task: saved, chatTurn: nextTurn };
 }
-
 function providerFor(env, chatTurn, deps) {
   if (deps.provider) return deps.provider;
   try {
@@ -268,7 +275,6 @@ function providerFor(env, chatTurn, deps) {
     throw error;
   }
 }
-
 // Advance one durable step: a single model round (or the terminal
 // handling of it). Returns the structured step result; suspended
 // results have already re-scheduled the next chat alarm via the DO.
@@ -292,24 +298,35 @@ export async function advanceChatTurn(env, task, depsOverride = {}) {
     return { outcome: "waiting_sync", task: fresh, rescheduleAt: startedMs + 20000 };
   }
   const deps = { ...registeredDeps(env, fresh.taskId), ...depsOverride };
+  const budget = taskBudget(env || {}, chatTurn.budget);
+  const preUsageTurn = { ...chatTurn, steps: chatTurn.steps || [] };
+  let preCheck = chatTurn.mode === "task" ? budgetExceeded(preUsageTurn, budget, now) : null;
+  // Report-round exemption: settled tool results are owed a report
+  // even at the round/tool-call cap (e.g. approval landed the write);
+  // the duration cap still applies. The step runs tool-capped, so a
+  // model that tries new tool calls there hits the budget failure.
+  const reportOnly = (chatTurn.messages || []).at(-1)?.role === "tool";
+  if (preCheck && reportOnly && preCheck.exceeded.every((e) => e.limit !== "maxDurationMs")) preCheck = null;
   const leaseId = crypto.randomUUID();
   let leased;
   try {
     leased = await updateTaskRecord(env, fresh, fresh.status === "CANCELLED" ? "CANCELLED" : null, {
-      chatTurn: { ...chatTurn, state: "planning", leaseId, leaseUntil: now + 240000, updatedAt: new Date().toISOString() },
+      chatTurn: { ...chatTurn, state: "planning", budget, ...openBudgetSegment({ ...chatTurn, budgetActiveMs: budgetUsage(preUsageTurn, now).activeMs, budgetSegmentStartedAt: null }, now), awaitingSince: null, leaseId, leaseUntil: now + 240000, updatedAt: new Date().toISOString() },
     });
   } catch (error) {
     if (/invalid_chat_turn|task_cancelled/.test(String(error?.message || ""))) return { outcome: "idle", task: fresh, error: error.message };
     throw error;
   }
   const turn = leased.chatTurn;
-  const budgetStartedMs = (chatTurn.state === "executing" || chatTurn.retryRequestedAt || now - startedMs > 180000) ? now : startedMs;
+  const budgetStartedMs = Number(turn.budgetSegmentStartedAt) || now;
   const user = turn.user || { userId: leased.userId, actorId: leased.userId, actorType: "user", authnMethod: "cloudflare-access" };
   let captured = null;
   let result;
   try {
     if (leased.status === "CANCELLED") {
       result = { outcome: "cancelled", kind: "chat", reply: "任务已停止，这一轮没有继续执行。", approvalCard: null, pendingAction: null, modelUsed: turn.modelUsed || null, toolCalls: turn.executedCalls || [], state: { messages: turn.messages || [], executedCalls: turn.executedCalls || [], round: turn.round || 0, generatedFiles: turn.generatedFiles || [], turnStartedMs: budgetStartedMs }, step: { round: turn.round || 0, state: "cancelled", model: null, toolCalls: [], result: "task_cancelled", errorClass: "task_cancelled", durationMs: 0, at: new Date().toISOString() } };
+    } else if (preCheck) {
+      result = { outcome: "failed", kind: "chat", reply: budgetExceededReply(preCheck), error: "task_budget_exceeded", budgetExceeded: preCheck, approvalCard: null, pendingAction: null, modelUsed: turn.modelUsed || null, toolCalls: turn.executedCalls || [], state: { messages: turn.messages || [], executedCalls: turn.executedCalls || [], round: turn.round || 0, generatedFiles: turn.generatedFiles || [], turnStartedMs: budgetStartedMs }, step: { round: turn.round || 0, state: "failed", model: turn.modelUsed || null, toolCalls: [], result: budgetExceededReply(preCheck), errorClass: "task_budget_exceeded", durationMs: 0, at: new Date().toISOString() } };
     } else if (turn.mode === "chat") {
       result = await runPlainChatStep(env, leased, turn, deps);
     } else {
@@ -323,6 +340,7 @@ export async function advanceChatTurn(env, task, depsOverride = {}) {
         listSpecs: deps.listSpecs, callTool: deps.callTool,
         executeWorkspace: deps.executeWorkspace, runnerDispatch: deps.runnerDispatch,
         turnId: turn.turnId, maxRoundsThisStep: 1,
+        budget: { ...budget, maxRounds: reportOnly ? Math.max(budget.maxRounds, (turn.round || 0) - (turn.budgetBaseRound || 0) + 1) : budget.maxRounds, baseRound: turn.budgetBaseRound || 0, baseToolCalls: turn.budgetBaseToolCalls || 0, activeMsAtStart: turn.budgetActiveMs || 0, segmentStartedAt: turn.budgetSegmentStartedAt || now },
         resume: turn.messages?.length ? {
           messages: turn.messages, executedCalls: turn.executedCalls || [], round: turn.round || 0,
           generatedFiles: turn.generatedFiles || [], turnStartedMs: budgetStartedMs,
@@ -348,6 +366,19 @@ export async function advanceChatTurn(env, task, depsOverride = {}) {
   // failed with classification + retry entry (never silent retry);
   // runner step failures auto-retry the same step with exponential
   // backoff up to the step budget, then land failed the same way.
+  // Post-step: a suspended turn already at a cap would only fail on
+  // the next step; land it failed now with the same evidence. An
+  // awaiting card is never voided by this check — the pre-check
+  // after the decision (wait excluded) governs the resume.
+  if (result.outcome === "suspended" && turn.mode === "task") {
+    const postTurn = { ...turn, round: result.state?.round ?? turn.round, executedCalls: result.state?.executedCalls || turn.executedCalls || [], steps: [...(turn.steps || []), ...(result.step ? [result.step] : [])] };
+    const postCheck = budgetExceeded(postTurn, budget);
+    const nextReportOnly = (result.state?.messages || []).at(-1)?.role === "tool";
+    if (postCheck && !(nextReportOnly && postCheck.exceeded.every((e) => e.limit !== "maxDurationMs"))) {
+      result = { ...result, outcome: "failed", reply: budgetExceededReply(postCheck), error: "task_budget_exceeded", budgetExceeded: postCheck, pendingAction: null, approvalCard: null,
+        step: result.step ? { ...result.step, state: "failed", errorClass: "task_budget_exceeded" } : result.step };
+    }
+  }
   const maxModelAttempts = limitOf(env, turn, "CHAT_TURN_MAX_MODEL_ATTEMPTS", "maxModelAttempts", 8);
   const maxStepRetries = limitOf(env, turn, "CHAT_TURN_MAX_STEP_RETRIES", "maxStepRetries", 3);
   let attempt = turn.attempt || 0, stepAttempts = turn.stepAttempts || 0, retryAt = null, autoRetry = false;
@@ -361,14 +392,14 @@ export async function advanceChatTurn(env, task, depsOverride = {}) {
           reply: "模型轮换重试已达上限（本轮已尝试 " + attempt + " 次，上限 " + maxModelAttempts + " 次；失败分类：" + errorClass + "），这一轮停在失败步、已完成的工具调用不会重跑。点重试可从失败步续跑。" };
         if (result.step) result.step = { ...result.step, errorClass: "model_attempt_limit_exceeded" };
       }
-    } else if (errorClass !== "turn_budget_exceeded" && stepAttempts < maxStepRetries) {
+    } else if (errorClass !== "task_budget_exceeded" && stepAttempts < maxStepRetries) {
       autoRetry = true;
       stepAttempts += 1;
       const baseMs = Math.max(1, Number(env?.CHAT_TURN_RETRY_BASE_MS) || 1000);
       retryAt = Date.now() + Math.min(30000, baseMs * 2 ** (stepAttempts - 1));
       result = { ...result, outcome: "retry_scheduled", retryAt, stepAttempts,
         step: result.step ? { ...result.step, state: "failed", errorClass, retryAttempt: stepAttempts, retryAt } : result.step };
-    } else if (errorClass !== "turn_budget_exceeded" && stepAttempts > 0) {
+    } else if (errorClass !== "task_budget_exceeded" && stepAttempts > 0) {
       result = { ...result, reply: (result.reply || "这一步失败了。") + "（自动重试 " + stepAttempts + " 次仍失败，分类：" + errorClass + "；点重试可从失败步续跑，已完成的工具调用不会重跑。）" };
     }
   } else if (["suspended", "awaiting_approval", "done"].includes(result.outcome)) {
@@ -389,7 +420,11 @@ export async function advanceChatTurn(env, task, depsOverride = {}) {
     turnStartSeq: result.state?.turnStartSeq ?? turn.turnStartSeq ?? null,
     reply: terminal ? (result.reply || "") : (turn.reply || null),
     error: nextState === "failed" ? (result.error || null) : null, modelUsed: result.modelUsed || turn.modelUsed || null,
-    attempt, maxModelAttempts, stepAttempts, maxStepRetries, retryAt,
+    attempt, maxModelAttempts, stepAttempts, maxStepRetries, retryAt, budget,
+    // Fold active time when parking/terminal; keep the segment open
+    // while suspended/retrying so duration keeps accruing honestly.
+    ...(terminal ? foldBudgetSegment(turn, Date.now()) : openBudgetSegment(turn, Date.now())),
+    awaitingSince: nextState === "awaiting_approval" ? new Date().toISOString() : null,
     failedStep: nextState === "failed"
       ? { round: result.step?.round ?? turn.round ?? 0, state: result.step?.state || "model_turn", errorClass: result.step?.errorClass || result.error || "step_failed", attempt, stepAttempts, at: new Date().toISOString() }
       : (autoRetry ? (turn.failedStep || null) : null),
@@ -434,7 +469,6 @@ export async function advanceChatTurn(env, task, depsOverride = {}) {
   }
   return { ...result, ...(nextState === "failed" ? { retryable: true, failedStep: nextTurn.failedStep } : {}), kind: resultKindFor(turn, result.outcome, result.kind), pendingAction, task: saved, chatTurn: nextTurn };
 }
-
 // Crash-recovery for an ordinary chat turn whose request died: same
 // zero-tool streaming shape as the synchronous path.
 async function runPlainChatStep(env, task, turn, deps) {
@@ -461,7 +495,3 @@ async function runPlainChatStep(env, task, turn, deps) {
     step: { round: 0, state: "done", model: modelUsed, toolCalls: [], result: String(reply || "").slice(0, 2000), durationMs: Date.now() - startedMs, at: new Date().toISOString() },
   };
 }
-
-// source_sha alignment 2026-12-28 persistent-loop-stage2
-
-// source_sha alignment 2026-12-28 persistent-loop-stage2

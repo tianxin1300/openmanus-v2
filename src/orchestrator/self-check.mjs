@@ -27,6 +27,7 @@ import { getProvider } from "../providers/index.mjs";
 import { probeSummary } from "../providers/model-probe.mjs";
 import { batchTouchesInstructionFiles, verifyApprovalBinding } from "./approval-binding.mjs";
 import { runChatToolLoop } from "./tool-loop.mjs";
+import { startPersistentLoopCheck, finishPersistentLoopCheck } from "./self-check-loop.mjs";
 
 export const SELF_CHECK_PATH = "/api/internal/self-check/write-loop";
 
@@ -241,6 +242,12 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
     });
   }
 
+  // Persistent loop (segment 3): enqueue -> step -> card on a
+  // throwaway record now; the approval decision settles after the
+  // execute segment below produces the real Runner result.
+  const loopCheck = options.persistentLoopImpl
+    ? await options.persistentLoopImpl({ env, user, repo, trigger, branch, path })
+    : await startPersistentLoopCheck({ env, user, repo, trigger, branch, path, callTool: baseCallTool });
   const execute = options.executeImpl || executeConfirmedCommand;
   let result = null;
   let execError = null;
@@ -284,6 +291,10 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
   } catch (error) {
     record("verify_branch_head", false, { error: String(error?.message || error).slice(0, 160) });
   }
+  const loopResult = loopCheck?.finish
+    ? await loopCheck.finish({ execution, reply: result?.reply || null })
+    : await finishPersistentLoopCheck(loopCheck, { env, user, repo, execution, reply: result?.reply || null });
+  record("persistent_loop_enqueue_step_card_approve_persist", loopResult.ok, loopResult);
   try {
     const deleted = await probe("delete_branch", { repo, branch });
     record("cleanup_delete_branch", deleted?.deleted === true || deleted?.verified_absent === true, {

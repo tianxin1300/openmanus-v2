@@ -214,7 +214,7 @@ export async function handleChat(request, env, user, options = {}) {
       message: userPrompt, explicitMessage: message, historyMsgs, continuityBlock,
       boundBranch: liveBranch.branch, boundPayload, turnMeta,
       preferredProvider, preferredModel, providerOrder, rotateKeysOn429,
-      attachments: parsedAtt.items,
+      attachments: parsedAtt.items, env,
     });
     const isReset = canonicalThread?.status === "CANCELLED" && body.turnId && body.turnId !== canonicalThread.cancelledTurnId;
     const saved = await enqueueChatTurn({

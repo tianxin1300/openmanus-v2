@@ -2,7 +2,25 @@
 export const EVENT_RETENTION = 5000;
 export const CLAIM_WINDOW_MS = 30 * 60 * 1000;
 export const STREAM_TOKEN_TTL_MS = 15 * 60 * 1000;
-const EVENT_TYPES = new Set(["status", "step", "ci", "deploy", "exec.started", "exec.finished", "command.started", "output", "command.finished", "stream.warning", "tool.mounted", "tool.mount.failed", "tool.call.started", "tool.call.finished", "tool.call.deduplicated", "tool.approval.requested", "tool.approval.approved", "tool.approval.rejected", "tool.approval.resolved", "router.classified", "task.spawned", "assistant.delta", "turn.stage", "chat.turn.finished"]);
+export const EVENT_TYPES = new Set(["status", "step", "ci", "deploy", "exec.started", "exec.finished", "command.started", "output", "command.finished", "stream.warning", "tool.mounted", "tool.mount.failed", "tool.call.started", "tool.call.finished", "tool.call.deduplicated", "tool.approval.requested", "tool.approval.approved", "tool.approval.rejected", "tool.approval.resolved", "router.classified", "task.spawned", "assistant.delta", "turn.stage", "chat.turn.finished"]);
+
+// Event kind taxonomy (segment 3, invariant 4): every stored event
+// carries a top-level kind so model text is never confused with
+// system/action/result facts. plan = the plan sentence phase,
+// model = assistant text, action = a tool/exec/approval request
+// starts, result = it settles, system = everything else. The
+// frontend mirrors this table only to infer kind for legacy events
+// stored before kinds existed (read-only inference, no dual write).
+export const EVENT_KINDS = ["plan", "action", "result", "model", "system"];
+const ACTION_TYPES = new Set(["tool.call.started", "exec.started", "command.started", "tool.approval.requested"]);
+const RESULT_TYPES = new Set(["tool.call.finished", "exec.finished", "command.finished", "output", "tool.call.deduplicated", "tool.approval.approved", "tool.approval.rejected", "tool.approval.resolved", "ci", "deploy"]);
+export function eventKindFor(type, data = {}) {
+  if (type === "assistant.delta") return "model";
+  if (type === "turn.stage") return data?.stage === "model_generating" ? "plan" : "system";
+  if (ACTION_TYPES.has(type)) return "action";
+  if (RESULT_TYPES.has(type)) return "result";
+  return "system";
+}
 const MAX_LINE = 2000;
 const MAX_LINES = 200;
 const META_KEY = "evMeta";
@@ -56,7 +74,7 @@ export function sanitizeEvent(raw, at = new Date().toISOString()) {
     else if (value === null || typeof value === "number" || typeof value === "boolean") clean[key] = value;
     else clean[key] = clip(value, 500);
   }
-  return { type: raw.type, at: typeof raw.at === "string" && raw.at ? clip(raw.at, 40) : at, data: clean };
+  return { type: raw.type, kind: eventKindFor(raw.type, data), at: typeof raw.at === "string" && raw.at ? clip(raw.at, 40) : at, data: clean };
 }
 
 export async function appendEvents(storage, events) {

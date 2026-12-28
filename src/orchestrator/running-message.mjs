@@ -356,7 +356,7 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     preferredProvider: task.preferredProvider || "", preferredModel: task.preferredModel || "",
     providerOrder: Array.isArray(task.providerOrder) ? task.providerOrder : undefined,
     rotateKeysOn429: typeof task.rotateKeysOn429 === "boolean" ? task.rotateKeysOn429 : true,
-    attachments,
+    attachments, env,
   });
   const saved = await enqueueChatTurn({
     env, existing: task, chatTurn,
