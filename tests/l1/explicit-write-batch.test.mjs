@@ -9,7 +9,9 @@ import { settleQueuedChat } from "../helpers/queued-chat.mjs";
 // Task turns enqueue (202 queued_task); settle drives the alarm step
 // to the terminal/awaiting result these assertions were written for.
 const handleChat = async (req, env, ...rest) => settleQueuedChat(env, await handleChatEntry(req, env, ...rest));
-import { decideTaskApproval } from "../../src/orchestrator/approval-decision.mjs";
+import { decideTaskApproval as decideTaskApprovalRaw } from "../../src/orchestrator/approval-decision.mjs";
+// Decision acks immediately; execution runs on the chat alarm lane.
+const decideTaskApproval = async (...args) => settleQueuedChat(args[3], await decideTaskApprovalRaw(...args));
 import { parseExplicitExecIntent } from "../../src/orchestrator/explicit-exec-intent.mjs";
 import { buildNewFilePatch } from "../../src/orchestrator/explicit-write-batch.mjs";
 
@@ -177,8 +179,8 @@ test("trigger sentence with every provider down and MCP mount failing still pops
   assert.equal(body.task.pendingAction.knownParams.patchBlobSha, undefined, "no repository object written before approval");
   assert.equal(body.toolCalls.filter((c) => c.awaitingApproval).length, 1, "one synthesized call awaiting approval");
   const events = await listEvents(env, task);
-  const narration = events.find((e) => e.type === "assistant.delta");
-  assert.ok(narration && /创建文件 docs\/exec-loop-probe-20261227\.md/.test(narration.data.text), "human narration names the write batch");
+  const narrationText = events.filter((e) => e.type === "assistant.delta").map((e) => e.data.text).join("");
+  assert.match(narrationText, /新建 `docs\/exec-loop-probe-20261227\.md`/, "human narration names the write batch");
   assert.equal(events.filter((e) => e.type === "tool.approval.requested").length, 1, "single approval event/card");
 });
 

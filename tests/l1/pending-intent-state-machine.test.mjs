@@ -174,7 +174,7 @@ test("chat command confirmation handler uses workspace_exec and the production d
   assert.match(execution, /"workspace:exec"/);
   assert.match(entry, /enqueueChatTurn/); // loop runs from the chat alarm, not the request
   assert.doesNotMatch(entry, /fast-lane/);
-  assert.match(decision, /executeConfirmedCommand/);
+  assert.match(decision, /queueApprovedExecutionPatch/); assert.doesNotMatch(decision, /executeConfirmedCommand/, "decision acks, alarm executes");
   assert.match(execution, /executeWorkspace = executeWorkspaceTool/);
   assert.match(execution, /deployRuntimeManual\(/);
   assert.match(execution, /rollbackRuntimeManual\(/);

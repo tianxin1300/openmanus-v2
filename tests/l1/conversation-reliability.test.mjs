@@ -340,7 +340,7 @@ test("work summary timer never falls back to ancient chat createdAt (no 2238m bu
   const t0 = Date.now();
   ws.resetTurn("chat-old", { turnId: "t-new", startedAt: t0 });
   const info = formatWorkSummaryText(ws.state("chat-old"), t0 + 5000);
-  assert.equal(info.label, "正在工作 5秒");
+  assert.equal(info.label, "正在工作 0秒", "no server timing yet, never ancient createdAt");
   assert.doesNotMatch(info.label, /2238/);
 });
 

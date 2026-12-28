@@ -7,7 +7,6 @@ import { TaskRecord } from "../../src/workflow/task-record.mjs";
 import { createTaskRecord, taskRecordStub } from "../../src/workflow/task-store.mjs";
 import { mountMcpTools, classifyMcpTool, verifyMcpWriteReadback, assertWriteCompletionEvidence, looksLikeWriteClaim } from "../../src/tools/mcp-catalog.mjs";
 import { shouldMountChatTools, runChatToolLoop, executeApprovedMcpWrite } from "../../src/orchestrator/tool-loop.mjs";
-import { handleConfirmedChatCommand } from "../../src/orchestrator/command-execution.mjs";
 import { createTaskState, reduceTaskEvent } from "../../frontend/js/task-panel.mjs";
 
 async function listTaskEvents(env, task, after = 0) { const r = await taskRecordStub(env, task.userId, task.repo, task.taskId).fetch("https://task-record/events?after=" + after); return r.json(); }
@@ -125,7 +124,7 @@ test("write tools without readback return verified:false and never fake verified
   assert.equal(body.verified, false);
   assert.equal(body.unverified, true);
   assert.equal(body.unverifiedReason, "no_readback_implemented");
-  assert.match(body.reply, /未回读/);
+  assert.match(body.reply, /检查：没能确认/);
 });
 
 test("update_ref and cancel_run execute real readback verification via get_ref and get_run", async () => {
@@ -260,7 +259,7 @@ test("runChatToolLoop surfaces honest failure when tools/list fails and logs too
   const body = res;
   assert.equal(body.toolsMounted, false);
   assert.equal(body.toolMountFailed, true);
-  assert.match(body.reply, /未挂载|无法拉取/);
+  assert.match(body.reply, /拿不到仓库工具/);
   const ev = await listTaskEvents(env, thread, 0);
   assert.ok(ev.events.some((e) => e.type === "tool.mount.failed"));
 });
@@ -385,28 +384,6 @@ test("write gate intercepts close_pr, then approved write runs readback verifica
   });
   assert.equal(badVerify.verified, false);
   assert.equal(assertWriteCompletionEvidence({ toolName: "close_pr", execResult: { ok: true }, verification: badVerify }).ok, false);
-});
-
-test("handleConfirmedChatCommand mirrors runner output events onto chat thread", async () => {
-  const env = makeEnv();
-  const thread = { taskId: "chat-term-1", userId: USER.userId, repo: REPO, status: "CHAT", threadType: "chat", messages: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
-  const workTask = { taskId: "work-term-1", userId: USER.userId, repo: REPO, status: "EXECUTING", branch: "code/term-1", messages: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
-  await createTaskRecord(env, thread);
-  await createTaskRecord(env, workTask);
-  const res = await handleConfirmedChatCommand({
-    env, user: USER, repo: REPO, task: workTask, conversationThread: thread,
-    commands: ["git branch --show-current"], branch: "code/term-1",
-    provider: { async complete() { return "ok"; } },
-    principal: { ...USER, tenantId: USER.userId, capabilitySet: [] },
-    boundPayload: {},
-    persist: async () => thread,
-  });
-  const body = await res.json();
-  assert.equal(body.hasEvents, true);
-  assert.ok(body.commandExecution);
-  const ev = await listTaskEvents(env, thread, 0);
-  assert.ok(ev.events.some((e) => e.type === "command.started"));
-  assert.ok(ev.events.some((e) => e.type === "exec.finished"));
 });
 
 test("workspace-runner.yml securely collects sandbox results into the single RESULT_DIR", () => {

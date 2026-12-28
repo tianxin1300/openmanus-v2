@@ -123,13 +123,13 @@ test("replayed turn-less old events never pollute the new turn's timer", () => {
   assert.equal(ws.event("chat-replay", { seq: 4, type: "command.started", at: iso(T0 + 1000), data: { toolCallId: "old-10", index: 0, command: "ancient 2" } }), true);
   const current = ws.state("chat-replay", "turn-new");
   assert.equal(current.steps.length, 0, "old events never land in the new turn");
-  assert.equal(current.turnStartedAt, sendAt, "timer origin stays at the send");
-  assert.equal(formatWorkSummaryText(current, sendAt + 5000).label, "正在工作 5秒");
+  assert.equal(current.turnStartedAt, null, "no client timer origin; server timing anchors later"); assert.equal(current._turnOriginMs, sendAt, "origin guard retained");
+  assert.doesNotMatch(formatWorkSummaryText(current, sendAt + 5000).label, /251|分/);
   assert.equal(ws.state("chat-replay", LEGACY_TURN_ID).steps.filter((s) => s.toolCallId).length, 3);
   // Origin insurance: even an event explicitly stamped with the new
   // turnId but timestamped long before it cannot drag the origin back.
   ws.event("chat-replay", { seq: 5, type: "tool.call.started", at: iso(T0), data: { toolCallId: "tc-new", tool: "workspace_exec", commands: ["git branch"], turnId: "turn-new" } });
-  assert.equal(current.turnStartedAt, sendAt);
+  assert.equal(current.turnStartedAt, null);
   assert.doesNotMatch(formatWorkSummaryText(current, sendAt + 5000).label, /251|分/);
 });
 

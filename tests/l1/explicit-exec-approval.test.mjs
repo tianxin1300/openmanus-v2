@@ -9,7 +9,9 @@ import { settleQueuedChat } from "../helpers/queued-chat.mjs";
 // Task turns enqueue (202 queued_task); settle drives the alarm step
 // to the terminal/awaiting result these assertions were written for.
 const handleChat = async (req, env, ...rest) => settleQueuedChat(env, await handleChatEntry(req, env, ...rest));
-import { decideTaskApproval } from "../../src/orchestrator/approval-decision.mjs";
+import { decideTaskApproval as decideTaskApprovalRaw } from "../../src/orchestrator/approval-decision.mjs";
+// Decision acks immediately; execution runs on the chat alarm lane.
+const decideTaskApproval = async (...args) => settleQueuedChat(args[3], await decideTaskApprovalRaw(...args));
 import { parseExplicitExecIntent } from "../../src/orchestrator/explicit-exec-intent.mjs";
 import { OpenAICompatibleProvider } from "../../src/providers/openai-compatible.mjs";
 import { GeminiProvider } from "../../src/providers/gemini.mjs";
@@ -321,7 +323,7 @@ test("direct_main_write is not mounted to chat; singular command argument is rej
   assert.equal(body.toolCalls[0].ok, false);
   assert.match(body.toolCalls[0].error, /workspace_exec_unknown_argument:command/);
   const events = await listEvents(env, task);
-  assert.ok(events.some((e) => e.type === "tool.call.finished" && e.data.toolCallId === "tc-legacy"), "failed call still gets its summary row events");
+  assert.ok(!events.some((e) => e.type === "tool.call.finished" && e.data.toolCallId === "tc-legacy"), "regrouped fragment gets no failed step row"); assert.ok(events.some((e) => e.type === "stream.warning" && e.data.toolCallId === "tc-legacy"), "system note instead");
 });
 
 test("every persisted message carries a real at; frontend takes the server reply timestamp", () => {

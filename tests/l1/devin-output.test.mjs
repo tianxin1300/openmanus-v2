@@ -39,8 +39,8 @@ test("delta queue coalesces, keeps per-round offsets, flushes at 160 chars and o
 test("explicit narration is human and command-aware", () => {
   assert.equal(explicitNarration(["git branch"]), "好，我查一下当前分支。");
   assert.equal(explicitNarration(["git status"]), "好，我看一下工作区状态。");
-  assert.equal(explicitNarration(["npm test"]), "好，我来执行 `npm test`。");
-  assert.match(explicitNarration(["git status", "git diff"]), /2 条命令/);
+  assert.equal(explicitNarration(["npm test"]), "好，我来处理这一步。");
+  assert.match(explicitNarration(["git status", "git diff"]), /这几步/);
 });
 
 test("slim report round only after explicit-command completed batches", () => {

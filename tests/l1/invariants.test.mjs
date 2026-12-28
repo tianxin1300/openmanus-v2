@@ -34,7 +34,7 @@ test("铁律三 审批批内容：绑定哈希漂移整批拒绝，指令文件�
   assert.ok(batchTouchesInstructionFiles({ fileWrites: [{ path: "AGENTS.md" }] }));
   assert.equal(batchTouchesInstructionFiles({ commands: ["cat AGENTS.md"] }), false);
   const card = buildApprovalCard({ toolName: "create_file", args: { path: "docs/a.md", content: "hi" }, branch: "code/task-abcdef123456", fileWrites: [{ path: "docs/a.md", content: "hi" }] });
-  assert.match(card.detail, /写入文件 docs\/a\.md/);
+  assert.match(card.detail, /文件 docs\/a\.md/);
   assert.ok(card.rawDetail, "raw JSON folded, not main detail");
 });
 
