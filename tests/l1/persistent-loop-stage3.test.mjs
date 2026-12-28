@@ -332,15 +332,12 @@ test("铁律四/七 chat waiter: gap re-pull, end-before-settle reconnects, reco
   second.emit("task", { seq: 6, type: "output", data: {} });
   second.emit("task", { seq: 7, type: "tool.call.finished", data: {} });
   assert.deepEqual(seen, [6, 7]);
-  // 12:25: an end before this turn settled (pre-enqueue stream) must
-  // reconnect, never silently leave polling as the only channel.
-  second.emit("end", {});
+  second.emit("end", {}); // 12:25: end before settle must reconnect
   assert.equal(sched.timers.length, 1, "end before settle schedules reconnect");
   sched.runNext();
   assert.equal(FakeEventSource.instances.length, 3);
   waiter.close();
-  // Reconnect cap: after maxReconnects drops, no timer, human warning.
-  FakeEventSource.instances = [];
+  FakeEventSource.instances = []; // reconnect cap below
   const waiter2 = createChatTurnWaiter({
     repo: REPO, threadId: "chat-2", turnId: "turn-2",
     onStreamWarning: (msg) => warnings.push(msg),
