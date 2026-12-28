@@ -148,11 +148,17 @@ export async function runLongTaskReadCheck({ env, user, repo, callTool, provider
     while (steps < 16 && !["done", "failed", "cancelled", "awaiting_approval"].includes(current?.chatTurn?.state)
       && Date.now() - startedMs < 270000) {
       const stepped = await advanceChatTurn(env, current, { provider, callTool }).catch((e) => ({ outcome: "threw:" + String(e?.message || e).slice(0, 120) }));
+      if (stepped.outcome?.startsWith?.("threw:")) return { ok: false, legs, enqueuedState, steps, error: stepped.outcome, durationMs: Date.now() - startedMs };
+      if (["leased", "retry_wait", "waiting_sync"].includes(stepped.outcome)) {
+        // Real alarm step owns the lease; waiting is not a step.
+        await new Promise((r) => setTimeout(r, 1500));
+        current = await getTaskRecord(env, user.userId, repo, taskId).catch(() => current);
+        continue;
+      }
       steps += 1;
       current = stepped.task || await getTaskRecord(env, user.userId, repo, taskId).catch(() => current);
-      if (stepped.outcome?.startsWith?.("threw:")) return { ok: false, legs, enqueuedState, steps, error: stepped.outcome, durationMs: Date.now() - startedMs };
-      if (["retry_scheduled", "leased", "retry_wait"].includes(stepped.outcome)) {
-        await new Promise((r) => setTimeout(r, 1200));
+      if (stepped.outcome === "retry_scheduled") {
+        await new Promise((r) => setTimeout(r, 1500));
         current = await getTaskRecord(env, user.userId, repo, taskId).catch(() => current);
       }
     }
