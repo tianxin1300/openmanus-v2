@@ -171,3 +171,5 @@ export async function runLongTaskReadCheck({ env, user, repo, callTool, provider
     return { ok: false, legs, error: String(error?.message || error).slice(0, 200), durationMs: Date.now() - startedMs };
   }
 }
+
+// source_sha alignment 2026-12-28 long-task-enqueue-race

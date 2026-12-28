@@ -235,3 +235,5 @@ Write-loop self-check: POST /internal/self-check/write-loop (dispatch-token auth
 <!-- source_sha alignment 2026-12-28 persistent-loop-stage3 -->
 
 <!-- source_sha alignment 2026-12-28 long-task-enqueue-race -->
+
+<!-- source_sha alignment 2026-12-28 long-task-enqueue-race-2 -->
