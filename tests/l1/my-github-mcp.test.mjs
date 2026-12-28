@@ -4,10 +4,8 @@ import { readFile, stat } from "node:fs/promises";
 import mcpWorker, { BlobUploadSession } from "../../integrations/my-github-mcp/worker.js";
 import { createHash, createHmac } from "node:crypto";
 import { callGithubMcpTool } from "../../src/tools/github.mjs";
-
 const TEST_SECRET = "test-mcp-dispatch-token";
 const TEST_GH_TOKEN = "ghp_test_fixture_secret_token_1234567890";
-
 function rpc(method, params = {}, id = 1) {
   return new Request("https://mcp.internal/mcp", {
     method: "POST",
@@ -18,7 +16,6 @@ function rpc(method, params = {}, id = 1) {
     body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
   });
 }
-
 function makeEnv(overrides = {}) {
   return {
     MCP_DISPATCH_TOKEN: TEST_SECRET,
@@ -27,12 +24,10 @@ function makeEnv(overrides = {}) {
     ...overrides,
   };
 }
-
 test("my-github-mcp wrangler config is dedicated and preserves out-of-band secrets", async () => {
   const wranglerPath = new URL("../../integrations/my-github-mcp/wrangler.toml", import.meta.url);
   const toml = await readFile(wranglerPath, "utf8");
   const workerStat = await stat(new URL("../../integrations/my-github-mcp/worker.js", import.meta.url));
-
   assert.ok(workerStat.isFile(), "worker.js entrypoint must exist");
   assert.match(toml, /^name\s*=\s*"my-github-mcp"$/m);
   assert.match(toml, /^main\s*=\s*"worker\.js"$/m);
@@ -44,28 +39,23 @@ test("my-github-mcp wrangler config is dedicated and preserves out-of-band secre
   assert.doesNotMatch(toml, /MCP_DISPATCH_TOKEN\s*=/);
   assert.doesNotMatch(toml, /GATEWAY_GITHUB_TOKEN\s*=/);
 });
-
 test("my-github-mcp enforces HTTP methods, dispatch token auth, and JSON-RPC 2.0 initialize", async () => {
   const env = makeEnv();
-
   // Non-POST rejected
   const getRes = await mcpWorker.fetch(new Request("https://mcp.internal/mcp", { method: "GET" }), env);
   assert.equal(getRes.status, 405);
-
   // Missing token in env returns 503
   const noKeyRes = await mcpWorker.fetch(
     new Request("https://mcp.internal/mcp", { method: "POST", headers: { Authorization: "Bearer bad" } }),
     {}
   );
   assert.equal(noKeyRes.status, 503);
-
   // Unauthorized token returns 401
   const badTokenRes = await mcpWorker.fetch(
     new Request("https://mcp.internal/mcp", { method: "POST", headers: { Authorization: "Bearer bad" } }),
     env
   );
   assert.equal(badTokenRes.status, 401);
-
   // Valid query param token allowed
   const queryInit = await mcpWorker.fetch(
     new Request("https://mcp.internal/mcp?token=" + TEST_SECRET, {
@@ -80,34 +70,22 @@ test("my-github-mcp enforces HTTP methods, dispatch token auth, and JSON-RPC 2.0
   assert.equal(initData.result?.serverInfo?.name, "my-github-mcp");
   assert.equal(initData.result?.protocolVersion, "2024-11-05");
 });
-
 test("external MCP handshake compatibility: version negotiation, ping, notifications, token candidates, 401 challenge", async () => {
   const env = makeEnv();
-  const post = (body, headers = {}, query = "") => mcpWorker.fetch(new Request("https://mcp.internal/mcp" + query, {
-    method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body),
-  }), env);
+  const post = (body, headers = {}, query = "") => mcpWorker.fetch(new Request("https://mcp.internal/mcp" + query, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) }), env);
   const bearer = { Authorization: `Bearer ${TEST_SECRET}` };
   for (const [requested, expected] of [["2024-11-05","2024-11-05"],["2025-03-26","2025-03-26"],["2025-06-18","2025-06-18"],["2099-01-01","2025-03-26"]]) {
     const res = await post({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: requested } }, bearer);
     assert.equal((await res.json()).result.protocolVersion, expected);
   }
   const ping = await post({ jsonrpc: "2.0", id: 2, method: "ping", params: {} }, bearer);
-  assert.equal(ping.status, 200);
-  assert.deepEqual((await ping.json()).result, {});
-  for (const method of ["notifications/initialized", "notifications/cancelled"]) {
-    const note = await post({ jsonrpc: "2.0", method, params: {} }, bearer);
-    assert.equal(note.status, 202);
-  }
-  // Raw Authorization value and valid query token behind a foreign header both pass.
-  const raw = await post({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }, { Authorization: TEST_SECRET });
-  assert.equal(raw.status, 200);
-  const masked = await post({ jsonrpc: "2.0", id: 4, method: "tools/list", params: {} }, { Authorization: "Bearer stale" }, "?access_token=" + TEST_SECRET);
-  assert.equal(masked.status, 200);
+  assert.equal(ping.status, 200); assert.deepEqual((await ping.json()).result, {});
+  for (const method of ["notifications/initialized", "notifications/cancelled"]) assert.equal((await post({ jsonrpc: "2.0", method, params: {} }, bearer)).status, 202);
+  assert.equal((await post({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }, { Authorization: TEST_SECRET })).status, 200);
+  assert.equal((await post({ jsonrpc: "2.0", id: 4, method: "tools/list", params: {} }, { Authorization: "Bearer stale" }, "?access_token=" + TEST_SECRET)).status, 200);
   const denied = await post({ jsonrpc: "2.0", id: 5, method: "tools/list", params: {} }, { Authorization: "Bearer stale" }, "?token=also-stale");
-  assert.equal(denied.status, 401);
-  assert.equal(denied.headers.get("WWW-Authenticate"), "Bearer");
+  assert.equal(denied.status, 401); assert.equal(denied.headers.get("WWW-Authenticate"), "Bearer");
 });
-
 test("tools/list declares 79 tools with strict schemas and includes blob upload operations", async () => {
   const env = makeEnv();
   const res = await mcpWorker.fetch(rpc("tools/list"), env);
@@ -115,7 +93,6 @@ test("tools/list declares 79 tools with strict schemas and includes blob upload 
   const data = await res.json();
   const tools = data.result?.tools || [];
   assert.equal(tools.length, 79, "must expose all 79 tools");
-
   const names = new Set(tools.map((t) => t.name));
   for (const required of [
     "dispatch_workflow", "get_task_status", "get_file", "get_file_range", "search_code_context", "list_file_commits", "get_pr_diff", "get_check_status", "batch_patch", "move_file", "create_tag", "create_release", "list_secret_names", "set_secret", "list_variable_names", "set_variable", "download_artifact", "rerun_failed_jobs", "update_file", "patch_file",
@@ -130,7 +107,6 @@ test("tools/list declares 79 tools with strict schemas and includes blob upload 
   ]) {
     assert.ok(names.has(required), "missing tool " + required);
   }
-
   for (const name of ["blob_upload_start", "blob_upload_append", "blob_upload_finalize"]) {
     const tool = tools.find((entry) => entry.name === name);
     assert.deepEqual(tool.inputSchema.additionalProperties, false);
