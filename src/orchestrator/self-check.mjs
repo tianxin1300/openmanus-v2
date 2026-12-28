@@ -97,7 +97,9 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
       record(name, !error || expectedAbsent, error ? { error, ...(expectedAbsent ? { expected_absent: true } : {}) } : {});
       return result;
     } catch (error) {
-      record(name, false, { error: String(error?.message || error).slice(0, 160) });
+      const message = String(error?.message || error).slice(0, 160);
+      const expectedAbsent = name === "get_branch" && args?.branch === branch && /404|not found/i.test(message);
+      record(name, expectedAbsent, { error: message, ...(expectedAbsent ? { expected_absent: true } : {}) });
       throw error;
     }
   };
