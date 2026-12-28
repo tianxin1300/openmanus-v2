@@ -22,3 +22,5 @@ export async function emitTurnStage(emitThreadEvents, env, targetTask, stage, tu
     data: { stage, label: TURN_STAGE_LABELS[stage] || stage, elapsedMs: Date.now() - turnStartedMs, budgetMs },
   }]).catch(() => {});
 }
+
+// source_sha alignment 2026-12-28 invariants-0908
