@@ -1,3 +1,4 @@
+// source_sha alignment 2026-12-28 deterministic-report-approval-1430
 // source_sha alignment 2026-12-28 branch-dependency-approval-terminal-2
 // source_sha alignment: probe summary dedupe
 // source_sha alignment: probe ranking batch
