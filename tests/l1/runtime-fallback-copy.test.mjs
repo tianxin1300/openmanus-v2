@@ -13,7 +13,7 @@ test("chat UI does not synthesize generic task acknowledgement receipts", async 
   assert.doesNotMatch(actions, /任务状态已更新，请查看当前步骤和文件改动/);
   assert.match(entry, /const failure = humanizeToolError\(error\)/);
   assert.match(app, /if \(typeof result\.reply === "string" && result\.reply\.trim\(\)\)/);
-  assert.match(actions, /const summary = buildStatusSummaryText\(latest\);/);
+  assert.match(actions, /let summary = buildStatusSummaryText\(latest\);/);
 });
 
 test("unknown and GitHub errors explain impact and recovery without showing machine codes", () => {

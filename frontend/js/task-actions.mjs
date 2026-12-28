@@ -10,6 +10,17 @@ function prStatusMapForTask(task) {
   return { [num]: merged ? "merged" : task.status === "CANCELLED" ? "closed" : "awaiting" };
 }
 
+export function buildStopReportText(report) {
+  if (!report || !Number.isFinite(Number(report.residualProcesses))) return "";
+  const voided = Number(report.voidedApprovals) || 0;
+  const residual = Number(report.residualProcesses);
+  const runner = report.runnerRunId
+    ? (report.runnerCancelled ? "Runner 已终止" : "Runner 未能确认终止")
+    : "没有正在运行的 Runner";
+  const residualText = residual === 0 ? "残留进程 0 个，无残留" : "残留进程 " + residual + " 个，未能全部停净";
+  return "停止报告：已作废待批卡 " + voided + " 张；" + runner + "；" + residualText + "。";
+}
+
 export function buildStatusSummaryText(task) {
   const pr = task.pr?.url || task.prUrl || "";
   const prNum = task.pr?.number ? "PR #" + task.pr.number : "PR";
@@ -45,7 +56,8 @@ export function buildStatusSummaryText(task) {
       ? "文件改动保留在分支「" + (task.branch || "当前分支") + "」：" + files.join("、") + "；没有自动删除。"
       : "目前没有已落盘的文件改动。";
     const nextStep = task.longDocState ? "下一步可从第 " + ((task.longDocState.completedChapters || []).length + 1) + " 章继续，或先检查已保留的论文文件。" : "下一步可先查看分支改动，再决定是否重新发起任务。";
-    return "任务已停止。已完成 " + done + " 项；" + (active?.title ? "停止时正在「" + active.title + "」。" : "停止时没有正在运行的步骤。") + chapters + fileState + (elapsed === null ? "" : "本次共耗时约 " + elapsed + " 秒。") + nextStep;
+    const stopText = buildStopReportText(task.stopReport);
+    return "任务已停止。已完成 " + done + " 项；" + (active?.title ? "停止时正在「" + active.title + "」。" : "停止时没有正在运行的步骤。") + chapters + fileState + (elapsed === null ? "" : "本次共耗时约 " + elapsed + " 秒。") + (stopText ? stopText : "") + nextStep;
   }
   return "";
 }
@@ -230,11 +242,22 @@ export async function runTaskCancel({ api, task, addMessage, paint, isCurrent = 
   const btn = document.querySelector("#cancel-task");
   btn.disabled = true;
   try {
-    await api.cancel(task.taskId, task.repo);
+    const result = await api.cancel(task.taskId, task.repo);
     if (!isCurrent()) return;
     const latest = await api.task(task.taskId, task.repo);
     if (!isCurrent()) return;
-    const summary = buildStatusSummaryText(latest);
+    if (!latest.stopReport && result && Number.isFinite(Number(result.residualProcesses))) {
+      latest.stopReport = {
+        voidedApprovals: result.voidedApprovals,
+        runnerRunId: result.runnerRunId,
+        runnerCancelled: result.runnerCancelled,
+        residualProcesses: result.residualProcesses,
+      };
+    }
+    let summary = buildStatusSummaryText(latest);
+    if (!buildStopReportText(latest.stopReport)) {
+      summary = (summary ? summary + "\n" : "") + "停止报告未返回，残留进程数未知，不能确认已全部停净。";
+    }
     if (summary) addMessage("assistant", summary);
     paint(latest, { notify: false });
   } catch (error) {

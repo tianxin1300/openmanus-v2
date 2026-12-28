@@ -468,6 +468,7 @@ export async function cancelTask(id, url, env, user, options = {}) {
   catch { return json({ error: "audit_unavailable", message: "取消前审计写入失败，已停止。" }, 503); }
   const { runnerRunId, runnerCancelled, residualProcesses } = await stopRunnerExecution(env, user, r.repo, r.task, options);
   const stopReport = { voidedApprovals, runnerRunId, runnerCancelled, residualProcesses };
+  console.log(JSON.stringify({ event: "task_stop_report", taskId: id, ...stopReport }));
   const next = await updateTaskRecord(env, r.task, "CANCELLED", { cancelRequestedAt: new Date().toISOString(), cancelledTurnId: r.task.lastTurnId || "cancelled", lastTurnStatus: "cancelled", pendingAction: null, stopReport });
   return json({ taskId: id, status: next.status, ...stopReport });
 }
