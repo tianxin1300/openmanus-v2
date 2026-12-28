@@ -104,7 +104,7 @@ export async function mountMcpTools(env, { listSpecs = listMcpToolSpecs } = {}) 
         tools: [],
         toolMap: new Map(),
         error: "mcp_tools_empty",
-        message: "GitHub MCP 工具清单为空，当前未挂载可调用工具，无法执行仓库查询、PR 操作或命令。",
+        message: "我现在拿不到仓库工具，所以这一步没法做。仓库没有被改动，稍后再发一次试试。",
       };
     }
     const advertisedNames = rawSpecs.map((item) => String(item?.name || "").trim()).filter(Boolean);
@@ -145,7 +145,7 @@ export async function mountMcpTools(env, { listSpecs = listMcpToolSpecs } = {}) 
         tools: [],
         toolMap: new Map(),
         error: "mcp_tools_all_filtered",
-        message: "GitHub MCP 未返回任何允许挂载到对话工作间的工具，当前工具未挂载。",
+        message: "我现在拿不到能用的仓库工具，所以这一步没法做。仓库没有被改动，稍后再发一次试试。",
       };
     }
     diagnostics.mountedCount = tools.length;
@@ -160,7 +160,7 @@ export async function mountMcpTools(env, { listSpecs = listMcpToolSpecs } = {}) 
       toolMap: new Map(),
       error: "mcp_tools_list_failed",
       detail: safeError,
-      message: "GitHub 工具清单暂时拉取失败，工具未挂载；请稍后再发一次。在恢复挂载前不会执行仓库或 PR 操作。",
+      message: "我暂时拿不到仓库工具，所以这一步没做。仓库没有被改动，稍后再发一次试试。",
     };
   }
 }
@@ -235,8 +235,8 @@ export async function verifyMcpWriteReadback({ env, toolName, args, scope, callT
       verifyArgs: { repo, pr_number: prNumber },
       data: readback,
       summary: verified
-        ? "回读验证通过：PR #" + prNumber + " 当前状态为 closed（未合并）。"
-        : "回读验证未通过：PR #" + prNumber + " 当前状态为 " + (state || "unknown") + "。",
+        ? "重新确认过：PR #" + prNumber + " 已经关闭，没有合并。"
+        : "重新确认时，PR #" + prNumber + " 还不是关闭状态。",
     };
   }
   if (toolName === "merge_pr") {
@@ -249,8 +249,8 @@ export async function verifyMcpWriteReadback({ env, toolName, args, scope, callT
       verifyArgs: { repo, pr_number: prNumber },
       data: readback,
       summary: merged
-        ? "回读验证通过：PR #" + prNumber + " 已合并，提交 SHA：" + String(readback?.merge_commit_sha || "未取得完整 SHA") + "。"
-        : "回读验证未通过：PR #" + prNumber + " 仍未处于 merged 状态。",
+        ? "重新确认过：PR #" + prNumber + " 已经合并。"
+        : "重新确认时，PR #" + prNumber + " 还没有合并。",
     };
   }
   // Branch/file writes read back before anyone may say 已执行
@@ -266,8 +266,8 @@ export async function verifyMcpWriteReadback({ env, toolName, args, scope, callT
     return {
       verified, verifyTool: "get_branch", verifyArgs: { repo, branch }, data: readback,
       summary: verified
-        ? "回读验证通过：分支 " + branch + " 已存在，提交 SHA：" + headSha + "。"
-        : "回读验证未通过：分支 " + branch + " 的最新提交与执行结果不一致（回读 " + (headSha || "无") + "）。",
+        ? "重新确认过：任务分支 `" + branch + "` 在，最新提交对得上。"
+        : "重新确认时，任务分支的最新提交和这次执行对不上。",
     };
   }
   if (["create_file", "update_file", "patch_file", "move_file"].includes(toolName)) {
@@ -284,8 +284,8 @@ export async function verifyMcpWriteReadback({ env, toolName, args, scope, callT
     return {
       verified, verifyTool: "get_file", verifyArgs: { repo, path, branch }, data: readback,
       summary: verified
-        ? "回读验证通过：分支 " + branch + " 上的文件 " + path + " 已是写入后的内容。"
-        : "回读验证未通过：分支 " + branch + " 上的文件 " + path + " 与写入内容不一致。",
+        ? "重新确认过：文件 " + path + " 已经是写入后的内容。"
+        : "重新确认时，文件 " + path + " 的内容和写入的不一致。",
     };
   }
   if (toolName === "delete_branch") {
@@ -297,7 +297,7 @@ export async function verifyMcpWriteReadback({ env, toolName, args, scope, callT
         verifyTool: "get_branch",
         verifyArgs: { repo, branch },
         data: readback,
-        summary: "回读验证未通过：分支 " + branch + " 仍存在。",
+        summary: "重新确认时，分支 `" + branch + "` 还在。",
       };
     } catch (err) {
       const msg = String(err?.message || "");
@@ -307,7 +307,7 @@ export async function verifyMcpWriteReadback({ env, toolName, args, scope, callT
         verifyTool: "get_branch",
         verifyArgs: { repo, branch },
         data: { error: msg.slice(0, 200) },
-        summary: gone ? "回读验证通过：分支 " + branch + " 已不存在。" : "回读验证失败：" + msg.slice(0, 120),
+        summary: gone ? "重新确认过：分支 `" + branch + "` 已经不在了。" : "重新确认时出了问题，没能确认分支是否还在。",
       };
     }
   }
@@ -321,7 +321,7 @@ export async function verifyMcpWriteReadback({ env, toolName, args, scope, callT
         verifyTool: "get_file",
         verifyArgs: { repo, path, branch },
         data: readback,
-        summary: "回读验证未通过：文件 " + path + " 仍存在。",
+        summary: "重新确认时，文件 " + path + " 还在。",
       };
     } catch (err) {
       const msg = String(err?.message || "");
@@ -331,7 +331,7 @@ export async function verifyMcpWriteReadback({ env, toolName, args, scope, callT
         verifyTool: "get_file",
         verifyArgs: { repo, path, branch },
         data: { error: msg.slice(0, 200) },
-        summary: gone ? "回读验证通过：文件 " + path + " 已从 " + branch + " 删除。" : "回读验证失败：" + msg.slice(0, 120),
+        summary: gone ? "重新确认过：文件 " + path + " 已经删除。" : "重新确认时出了问题，没能确认文件是否还在。",
       };
     }
   }
@@ -348,8 +348,8 @@ export async function verifyMcpWriteReadback({ env, toolName, args, scope, callT
       verifyArgs: { repo, ref },
       data: readback,
       summary: verified
-        ? "回读验证通过：引用 " + ref + " 已指向提交 SHA：" + actualSha + "。"
-        : "回读验证未通过：引用 " + ref + " 当前指向 " + (actualSha ? actualSha.slice(0, 8) : "unknown") + "（期望 " + (expectedSha ? expectedSha.slice(0, 8) : "missing") + "）。",
+        ? "重新确认过：它已经指向这次提交。"
+        : "重新确认时，它指向的提交和这次对不上。",
     };
   }
   if (toolName === "cancel_run") {
@@ -364,8 +364,8 @@ export async function verifyMcpWriteReadback({ env, toolName, args, scope, callT
       verifyArgs: { repo, run_id: runId },
       data: readback,
       summary: verified
-        ? "回读验证通过：Run #" + runId + " 已取消（" + status + (conclusion ? "/" + conclusion : "") + "）。"
-        : "回读验证未通过：Run #" + runId + " 当前状态为 " + (status || "unknown") + (conclusion ? "/" + conclusion : "") + "。",
+        ? "重新确认过：这次运行已经取消。"
+        : "重新确认时，这次运行还没有取消。",
     };
   }
   return {
@@ -374,7 +374,7 @@ export async function verifyMcpWriteReadback({ env, toolName, args, scope, callT
     verifyArgs: null,
     unverifiedReason: "no_readback_implemented",
     data: null,
-    summary: "已" + humanToolLabel(toolName) + "，但未回读（当前未实现该操作的自动回读校验）。",
+    summary: "已经" + humanToolLabel(toolName) + "，但我没法自动重新确认结果。",
   };
 }
 
@@ -394,19 +394,19 @@ export function formatMcpWriteApprovalQuestion({ toolName, args = {}, repo = "" 
   const targetRepo = args.repo || repo || "当前仓库";
   if (toolName === "close_pr") {
     const num = args.pr_number || args.pull_number || "?";
-    return "即将执行写操作：关闭 " + targetRepo + " 的 PR #" + num + "（不合并、不删除分支）。请回复「批准」执行关闭并回读确认状态；回复「拒绝」或「取消」不会改动 PR。";
+    return "我准备关闭 " + targetRepo + " 的 PR #" + num + "，不合并，也不删除它的分支。你回复「批准」后我才会动手，做完会重新确认；回复「拒绝」就什么都不改。";
   }
   if (toolName === "merge_pr") {
     const num = args.pr_number || args.pull_number || "?";
-    return "即将执行写操作：合并 " + targetRepo + " 的 PR #" + num + "。请回复「批准」执行合并并回读确认；回复「拒绝」或「取消」不会合并。";
+    return "我准备合并 " + targetRepo + " 的 PR #" + num + "。你回复「批准」后我才会动手，做完会重新确认；回复「拒绝」就什么都不改。";
   }
   if (toolName === "delete_branch") {
-    return "即将执行写操作：删除 " + targetRepo + " 的分支「" + (args.branch || "") + "」。请回复「批准」执行并回读确认；回复「拒绝」或「取消」不会删除。";
+    return "我准备删除 " + targetRepo + " 的分支 `" + (args.branch || "") + "`。你回复「批准」后我才会动手，做完会重新确认；回复「拒绝」就什么都不改。";
   }
   if (toolName === "delete_file") {
-    return "即将执行写操作：在 " + targetRepo + "（分支 " + (args.branch || "未指定") + "）删除文件「" + (args.path || "") + "」。请回复「批准」执行并回读确认；回复「拒绝」或「取消」不会删除。";
+    return "我准备删除 " + targetRepo + " 里的文件 `" + (args.path || "") + "`。你回复「批准」后我才会动手，做完会重新确认；回复「拒绝」就什么都不改。";
   }
-  return "即将" + humanToolLabel(toolName) + "（仓库 " + targetRepo + "）。请回复「批准」后执行；回复「拒绝」或「取消」将中止此操作。";
+  return "我准备" + humanToolLabel(toolName) + "（" + targetRepo + "）。你回复「批准」后我才会动手；回复「拒绝」就什么都不改。";
 }
 
 export function looksLikeWriteClaim(text) {

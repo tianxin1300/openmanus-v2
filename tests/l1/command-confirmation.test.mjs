@@ -51,7 +51,7 @@ test("rollback commands are routed through the production deployment workflow, n
     readFile(new URL("../../src/orchestrator/deploy.mjs", import.meta.url), "utf8"),
     readFile(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8"),
   ]);
-  assert.match(running, /executeConfirmedCommand/);
+  assert.match(running, /queueApprovedExecutionPatch/);
   assert.match(execution, /rollbackRuntimeManual/);
   assert.match(deploy, /mode: "rollback-manual"/);
   assert.match(deploy, /target_version_id/);

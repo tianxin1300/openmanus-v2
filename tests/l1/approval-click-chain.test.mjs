@@ -8,6 +8,7 @@ import { handleChat as handleChatEntry } from "../../src/orchestrator/entry.mjs"
 import { settleQueuedChat } from "../helpers/queued-chat.mjs";
 const handleChat = async (req, env, ...rest) => settleQueuedChat(env, await handleChatEntry(req, env, ...rest));
 import { decideTaskApproval } from "../../src/orchestrator/approval-decision.mjs";
+import { advanceChatTurn } from "../../src/orchestrator/chat-loop-runner.mjs";
 import { createApprovalCardElement, createApprovalDecisionHandler } from "../../frontend/js/approval-card.mjs";
 import { createWorkSummary, formatWorkSummaryText } from "../../frontend/js/task-panel.mjs";
 import { api } from "../../frontend/js/api.mjs";
@@ -141,18 +142,36 @@ function wireCard({ env, task, card, turnId, decideOptions, replies }) {
   summary.track({ taskId: task.taskId, repo: REPO, status: "CHAT", chatTurnState: "awaiting_approval", turnId, instruction: TRIGGER }, { subscribe: false });
   const host = summary.createHost(task.taskId, turnId);
   const requests = [];
+  const finals = [];
   globalThis.fetch = async (url, opts) => {
     requests.push({ url, opts });
     const req = new Request("https://v2.example.test" + url, opts);
-    return decideTaskApproval(task.taskId, req, new URL(req.url), env, USER, decideOptions);
+    if (!String(url).includes("/approval-decision")) {
+      const saved = await getTaskRecord(env, USER.userId, REPO, task.taskId);
+      return Response.json(saved);
+    }
+    const res = await decideTaskApproval(task.taskId, req, new URL(req.url), env, USER, decideOptions);
+    // Decision ack returns before execution; drive the chat alarm lane
+    // the way the Durable Object alarm does in production.
+    const ack = await res.clone().json().catch(() => ({}));
+    if (ack.decision === "approve" && ack.chatTurnState === "executing") {
+      setTimeout(async () => {
+        for (let i = 0; i < 6; i += 1) {
+          const saved = await getTaskRecord(env, USER.userId, REPO, task.taskId);
+          if (!saved?.chatTurn || !["executing", "planning", "model_turn", "tool_call", "verifying", "queued"].includes(saved.chatTurn.state)) break;
+          await advanceChatTurn(env, saved, { force: true });
+        }
+      }, 0);
+    }
+    return res;
   };
   // The exact handler factory app.mjs wires into the card.
   const el = createApprovalCardElement({ card, onDecision: createApprovalDecisionHandler({
     card, taskId: task.taskId, targetRepo: REPO, api, workSummary: summary,
     isCurrent: () => true, getTurnId: () => turnId,
-    onResolved: (res) => { if (res.reply) replies.push(res.reply); },
+    onResolved: (res) => { finals.push(res); if (res.reply) replies.push(res.reply); },
   }) });
-  return { el, summary, host, requests };
+  return { el, summary, host, requests, finals };
 }
 const approveBtnOf = (el) => el.querySelector(".approve");
 const rejectBtnOf = (el) => el.querySelector(".reject");
@@ -199,6 +218,9 @@ test("DOM click approve: button feedback, summary ticking, Runner executes, bran
   assert.equal(state.chatTurnState, "executing", "summary resumed on click");
   assert.match(formatWorkSummaryText(state).label, /正在工作/, "summary row ticking during execution");
   assert.ok(FakeEventSource.all.length >= 1, "event stream pre-opened before POST");
+  assert.equal(el.dataset.status, "approved", "card collapses on decision ack, before execution finishes");
+  for (let i = 0; i < 50 && !executed.length; i += 1) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(executed.length, 1, "alarm lane started execution");
   releaseRunner();
   await clickPromise;
   assert.equal(counter.calls, 0, "zero model calls through approval");
@@ -228,7 +250,7 @@ test("DOM click reject: card resolves, pending cleared, human reply", async () =
   assert.deepEqual(JSON.parse(requests[0].opts.body), { actionId: body.approvalCard.actionId, decision: "reject" });
   assert.equal(el.dataset.status, "rejected");
   assert.equal(el.querySelector(".approval-card-actions"), null);
-  assert.match(replies[0], /已拒绝/);
+  assert.match(replies[0], /没做/); assert.match(replies[0], /仓库有没有被改动：没有/);
   const saved = await getTaskRecord(env, USER.userId, REPO, task.taskId);
   assert.equal(saved.pendingAction, null);
 });
@@ -240,7 +262,7 @@ test("blocked-before-execution failure is visible on the card, pending preserved
   const body = await popCard(env, task, turnId);
   const replies = [];
   let blobDown = true;
-  const { el } = wireCard({
+  const { el, finals } = wireCard({
     env, task, card: body.approvalCard, turnId, replies,
     decideOptions: {
       provider: deadProvider({ calls: 0 }),
@@ -257,16 +279,28 @@ test("blocked-before-execution failure is visible on the card, pending preserved
   });
   const btn = approveBtnOf(el);
   await btn.click();
-  const errorEl = el.querySelector(".approval-card-error");
-  assert.ok(errorEl && !errorEl.hidden, "error row visible, not silent");
-  assert.match(errorEl.textContent, /没有执行|没执行|准备失败/, "human reason on the card");
-  assert.equal(btn.disabled, false, "buttons restored for retry");
-  assert.equal(el.dataset.status, "pending");
+  // Ack collapses the card; the retryable failure returns the same
+  // pending card through onResolved instead of a silent dead card.
+  assert.equal(el.dataset.status, "approved", "card collapsed on ack");
+  const returned = finals.at(-1);
+  assert.equal(returned?.approvalCard?.status, "pending", "same card returned for retry: " + JSON.stringify({kind:returned.kind,state:returned.state,chatTurnState:returned.chatTurnState,resumed:returned.resumed,reply:returned.reply,taskState:returned.task?.chatTurn?.state}));
+  assert.equal(returned.approvalCard.actionId, body.approvalCard.actionId);
   let saved = await getTaskRecord(env, USER.userId, REPO, task.taskId);
   assert.equal(saved.pendingAction?.actionId, body.approvalCard.actionId, "same pendingAction preserved for retry");
   blobDown = false;
-  await btn.click();
-  assert.equal(el.dataset.status, "approved", "retry with same card succeeds");
+  const retry = wireCard({ env, task, card: returned.approvalCard, turnId, replies, decideOptions: {
+    provider: deadProvider({ calls: 0 }),
+    ensureWriteBranch: async (input) => ({ branch: input.branch, headSha: SHA, created: true }),
+    callTool: async (_e, name, args) => {
+      if (name === "blob_upload_start") return mcpResult({ upload_id: "blob-2" });
+      if (name === "blob_upload_append") return mcpResult({ received_size: args.chunk.length });
+      if (name === "blob_upload_finalize") return mcpResult({ upload_id: args.upload_id, sha: PATCH_SHA, size_bytes: 1, idempotent: false });
+      throw new Error("unexpected_tool:" + name);
+    },
+    executeWorkspace: async () => ({ ok: true, status: "completed", logs: ["done"], after_sha: SHA, run_url: "https://example.test/run/10" }),
+  } });
+  await approveBtnOf(retry.el).click();
+  assert.equal(retry.el.dataset.status, "approved", "retry with same card succeeds");
   assert.match(replies.at(-1), /code\/task-/);
   saved = await getTaskRecord(env, USER.userId, REPO, task.taskId);
   assert.equal(saved.pendingAction, null);

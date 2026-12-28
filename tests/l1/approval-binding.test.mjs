@@ -24,7 +24,7 @@ test("binding verifies intact batch and rejects tamper, disappearance, addition,
   assert.equal((await verifyApprovalBinding(binding, batch)).ok, true);
   const tampered = await verifyApprovalBinding(binding, { ...batch, fileWrites: [{ path: "docs/a.md", content: "evil" }] });
   assert.equal(tampered.ok, false);
-  assert.match(tampered.reasons.join(" "), /内容已变化/);
+  assert.match(tampered.reasons.join(" "), /内容已经变了/);
   const gone = await verifyApprovalBinding(binding, { ...batch, fileWrites: [] });
   assert.match(gone.reasons.join(" "), /已消失/);
   const added = await verifyApprovalBinding(binding, { ...batch, fileWrites: [...batch.fileWrites, { path: "docs/b.md", content: "x" }] });

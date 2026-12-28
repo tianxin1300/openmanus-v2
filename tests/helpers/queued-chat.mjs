@@ -19,7 +19,7 @@ export async function settleQueuedChat(env, response, { maxSteps = 12 } = {}) {
   }
   const finalBody = {
     ...body, ...result, kind: result.kind, reply: result.reply || "",
-    ...(result.approvalCard ? { approvalCard: result.approvalCard } : {}), pendingAction: result.pendingAction || null,
+    ...((result.approvalCard || body.approvalCard) ? { approvalCard: result.approvalCard || body.approvalCard } : {}), pendingAction: result.pendingAction || null,
     modelUsed: result.modelUsed || null, task, threadId: body.threadId || task.taskId,
     hasToolCalls: Boolean(result.toolCalls?.length), toolCalls: result.toolCalls || [],
     generatedFiles: result.generatedFiles || [], cancelled: result.outcome === "cancelled" || undefined, state: task.chatTurn?.state || null,
