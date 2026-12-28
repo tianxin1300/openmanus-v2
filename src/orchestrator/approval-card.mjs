@@ -69,7 +69,7 @@ export function buildApprovalCard({
         ? "即将执行可能修改代码、文件或线上环境的命令"
         : "即将执行可能产生修改副作用的命令")
       + (batch.length > 1 ? "（共 " + batch.length + " 条，批准后整批执行）" : "")
-      + (targetBranch ? "，批准后在分支 " + targetBranch + " 上执行" : "")
+      + (targetBranch ? "，批准后将先确认或创建分支 " + targetBranch + " 并回读，再在该分支上执行" : "")
       + (patchSha ? "，并先应用 patch blob " + patchSha.slice(0, 12) + "…" : "")
       + "。";
     // The card shows every command in the batch; approval covers exactly
@@ -91,7 +91,7 @@ export function buildApprovalCard({
     } else if (toolName === "delete_file" && args?.path) {
       summary = "等待批准，尚未执行：将删除文件 " + args.path + (targetBranch ? "（分支 " + targetBranch + "）" : "") + "，批准后执行并自动回读确认。";
     } else if (previews.length) {
-      summary = "等待批准，尚未执行：将" + label + " " + previews.map((w) => w.path).join("、") + (targetBranch ? "，批准后在分支 " + targetBranch + " 上执行" : "") + "，批准后执行并自动回读确认。";
+      summary = "等待批准，尚未执行：将" + label + " " + previews.map((w) => w.path).join("、") + (targetBranch ? "，批准后将先确认或创建分支 " + targetBranch + " 并回读，再写文件" : "") + "，执行后自动回读确认。";
     } else {
       summary = "等待批准，尚未执行：将调用写操作工具 " + toolName + (targetRepo ? "（" + targetRepo + "）" : "") + "。";
     }
@@ -99,7 +99,7 @@ export function buildApprovalCard({
     // rides in rawDetail for the card's folded section, never as the
     // main detail (08:44 retest card showed bare JSON).
     detail = previewLines.length
-      ? [...previewLines, ...(targetBranch ? ["目标分支 " + targetBranch] : [])].join("\n")
+      ? [...previewLines, ...(targetBranch ? ["目标分支 " + targetBranch + "（批准后先确认或创建并回读，再写文件）"] : [])].join("\n")
       : [summary, ...(targetBranch ? ["目标分支 " + targetBranch] : [])].join("\n");
   }
 

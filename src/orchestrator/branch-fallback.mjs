@@ -1,4 +1,19 @@
 import { createBranch, findBranch, getBranch } from "../tools/github.mjs";
+import { auditFor } from "../audit/index.mjs";
+import { buildEventEnvelope } from "../contracts/v1/event-schema.mjs";
+
+// Ensure is part of the approved write, never a silent extra step:
+// every ensure (created or reused) writes a branch.ensure.verified
+// audit event with the read-back head SHA, plus a structured log line.
+async function auditEnsured(env, task, repo, result) {
+  const payload = { repo, branch: result.branch, created: result.created, headSha: result.headSha, verified: true };
+  console.log(JSON.stringify({ event: "branch_ensure_verified", ...payload }));
+  if (!env?.AUDIT || !task?.userId || !task?.taskId) return false;
+  try {
+    await auditFor(env, { ...task, repo }).write(buildEventEnvelope({ ...task, repo }, "branch.ensure.verified", payload));
+    return true;
+  } catch { return false; }
+}
 
 export const DEFAULT_BRANCH = "main";
 
@@ -64,7 +79,10 @@ export async function ensureWriteBranch({ env, repo, branch, task, callTool = nu
     ? async (e, r, b) => { try { const found = await callBranchTool("get_branch", { repo: r, branch: b }); return found?.commit?.sha ? found : null; } catch (err) { if (/404|not found/i.test(String(err?.message || err))) return null; throw err; } }
     : (e, r, b, s) => findBranch(e, r, b, s));
   const existing = await find(env, repo, branch, scope);
-  if (existing?.commit?.sha) return { branch, headSha: existing.commit.sha, created: false, verified: true };
+  if (existing?.commit?.sha) {
+    const result = { branch, headSha: existing.commit.sha, created: false, verified: true };
+    return { ...result, auditWritten: await auditEnsured(env, task, repo, result) };
+  }
   const get = getBranchImpl || (callTool
     ? (e, r, b) => callBranchTool("get_branch", { repo: r, branch: b })
     : (e, r, b, s) => getBranch(e, r, b, s));
@@ -82,7 +100,8 @@ export async function ensureWriteBranch({ env, repo, branch, task, callTool = nu
   const created = await create(env, repo, branch, mainSha, scope);
   const headSha = created?.headSha || null;
   if (!headSha) throw new Error("branch_create_readback_missing");
-  return { branch, headSha, created: true, verified: true };
+  const result = { branch, headSha, created: true, verified: true };
+  return { ...result, auditWritten: await auditEnsured(env, task, repo, result) };
 }
 
 // A bound branch is dead when its PR was merged (the branch is typically

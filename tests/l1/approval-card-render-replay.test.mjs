@@ -67,7 +67,7 @@ test("approval summary says not-yet-executed (invariant 4)", async () => {
     fileWrites: [{ path: "docs/retest-1228.md", content: "x" }],
     pendingAction: { actionId: "a1", knownParams: {} },
   });
-  assert.match(card.summary, /^等待批准，尚未执行：将创建文件 docs\/retest-1228\.md，批准后在分支 code\/task-aa6bc754a07e 上执行/);
+  assert.match(card.summary, /^等待批准，尚未执行：将创建文件 docs\/retest-1228\.md，批准后将先确认或创建分支 code\/task-aa6bc754a07e 并回读，再写文件/);
 });
 
 test("dispatch_workflow model surface only allows workspace-runner.yml", async () => {
