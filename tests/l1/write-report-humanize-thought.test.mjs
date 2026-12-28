@@ -20,7 +20,7 @@ const assertFour = (reply, branch, file) => {
   assert.ok(reply.includes(branch), "branch in report: " + reply);
   assert.ok(reply.includes(file), "file in report: " + reply);
   assert.ok(reply.includes(SHA), "full SHA in report: " + reply);
-  assert.match(reply, /回读结果：通过/, "readback in report: " + reply);
+  assert.match(reply, /检查：我重新打开确认过/, "check in report: " + reply); assert.doesNotMatch(reply, /回读|git status|workspace_exec/);
 };
 
 test("铁律一/四/七 buildWriteReport always carries branch/files/SHA/readback, missing facts stated", () => {
@@ -30,9 +30,9 @@ test("铁律一/四/七 buildWriteReport always carries branch/files/SHA/readbac
   });
   assertFour(report, "code/task-9f3594d7a2a8", "docs/retest-1228.md");
   const missing = buildWriteReport({ branch: "code/task-x", files: [], commitSha: "", readback: null });
-  assert.match(missing, /文件：无文件改动记录/);
-  assert.match(missing, /提交 SHA：未取得完整 SHA/);
-  assert.match(missing, /回读结果：未通过/);
+  assert.match(missing, /文件：这次没有留下文件改动记录/);
+  assert.match(missing, /提交编号：还没拿到/);
+  assert.match(missing, /检查：没能确认/);
 });
 
 test("铁律四 model report round cannot omit SHA: finalize appends server report, no duplicate when complete", () => {
