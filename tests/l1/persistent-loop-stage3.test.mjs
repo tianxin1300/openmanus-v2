@@ -1,21 +1,29 @@
 // Persistent loop segment 3 (wrap-up): event kinds, task budget, bare errors, stream hardening, self-check leg; names carry invariant numbers.
-import test from "node:test"; import assert from "node:assert/strict"; import { readFile, readdir } from "node:fs/promises";
-import { join } from "node:path"; import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
-import { TaskRecord } from "../../src/workflow/task-record.mjs"; import { AuditRecord } from "../../src/audit/audit-record.mjs";
+import test from "node:test"; import assert from "node:assert/strict";
+import { readFile, readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { githubAppTestBindings } from "../helpers/github-app-access-fixture.mjs";
+import { TaskRecord } from "../../src/workflow/task-record.mjs";
+import { AuditRecord } from "../../src/audit/audit-record.mjs";
 import { createTaskRecord, getTaskRecord, updateTaskRecord, taskRecordStub } from "../../src/workflow/task-store.mjs";
 import { EVENT_TYPES, EVENT_KINDS, eventKindFor, sanitizeEvent } from "../../src/workflow/task-events.mjs";
 import { buildChatTurn, enqueueChatTurn, advanceChatTurn, chatTurnDecisionPatch, retryChatTurn } from "../../src/orchestrator/chat-loop-runner.mjs";
 import { taskBudget, budgetUsage, budgetExceeded, budgetExceededReply } from "../../src/orchestrator/task-budget.mjs";
-import { runChatToolLoop } from "../../src/orchestrator/tool-loop.mjs"; import { json } from "../../src/shared/http.mjs";
-import { humanErrorMessage } from "../../src/shared/error-copy.mjs"; import { eventKindOf, timelineKindLabel } from "../../frontend/js/summary-format.mjs";
+import { runChatToolLoop } from "../../src/orchestrator/tool-loop.mjs";
+import { json } from "../../src/shared/http.mjs";
+import { humanErrorMessage } from "../../src/shared/error-copy.mjs";
+import { eventKindOf, timelineKindLabel } from "../../frontend/js/summary-format.mjs";
 import { createTaskState, reduceTaskEvent } from "../../frontend/js/task-panel.mjs";
 import { createTaskStreams, streamBackoffMs, STREAM_MAX_RECONNECTS } from "../../frontend/js/task-stream.mjs";
-import { createChatTurnWaiter } from "../../frontend/js/api.mjs"; import { humanErrorText } from "../../frontend/js/i18n.mjs";
-import { retryActionFor } from "../../frontend/js/messages.mjs"; const REPO = "org-a/repo-a";
+import { createChatTurnWaiter } from "../../frontend/js/api.mjs";
+import { humanErrorText } from "../../frontend/js/i18n.mjs";
+import { retryActionFor } from "../../frontend/js/messages.mjs";
+const REPO = "org-a/repo-a";
 const USER = { userId: "user-1", actorId: "user-1", actorType: "user", authnMethod: "cloudflare-access", email: "owner@example.com" };
 const SPECS = [{ name: "get_pr", description: "Read PR", inputSchema: { type: "object", properties: { repo: { type: "string" }, pr_number: { type: "number" } } } }];
 function makeStorage() {
-  const values = new Map(); return {
+  const values = new Map();
+  return {
     async get(k) { return values.has(k) ? structuredClone(values.get(k)) : undefined; },
     async put(k, v) { values.set(k, structuredClone(v)); },
     async delete(k) { return values.delete(k); },
@@ -455,16 +463,9 @@ test("铁律六 self-check persistent loop leg: enqueue-step-card-approve-persis
       return { status: 200, reply: "done", patchBlobSha: "a".repeat(40),
         execution: { ok: true, branch: input.branch, after_sha: "b".repeat(40), run_id: 7, run_url: "https://example.invalid/run/7", changed_paths: [input.fileWrites[0].path] } };
     },
-    callTool: (() => { const st = { created: false, patched: false }; return async (_e, name, args = {}) => {
-      if (name === "get_file" && String(args.path || "").includes("self-check-chain")) { const suf = String(args.path).match(/self-check-chain-([0-9a-f]+)\.md/)?.[1] || ""; return { content: [{ type: "text", text: (st.patched ? "chain-done " : "chain ") + suf + "\n" }] }; }
-      if (name === "get_file") return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "file_not_found" }) }] };
-      if (name === "get_branch" && args.branch !== "main" && !st.created) throw new Error("github_api_http_404:Branch not found");
-      if (name === "get_branch") return mcpResult({ name: args.branch, commit: { sha: st.patched ? "b".repeat(40) : "a".repeat(40) } });
-      if (name === "create_branch") { st.created = true; return mcpResult({ branch: args.branch, head_sha: "a".repeat(40) }); }
-      if (name === "create_file") return mcpResult({ commit: { sha: "c".repeat(40) } });
-      if (name === "batch_patch") { st.patched = true; return mcpResult({ commit_sha: "b".repeat(40) }); }
-      if (name === "delete_branch") return mcpResult({ deleted: true, verified_absent: true });
-      return mcpResult({ upload_id: "blob-upload-x", sha: "a".repeat(40) }); }; })(),
+    callTool: async (_e, name) => name === "get_file"
+      ? { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "file_not_found" }) }] }
+      : mcpResult({ upload_id: "blob-upload-x", sha: "a".repeat(40) }),
     probeImpl: async (name) => name === "get_branch"
       ? { commit: { sha: "b".repeat(40) } }
       : { deleted: true, verified_absent: true },

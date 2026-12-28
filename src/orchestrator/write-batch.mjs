@@ -3,7 +3,7 @@ import { buildPendingAction } from "./pending-action.mjs";
 import { buildApprovalCard } from "./approval-card.mjs";
 import { batchHasDeploymentCommand } from "./command-confirmation.mjs";
 import { isValidBranchName, resolveWriteBranch } from "./branch-fallback.mjs";
-import { SINGLE_FILE_WRITE_TOOLS, SERVER_BRANCH_TOOLS } from "./explicit-exec-intent.mjs";
+import { SINGLE_FILE_WRITE_TOOLS } from "./explicit-exec-intent.mjs";
 import { batchTouchesInstructionFiles, buildApprovalBinding, buildFileWritePreviews } from "./approval-binding.mjs";
 
 // One approval card per write batch per round. When the model splits a
@@ -231,9 +231,6 @@ export async function rejectSickWriteCall({ spec, toolName, callId, normalizedAr
   if (modelBranch && !isValidBranchName(modelBranch)) {
     return reject("placeholder_branch_rejected", "分支名「" + modelBranch + "」是占位符，不是真实分支，这次写操作没有生成审批卡、没有执行。任务分支由服务端生成，你不要填写 branch；请把整批重组进一次 workspace_exec 调用（commands 数组带全部命令）重试。");
   }
-  if (SERVER_BRANCH_TOOLS.has(toolName)) {
-    return reject("server_branch_tool_rejected", "任务分支由服务端生成并在写操作执行前自动创建回读，你不要调用 create_branch，也不要填写 branch；这次没有生成审批卡、没有执行。请把整批重组进一次 workspace_exec 调用（commands 数组带全部命令，文件写入放 fileWrites）重试。");
-  }
   if (SINGLE_FILE_WRITE_TOOLS.has(toolName) && (writeBatchIntent || roundHasWriteIntent)) {
     return reject("write_batch_regroup_required", "本轮是写批（写文件加命令），单文件写工具「" + toolName + "」不允许拆批使用，这次没有生成审批卡、没有执行。请把全部命令和文件写入重组进一次 workspace_exec 调用重试，git status 等命令不要丢。");
   }
@@ -243,14 +240,6 @@ export async function rejectSickWriteCall({ spec, toolName, callId, normalizedAr
 // File content an MCP write card must preview (create/update content,
 // patch replacement), so the card shows path/preview/bytes/SHA-256.
 export function mcpCardWrites(args = {}) {
-  // batch_patch carries patches[]; the card must preview every file
-  // (path/bytes/SHA-256) exactly like a workspace_exec write batch.
-  if (Array.isArray(args.patches)) {
-    return args.patches.filter((patch) => patch?.path).map((patch) => ({
-      path: String(patch.path),
-      content: [patch.replace].flat().filter((v) => typeof v === "string").join("\n"),
-    }));
-  }
   if (!args.path) return [];
   if (typeof args.content === "string") return [{ path: String(args.path), content: args.content }];
   if (typeof args.replace === "string" || Array.isArray(args.replace)) {

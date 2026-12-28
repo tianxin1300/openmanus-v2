@@ -41,7 +41,7 @@ test("铁律三 审批批内容：绑定哈希漂移整批拒绝，指令文件�
 test("铁律四 叙述只认事件：失败人话加下一步，不甩裸错误码", () => {
   const { humanMessage } = humanizeToolError("github_mcp_tool_error:non_main_branch_required");
   assert.match(humanMessage, /没有写入/);
-  assert.match(humanMessage, /再发一次/);
+  assert.match(humanMessage, /重新发送/);
   assert.ok(!humanMessage.startsWith("github_mcp_tool_error"));
 });
 

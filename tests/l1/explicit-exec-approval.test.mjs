@@ -248,13 +248,10 @@ test("read-only command + patch_blob_sha goes to approval and approval passes th
   assert.equal(body.task.pendingAction.highImpact, true, "high-impact judged on the whole batch, not the first command");
 
   const req = approvalReq(task.taskId, body.approvalCard.actionId);
-  let ensuredBranch = null;
   const decided = await decideTaskApproval(task.taskId, req, new URL(req.url), env, USER, {
     provider: summaryProvider(() => ({ text: "ok", tool_calls: [] })),
-    ensureWriteBranch: async ({ branch }) => { ensuredBranch = branch; return { branch, headSha: SHA, created: false, verified: true }; },
     executeWorkspace: async (input) => { executed = input; return { ok: true, logs: ["done"], afterSha: SHA }; },
   });
-  assert.equal(ensuredBranch, "code/task-1", "bound branch ensured+read-back before batch executes");
   const decidedBody = await decided.json();
   assert.deepEqual(executed.args.commands, commands, "approval executes the whole batch");
   assert.equal(executed.args.patch_blob_sha, patchSha, "patch_blob_sha reaches the executor");

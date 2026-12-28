@@ -232,13 +232,11 @@ test("single agent loop mounts tools for delete, command, and PR follow-ups with
       },
     },
   });
-  // Waiting-period口径 (13:13 retest): a new instruction while the
-  // delete card is pending is intercepted, never a second card/turn.
-  assert.equal(rCmd.status, 409);
+  assert.equal(rCmd.status, 200);
   const dCmd = await rCmd.json();
-  assert.equal(dCmd.approvalPending, true);
-  assert.equal(dCmd.pendingAction?.knownParams?.toolName, "delete_file");
-  assert.equal(dCmd.approvalCard?.toolName, "delete_file");
+  assert.equal(dCmd.awaitingToolApproval, true);
+  assert.equal(dCmd.pendingAction?.actionType, "command_confirmation");
+  assert.equal(dCmd.approvalCard?.highImpact, true);
 });
 
 test("4. action vs file state auto-reconciliation handles file_already_exists for both update and delete intents", async () => {
