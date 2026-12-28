@@ -108,7 +108,6 @@ export async function executeConfirmedCommand({ env, user, repo, task, commands,
     };
   }
   const output = (execution.logs || []).map((line) => redactAllSecrets(String(line), env)).join("\n").trim();
-  const link = execution.run_url ? "\n\n执行记录：" + execution.run_url : "";
   const afterSha = execution.after_sha || execution.afterSha || null;
   const beforeSha = execution.before_sha || execution.beforeSha || null;
   const changedPaths = (Array.isArray(execution.changed_paths) ? execution.changed_paths : Array.isArray(execution.changedPaths) ? execution.changedPaths : []).map(String).filter(Boolean);
@@ -127,7 +126,7 @@ export async function executeConfirmedCommand({ env, user, repo, task, commands,
   const committedReport = execution.ok && isWriteBatch
     ? buildWriteReport({ branch, files: landedPaths, commitSha: afterSha, readback, commands: batch })
     : null;
-  let summarized = !committedReport && !deferReport && provider?.complete ? String(await provider.complete([
+  let summarized = execution.ok && !committedReport && !deferReport && provider?.complete ? String(await provider.complete([
     { role: "system", content: "用一两句自然中文向用户说明命令执行结果和判断。不要贴原始终端输出或大段日志（完整日志已收进折叠摘要里），不要提内部工具名。" },
     { role: "user", content: JSON.stringify({ repo, branch, commands: batch, ok: Boolean(execution.ok), status: execution.status, error: execution.error || null, outputPreview: output.slice(0, 1200) }) },
   ], { timeoutMs: 20000 }).catch(() => "")).trim() : "";
@@ -140,7 +139,7 @@ export async function executeConfirmedCommand({ env, user, repo, task, commands,
         next: "点重试，我会从这一步接着来；如果还是不行，把要求换个说法再发一次。",
       });
   const reply = committedReport || summarized || fallback;
-  return { kind: "chat", status: execution.ok ? 200 : 502, reply: reply + link, patchBlobSha, execution: { ...execution, branch, before_sha: beforeSha, after_sha: afterSha, changed_paths: changedPaths, ...(readback ? { verified: readback.verified, verification: readback.summary, readback } : {}), ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } };
+  return { kind: "chat", status: execution.ok ? 200 : 502, reply, patchBlobSha, execution: { ...execution, branch, before_sha: beforeSha, after_sha: afterSha, changed_paths: changedPaths, ...(readback ? { verified: readback.verified, verification: readback.summary, readback } : {}), ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } };
 }
 
 // Real readback for a landed workspace write: branch head must equal
