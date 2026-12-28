@@ -42,7 +42,7 @@ export function buildStatusSummaryText(task) {
   if (task.status === "PARTIALLY_DELIVERED") {
     return t("partialDelivered") + "：" + (task.summary || humanErrorText(task.error, t("auditPartial"))) + (pr ? "\n" + pr : "");
   }
-  if (task.status === "FAILED") return "任务失败：" + humanErrorText(task.error, "未知错误，请查看任务详情和失败步骤后重试。");
+  if (task.status === "FAILED") return "任务失败：" + humanErrorText(task.error, "未知错误，这一步没有确认执行成功，点重试可从失败步续跑。");
   if (task.status === "BLOCKED") return "任务已阻塞：" + humanErrorText(task.error, "等待解除阻塞");
   if (task.status === "TIMED_OUT") return "任务已超时：" + humanErrorText(task.error, "超出执行时限");
   if (task.status === "CANCELLED") {

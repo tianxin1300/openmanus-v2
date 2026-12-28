@@ -116,7 +116,7 @@ test("Retry-After is bounded and provider_all_unavailable lists each provider st
     );
     const safe = safeErrorMessage(new Error("err or-secret-canary"), env);
     assert.equal(safe.includes("or-secret-canary"), false);
-    assert.match(safe, /系统未能完成当前操作/);
+    assert.match(safe, /这一步没能完成/);
     assert.match(safeErrorMessage(Object.assign(new Error("provider_all_unavailable:groq=429"), { code: "provider_all_unavailable", attemptCount: 2 }), env), /已尝试 2 次/);
   } finally {
     globalThis.fetch = originalFetch;

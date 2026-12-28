@@ -270,8 +270,8 @@ test("5. tool error humanization keeps raw machine code in audit while showing p
   assert.equal(h.machineCode, "patch_match_count_0");
   assert.ok(!h.humanMessage.includes("patch_match_count_0"));
   assert.ok(h.humanMessage.includes("src/app.mjs"));
-  assert.match(humanizeToolError("").humanMessage, /当前步骤没有返回错误详情/);
-  assert.match(humanizeToolError("unrecognized_tool_failure").humanMessage, /当前步骤未能完成/);
+  assert.match(humanizeToolError("").humanMessage, /这一步没有返回错误详情/);
+  assert.match(humanizeToolError("unrecognized_tool_failure").humanMessage, /这一步没能完成/);
   assert.doesNotMatch(humanizeToolError("").humanMessage, /unknown_error|错误代码/);
   assert.doesNotMatch(humanizeToolError("unrecognized_tool_failure").humanMessage, /unrecognized_tool_failure|错误代码/);
 

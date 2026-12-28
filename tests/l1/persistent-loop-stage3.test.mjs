@@ -472,7 +472,7 @@ test("铁律六 self-check persistent loop leg: enqueue-step-card-approve-persis
     createTaskImpl: async () => ({}),
     updateTaskImpl: async () => ({}),
     probeSummaryImpl: async () => ({ ok: true, healthyCount: 1, taskEligible: ["stub/model"], priority: [], results: [] }),
-    oldConversationImpl: async ({ branch, modelPath }) => ({
+    longTaskImpl: async () => ({ ok: true, legs: { enqueue: "real", step: "real", model: "real", tools: "real", http_entry: "equivalence_service_user" }, enqueuedState: "queued", finalState: "done", toolCalls: ["list_directory"] }), oldConversationImpl: async ({ branch, modelPath }) => ({
       kind: "clarify", approvalCard: { status: "pending" },
       pendingAction: { knownParams: { branch, commands: ["git status"], fileWrites: [{ path: modelPath, content: "model-path" }] } },
       modelUsed: { provider: "groq", model: "openai/gpt-oss-120b" },

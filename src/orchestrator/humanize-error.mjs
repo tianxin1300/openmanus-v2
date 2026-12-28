@@ -28,7 +28,7 @@ export function humanizeToolError(rawError, context = {}) {
   const pathMatch = msg.match(/:([^:\s]+)$/);
   const pathHint = context.path || (pathMatch ? pathMatch[1] : "");
 
-  if (!msg) return { machineCode, humanMessage: "当前步骤没有返回错误详情，任务尚未交付；请查看任务审计记录和失败步骤后重试。" };
+  if (!msg) return { machineCode, humanMessage: "这一步没有返回错误详情，也没有确认执行成功。你的消息已保留，点重试可从失败步续跑。" };
   // Provider failures always map below, even when a caller wrapped the raw
   // composite string in Chinese prose; raw codes never pass through.
   if (isProviderError(rawError) || /provider_[a-z0-9_]+/i.test(msg)) {
@@ -55,6 +55,7 @@ export function humanizeToolError(rawError, context = {}) {
   if (/non_main_branch_required|placeholder_branch/i.test(msg)) return { machineCode, humanMessage: "目标分支不是真实的任务分支（可能是占位符），这次没有写入任何文件。任务分支由服务端生成；请重新发送整批写操作，我会重组为一次全批审批后执行。" };
   if (/task_cancelled|turn_cancelled/i.test(machineCode)) return { machineCode, humanMessage: "这一轮已停止，请重新发送。" };
   if (/task_update_conflict/i.test(machineCode)) return { machineCode, humanMessage: "对话状态刚刚更新，请重新发送。" };
+  if (/invalid_chat_turn_(?:transition|state)/i.test(msg)) return { machineCode, humanMessage: "这一轮的状态刚刚被另一条处理更新（可能重复发送或刷新），这次没有执行新操作。你的消息已保留，点重试即可从失败步续跑。" };
   if (/turn_id_required|turn_id_invalid/i.test(machineCode)) return { machineCode, humanMessage: "这条消息缺少有效的发送标识，未发送；请重新发送一次。" };
   if (/[\u4e00-\u9fa5]/.test(msg) && !/^[a-z][a-z0-9_]+:/i.test(msg) && !embeddedMachineCode(msg)) {
     return { machineCode, humanMessage: msg };
@@ -130,18 +131,18 @@ export function humanizeToolError(rawError, context = {}) {
     if (/http_5\d\d|rate_limit|timeout|temporarily_unavailable/i.test(inner)) {
       return { machineCode, humanMessage: "GitHub 服务暂时没有完成请求，本次步骤未能确认成功。请查看任务运行记录，等待服务恢复后重试。" };
     }
-    return { machineCode, humanMessage: "GitHub 仓库操作未能完成，当前步骤没有交付成功。请查看任务详情中的失败步骤和目标仓库/分支，修正权限或目标后重试。" };
+    return { machineCode, humanMessage: "GitHub 仓库操作未能完成，这一步没有确认写入成功。点重试可从失败步续跑；若反复失败，请确认目标仓库和分支后重新发送。" };
   }
   if (/github_mcp_/i.test(msg)) {
-    return { machineCode, humanMessage: "GitHub 工具调用未能完成，当前步骤没有交付成功。请查看任务详情中的失败步骤与审计记录，确认目标仓库、分支和授权范围后重试。" };
+    return { machineCode, humanMessage: "GitHub 工具调用未能完成，这一步没有确认执行成功。点重试可从失败步续跑；若反复失败，请确认仓库授权后重新发送。" };
   }
   if (/^[a-z][a-z0-9_.:-]+$/i.test(msg)) {
-    return { machineCode, humanMessage: "当前步骤未能完成，任务尚未交付；系统没有确认本次操作成功。请打开任务详情查看失败步骤和审计记录，修正目标或权限后重试。" };
+    return { machineCode, humanMessage: "这一步没能完成，也没有确认执行成功。你的消息已保留，点重试可从失败步续跑。" };
   }
   const cleaned = msg.replace(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/gi, "").replace(/[:：]\s*$/u, "").replace(/\s{2,}/g, " ").trim();
-  const detail = /[\u3400-\u9fff]/u.test(cleaned) ? cleaned : "系统未能完成当前操作";
-  const guidance = /请|建议|重试|检查|确认|查看/u.test(detail)
+  const detail = /[\u3400-\u9fff]/u.test(cleaned) ? cleaned : "这一步没能完成，原因未分类";
+  const guidance = /请|建议|重试|检查|确认/u.test(detail)
     ? ""
-    : "本次步骤未完成，任务尚未交付；请查看失败步骤和审计记录，确认目标文件、仓库授权及当前分支后重试。";
+    : "。没有确认执行成功；你的消息已保留，点重试可从失败步续跑。";
   return { machineCode, humanMessage: detail + guidance };
 }

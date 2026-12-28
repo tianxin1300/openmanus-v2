@@ -117,3 +117,57 @@ export async function finishPersistentLoopCheck(state, { env, user, repo, execut
     return { ok: false, ...detail, error: String(error?.message || error).slice(0, 200) };
   }
 }
+
+// Long-task read segment (2026-12-28 11:33 retest failure): the exact
+// user sentence shape — read every docs/*.md and summarize — driven
+// through the real enqueue -> alarm-step -> multi-round tool loop with
+// the real provider and real MCP tools, on a throwaway record. Legs:
+// enqueue/step/model/tools real; HTTP entry + GitHub-App access leg is
+// equivalence (service user cannot pass human GitHub App auth), the
+// record is created the way ensureConversation now leaves it
+// (messages only, no pre-written chatTurn).
+export async function runLongTaskReadCheck({ env, user, repo, callTool, provider }) {
+  const startedMs = Date.now();
+  const message = "逐个读 docs 下的 md 文件并汇总每个文件讲了什么";
+  const legs = { enqueue: "real", step: "real", model: "real", tools: "real", http_entry: "equivalence_service_user" };
+  try {
+    const taskId = "chat-" + crypto.randomUUID();
+    const turnId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const record = await createTaskRecord(env, {
+      taskId, userId: user.userId, repo, ref: "main", threadType: "chat",
+      status: "CHAT", version: 1, instruction: message.slice(0, 140),
+      messages: [{ role: "user", content: message, at: now, turnId, deliveryState: "synced" }],
+      attachments: [], steps: [], diff: [], selfCheck: true, lastTurnId: turnId,
+      createdAt: now, updatedAt: now,
+    });
+    const chatTurn = buildChatTurn({ turnId, mode: "task", user, message, explicitMessage: message, env, boundBranch: "main" });
+    let current = await enqueueChatTurn({ env, existing: record, chatTurn, deps: { provider, callTool } });
+    const enqueuedState = current.chatTurn?.state || null;
+    let steps = 0;
+    while (steps < 16 && !["done", "failed", "cancelled", "awaiting_approval"].includes(current?.chatTurn?.state)
+      && Date.now() - startedMs < 270000) {
+      const stepped = await advanceChatTurn(env, current, { provider, callTool }).catch((e) => ({ outcome: "threw:" + String(e?.message || e).slice(0, 120) }));
+      steps += 1;
+      current = stepped.task || await getTaskRecord(env, user.userId, repo, taskId).catch(() => current);
+      if (stepped.outcome?.startsWith?.("threw:")) return { ok: false, legs, enqueuedState, steps, error: stepped.outcome, durationMs: Date.now() - startedMs };
+      if (["retry_scheduled", "leased", "retry_wait"].includes(stepped.outcome)) {
+        await new Promise((r) => setTimeout(r, 1200));
+        current = await getTaskRecord(env, user.userId, repo, taskId).catch(() => current);
+      }
+    }
+    const turn = current?.chatTurn || {};
+    const toolCalls = (turn.executedCalls || []).map((c) => c.tool);
+    const ok = Boolean(enqueuedState === "queued" && turn.state === "done"
+      && String(turn.reply || "").trim().length >= 40 && toolCalls.length >= 1);
+    return {
+      ok, legs, enqueuedState, steps, finalState: turn.state || null,
+      rounds: turn.round ?? null, toolCalls, modelUsed: turn.modelUsed || null,
+      replyExcerpt: String(turn.reply || "").slice(0, 300),
+      durationMs: Date.now() - startedMs,
+      ...(ok ? {} : { error: turn.error || ("long_task_not_done:" + (turn.state || "unknown")) }),
+    };
+  } catch (error) {
+    return { ok: false, legs, error: String(error?.message || error).slice(0, 200), durationMs: Date.now() - startedMs };
+  }
+}

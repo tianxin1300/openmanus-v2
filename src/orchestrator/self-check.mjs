@@ -27,7 +27,7 @@ import { getProvider } from "../providers/index.mjs";
 import { probeSummary } from "../providers/model-probe.mjs";
 import { batchTouchesInstructionFiles, verifyApprovalBinding } from "./approval-binding.mjs";
 import { runChatToolLoop } from "./tool-loop.mjs";
-import { startPersistentLoopCheck, finishPersistentLoopCheck } from "./self-check-loop.mjs";
+import { startPersistentLoopCheck, finishPersistentLoopCheck, runLongTaskReadCheck } from "./self-check-loop.mjs";
 
 export const SELF_CHECK_PATH = "/api/internal/self-check/write-loop";
 
@@ -295,6 +295,12 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
     ? await loopCheck.finish({ execution, reply: result?.reply || null })
     : await finishPersistentLoopCheck(loopCheck, { env, user, repo, execution, reply: result?.reply || null });
   record("persistent_loop_enqueue_step_card_approve_persist", loopResult.ok, loopResult);
+  // 11:33 long-task segment: same sentence shape through real
+  // enqueue -> step -> multi-round tools -> summary (see loop file).
+  const longTask = options.longTaskImpl
+    ? await options.longTaskImpl({ env, user, repo })
+    : await runLongTaskReadCheck({ env, user, repo, callTool: baseCallTool, provider: options.providerImpl || getProvider(env, { taskMode: true }) });
+  record("long_task_read_docs_summary", longTask.ok, longTask);
   try {
     const deleted = await probe("delete_branch", { repo, branch });
     record("cleanup_delete_branch", deleted?.deleted === true || deleted?.verified_absent === true, {

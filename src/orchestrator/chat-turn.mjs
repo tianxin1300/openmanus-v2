@@ -8,9 +8,7 @@ import { createTaskRecord, getTaskRecord, updateTaskRecord, hasTaskCatalogEntry 
 import { json } from "../shared/http.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
 import { upsertTurnMessage, storedTurnReply } from "./turn-messages.mjs";
-import { buildChatTurn, isChatTurnActive, isTaskIntentMessage } from "./chat-loop-runner.mjs";
-import { isApprovalPending } from "./pending-action.mjs";
-import { parseExplicitExecIntent } from "./explicit-exec-intent.mjs";
+import { buildChatTurn, isChatTurnActive } from "./chat-loop-runner.mjs";
 
 export const TURN_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 import { auditFor } from "../audit/index.mjs";
@@ -40,7 +38,14 @@ async function ensureConversation(env, user, repo, id, message, turnId) {
         taskId: id, parentTaskId: null, threadType: "chat", userId: user.userId, repo, ref: "main",
         correlationId: crypto.randomUUID(), rootThreadId: id, status: "CHAT", version: 1, instruction: message.slice(0, 140),
         messages: [userTurn], attachments: [], steps: [], diff: [], branch: null, pr: null, error: null,
-        lastTurnId: turnId, chatTurn: buildChatTurn({ turnId, mode: isTaskIntentMessage({ message }) ? "task" : "chat", user, message, explicitMessage: message, startedAt: now }),
+        // No chatTurn here: ensure only registers the conversation +
+        // user message. Writing a queued chatTurn would arm the DO
+        // chat alarm (syncChatAlarm) before entry enqueues the real
+        // turn with full context; the alarm then advances to planning
+        // and entry's queued overwrite dies planning->queued
+        // (2026-12-28 11:33 long-task failure). Entry is the sole
+        // chatTurn creator (enqueueChatTurn / plain-chat persist).
+        lastTurnId: turnId,
         createdAt: now, updatedAt: now,
       });
     } catch (error) {
@@ -72,10 +77,10 @@ async function ensureConversation(env, user, repo, id, message, turnId) {
   if (isChatReset || staleSameTurn || !(existing.messages || []).some((item) => item?.turnId === turnId && item.role === "user")) {
     const messages = (existing.messages || []).some((item) => item?.turnId === turnId && item.role === "user")
       ? existing.messages : [...(existing.messages || []), userTurn];
-    // A waiting message during a pending approval must not overwrite
-    // the parked awaiting_approval turn; entry replies deterministically.
-    const keepParked = isApprovalPending(existing.pendingAction) && !parseExplicitExecIntent(message) && existing.chatTurn?.state === "awaiting_approval";
-    await updateTaskRecord(env, existing, isChatReset ? "CHAT" : null, { messages, instruction: message.slice(0, 140), lastTurnId: turnId, ...(keepParked ? {} : { chatTurn: buildChatTurn({ turnId, mode: isTaskIntentMessage({ message }) ? "task" : "chat", user, message, explicitMessage: message, startedAt: now }) }), lastError: null, ...(isChatReset ? { turnReset: true } : {}), updatedAt: now });
+    // Same rule as creation: never pre-write a queued chatTurn here
+    // (it arms the chat alarm before entry enqueues the real turn).
+    // A parked awaiting_approval turn also stays untouched.
+    await updateTaskRecord(env, existing, isChatReset ? "CHAT" : null, { messages, instruction: message.slice(0, 140), lastTurnId: turnId, lastError: null, ...(isChatReset ? { turnReset: true } : {}), updatedAt: now });
   }
   return true;
 }

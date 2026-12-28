@@ -35,9 +35,9 @@ test("unknown and GitHub errors explain impact and recovery without showing mach
   const switchedTimeout = humanizeToolError("step_timeout: 已尝试切换可用模型");
   assert.match(switchedTimeout.humanMessage, /已尝试切换可用模型/);
   const unknown = humanizeToolError("workspace_runner_internal_failure");
-  assert.match(unknown.humanMessage, /当前步骤未能完成/);
-  assert.match(unknown.humanMessage, /任务尚未交付/);
-  assert.match(unknown.humanMessage, /查看失败步骤/);
+  assert.match(unknown.humanMessage, /这一步没能完成/);
+  assert.match(unknown.humanMessage, /点重试可从失败步续跑/);
+  assert.doesNotMatch(unknown.humanMessage, /审计记录|失败步骤/);
   assert.doesNotMatch(unknown.humanMessage, /workspace_runner_internal_failure/);
 });
 

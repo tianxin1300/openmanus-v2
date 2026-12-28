@@ -102,7 +102,7 @@ export function fallbackErrorMessage(data, status) {
   if (status === 404) return "找不到请求的任务、文件或仓库资源；没有确认任何修改成功。请检查仓库、分支和路径后重试。";
   if (status === 409) return "目标资源状态已经变化，操作没有继续执行。请刷新任务状态并确认目标后重试。";
   if (status >= 500) return "服务暂时无法完成请求，操作已停止，未确认任何修改成功。请查看任务运行记录和审计状态后重试。";
-  return "请求未能完成，当前操作没有确认成功。请查看任务详情和失败步骤，检查目标仓库及权限后重试。";
+  return "请求未能完成，当前操作没有确认成功。点重试可再试一次；若反复失败，请确认目标仓库和权限后重新发送。";
 }
 
 // Transport failures (Safari "Load failed", Chrome "Failed to fetch",

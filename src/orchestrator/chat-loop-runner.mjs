@@ -1,11 +1,6 @@
-// Persistent chat-turn loop (segment 1): task-intent chat turns are
-// enqueued as a durable chatTurn on the task record and advanced one
-// model round per Durable Object chat-alarm step. The HTTP request
-// only enqueues (202 queued_task); the alarm lane owns execution, so
-// a dead process/isolate resumes from chatTurn.messages +
-// executedCalls without re-running completed rounds. Ordinary chat
-// (mode "chat") stays synchronous in entry.mjs; its chatTurn exists
-// for idempotency/state and as a crash-recovery fallback here.
+// Persistent chat-turn loop: task-intent turns enqueue a durable
+// chatTurn advanced one model round per DO chat-alarm step; the HTTP
+// request only enqueues (202). Ordinary chat stays synchronous.
 import { getProvider, isTaskLikeMessage } from "../providers/index.mjs";
 import { appendTaskEvents, createTaskRecord, getTaskRecord, scheduleChatTurn, updateTaskRecord } from "../workflow/task-store.mjs";
 import { isChatTurnActive, isChatTurnTerminal } from "../contracts/v1/task-state.mjs";
@@ -25,7 +20,6 @@ export function isTaskIntentMessage({ message = "", explicitMessage = null, boun
   return Boolean(parseExplicitExecIntent(text) || hasWriteBatchIntent(text) || isTaskLikeMessage(text)
     || (boundBranch && boundBranch !== "main") || boundPayload?.boundPr);
 }
-
 export function buildChatTurn({
   turnId, mode = "task", resultKindBase = "chat", user = null, message = "", explicitMessage = null,
   historyMsgs = [], continuityBlock = "", boundBranch = null, boundPayload = {}, turnMeta = {},
@@ -56,11 +50,8 @@ export function buildChatTurn({
   };
 }
 
-// In-process dependency registry: HTTP entry points register the
-// provider/tool seams they were constructed with (tests, guarded
-// provider) so a same-isolate alarm step reuses them. A cold isolate
-// rebuilds the provider from chatTurn preferences instead — the
-// durable state never depends on this registry.
+// In-process deps registry (same-isolate alarm reuse); cold isolate
+// rebuilds provider from chatTurn prefs. Durable state never needs it.
 const depsByEnv = new WeakMap();
 export function registerChatLoopDeps(env, taskId, deps = {}) {
   if (!env || !taskId || !deps || !Object.values(deps).some(Boolean)) return;
@@ -94,6 +85,12 @@ function turnMetaPatch(turnMeta = {}, boundPrOverride = undefined) {
 // no tool mount happens in the request.
 export async function enqueueChatTurn({ env, existing = null, createBase = null, chatTurn: inputTurn, deps = {}, recordPatch = {} }) {
   const chatTurn = inputTurn.turnId ? inputTurn : { ...inputTurn, turnId: crypto.randomUUID() };
+  // Idempotent enqueue: same turnId already past queued (alarm step
+  // in flight) is never overwritten back to queued (11:33 death).
+  if (existing?.chatTurn?.turnId === chatTurn.turnId && existing.chatTurn.state !== "queued") {
+    registerChatLoopDeps(env, existing.taskId, deps);
+    if (isChatTurnActive(existing.chatTurn.state)) await scheduleChatTurn(env, existing).catch(() => {});
+    return existing; }
   const base = existing || createBase;
   const messages = upsertTurnMessage(base?.messages || [], {
     role: "user", content: chatTurn.message, at: chatTurn.startedAt,
@@ -455,6 +452,11 @@ export async function advanceChatTurn(env, task, depsOverride = {}) {
     // instead of resurrecting the turn.
     if (!/task_cancelled|invalid_chat_turn/.test(String(error?.message || ""))) throw error;
     const current = await getTaskRecord(env, leased.userId, leased.repo, leased.taskId).catch(() => null);
+    // Terminal turn landed mid-step: never resurrect it.
+    if (current && current.chatTurn?.turnId === turn.turnId && isChatTurnTerminal(current.chatTurn?.state) && current.status !== "CANCELLED") {
+      console.error("chat_turn_step_superseded", JSON.stringify({ turnId: turn.turnId, state: current.chatTurn.state, stepOutcome: result.outcome }));
+      clearDeps(env, current.taskId);
+      return { ...result, outcome: current.chatTurn.state, reply: current.chatTurn.reply || result.reply || "", pendingAction: null, task: current, chatTurn: current.chatTurn }; }
     if (!current || current.status !== "CANCELLED") throw error;
     nextTurn.state = "cancelled";
     nextTurn.steps = [...(current.chatTurn?.steps || []), ...(result.step ? [result.step] : [])];
@@ -496,4 +498,3 @@ async function runPlainChatStep(env, task, turn, deps) {
   };
 }
 
-// source_sha alignment 2026-12-28 persistent-loop-stage3

@@ -70,11 +70,11 @@ export function humanErrorMessage(code, status = 0) {
   if (/_timeout$|_timed_out$/.test(key)) return "操作等待超时（超时分类），没有确认执行成功；请查看任务状态后重试。";
   if (/_conflict$/.test(key)) return "目标资源状态已经变化，操作没有继续执行。请刷新任务状态并确认目标后重试。";
   if (/_exceeded$/.test(key)) return "已达到上限，操作已停止且没有继续执行；请查看回复中的上限说明后重试。";
-  if (/_unavailable$|_failed$|_error$/.test(key)) return "服务暂时无法完成请求，操作已停止，未确认任何修改成功。请查看任务运行记录和审计状态后重试。";
+  if (/_unavailable$|_failed$|_error$/.test(key)) return "服务暂时无法完成请求，操作已停止，未确认任何修改成功。稍后点重试即可。";
   if (status === 401) return COPY.unauthorized;
   if (status === 403) return "当前账号无权执行这项操作，未进行修改。请检查账号权限和仓库授权范围后重试。";
   if (status === 404) return COPY.not_found;
   if (status === 409) return "目标资源状态已经变化，操作没有继续执行。请刷新任务状态并确认目标后重试。";
   if (status >= 500) return COPY.internal_error;
-  return "请求未能完成，当前操作没有确认成功。请查看任务详情和失败步骤，检查目标仓库及权限后重试。";
+  return "请求未能完成，当前操作没有确认成功。点重试可再试一次；若反复失败，请确认目标仓库和权限后重新发送。";
 }
