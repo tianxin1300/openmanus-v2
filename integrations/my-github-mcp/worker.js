@@ -1600,11 +1600,18 @@ export default {
     const hasSecondary = typeof env.MCP_DISPATCH_TOKEN_SECONDARY === "string" && env.MCP_DISPATCH_TOKEN_SECONDARY.length > 0;
     const hasVerification = typeof env.MCP_VERIFY_TOKEN === "string" && env.MCP_VERIFY_TOKEN.length > 0;
     if (!hasPrimary && !hasSecondary && !hasVerification) return new Response("Service unavailable", { status: 503 });
-    const authorization = request.headers.get("Authorization");
-    const headerToken = authorization === null ? null : (authorization.startsWith("Bearer ") ? authorization.slice(7) : "");
-    const queryToken = url.searchParams.get("access_token") || url.searchParams.get("token") || "";
-    const supplied = headerToken !== null ? headerToken : queryToken;
-    if (!isAcceptedDispatchToken(supplied, env)) return new Response("Unauthorized", { status: 401, headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+    const authorization = request.headers.get("Authorization") || "";
+    // Token candidates: any currently-valid value wins. External clients
+    // variously send Bearer, a raw Authorization value, or a query token;
+    // a stale/foreign header must not mask a valid query token.
+    const candidates = [
+      authorization.startsWith("Bearer ") ? authorization.slice(7) : "",
+      authorization,
+      url.searchParams.get("access_token") || "",
+      url.searchParams.get("token") || "",
+    ].filter(Boolean);
+    const supplied = candidates.find((candidate) => isAcceptedDispatchToken(candidate, env)) || "";
+    if (!supplied) return new Response("Unauthorized", { status: 401, headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "WWW-Authenticate": "Bearer" } });
     let body;
     try { body = await request.json(); } catch { return new Response("Invalid JSON", { status: 400 }); }
     if (!body || body.jsonrpc !== "2.0" || typeof body.method !== "string") return err(body?.id ?? null, -32600, "Invalid Request");
@@ -1612,8 +1619,14 @@ export default {
       return new Response("Forbidden", { status: 403, headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
     }
     const id = body.id ?? null;
-    if (body.method === "initialize") return out(id, { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "my-github-mcp", version: "2.2.0" } });
-    if (body.method === "notifications/initialized") return new Response(null, { status: 202, headers: { "Cache-Control": "no-store" } });
+    if (body.method === "initialize") {
+      const requested = body.params?.protocolVersion;
+      const supported = ["2024-11-05", "2025-03-26", "2025-06-18"];
+      const protocolVersion = supported.includes(requested) ? requested : (requested ? "2025-03-26" : "2024-11-05");
+      return out(id, { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "my-github-mcp", version: "2.2.0" } });
+    }
+    if (body.method === "ping") return out(id, {});
+    if (body.method.startsWith("notifications/")) return new Response(null, { status: 202, headers: { "Cache-Control": "no-store" } });
     if (body.method === "tools/list") return out(id, { tools: TOOLS });
     if (body.method !== "tools/call") return err(id, -32601, "Method not allowed");
     const params = body.params || {}, name = params.name, args = params.arguments || {};

@@ -81,6 +81,33 @@ test("my-github-mcp enforces HTTP methods, dispatch token auth, and JSON-RPC 2.0
   assert.equal(initData.result?.protocolVersion, "2024-11-05");
 });
 
+test("external MCP handshake compatibility: version negotiation, ping, notifications, token candidates, 401 challenge", async () => {
+  const env = makeEnv();
+  const post = (body, headers = {}, query = "") => mcpWorker.fetch(new Request("https://mcp.internal/mcp" + query, {
+    method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body),
+  }), env);
+  const bearer = { Authorization: `Bearer ${TEST_SECRET}` };
+  for (const [requested, expected] of [["2024-11-05","2024-11-05"],["2025-03-26","2025-03-26"],["2025-06-18","2025-06-18"],["2099-01-01","2025-03-26"]]) {
+    const res = await post({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: requested } }, bearer);
+    assert.equal((await res.json()).result.protocolVersion, expected);
+  }
+  const ping = await post({ jsonrpc: "2.0", id: 2, method: "ping", params: {} }, bearer);
+  assert.equal(ping.status, 200);
+  assert.deepEqual((await ping.json()).result, {});
+  for (const method of ["notifications/initialized", "notifications/cancelled"]) {
+    const note = await post({ jsonrpc: "2.0", method, params: {} }, bearer);
+    assert.equal(note.status, 202);
+  }
+  // Raw Authorization value and valid query token behind a foreign header both pass.
+  const raw = await post({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }, { Authorization: TEST_SECRET });
+  assert.equal(raw.status, 200);
+  const masked = await post({ jsonrpc: "2.0", id: 4, method: "tools/list", params: {} }, { Authorization: "Bearer stale" }, "?access_token=" + TEST_SECRET);
+  assert.equal(masked.status, 200);
+  const denied = await post({ jsonrpc: "2.0", id: 5, method: "tools/list", params: {} }, { Authorization: "Bearer stale" }, "?token=also-stale");
+  assert.equal(denied.status, 401);
+  assert.equal(denied.headers.get("WWW-Authenticate"), "Bearer");
+});
+
 test("tools/list declares 79 tools with strict schemas and includes blob upload operations", async () => {
   const env = makeEnv();
   const res = await mcpWorker.fetch(rpc("tools/list"), env);
