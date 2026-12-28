@@ -91,11 +91,12 @@ test("铁律四 summary timeline rows carry event kind aligned with Thought/Ran/
   const state = createTaskState({ taskId: "t1", repo: REPO, turnId: "turn-1" });
   const at = new Date().toISOString();
   reduceTaskEvent(state, { seq: 1, type: "turn.stage", kind: "plan", at, data: { stage: "model_generating", label: "模型生成中" } });
-  assert.equal(state.steps[0].eventKind, "plan", "plan line opens the timeline");
+  assert.equal(state.steps.length, 0, "plan stage mints no 0ms Thought row");
+  assert.equal(state.stage, "模型生成中", "plan stage stays summary-line suffix state");
   reduceTaskEvent(state, { seq: 2, type: "tool.call.started", kind: "action", at, data: { toolCallId: "c1", tool: "get_pr", args: "{}" } });
-  assert.equal(state.steps[1].eventKind, "action");
+  assert.equal(state.steps[0].eventKind, "action");
   reduceTaskEvent(state, { seq: 3, type: "tool.call.finished", kind: "result", at, data: { toolCallId: "c1", tool: "get_pr", ok: true, result: "ok" } });
-  assert.equal(state.steps[1].eventKind, "result", "settled row reads as result");
+  assert.equal(state.steps[0].eventKind, "result", "settled row reads as result");
   // Legacy event without kind infers action from type.
   const legacy = createTaskState({ taskId: "t2", repo: REPO, turnId: "turn-2" });
   reduceTaskEvent(legacy, { seq: 1, type: "exec.started", at, data: { toolCallId: "c2", commands: ["git status"] } });
@@ -452,8 +453,8 @@ test("铁律六 self-check persistent loop leg: enqueue-step-card-approve-persis
       for (const name of ["blob_upload_start", "blob_upload_append", "blob_upload_finalize"]) {
         await input.callTool(env, name, { repo }, { task: input.task, repo });
       }
-      return { status: 200, reply: "done", patchBlobSha: "a".repeat(40),
-        execution: { ok: true, branch: input.branch, after_sha: "b".repeat(40), run_id: 7, run_url: "https://example.invalid/run/7", changed_paths: [input.fileWrites[0].path] } };
+      return { status: 200, reply: "已提交到分支「" + input.branch + "」。文件：" + input.fileWrites[0].path + "。提交 SHA：" + "b".repeat(40) + "。回读结果：通过。", patchBlobSha: "a".repeat(40),
+        execution: { ok: true, branch: input.branch, after_sha: "b".repeat(40), run_id: 7, run_url: "https://example.invalid/run/7", changed_paths: [input.fileWrites[0].path], verified: true, verification: "回读验证通过" } };
     },
     callTool: (() => { const st = { created: false, patched: false }; return async (_e, name, args = {}) => {
       if (name === "get_file" && String(args.path || "").includes("self-check-chain")) { const suf = String(args.path).match(/self-check-chain-([0-9a-f]+)\.md/)?.[1] || ""; return { content: [{ type: "text", text: (st.patched ? "chain-done " : "chain ") + suf + "\n" }] }; }

@@ -7,8 +7,11 @@ import { formatStepDuration } from "./progress.mjs";
 export const isAwaitingApproval = (status) => status === "AWAITING_APPROVAL";
 // Chat turns park as chatTurnState awaiting_approval with status CHAT;
 // both shapes are waiting, and waiting never counts as work time.
-export const stateAwaitingApproval = (state) => isAwaitingApproval(state?.status)
-  || state?.chatTurnState === "awaiting_approval" || Number.isFinite(state?.awaitingSinceMs);
+// Mutually exclusive states (14:30 frozen 正在工作+等待批准 two
+// lines): an active/terminal chatTurnState wins over a stale
+// awaitingSinceMs left by an earlier park.
+export const stateAwaitingApproval = (state) => state?.chatTurnState === "awaiting_approval"
+  || (!state?.chatTurnState && (isAwaitingApproval(state?.status) || Number.isFinite(state?.awaitingSinceMs)));
 export const stripAnsi = (value) => String(value ?? "").replace(/\u001B\[[0-?]*[ -/]*[@-~]/g, "");
 const READ_TOOL_RE = /^(?:read_file|get_file|get_file_contents|view_file|cat_file|list_directory|list_files)$/i, SEARCH_TOOL_RE = /^(?:search(?:_.*)?|find_files|grep)$/i, EDIT_TOOL_RE = /^(?:write_file|create_file|update_file|patch_file|edit_file|workspace_edit)$/i;
 export function classifyActionKind({ type = "", tool = "", command = "", kind = "" } = {}) {
@@ -34,6 +37,13 @@ export function eventKindOf(event = {}) {
 }
 export const TIMELINE_KIND_LABELS = { plan: "计划", action: "动作", result: "结果", model: "模型", system: "系统" };
 export function timelineKindLabel(kind) { return TIMELINE_KIND_LABELS[kind] || TIMELINE_KIND_LABELS.system; }
+// Legacy/hydrated Thought rows with no content or a 0ms duration are
+// noise: never rendered, never counted as the current action.
+export function isNoiseThoughtStep(step = {}) {
+  if (step.kind !== "thought") return false;
+  const ms = Number(step.durationMs);
+  return !stripAnsi(step.title || "").trim() || !Number.isFinite(ms) || ms <= 0;
+}
 export function formatActionLabel(step = {}) {
   const title = stripAnsi(step.title || "").trim();
   const path = stripAnsi(step.path || "").trim(), query = stripAnsi(step.query || "").trim();
@@ -93,8 +103,8 @@ export function formatWorkSummaryText(state, nowMs = Date.now()) {
   const diffText = diff.hasDiff && (diff.additions > 0 || diff.deletions > 0) ? ` +${diff.additions} -${diff.deletions}` : "";
   if (done) return { label: `工作了${dur}`, diff, diffText, running: false };
   if (awaiting) return { label: `等待批准 ${formatWorkDuration(openWaitMs / 1000)} · 已工作 ${dur}`, diff, diffText, running: false };
-  const current = [...(state?.steps || [])].reverse().find((step) => step.status === "in_progress");
-  const rawAction = current ? formatActionLabel(current) : (state?.stage || "");
+  const current = [...(state?.steps || [])].reverse().find((step) => step.status === "in_progress" && !isNoiseThoughtStep(step));
+  const rawAction = (current ? formatActionLabel(current) : (state?.stage || "")).replace(/^\[已批准\]\s*workspace_exec$/, "执行命令").replace(/^workspace_exec$/, "执行命令");
   const action = rawAction.length > 60 ? rawAction.slice(0, 59) + "…" : rawAction;
   // Devin line: 正在工作 Xs first, current action only as a short suffix.
   return { label: action ? `正在工作 ${dur} · ${action}` : `正在工作 ${dur}`, diff, diffText, running: true };
@@ -102,7 +112,8 @@ export function formatWorkSummaryText(state, nowMs = Date.now()) {
 export function formatTaskStepMeta(step = {}, nowMs = Date.now()) {
   const exit = step.exitCode !== undefined && step.exitCode !== 0 ? t("bgExit", { code: step.exitCode }) : "";
   const failure = step.status === "failed" && step.error ? stripAnsi(step.error).slice(0, 60) : "";
-  const dur = Number.isFinite(step.durationMs) && step.durationMs >= 0 && step.status !== "in_progress"
+  const dur = step.kind === "thought" && !(Number(step.durationMs) > 0) ? ""
+    : Number.isFinite(step.durationMs) && step.durationMs >= 0 && step.status !== "in_progress"
     ? formatStepDuration(step.durationMs)
     : (step.status === "in_progress" && Number.isFinite(step.startedAt) ? `${Math.max(0, Math.round((nowMs - step.startedAt) / 1000))}s` : "");
   const segments = [step.dispatchMs, step.runnerMs, step.returnMs].some((v) => Number.isFinite(v))
@@ -141,7 +152,7 @@ export function patchSummaryNode(node, state, { onStop, openSteps = null, nowMs 
   const panel = node._summaryPanel || node.querySelector?.(".work-summary-panel");
   if (panel) {
     const children = [];
-    for (const step of state.steps || []) {
+    for (const step of (state.steps || []).filter((step) => !isNoiseThoughtStep(step))) {
       const row = el("details", "work-summary-step");
       row.dataset.state = step.status || "pending"; row.dataset.callId = step.toolCallId || ""; row.dataset.kind = step.kind || ""; row.dataset.eventKind = step.eventKind || "action";
       row.open = Boolean(openSteps?.has(step.key));

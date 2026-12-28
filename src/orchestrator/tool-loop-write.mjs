@@ -15,6 +15,7 @@ import { githubAppAccess } from "./github-app.mjs";
 import { buildApprovalCard } from "./approval-card.mjs";
 import { ensureWriteBranch, isValidBranchName, resolveWriteBranch } from "./branch-fallback.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
+import { buildWriteReport, humanToolLabel, humanizeToolNamesInText, isFullSha } from "./write-report.mjs";
 import { json } from "../shared/http.mjs";
 import {
   READBACK_TOOL_MAP,
@@ -51,7 +52,7 @@ export async function executeApprovedMcpWrite({
   // Defense for cards issued before the placeholder gate: never execute
   // a sick branch at the MCP, and say so in human words with next step.
   if (typeof args.branch === "string" && args.branch.trim() && !isValidBranchName(args.branch)) {
-    const reply = "写操作「" + toolName + "」没有执行：" + humanizeToolError("non_main_branch_required").humanMessage;
+    const reply = "写操作「" + humanToolLabel(toolName) + "」没有执行：" + humanizeToolError("non_main_branch_required").humanMessage;
     const saved = await persist({ reply, kind: "chat", thread: targetTask, modelUsed: null, pendingAction: null, execution: { ok: false, toolName } });
     return json({ kind: "chat", ok: false, execStatus: 422, reply, verified: false, pendingAction: null, pendingActionCleared: true, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}) });
   }
@@ -77,6 +78,7 @@ export async function executeApprovedMcpWrite({
   ]);
 
   let execResult;
+  let parsedExec = null;
   try {
     // Dependency order: branch-scoped writes first establish the
     // branch (create + read-back confirm), serially, in this same
@@ -93,7 +95,7 @@ export async function executeApprovedMcpWrite({
       }
     }
     if (!execResult) execResult = await callTool(env, toolName, args, scope);
-    const parsedExec = parseMcpToolObject(execResult);
+    parsedExec = parseMcpToolObject(execResult);
     // An MCP error shape is a failure, never 已执行.
     if (execResult?.isError || (parsedExec && typeof parsedExec.error === "string" && parsedExec.error)) {
       throw new Error(parsedExec?.error || "mcp_tool_error:" + toolName);
@@ -106,7 +108,7 @@ export async function executeApprovedMcpWrite({
     await emitThreadEvents(env, targetTask, [
       { type: "tool.call.finished", data: { toolCallId: execCallId, tool: toolName, ok: false, target: writeTarget, durationMs: Date.now() - execStartedMs, error: safeErr } },
     ]);
-    const failReply = "写操作「" + toolName + "」没有完成：" + humanizeToolError(safeErr).humanMessage;
+    const failReply = "写操作「" + humanToolLabel(toolName) + "」没有完成：" + humanizeToolError(safeErr).humanMessage;
     const saved = await persist({ reply: failReply, kind: "chat", thread: targetTask, modelUsed: null, pendingAction: null, execution: { ok: false, toolName, result: { ok: false, decision: "approved", tool: toolName, error: safeErr, message: failReply } } });
     return json({
       kind: "chat", ok: false, execStatus: 502, reply: failReply, verified: false, pendingAction: null, pendingActionCleared: true,
@@ -152,26 +154,43 @@ export async function executeApprovedMcpWrite({
   const readbackPr = toolName === "close_pr" || toolName === "merge_pr"
     ? prObjectFromReadback(verification.data, args.pr_number)
     : null;
-  let reply = "";
-  // Segment 2: when the chat loop resumes into a report round, that
-  // round narrates from the tool result — no interim model narration.
-  if (provider?.complete && !deferReport) {
+  // Invariant 1/4/7: the approved-write report is assembled by the
+  // server from execution + readback evidence (branch/files/full
+  // SHA/readback). The provider-drafted narration that could omit
+  // the SHA is deleted; deferReport turns get the same evidence in
+  // the tool result and finalizeAssistantReply re-asserts it.
+  const isVerified = Boolean(verification?.verified);
+  const writeFiles = [...new Set([
+    ...(Array.isArray(parsedExec?.changed_paths) ? parsedExec.changed_paths : []),
+    ...(Array.isArray(args.patches) ? args.patches.map((patch) => patch?.path) : []),
+    args.path, args.to_path,
+  ].map((path) => String(path || "").trim()).filter(Boolean))];
+  let commitSha = [parsedExec?.commit_sha, parsedExec?.head_sha, parsedExec?.commit?.sha,
+    verification.data?.commit?.sha, verification.data?.merge_commit_sha, readbackPr?.merge_commit_sha]
+    .map((sha) => String(sha || "").trim()).find(isFullSha) || "";
+  const fileWrite = ["create_file", "update_file", "patch_file", "move_file", "batch_patch", "delete_file", "create_branch"].includes(toolName);
+  if (fileWrite && !commitSha && args.branch) {
     try {
-      const drafted = await provider.complete([
-        { role: "system", content: "根据真实执行和回读验证证据，用简短自然中文告知用户结果。若 verified 为 false 必须明确说明未回读，不得编造或宣称已验证通过。" },
-        { role: "user", content: JSON.stringify({ toolName, args, executionOk: true, verified: Boolean(verification?.verified), verification: verification.summary, pr: readbackPr }) },
-      ], { timeoutMs: 20000 });
-      reply = String(drafted || "").trim();
-    } catch { /* fall back to deterministic evidence reply */ }
+      const head = parseMcpToolObject(await callTool(env, "get_branch", { repo: targetRepo, branch: args.branch }, scope));
+      if (isFullSha(head?.commit?.sha)) commitSha = head.commit.sha;
+    } catch { /* report states the missing SHA honestly */ }
   }
-  if (!reply) reply = "已执行「" + toolName + "」。" + verification.summary;
+  let reply;
+  if (fileWrite) {
+    reply = buildWriteReport({
+      branch: args.branch || "", files: writeFiles, commitSha,
+      readback: { verified: isVerified, summary: verification.summary },
+    });
+  } else {
+    reply = "已" + humanToolLabel(toolName) + "。" + humanizeToolNamesInText(verification.summary || "")
+      + (isFullSha(commitSha) && !String(verification.summary || "").includes(commitSha) ? "提交 SHA：" + commitSha + "。" : "");
+  }
+  if (!isVerified && !reply.includes("未回读") && !reply.includes("回读结果：未通过")) reply = reply + "（未回读）";
 
   const clearedPr = toolName === "close_pr" && readbackPr?.state === "closed";
   if (clearedPr && targetTask?.taskId && env?.TASKS) {
     await updateTaskRecord(env, targetTask, null, { boundPr: null, inheritPr: null, pendingAction: null }).catch(() => {});
   }
-  const isVerified = Boolean(verification?.verified);
-  if (!isVerified && !reply.includes("未回读")) reply = reply + "（未回读）";
   await safeAudit(env, targetTask, isVerified ? "mcp.write.verified" : "mcp.write.unverified", { toolName, repo: targetRepo, prNumber: args.pr_number || null, verified: isVerified, unverifiedReason: verification?.unverifiedReason || null });
 
   const latestThread = targetTask?.taskId
@@ -184,8 +203,8 @@ export async function executeApprovedMcpWrite({
     modelUsed: provider?.lastUsed || null,
     pendingAction: null,
     boundPr: clearedPr ? null : (readbackPr || undefined),
-    execution: { ok: true, toolName, branch: args.branch || null,
-      result: { ok: true, decision: "approved", tool: toolName, verified: isVerified, verification: verification.summary, branch: args.branch || null, pr: readbackPr, message: reply } },
+    execution: { ok: true, toolName, branch: args.branch || null, afterSha: commitSha || null, changedPaths: writeFiles,
+      result: { ok: true, decision: "approved", tool: toolName, verified: isVerified, verification: verification.summary, branch: args.branch || null, commit_sha: commitSha || null, after_sha: commitSha || null, changed_paths: writeFiles, pr: readbackPr, message: reply } },
   });
   return json({
     kind: "chat",

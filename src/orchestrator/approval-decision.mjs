@@ -11,6 +11,7 @@ import { upsertTurnMessage } from "./turn-messages.mjs";
 import { verifyApprovalBinding } from "./approval-binding.mjs";
 import { resolveApprovalCard } from "./approval-card.mjs";
 import { mcpCardWrites } from "./write-batch.mjs";
+import { humanToolLabel } from "./write-report.mjs";
 import { afterApprovalDecision, chatTurnDecisionPatch, retryChatTurn, willResumeAfterApproval } from "./chat-loop-runner.mjs";
 
 export async function decideTaskApproval(id, request, url, env, user, options = {}) {
@@ -81,7 +82,7 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
   };
 
   if (decision === "reject") {
-    const toolLabel = pendingAction.knownParams?.toolName || (pendingAction.knownParams?.commands || []).join(" && ") || pendingAction.knownParams?.command || "操作";
+    const toolLabel = pendingAction.knownParams?.toolName ? humanToolLabel(pendingAction.knownParams.toolName) : (pendingAction.knownParams?.commands || []).join(" && ") || pendingAction.knownParams?.command || "操作";
     const rejectCallIds = pendingAction.knownParams?.toolCallIds?.length ? pendingAction.knownParams.toolCallIds : [pendingAction.knownParams?.toolCallId || null];
     await emitThreadEvents(env, task, rejectCallIds.map((id) => (
       { type: "tool.approval.rejected", data: { actionId: pendingAction.actionId, toolCallId: id, tool: pendingAction.knownParams?.toolName || "workspace_exec", commands: pendingAction.knownParams?.commands || [] } }
@@ -206,8 +207,8 @@ export async function decideTaskApproval(id, request, url, env, user, options = 
     // be retried instead of dying on a transient failure.
     const retryable = Boolean(execResult.retryable);
     const saved = await persistDecision({ reply: execResult.reply, kind: execResult.kind || "chat", thread: refreshed, pendingAction: retryable ? pendingAction : null, ...(exec?.ok ? { boundBranch: branch } : {}),
-      execution: { ok: execResult.status < 400, toolName: "workspace_exec", branch, afterSha: exec?.after_sha || null, changedPaths: exec?.changed_paths || [],
-        result: { ok: execResult.status < 400, decision: "approved", branch, after_sha: exec?.after_sha || null, before_sha: exec?.before_sha || null, changed_paths: exec?.changed_paths || [], commands, output: outputLines.join("\n").slice(0, 4000), message: execResult.reply } } });
+      execution: { ok: execResult.status < 400, toolName: "workspace_exec", branch, afterSha: exec?.after_sha || null, changedPaths: exec?.changed_paths?.length ? exec.changed_paths : (fileWrites || []).map((w) => w.path).filter(Boolean),
+        result: { ok: execResult.status < 400, decision: "approved", branch, after_sha: exec?.after_sha || null, before_sha: exec?.before_sha || null, changed_paths: exec?.changed_paths?.length ? exec.changed_paths : (fileWrites || []).map((w) => w.path).filter(Boolean), verified: exec?.verified === true, verification: exec?.verification || "", commands, output: outputLines.join("\n").slice(0, 4000), message: execResult.reply } } });
     {
       const callId = exec?.tool_call_id || toolCallId || ("cmd-" + crypto.randomUUID().slice(0, 8));
       await appendTaskEvents(env, saved, [

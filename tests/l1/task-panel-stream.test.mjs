@@ -435,7 +435,7 @@ test("per-action collapsible rows format Thought/Ran/MCP/Read/Searched/Edited, f
   assert.equal(formatActionLabel({ kind: "search", query: "rotationFor" }), "Searched rotationFor");
   assert.equal(formatActionLabel({ kind: "edit", path: "src/a.mjs", additions: 21, deletions: 7 }), "Edited src/a.mjs +21 -7");
   const state = createTaskState({ taskId: "t-act", repo: "o/r", status: "EXECUTING" });
-  reduceTaskEvent(state, { seq: 1, type: "thought", data: { durationMs: 1000 } });
+  reduceTaskEvent(state, { seq: 1, type: "thought", data: { text: "thinking", durationMs: 1000 } });
   reduceTaskEvent(state, { seq: 2, type: "command.started", data: { toolCallId: "tc-a", index: 0, command: "git status" } });
   reduceTaskEvent(state, { seq: 3, type: "output", data: { toolCallId: "tc-a", index: 0, stream: "stdout", lines: ["clean", "clean"] } });
   reduceTaskEvent(state, { seq: 4, type: "tool.call.started", data: { toolCallId: "tc-b", tool: "get_file_contents", args: JSON.stringify({ path: "README.md" }) } });

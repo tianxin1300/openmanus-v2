@@ -21,7 +21,8 @@ test("trigger variants parse zero-model, incl. bare content", () => {
     assert.equal(parsed?.fileWrites?.length, 1, msg);
     assert.ok(hasWriteBatchIntent(msg), msg);
   }
-  assert.equal(hasWriteBatchIntent("帮我创建一个文件 docs/a.md"), false, "single file alone is not a write batch");
+  assert.equal(hasWriteBatchIntent("帮我创建一个文件 docs/a.md"), true, "single-file create alone is one write batch (14:30 two-card retest)");
+  assert.equal(hasWriteBatchIntent("新建一个 docs/b.md，内容 hi"), true);
   assert.equal(hasWriteBatchIntent("你好"), false);
 });
 

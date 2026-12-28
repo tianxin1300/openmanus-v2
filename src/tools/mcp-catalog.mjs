@@ -1,5 +1,6 @@
 import { callGithubMcpTool, listMcpToolSpecs } from "./github.mjs";
 import { redactAllSecrets } from "../providers/keys.mjs";
+import { humanToolLabel } from "../orchestrator/write-report.mjs";
 
 // Secret/variable mutating tools are never exposed to chat models.
 // direct_main_write is external-caller only: its approval credential is a
@@ -248,7 +249,7 @@ export async function verifyMcpWriteReadback({ env, toolName, args, scope, callT
       verifyArgs: { repo, pr_number: prNumber },
       data: readback,
       summary: merged
-        ? "回读验证通过：PR #" + prNumber + " 已合并（" + String(readback?.merge_commit_sha || "").slice(0, 8) + "）。"
+        ? "回读验证通过：PR #" + prNumber + " 已合并，提交 SHA：" + String(readback?.merge_commit_sha || "未取得完整 SHA") + "。"
         : "回读验证未通过：PR #" + prNumber + " 仍未处于 merged 状态。",
     };
   }
@@ -265,8 +266,8 @@ export async function verifyMcpWriteReadback({ env, toolName, args, scope, callT
     return {
       verified, verifyTool: "get_branch", verifyArgs: { repo, branch }, data: readback,
       summary: verified
-        ? "回读验证通过：分支 " + branch + " 已存在，最新 commit " + headSha.slice(0, 12) + "。"
-        : "回读验证未通过：分支 " + branch + " 的最新 commit 与执行结果不一致（回读 " + (headSha ? headSha.slice(0, 12) : "无") + "）。",
+        ? "回读验证通过：分支 " + branch + " 已存在，提交 SHA：" + headSha + "。"
+        : "回读验证未通过：分支 " + branch + " 的最新提交与执行结果不一致（回读 " + (headSha || "无") + "）。",
     };
   }
   if (["create_file", "update_file", "patch_file", "move_file"].includes(toolName)) {
@@ -347,7 +348,7 @@ export async function verifyMcpWriteReadback({ env, toolName, args, scope, callT
       verifyArgs: { repo, ref },
       data: readback,
       summary: verified
-        ? "回读验证通过：引用 " + ref + " 已指向 " + actualSha.slice(0, 8) + "。"
+        ? "回读验证通过：引用 " + ref + " 已指向提交 SHA：" + actualSha + "。"
         : "回读验证未通过：引用 " + ref + " 当前指向 " + (actualSha ? actualSha.slice(0, 8) : "unknown") + "（期望 " + (expectedSha ? expectedSha.slice(0, 8) : "missing") + "）。",
     };
   }
@@ -373,7 +374,7 @@ export async function verifyMcpWriteReadback({ env, toolName, args, scope, callT
     verifyArgs: null,
     unverifiedReason: "no_readback_implemented",
     data: null,
-    summary: "已执行「" + toolName + "」，但未回读（当前未实现该工具的自动回读校验）。",
+    summary: "已" + humanToolLabel(toolName) + "，但未回读（当前未实现该操作的自动回读校验）。",
   };
 }
 
@@ -405,7 +406,7 @@ export function formatMcpWriteApprovalQuestion({ toolName, args = {}, repo = "" 
   if (toolName === "delete_file") {
     return "即将执行写操作：在 " + targetRepo + "（分支 " + (args.branch || "未指定") + "）删除文件「" + (args.path || "") + "」。请回复「批准」执行并回读确认；回复「拒绝」或「取消」不会删除。";
   }
-  return "即将执行写操作工具「" + toolName + "」（仓库 " + targetRepo + "）。请回复「批准」后执行；回复「拒绝」或「取消」将中止此操作。";
+  return "即将" + humanToolLabel(toolName) + "（仓库 " + targetRepo + "）。请回复「批准」后执行；回复「拒绝」或「取消」将中止此操作。";
 }
 
 export function looksLikeWriteClaim(text) {

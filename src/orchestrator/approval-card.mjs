@@ -1,23 +1,6 @@
 import { HIGH_IMPACT_WRITE_TOOLS } from "../tools/mcp-catalog.mjs";
 import { AWAITING_APPROVAL_REPLY, isApprovalPending } from "./pending-action.mjs";
-
-const WRITE_TOOL_LABELS = Object.freeze({
-  close_pr: "关闭 PR",
-  merge_pr: "合并 PR",
-  update_pr: "更新 PR",
-  create_pr: "创建 PR",
-  delete_branch: "删除分支",
-  create_branch: "创建分支",
-  delete_file: "删除文件",
-  create_file: "创建文件",
-  update_file: "修改文件",
-  patch_file: "修改文件",
-  batch_patch: "批量修改文件",
-  move_file: "移动文件",
-  update_ref: "更新引用",
-  cancel_run: "取消运行",
-  dispatch_workflow: "触发工作流",
-});
+import { humanToolLabel } from "./write-report.mjs";
 
 export function buildApprovalCard({
   pendingAction,
@@ -80,7 +63,7 @@ export function buildApprovalCard({
       ...batch.map((c, i) => (batch.length > 1 || writes.length ? (i + 1) + ". " : "") + c),
     ].join("\n");
   } else {
-    const label = WRITE_TOOL_LABELS[toolName] || ("执行写操作：" + toolName);
+    const label = humanToolLabel(toolName);
     title = label;
     if (toolName === "close_pr" && args?.pr_number) {
       summary = "等待批准，尚未执行：将关闭 " + (targetRepo || "当前仓库") + " 的 PR #" + args.pr_number + "（不合并、不删除分支），执行后自动回读状态。";
@@ -93,7 +76,7 @@ export function buildApprovalCard({
     } else if (previews.length) {
       summary = "等待批准，尚未执行：将" + label + " " + previews.map((w) => w.path).join("、") + (targetBranch ? "，批准后将先确认或创建分支 " + targetBranch + " 并回读，再写文件" : "") + "，执行后自动回读确认。";
     } else {
-      summary = "等待批准，尚未执行：将调用写操作工具 " + toolName + (targetRepo ? "（" + targetRepo + "）" : "") + "。";
+      summary = "等待批准，尚未执行：将" + label + (targetRepo ? "（" + targetRepo + "）" : "") + "，执行后自动回读确认。";
     }
     // Human layout first (path/preview/bytes/SHA-256); the raw JSON
     // rides in rawDetail for the card's folded section, never as the

@@ -20,7 +20,7 @@ import { completeWithStepHeartbeat } from "./step-heartbeat.mjs";
 import { handleRunningTaskMessage } from "./running-message.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
 import { upsertTurnMessage } from "./turn-messages.mjs";
-import { resolveLiveBoundBranch } from "./branch-fallback.mjs";
+import { resolveLiveBoundBranch } from "./branch-fallback.mjs"; import { humanizeToolNamesInText } from "./write-report.mjs";
 
 async function audit(env, task, type, payload) {
   await auditFor(env, task).write(buildEventEnvelope(task, type, payload));
@@ -242,9 +242,9 @@ export async function handleChat(request, env, user, options = {}) {
     emit: (events) => appendTaskEvents(env, { userId: user.userId, repo, taskId: chatTask.taskId, chatTurn: { turnId: body.turnId || null } }, events),
     turnId: body.turnId || null,
   });
-  const reply = typeof provider.completeDetailed === "function"
+  const reply = humanizeToolNamesInText(typeof provider.completeDetailed === "function"
     ? (await provider.completeDetailed(plainMsgs, { timeoutMs: 30000, jsonMode: false, onToken: deltaQueue.onToken(0) })).text
-    : await provider.complete(plainMsgs);
+    : await provider.complete(plainMsgs));
   await deltaQueue.flush();
   const modelUsed = provider.lastUsed || { provider: provider.provider, model: provider.model };
   const saved = await persistChatTurn({

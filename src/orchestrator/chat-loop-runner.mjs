@@ -7,7 +7,7 @@ import { runChatToolLoop, emitThreadEvents } from "./tool-loop.mjs";
 import { createDeltaQueue } from "./delta-queue.mjs";
 import { humanizeToolError, isProviderError } from "./humanize-error.mjs";
 import { upsertTurnMessage } from "./turn-messages.mjs";
-import { taskBudget, budgetUsage, budgetExceeded, budgetExceededReply, foldBudgetSegment, openBudgetSegment } from "./task-budget.mjs";
+import { taskBudget, budgetUsage, budgetExceeded, budgetExceededReply, foldBudgetSegment, openBudgetSegment } from "./task-budget.mjs"; import { humanizeToolNamesInText } from "./write-report.mjs";
 
 export { isChatTurnActive, isChatTurnTerminal };
 
@@ -491,7 +491,7 @@ async function runPlainChatStep(env, task, turn, deps) {
   await deltaQueue.flush();
   const modelUsed = provider?.lastUsed || (provider ? { provider: provider.provider, model: provider.model } : null);
   return {
-    outcome: "done", kind: "chat", reply: String(reply || ""), approvalCard: null, pendingAction: null,
+    outcome: "done", kind: "chat", reply: humanizeToolNamesInText(String(reply || "")), approvalCard: null, pendingAction: null,
     modelUsed, toolCalls: [], generatedFiles: [],
     state: { messages: [], executedCalls: [], round: 1, generatedFiles: [], turnStartedMs: Date.parse(turn.startedAt || "") || startedMs },
     step: { round: 0, state: "done", model: modelUsed, toolCalls: [], result: String(reply || "").slice(0, 2000), durationMs: Date.now() - startedMs, at: new Date().toISOString() },

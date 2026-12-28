@@ -113,6 +113,20 @@ export async function finishPersistentLoopCheck(state, { env, user, repo, execut
       }),
       updatedAt: new Date().toISOString(),
     };
+    // Terminal-event subscriber assertion: subscribe (live, after the
+    // current watermark) BEFORE the decision settles, like the
+    // approval follow-up waiter; chat.turn.finished done must ARRIVE.
+    const beforeBody = await (await taskRecordStub(env, user.userId, repo, task.taskId)
+      .fetch("https://task.internal/events?after=0")).json().catch(() => ({}));
+    const watermark = (beforeBody?.events || []).at(-1)?.seq || 0;
+    const termEvents = [];
+    let termReader = null;
+    try {
+      const res = await taskRecordStub(env, user.userId, repo, task.taskId)
+        .fetch("https://task.internal/events?after=" + watermark + "&stream=1&live=1");
+      termReader = res.body?.getReader?.() || null;
+      if (termReader) (async () => { const dec = new TextDecoder(); let buf = ""; try { for (;;) { const { done, value } = await termReader.read(); if (done) break; buf += dec.decode(value, { stream: true }); let i; while ((i = buf.indexOf("\n\n")) >= 0) { const frame = buf.slice(0, i); buf = buf.slice(i + 2); const dl = frame.split("\n").find((l) => l.startsWith("data: ")); if (dl) { try { termEvents.push(JSON.parse(dl.slice(6))); } catch {} } } } } catch {} })();
+    } catch {}
     const saved = await updateTaskRecord(env, task, null, patch);
     const fields = await afterApprovalDecision(env, saved, { reply: reply || "", kind: "chat" });
     const eventsBody = await (await taskRecordStub(env, user.userId, repo, task.taskId)
@@ -121,14 +135,19 @@ export async function finishPersistentLoopCheck(state, { env, user, repo, execut
     const kinds = {};
     for (const event of events) kinds[event.type] = event.kind || null;
     const finished = events.filter((e) => e.type === "chat.turn.finished").at(-1);
+    await new Promise((r) => setTimeout(r, 500));
+    try { await termReader?.cancel?.(); } catch {}
+    const termArrived = termEvents.find((e) => e.type === "chat.turn.finished" && e.data?.state === "done" && e.seq > watermark) || null;
     const ok = Boolean(saved.chatTurn?.state === "done" && fields.chatTurnState === "done"
       && finished?.kind === "system" && finished?.data?.state === "done"
       && kinds["assistant.delta"] === "model"
       && kinds["tool.approval.requested"] === "action"
-      && execution?.ok === true && execution?.after_sha);
+      && execution?.ok === true && execution?.after_sha && Boolean(termArrived));
     return {
       ok, ...detail, finalState: saved.chatTurn?.state || null,
       eventKinds: kinds, afterSha: execution?.after_sha || null,
+      terminalEventArrived: Boolean(termArrived), terminalSeq: termArrived?.seq || null,
+      terminalTurnId: termArrived?.data?.turnId || null, subscriberWatermark: watermark,
       ...(ok ? {} : { error: "persistent_loop_finish_mismatch" }),
     };
   } catch (error) {
@@ -305,8 +324,18 @@ export async function runBranchWriteChainCheck({ env, repo, suffix, callTool }) 
 // pure functions the frontend renders with (no DOM needed).
 export async function runApprovalTerminalCheck() {
   const { resolvedApprovalLinesFromEvents } = await import("../../frontend/js/approval-card.mjs");
-  const { formatWorkSummaryText } = await import("../../frontend/js/summary-format.mjs");
+  const { formatWorkSummaryText, isNoiseThoughtStep, formatTaskStepMeta } = await import("../../frontend/js/summary-format.mjs");
+  const { createTaskState, reduceTaskEvent } = await import("../../frontend/js/task-panel.mjs");
   const { approvalPendingBlock, buildApprovalCard } = await import("./approval-card.mjs");
+  const { classifyWorkspaceCommand } = await import("../workspace/command-policy.mjs");
+  const { hasWriteBatchIntent } = await import("./explicit-exec-intent.mjs");
+  const gitWriteBlocked = ["git checkout -b code/task-x", "git switch -c code/task-x", "git branch code/task-x", "git branch -d code/task-x"]
+    .every((c) => classifyWorkspaceCommand(c).reason === "git_branch_write_blocked")
+    && classifyWorkspaceCommand("git branch --show-current").readOnly === true;
+  const singleFileCreateOneBatch = hasWriteBatchIntent("帮我创建一个文件 docs/a.md，内容 hi") === true
+    && hasWriteBatchIntent("新建一个 docs/b.md") === true && hasWriteBatchIntent("读一下 docs/a.md") === false;
+  const mutex = formatWorkSummaryText({ turnStartedAt: 1000000, steps: [{ status: "in_progress", title: "执行命令", startedAt: 1000000 }], chatTurnState: "executing", awaitingSinceMs: 1001000, timerPausedMs: 0 }, 1006000);
+  const stateMutex = /^正在工作/.test(mutex.label) && !/等待批准/.test(mutex.label);
   const card = buildApprovalCard({ toolName: "create_file", args: { path: "docs/x.md" }, branch: "code/task-x", fileWrites: [{ path: "docs/x.md", content: "x" }] });
   const cardStatesBranchFirst = /先确认或创建分支 code\/task-x 并回读，再写文件/.test(card.summary);
   const lines = resolvedApprovalLinesFromEvents([
@@ -322,5 +351,17 @@ export async function runApprovalTerminalCheck() {
   const timerAfterResume = /正在工作 1分30秒/.test(resumed.label);
   const record = { pendingAction: { status: "pending", actionType: "mcp_write_approval", actionId: "pa-x" }, chatTurn: { state: "awaiting_approval", turnId: "t1" } };
   const waitingMessageBlocked = Boolean(approvalPendingBlock(record, "t2")) && !approvalPendingBlock(record, "t1");
-  return { ok: cardTerminalOneLine && timerExcludesWait && timerAfterResume && waitingMessageBlocked && cardStatesBranchFirst, cardTerminalOneLine, timerExcludesWait, timerAfterResume, waitingMessageBlocked, cardStatesBranchFirst, cardSummary: card.summary, resolvedLine: lines[0]?.text || null, waitingLabel: waiting.label, resumedLabel: resumed.label };
+  // Thought noise: plan stage / 0ms / empty thought mint no row;
+  // a real thought (content + duration) still renders.
+  const thoughtState = createTaskState({ taskId: "chat-x", repo: "", turnId: "t1" });
+  const atIso = new Date().toISOString();
+  reduceTaskEvent(thoughtState, { seq: 1, type: "turn.stage", kind: "plan", at: atIso, data: { stage: "model_generating", label: "模型生成中" } });
+  reduceTaskEvent(thoughtState, { seq: 2, type: "thought", at: atIso, data: { text: "", durationMs: 0 } });
+  reduceTaskEvent(thoughtState, { seq: 3, type: "thought", at: atIso, data: { text: "想清楚了", durationMs: 0 } });
+  const noiseRows = thoughtState.steps.length;
+  reduceTaskEvent(thoughtState, { seq: 4, type: "thought", at: atIso, data: { text: "想清楚了", durationMs: 1200 } });
+  const thoughtNoiseFiltered = noiseRows === 0 && thoughtState.steps.length === 1
+    && isNoiseThoughtStep({ kind: "thought", title: "", durationMs: 0 })
+    && formatTaskStepMeta({ kind: "thought", durationMs: 0 }) === "";
+  return { ok: cardTerminalOneLine && timerExcludesWait && timerAfterResume && waitingMessageBlocked && cardStatesBranchFirst && thoughtNoiseFiltered && gitWriteBlocked && singleFileCreateOneBatch && stateMutex, gitWriteBlocked, singleFileCreateOneBatch, stateMutex, mutexLabel: mutex.label, cardTerminalOneLine, timerExcludesWait, timerAfterResume, waitingMessageBlocked, cardStatesBranchFirst, thoughtNoiseFiltered, thoughtSteps: thoughtState.steps.map((step) => ({ kind: step.kind, title: step.title, durationMs: step.durationMs })), cardSummary: card.summary, resolvedLine: lines[0]?.text || null, waitingLabel: waiting.label, resumedLabel: resumed.label };
 }

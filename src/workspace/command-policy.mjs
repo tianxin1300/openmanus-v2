@@ -78,6 +78,20 @@ export function tokenizeCommand(command) {
   return { ok: true, tokens };
 }
 
+const GIT_BRANCH_WRITE_FLAG_SET = new Set(["-d","-D","-m","-M","-c","-C","--delete","--move","--copy","--force","-f","--set-upstream-to","-u","--unset-upstream","--edit-description","--create-reflog"]);
+export function isGitBranchWriteArgs(args = []) {
+  const sub = args[0] || "";
+  if (sub === "checkout" || sub === "switch") return true;
+  if (sub !== "branch") return false;
+  const rest = args.slice(1);
+  const hasFilter = rest.some((r) => ["--list","-l","--merged","--no-merged","--contains","--no-contains","--points-at"].includes(r.split("=")[0]));
+  return rest.some((arg) => {
+    const flag = arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg;
+    if (GIT_BRANCH_WRITE_FLAG_SET.has(flag)) return true;
+    return !arg.startsWith("-") && !hasFilter;
+  });
+}
+
 export function validateWorkspaceCommand(rawCommand) {
   if (typeof rawCommand !== "string") {
     return { ok: false, reason: "command_must_be_string" };
@@ -106,6 +120,11 @@ export function validateWorkspaceCommand(rawCommand) {
   }
   if (bin === "git") {
     const sub = args[0] || "";
+    // Invariant 1: the branch is a server fact. Branch writes via git
+    // (checkout -b / switch -c / branch <name> / -d/-m/-c ...) are
+    // hard-rejected before any approval card, same口径 as create_branch
+    // being invisible; read-only branch queries stay allowed.
+    if (isGitBranchWriteArgs(args)) return { ok: false, reason: "git_branch_write_blocked" };
     if (!GIT_ALLOWED_SUBCOMMANDS.has(sub)) {
       return { ok: false, reason: "git_subcommand_not_allowlisted:" + (sub || "none") };
     }
@@ -169,6 +188,7 @@ export function commandPolicyHumanMessage(reason, blockedCommand = "") {
   if (String(reason || "").startsWith("dangerous_command_blocked:")) {
     return "命令" + shown + "被安全策略拦截（涉及删除、网络、权限或敏感路径），没有执行。";
   }
+  if (reason === "git_branch_write_blocked") return "命令" + shown + "没有执行：分支由服务端生成和确认，不能自己创建、切换或改名分支。不要再编分支名重试；把文件写入和要跑的命令放进一次执行里，服务端会先确认分支再整批执行。";
   if (reason === "commands_batch_limit_exceeded") return "一次最多执行 " + MAX_COMMANDS_PER_BATCH + " 条命令，请拆成更小的批次。";
   if (reason === "command_too_long") return "命令" + shown + "太长了，请拆短后再发。";
   return "命令" + shown + "没有通过校验（" + String(reason || "command_invalid") + "），没有执行；请检查后把每条命令放进 commands 数组重试。";

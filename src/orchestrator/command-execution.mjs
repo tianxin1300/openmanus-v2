@@ -8,6 +8,8 @@ import { batchHasDeploymentCommand, extractRollbackVersionId, isDeploymentComman
 import { deployRuntimeManual, rollbackRuntimeManual } from "./deploy.mjs";
 import { ensureWriteBranch, resolveWriteBranch } from "./branch-fallback.mjs";
 import { EXPLICIT_WRITE_BATCH_SOURCE, uploadExplicitPatchBlob } from "./explicit-write-batch.mjs";
+import { callGithubMcpTool } from "../tools/github.mjs";
+import { buildWriteReport, humanizeToolNamesInText, isFullSha } from "./write-report.mjs";
 
 // Executes the whole approved batch exactly as shown on the approval card:
 // every command, the patch blob, and the timeout are carried through, and
@@ -113,33 +115,72 @@ export async function executeConfirmedCommand({ env, user, repo, task, commands,
   const beforeSha = execution.before_sha || execution.beforeSha || null;
   const changedPaths = (Array.isArray(execution.changed_paths) ? execution.changed_paths : Array.isArray(execution.changedPaths) ? execution.changedPaths : []).map(String).filter(Boolean);
   const writePaths = (Array.isArray(fileWrites) ? fileWrites : []).map((w) => w?.path).filter(Boolean);
-  const explicitWriteBatch = source === EXPLICIT_WRITE_BATCH_SOURCE;
-  // Invariant 4: commit state is a server fact. When files landed and
-  // the branch head moved, the report is deterministic — the model
-  // never narrates submission state (it once called a committed file
-  // "untracked / nothing to commit" from a stale git status line).
-  const committedReport = deterministicCommitReport({ branch, beforeSha, afterSha, writePaths, changedPaths, commands: batch, ok: Boolean(execution.ok) });
-  let summarized = !explicitWriteBatch && !committedReport && !deferReport && provider?.complete ? String(await provider.complete([
-    { role: "system", content: "用一两句自然中文向用户说明命令执行结果和判断，必须写清实际执行分支和 commit SHA（有 afterSha 时）。changedPaths 里的文件已经落盘，禁止说它们未跟踪或暂无可提交。不要使用以“命令已完成”开头引出原始输出的模板句式，不要贴原始终端输出或大段日志（完整日志已收进折叠摘要行）。" },
-    { role: "user", content: JSON.stringify({ repo, branch, beforeSha, afterSha, changedPaths, commands: batch, patch_blob_sha: patchBlobSha, ok: Boolean(execution.ok), status: execution.status, error: execution.error || null, outputPreview: output.slice(0, 1200) }) },
+  const landedPaths = [...new Set([...changedPaths, ...writePaths])];
+  const isWriteBatch = Boolean(landedPaths.length || patchBlobSha || source === EXPLICIT_WRITE_BATCH_SOURCE);
+  // Invariant 1/4/7: a landed write is reported deterministically
+  // from server evidence (branch/files/full SHA/readback) on every
+  // path — template, model-approved, deferred report round alike.
+  // The old model-narration path that was merely *asked* to include
+  // the SHA is deleted; it dropped the SHA in the 14:xx retest.
+  let readback = null;
+  if (execution.ok && isWriteBatch) {
+    readback = await readbackLandedWrite({ env, user, repo, task, branch, afterSha, paths: landedPaths, fileWrites, callTool });
+  }
+  const committedReport = execution.ok && isWriteBatch
+    ? buildWriteReport({ branch, files: landedPaths, commitSha: afterSha, readback, commands: batch })
+    : null;
+  let summarized = !committedReport && !deferReport && provider?.complete ? String(await provider.complete([
+    { role: "system", content: "用一两句自然中文向用户说明命令执行结果和判断。不要贴原始终端输出或大段日志（完整日志已收进折叠摘要里），不要提内部工具名。" },
+    { role: "user", content: JSON.stringify({ repo, branch, commands: batch, ok: Boolean(execution.ok), status: execution.status, error: execution.error || null, outputPreview: output.slice(0, 1200) }) },
   ], { timeoutMs: 20000 }).catch(() => "")).trim() : "";
-  if (changedPaths.length && /未跟踪|暂无可提交|没有可提交|nothing to commit/i.test(summarized)) summarized = "";
-  const fallback = explicitWriteBatch
-    ? (execution.ok
-      ? "文件已提交到分支「" + branch + "」：" + (writePaths.join("、") || "（见批准卡）") + (afterSha ? "，commit " + afterSha : "") + "，" + batch.join("、") + " 也跑完了，完整日志收在上面的折叠摘要里。"
-      : "这批没跑成功：" + humanizeToolError(execution.error || execution.status || "unknown_error", { repo }).humanMessage + "（分支「" + branch + "」" + (afterSha ? "，最新 commit " + afterSha : "") + "），详细日志收在上面的折叠摘要里。")
-    : execution.ok
-      ? "命令已经在分支「" + branch + "」跑完了" + (afterSha ? "，最新 commit " + String(afterSha).slice(0, 12) : "") + "，完整日志收在上面的折叠摘要里。"
-      : "这条命令没跑成功：" + humanizeToolError(execution.error || execution.status || "unknown_error", { repo }).humanMessage + "，详细日志收在上面的折叠摘要里。";
+  summarized = humanizeToolNamesInText(summarized);
+  const fallback = execution.ok
+    ? "命令已经在分支「" + branch + "」跑完了" + (isFullSha(afterSha) ? "，最新提交 SHA：" + afterSha : "") + "，完整日志收在上面的折叠摘要里。"
+    : "这条命令没跑成功：" + humanizeToolError(execution.error || execution.status || "unknown_error", { repo }).humanMessage + "（分支「" + branch + "」" + (isFullSha(afterSha) ? "，最新提交 SHA：" + afterSha : "") + "），详细日志收在上面的折叠摘要里。";
   const reply = committedReport || summarized || fallback;
-  return { kind: "chat", status: execution.ok ? 200 : 502, reply: reply + link, patchBlobSha, execution: { ...execution, branch, before_sha: beforeSha, after_sha: afterSha, changed_paths: changedPaths, ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } };
+  return { kind: "chat", status: execution.ok ? 200 : 502, reply: reply + link, patchBlobSha, execution: { ...execution, branch, before_sha: beforeSha, after_sha: afterSha, changed_paths: changedPaths, ...(readback ? { verified: readback.verified, verification: readback.summary, readback } : {}), ...(patchBlobSha ? { patch_blob_sha: patchBlobSha } : {}) } };
 }
 
-export function deterministicCommitReport({ branch, beforeSha, afterSha, writePaths = [], changedPaths = [], commands = [], ok = false } = {}) {
+// Real readback for a landed workspace write: branch head must equal
+// the execution after_sha and every landed file must read back on
+// that branch (content-checked for explicit file writes). Failure
+// is reported as 未通过, never dressed up as success.
+async function readbackLandedWrite({ env, user, repo, task, branch, afterSha, paths, fileWrites, callTool }) {
+  const call = callTool || callGithubMcpTool;
+  const scope = { user, task: { ...task, repo }, repo, authorizedRepos: new Set([repo]) };
+  const parse = (result) => {
+    if (result?.structuredContent && typeof result.structuredContent === "object") return result.structuredContent;
+    const text = result?.content?.find((item) => item?.type === "text")?.text;
+    if (typeof text === "string") { try { return JSON.parse(text); } catch { return { text }; } }
+    return result ?? null;
+  };
+  try {
+    const head = parse(await call(env, "get_branch", { repo, branch }, scope));
+    const headSha = String(head?.commit?.sha || head?.head_sha || "");
+    if (!isFullSha(headSha)) return { verified: false, summary: "回读验证未通过：分支 " + branch + " 未读到完整 head SHA。" };
+    if (isFullSha(afterSha) && headSha !== afterSha) {
+      return { verified: false, summary: "回读验证未通过：分支 " + branch + " 的 head " + headSha + " 与执行结果 " + afterSha + " 不一致。" };
+    }
+    const expected = new Map((Array.isArray(fileWrites) ? fileWrites : []).filter((w) => w?.path).map((w) => [w.path, String(w.content ?? "")]));
+    for (const path of paths.slice(0, 20)) {
+      const file = parse(await call(env, "get_file", { repo, path, branch }, scope));
+      const text = typeof file?.content === "string" ? file.content : (typeof file?.text === "string" ? file.text : "");
+      if (!text && !file?.sha) return { verified: false, summary: "回读验证未通过：分支 " + branch + " 上读不到文件 " + path + "。" };
+      const want = expected.get(path);
+      if (want && !text.includes(want.replace(/\n$/, ""))) {
+        return { verified: false, summary: "回读验证未通过：分支 " + branch + " 上的文件 " + path + " 与写入内容不一致。" };
+      }
+    }
+    return { verified: true, summary: "回读验证通过：分支 " + branch + " 的 head 与提交 SHA 一致" + (paths.length ? "，文件 " + paths.join("、") + " 已确认在该分支上" : "") + "。", headSha };
+  } catch (error) {
+    return { verified: false, summary: "回读验证未通过：" + humanizeToolError(error, { repo }).humanMessage };
+  }
+}
+
+export function deterministicCommitReport({ branch, beforeSha, afterSha, writePaths = [], changedPaths = [], commands = [], ok = false, readback = null } = {}) {
   const paths = [...new Set([...changedPaths, ...writePaths].filter(Boolean))];
   if (!ok || !paths.length || !afterSha || !beforeSha || afterSha === beforeSha) return null;
-  return "文件已提交到分支「" + branch + "」，commit " + afterSha + "。已提交文件：" + paths.join("、") + "。"
-    + (commands.length ? commands.join("、") + " 也跑完了，" : "") + "完整日志收在上面的折叠摘要里。";
+  return buildWriteReport({ branch, files: paths, commitSha: afterSha, readback, commands });
 }
 
 export async function handleConfirmedChatCommand({

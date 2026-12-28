@@ -393,7 +393,7 @@ test("铁律四 commit report is deterministic: landed files are never narrated 
     branch: "code/task-9", beforeSha: "a".repeat(40), afterSha: "b".repeat(40),
     changedPaths: ["docs/a.md"], commands: ["git status"], ok: true,
   });
-  assert.match(report, /文件已提交到分支「code\/task-9」/);
+  assert.match(report, /已提交到分支「code\/task-9」/);
   assert.match(report, new RegExp("b".repeat(40)));
   assert.equal(deterministicCommitReport({
     branch: "code/task-9", beforeSha: "a".repeat(40), afterSha: "a".repeat(40),
@@ -416,7 +416,7 @@ test("铁律四 commit report is deterministic: landed files are never narrated 
     }),
     ensureWriteBranchImpl: async () => {},
   });
-  assert.match(result.reply, /文件已提交到分支「code\/task-9」/);
+  assert.match(result.reply, /已提交到分支「code\/task-9」/);
   assert.doesNotMatch(result.reply, /未跟踪|暂无可提交/);
   assert.equal(modelCalls, 0, "deterministic report skips the narration model");
   assert.equal(result.execution.before_sha, "a".repeat(40));

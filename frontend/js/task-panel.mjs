@@ -107,8 +107,7 @@ export function reduceTaskEvent(state, event) {
   if (!state.frozen) state.turnFinishedAt = Number.isFinite(state.turnFinishedAt) ? Math.max(state.turnFinishedAt, atMs) : atMs;
   if (event.type === "turn.stage") {
     state.stage = data.label || data.stage || null; state.stageBudgetMs = data.budgetMs || null;
-    // Plan line in the timeline (kind=plan): one row per model round.
-    if (eventKind === "plan") upsertStep(state, `plan:${event.seq}`, { toolCallId: "", kind: "thought", eventKind, title: data.label || "模型生成中", status: "completed", startedAt: atMs, finishedAt: atMs });
+    // Plan stage: summary suffix only, no Thought 0ms row.
   }
   else if (event.type === "exec.started") {
     const commands = Array.isArray(data.commands) ? data.commands : [];
@@ -236,10 +235,9 @@ export function reduceTaskEvent(state, event) {
   } else if (event.type === "chat.turn.finished") {
     state.chatTurnState = data.state || state.chatTurnState;
     if (data.state === "awaiting_approval") { state.finishedAt = event.at || new Date().toISOString(); state.turnFinishedAt = atMs; if (!Number.isFinite(state.awaitingSinceMs)) state.awaitingSinceMs = atMs; }
-    else if (["done", "failed", "cancelled"].includes(data.state)) { state.finishedAt = event.at || new Date().toISOString(); finalizeRunningSteps(state, atMs); }
+    else if (["done", "failed", "cancelled"].includes(data.state)) { state.awaitingSinceMs = null; state.finishedAt = event.at || new Date().toISOString(); finalizeRunningSteps(state, atMs); }
   } else if (event.type === "thought") {
-    // No real reasoning duration on the event -> no Thought row at all.
-    if (Number.isFinite(data.durationMs) && data.durationMs > 0) {
+    if (stripAnsi(data.text || "").trim() && Number.isFinite(data.durationMs) && data.durationMs > 0) {
       upsertStep(state, `thought:${call || event.seq}`, { toolCallId: call, kind: "thought", eventKind: "plan", title: stripAnsi(data.text || ""), status: "completed", durationMs: data.durationMs, durationSource: "thought", startedAt: atMs, finishedAt: atMs });
     }
   } else if (event.type === "assistant.delta") {
@@ -283,6 +281,7 @@ export function applyTaskSummary(state, summary = {}) {
   if (summary.status) state.status = summary.status;
   if (Object.hasOwn(summary, "deployStatus")) state.deployStatus = summary.deployStatus || null;
   if (Object.hasOwn(summary, "chatTurnState") || summary.chatTurn) state.chatTurnState = chatTurnStateOf(summary);
+  if (state.chatTurnState && state.chatTurnState !== "awaiting_approval") state.awaitingSinceMs = null;
   const stats = diffStatsOf(summary); if (stats) state.diffStats = stats;
   if (isPanelFinished(state.status, state.deployStatus, state.chatTurnState)) {
     // Only updatedAt / event-set finishedAt is a real completion time;

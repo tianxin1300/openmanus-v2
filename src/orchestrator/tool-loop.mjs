@@ -22,7 +22,7 @@ import { ensureCallIds, foldToolCalls } from "./tool-loop-dedup.mjs";
 import { createDeltaQueue } from "./delta-queue.mjs";
 import { explicitNarration, isSlimReportRound, buildReportMessages, fallbackReplyAfterTools } from "./tool-loop-report.mjs";
 import { humanizeToolError, isProviderError } from "./humanize-error.mjs";
-import { upsertTurnMessage } from "./turn-messages.mjs";
+import { upsertTurnMessage } from "./turn-messages.mjs"; import { finalizeAssistantReply, humanToolLabel } from "./write-report.mjs";
 export { emitThreadEvents };
 export function shouldMountChatTools() { return true; }
 // Persistent step engine: resume carries a previous step's durable state;
@@ -84,7 +84,7 @@ export async function runChatToolLoop({
   const sysPrompt = [
     "你是 OpenManus 工程助手，已挂载 my-github-mcp 工具与 workspace_exec。当前仓库：" + (repo || "未选择") + (boundBranch ? "；分支：" + boundBranch : "；默认分支：main") + "。",
     "先说人话，再干活：动手前用一句话说清打算做什么（例如「我先看一下这个 PR 的状态。」），关键节点插一句进展，干完直接说结果和判断（例如「当前在 main 分支，工作区是干净的。」）。严禁「执行完成」「输出结果是」或以「命令已完成」开头引出原始输出这类模板复述句式，严禁把原始输出/大段日志/ANSI 贴进正文（完整日志收在折叠摘要行里）。生成文档/文件时只用自然语言概述，严禁把整篇文档正文贴进回复（文件以附件卡挂正文下方）。",
-    "规则：1.闲聊/通用问答直接答，不调工具。2.查 PR/分支/文件/Issue/CI 直接调工具取真实数据，勿编造。3.用户明确要求执行某条命令时（如直接发 git branch，或说执行/运行某命令），必须在本轮真实调用 workspace_exec 执行原命令，即使之前执行过、历史里有结果也必须重新执行，严禁凭记忆或历史结果作答；这条优先于 direct 工具偏好。4.非明确命令的只读查询优先用 direct 工具（list_branches/get_branch/list_commits/get_commit/compare_commits/list_directory/get_file_range 等）；direct 覆盖不了（如 git status、grep、测试）才用 workspace_exec 只读命令，无需批准。同一轮模型调用内不要重复发相同只读调用；跨轮重复请求必须重新真实执行。5.写操作/部署/变更命令、以及带 patch_blob_sha 的 workspace_exec，直接调工具触发批准卡片（卡面展示全部命令），未经批准与执行结果勿称已完成。6.写批必须一次 workspace_exec 调用把全部命令放进 commands 数组（例如建目录、写文件、git status 一次给全），严禁拆成多次调用逐条发，严禁在一条命令里用 &&、管道或重定向连接；每条命令是数组里的一个元素。服务端会把同轮拆碎的写调用合并成一张卡，但不要依赖合并。7.写批分支由服务端自动确定（已绑定分支或自动建任务分支，卡面会显示），不要问用户要不要建分支、不要在 main 上写；批准执行后汇报实际分支和 commit SHA。8.仅存在真歧义时简短自然追问，不用菜单话术。",
+    "规则：1.闲聊/通用问答直接答，不调工具。2.查 PR/分支/文件/Issue/CI 直接调工具取真实数据，勿编造。3.用户明确要求执行某条命令时（如直接发 git branch，或说执行/运行某命令），必须在本轮真实调用 workspace_exec 执行原命令，即使之前执行过、历史里有结果也必须重新执行，严禁凭记忆或历史结果作答；这条优先于 direct 工具偏好。4.非明确命令的只读查询优先用 direct 工具（list_branches/get_branch/list_commits/get_commit/compare_commits/list_directory/get_file_range 等）；direct 覆盖不了（如 git status、grep、测试）才用 workspace_exec 只读命令，无需批准。同一轮模型调用内不要重复发相同只读调用；跨轮重复请求必须重新真实执行。5.写操作/部署/变更命令、以及带 patch_blob_sha 的 workspace_exec，直接调工具触发批准卡片（卡面展示全部命令），未经批准与执行结果勿称已完成。6.写批必须一次 workspace_exec 调用把全部命令放进 commands 数组（例如建目录、写文件、git status 一次给全），严禁拆成多次调用逐条发，严禁在一条命令里用 &&、管道或重定向连接；每条命令是数组里的一个元素。服务端会把同轮拆碎的写调用合并成一张卡，但不要依赖合并。7.写批分支由服务端自动确定（已绑定分支或自动建任务分支，卡面会显示），不要问用户要不要建分支、不要在 main 上写；批准执行后的分支、文件、提交 SHA 与回读结果由服务端确定性汇报，你不要自行填写或省略，也不要在正文提内部工具名，用人话表述（如「创建文件」）。8.仅存在真歧义时简短自然追问，不用菜单话术。",
     continuityBlock ? "\n上下文：\n" + continuityBlock : "",
   ].filter(Boolean).join("\n");
   const freshTurn = !resume?.messages?.length;
@@ -312,7 +312,7 @@ export async function runChatToolLoop({
       if (spec.inputSchema?.properties?.repo) normalizedArgs.repo = repo;
       if (spec.access === "write_gated" && writeFragments.length) {
         // One approval gate per round; MCP write returns next round.
-        const humanError = "本轮已有 workspace_exec 写批等待批准，写操作「" + toolName + "」没有执行；请在写批批准后的下一轮再发。";
+        const humanError = "本轮已有写批等待批准，写操作「" + humanToolLabel(toolName) + "」没有执行；请在写批批准后的下一轮再发。";
         await emitThreadEvents(env, targetTask, [
           { type: "tool.call.started", data: { toolCallId: callId, tool: toolName } },
           { type: "tool.call.finished", data: { toolCallId: callId, tool: toolName, ok: false, durationMs: 0, error: humanError, errorCode: "write_batch_pending" } },
@@ -442,7 +442,7 @@ export async function runChatToolLoop({
   timing.totalMs = Date.now() - turnStartedMs;
   if (env.TURN_METRICS) env.TURN_METRICS.timing = timing;
   if (cancelled) {
-    const reply = "任务已停止：Agent 循环与在途工具调用已终止，不再继续执行后续步骤。已有文件改动仍保留在分支中，可从任务面板删除该记录。";
+    const reply = finalizeAssistantReply("任务已停止：Agent 循环与在途工具调用已终止，不再继续执行后续步骤。已有文件改动仍保留在分支中，可从任务面板删除该记录。", messages);
     await emitThreadEvents(env, targetTask, [{ type: "tool.call.finished", data: { toolCallId: "cancel-" + crypto.randomUUID().slice(0, 8), tool: "agent_loop", ok: false, error: "task_cancelled" } }]).catch(() => {});
     await safeAudit(env, targetTask, "task.cancelled", { executedToolCalls: executedCalls.length });
     let saved = null;
@@ -467,6 +467,7 @@ export async function runChatToolLoop({
       ? summarizePrResult(lastPrResult)
       : fallbackReplyAfterTools({ executedCalls, narration });
   }
+  finalReply = finalizeAssistantReply(finalReply, messages); // human labels + deterministic write report
   const nextBoundPr = lastPrResult ? prObjectFromReadback(lastPrResult) : null;
   const saved = await persist({
     reply: finalReply,

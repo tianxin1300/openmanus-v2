@@ -1,4 +1,5 @@
 // Explicit-command narration + slim report-round decisions for the tool loop.
+import { humanToolLabel } from "./write-report.mjs";
 
 // Human one-liner the server streams before running an explicit command, so
 // the user sees intent immediately instead of waiting on a forced model round.
@@ -60,7 +61,7 @@ export function fallbackReplyAfterTools({ executedCalls = [], narration = "" } =
       .map((c) => String(c).trim()).filter(Boolean);
     if (cmds.length) return "`" + cmds.join("`、`") + "`";
     if (call.args?.pr_number) return "PR #" + call.args.pr_number + " 查询";
-    return "`" + String(call.tool || "工具") + "`";
+    return humanToolLabel(call.tool);
   };
   const succeeded = done.filter((call) => call.ok);
   const failed = done.filter((call) => !call.ok);

@@ -34,7 +34,7 @@ export function createApprovalCardElement({ card, onDecision }) {
   const metaParts = [];
   if (card?.repo) metaParts.push(String(card.repo));
   if (card?.branch) metaParts.push(String(card.branch));
-  if (card?.toolName) metaParts.push(String(card.toolName));
+  if (card?.toolName) metaParts.push(humanToolName(card.toolName));
   if (metaParts.length) {
     const meta = document.createElement("div");
     meta.className = "approval-card-meta";
@@ -127,11 +127,13 @@ export function createApprovalCardElement({ card, onDecision }) {
   return el;
 }
 
+const TOOL_HUMAN = { workspace_exec: "执行命令", create_file: "创建文件", update_file: "修改文件", patch_file: "修改文件", batch_patch: "批量修改文件", delete_file: "删除文件", move_file: "移动文件", create_branch: "创建分支", delete_branch: "删除分支", merge_pr: "合并 PR", close_pr: "关闭 PR" };
+export const humanToolName = (name) => TOOL_HUMAN[name] || "写操作";
 export function resolvedApprovalText({ decision, status, commands = [], tool, toolName, branch } = {}) {
   const value = decision || status || "";
   const label = value === "approved" || value === "approve" ? "已批准" : value === "void" ? "已作废" : "已拒绝";
   const count = Array.isArray(commands) ? commands.length : 0;
-  const what = count ? count + " 条命令" : (toolName || tool || "写操作");
+  const what = count ? count + " 条命令" : humanToolName(toolName || tool);
   return label + " · " + what + (branch ? " · 分支 " + branch : "");
 }
 export function createResolvedApprovalLine({ card = null, decision, commands, tool, branch, actionId, turnId } = {}) {
@@ -185,18 +187,25 @@ export function mountResolvedApprovalLines(events, doc = globalThis.document) {
   if (!conv) return [];
   const mounted = [];
   for (const line of resolvedApprovalLinesFromEvents(events)) {
+    let el = null;
     if (line.actionId) {
       const esc = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(String(line.actionId)) : String(line.actionId).replace(/["\\]/g, "\\$&");
-      if (conv.querySelector?.(`.approval-card-resolved-line[data-action-id="${esc}"]`)) continue;
+      el = conv.querySelector?.(`.approval-card-resolved-line[data-action-id="${esc}"]`) || null;
       conv.querySelector?.(`.approval-card[data-action-id="${esc}"]`)?.remove?.();
     }
-    const el = createResolvedApprovalLine(line);
+    // Reposition existing lines too (live=refresh): every resolved
+    // line of the turn sits before the final body, in event seq
+    // order — an interim body rendered between two cards must not
+    // strand the second line after the final reply (14:30 order bug).
+    const isNew = !el;
+    if (isNew) el = createResolvedApprovalLine(line);
+    else { el.textContent = line.text; el.remove?.(); }
     const escTurn = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(line.turnId) : line.turnId.replace(/["\\]/g, "\\$&");
     const resultMsg = line.turnId ? conv.querySelector?.(`.message.assistant[data-turn-id="${escTurn}"]`) : null;
     if (resultMsg && typeof conv.insertBefore === "function") conv.insertBefore(el, resultMsg);
     else if (resultMsg?.before) resultMsg.before(el);
     else conv.append(el);
-    mounted.push(el);
+    if (isNew) mounted.push(el);
   }
   return mounted;
 }
@@ -208,6 +217,11 @@ export function createApprovalDecisionHandler({ card, taskId, targetRepo, api, w
   return async ({ approvalCard, decision, cardEl, badgeEl, actionsEl }) => {
     if (!taskId || !targetRepo || !approvalCard.actionId) throw new Error("这张审批卡缺少任务信息，没法提交；请刷新对话后重试。");
     const turnId = getTurnId?.() || "";
+    // Capture the subscription watermark BEFORE the decision POST:
+    // the follow-up waiter must only settle on finished events after
+    // this decision, never the replayed awaiting_approval park.
+    const afterSeq = workSummary.lastSeq?.(taskId) || 0;
+    const notBeforeMs = Date.now();
     if (decision === "approve") workSummary.resumeApproval(taskId, { repo: targetRepo, turnId, toolCallIds: approvalCard.toolCallIds || [], commands: approvalCard.commands || [] });
     let res;
     try { res = await api.approvalDecision(taskId, targetRepo, { actionId: approvalCard.actionId, decision }); }
@@ -238,7 +252,7 @@ export function createApprovalDecisionHandler({ card, taskId, targetRepo, api, w
     if (res.task) workSummary.track(res.task, { resubscribe: true });
     let final = res;
     if ((res.resumed || res.chatTurnState) && typeof api.waitChatTurn === "function") {
-      final = { ...res, ...(await api.waitChatTurn({ repo: targetRepo, threadId: taskId, turnId: res.turnId || turnId, task: res.task || null, onStreamEvent: (event) => workSummary.event?.(taskId, event) })) };
+      final = { ...res, ...(await api.waitChatTurn({ repo: targetRepo, threadId: taskId, turnId: res.turnId || turnId, task: res.task || null, afterSeq, notBeforeMs, onStreamEvent: (event) => workSummary.event?.(taskId, event) })) };
       if (!isCurrent()) return;
       if (final.task) workSummary.track(final.task, { resubscribe: true });
     }

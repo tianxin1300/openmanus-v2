@@ -16,7 +16,7 @@ import { actor } from "./principal.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
 import { json } from "../shared/http.mjs";
 import { upsertTurnMessage } from "./turn-messages.mjs";
-import { verifyApprovalBinding } from "./approval-binding.mjs";
+import { verifyApprovalBinding } from "./approval-binding.mjs"; import { humanizeToolNamesInText } from "./write-report.mjs";
 
 const ACTIVE_TASK_STATES = new Set(["RECEIVED", "CONTEXT_BOUND", "PLANNED", "AUTHORIZED", "ASSIGNED", "EXECUTING", "VERIFYING"]);
 
@@ -149,7 +149,7 @@ async function resolveCommandPending({ env, user, repo, task, message, progress,
     } catch (error) {
       explanation = humanizeToolError(error, { repo }).humanMessage;
     }
-    const reply = String(explanation || "").trim() + "\n\n" + formatProgress(progress);
+    const reply = humanizeToolNamesInText(String(explanation || "").trim()) + "\n\n" + formatProgress(progress);
     const next = await updateTaskRecord(env, task, null, { messages: appendTurn(task, turnId, message, reply), lastTurnId: turnId }).catch(() => task);
     return json({ kind: "running_chat", taskId: task.taskId, status: task.status, task: next, turnId, progress, pendingAction: task.pendingAction, reply });
   }
@@ -197,7 +197,7 @@ async function resolveCommandPending({ env, user, repo, task, message, progress,
   const resume = willResumeAfterApproval(task, null);
   const reply = resume ? executionResult.reply : executionResult.reply + "\n\n" + formatProgress(progress);
   const exec = executionResult.execution || {};
-  const next = await updateTaskRecord(env, task, null, { pendingAction: null, messages: appendTurn(task, turnId, message, resume ? null : reply), lastTurnId: turnId, ...chatTurnDecisionPatch(task, { decision: "approved", reply: executionResult.reply, ok: executionResult.status < 400, branch: exec.branch || task.branch || null, afterSha: exec.after_sha || null, changedPaths: exec.changed_paths || [], toolCallIds: task.pendingAction.knownParams?.toolCallIds || [toolCallId].filter(Boolean), result: { ok: executionResult.status < 400, decision: "approved", branch: exec.branch || task.branch || null, after_sha: exec.after_sha || null, changed_paths: exec.changed_paths || [], commands, message: executionResult.reply } }) });
+  const next = await updateTaskRecord(env, task, null, { pendingAction: null, messages: appendTurn(task, turnId, message, resume ? null : reply), lastTurnId: turnId, ...chatTurnDecisionPatch(task, { decision: "approved", reply: executionResult.reply, ok: executionResult.status < 400, branch: exec.branch || task.branch || null, afterSha: exec.after_sha || null, changedPaths: exec.changed_paths?.length ? exec.changed_paths : (task.pendingAction.knownParams?.fileWrites || []).map((w) => w.path).filter(Boolean), toolCallIds: task.pendingAction.knownParams?.toolCallIds || [toolCallId].filter(Boolean), result: { ok: executionResult.status < 400, decision: "approved", branch: exec.branch || task.branch || null, after_sha: exec.after_sha || null, changed_paths: exec.changed_paths?.length ? exec.changed_paths : (task.pendingAction.knownParams?.fileWrites || []).map((w) => w.path).filter(Boolean), verified: exec.verified === true, verification: exec.verification || "", commands, message: executionResult.reply } }) });
   const fields = await afterApprovalDecision(env, next, { reply, deps: { provider, executeWorkspace, callTool } });
   await emitApprovalResolved(env, next, turnId, { actionId: task.pendingAction.actionId, toolCallId, decision: "approved", branch: executionResult.execution?.branch || task.branch || task.boundBranch || null, commands });
   if (fields.resumed) return decisionResponse({ next, fields, progress, reply });
@@ -334,9 +334,9 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
       ...historyMsgs,
       { role: "user", content: message },
     ];
-    const reply = typeof provider?.completeDetailed === "function"
+    const reply = humanizeToolNamesInText(typeof provider?.completeDetailed === "function"
       ? (await provider.completeDetailed(msgs, { timeoutMs: 30000, jsonMode: false, onToken: deltaQueue.onToken(0) })).text
-      : await provider.complete(msgs);
+      : await provider.complete(msgs));
     await deltaQueue.flush();
     const modelUsed = provider?.lastUsed || (provider ? { provider: provider.provider, model: provider.model } : null);
     const chatTurn = {

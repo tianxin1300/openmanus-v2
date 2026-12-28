@@ -27,6 +27,7 @@ import { getProvider } from "../providers/index.mjs";
 import { probeSummary } from "../providers/model-probe.mjs";
 import { batchTouchesInstructionFiles, verifyApprovalBinding } from "./approval-binding.mjs";
 import { runChatToolLoop } from "./tool-loop.mjs";
+import { humanizeToolNamesInText } from "./write-report.mjs";
 import { startPersistentLoopCheck, finishPersistentLoopCheck, runLongTaskReadCheck, runBranchWriteChainCheck, runApprovalTerminalCheck } from "./self-check-loop.mjs";
 
 export const SELF_CHECK_PATH = "/api/internal/self-check/write-loop";
@@ -257,6 +258,8 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
   record("mcp_branch_write_chain", chainCheck.ok, chainCheck);
   const terminalCheck = await runApprovalTerminalCheck();
   record("approval_terminal_timer_waiting", terminalCheck.ok, terminalCheck);
+  record("single_file_create_one_batch_one_card", terminalCheck.singleFileCreateOneBatch === true, { singleFileCreateOneBatch: terminalCheck.singleFileCreateOneBatch ?? null });
+  record("workspace_exec_git_branch_write_unreachable", terminalCheck.gitWriteBlocked === true, { gitWriteBlocked: terminalCheck.gitWriteBlocked ?? null });
   const loopCheck = options.persistentLoopImpl
     ? await options.persistentLoopImpl({ env, user, repo, trigger, branch, path })
     : await startPersistentLoopCheck({ env, user, repo, trigger, branch, path, callTool: baseCallTool });
@@ -292,6 +295,26 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
     changed_paths: execution?.changed_paths || [],
   });
 
+  // 14:xx retest defects: final write report must carry branch /
+  // file / full SHA / readback deterministically, and the body must
+  // not expose bare tool names.
+  const reportFile = execution?.changed_paths?.[0] || modelCard?.fileWrites?.[0]?.path || path;
+  record("write_report_four_elements", Boolean(result?.reply
+    && result.reply.includes(branch) && result.reply.includes(reportFile)
+    && execution?.after_sha && result.reply.includes(execution.after_sha)
+    && /回读结果：通过/.test(result.reply)), {
+    branch, file: reportFile, after_sha: execution?.after_sha || null,
+    verified: execution?.verified ?? null, verification: execution?.verification || null,
+    reply: String(result?.reply || "").slice(0, 400),
+  });
+  const humanizedSample = humanizeToolNamesInText("我用 create_file 建好，workspace_exec 也跑完了；代码 `create_file` 与路径 docs/create_file.md 和引用「create_file」保留。");
+  record("body_no_bare_tool_names", Boolean(result?.reply
+    && humanizeToolNamesInText(result.reply) === result.reply
+    && humanizedSample.includes("创建文件") && humanizedSample.includes("执行命令")
+    && humanizedSample.includes("docs/create_file.md") && humanizedSample.includes("「create_file」")), {
+    sample: humanizedSample,
+  });
+
   // Verify the Runner commit landed on the throwaway branch, then clean
   // the branch up and verify absence. Cleanup runs even on failure.
   const probeScope = { authorizedRepos: new Set([repo]) };
@@ -307,6 +330,7 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
     ? await loopCheck.finish({ execution, reply: result?.reply || null })
     : await finishPersistentLoopCheck(loopCheck, { env, user, repo, execution, reply: result?.reply || null });
   record("persistent_loop_enqueue_step_card_approve_persist", loopResult.ok, loopResult);
+  record("terminal_event_reaches_subscriber", loopResult.terminalEventArrived === true, { terminalSeq: loopResult.terminalSeq ?? null, terminalTurnId: loopResult.terminalTurnId ?? null, subscriberWatermark: loopResult.subscriberWatermark ?? null });
   // 11:33 long-task segment: same sentence shape through real
   // enqueue -> step -> multi-round tools -> summary (see loop file).
   const longTask = options.longTaskImpl

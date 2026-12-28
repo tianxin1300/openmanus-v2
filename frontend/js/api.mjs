@@ -168,10 +168,13 @@ export function chatTurnFinishedResult(queued, data, task) {
     routeLane: "task", task: task || queued?.task || null,
   };
 }
-function finishedDataFromTask(task, turnId) {
+function finishedDataFromTask(task, turnId, notBeforeMs = 0) {
   const turn = task?.chatTurn;
   if (!turn || (turnId && turn.turnId !== turnId)) return null;
   if (isChatTurnActiveState(turn.state)) return null;
+  // Approval follow-up: a snapshot from before the decision (the old
+  // awaiting_approval park) is not this wait's terminal state.
+  if (notBeforeMs && Date.parse(turn.updatedAt || task.updatedAt || "") < notBeforeMs) return null;
   return {
     turnId: turn.turnId, state: turn.state, reply: turn.reply || "",
     approvalCard: turn.pendingAction?.approvalCard || task.pendingAction?.approvalCard || null,
@@ -186,7 +189,7 @@ function finishedDataFromTask(task, turnId) {
 // Waits for one queued turn's terminal event. EventSource drops get a
 // visible warning plus automatic reconnect from the last applied seq;
 // polling the task record is the fallback that cannot lose the finish.
-export function createChatTurnWaiter({ repo, threadId, turnId, afterSeq = 0, onStreamEvent, onStreamWarning, pollMs = 1500, fetchTask, EventSourceImpl, maxReconnects = 8, reconnectBaseMs = 1000, setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout } = {}) {
+export function createChatTurnWaiter({ repo, threadId, turnId, afterSeq = 0, notBeforeMs = 0, onStreamEvent, onStreamWarning, pollMs = 1500, fetchTask, EventSourceImpl, maxReconnects = 8, reconnectBaseMs = 1000, setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout } = {}) {
   let source = null, lastSeq = Number.isSafeInteger(afterSeq) && afterSeq > 0 ? afterSeq : 0;
   let reconnects = 0, gapAt = null, streamEnded = false;
   // A text approval resumes the ORIGINAL turn under a new message
@@ -220,7 +223,13 @@ export function createChatTurnWaiter({ repo, threadId, turnId, afterSeq = 0, onS
           lastSeq = Math.max(lastSeq, event.seq);
         }
         onStreamEvent?.(event);
-        if (event.type === "chat.turn.finished" && (!expectedTurnId || event.data?.turnId === expectedTurnId)) settle(event.data);
+        // Ignore finished events from before this wait began (14:30
+        // 隔时批准: replaying from seq 0 settled on the OLD
+        // awaiting_approval finished, so the real terminal body never
+        // arrived live and only a refresh showed it).
+        const staleFinished = (Number.isSafeInteger(afterSeq) && afterSeq > 0 && event.seq <= afterSeq)
+          || (notBeforeMs && Date.parse(event.at || "") < notBeforeMs);
+        if (!staleFinished && event.type === "chat.turn.finished" && (!expectedTurnId || event.data?.turnId === expectedTurnId)) settle(event.data);
       } catch {}
     });
     // Stream end before this turn settled is NOT terminal (12:25: the
@@ -267,7 +276,7 @@ export function createChatTurnWaiter({ repo, threadId, turnId, afterSeq = 0, onS
         await new Promise((r) => { const t = setTimeout(r, pollMs); t?.unref?.(); });
         if (!polling || settled) break;
         const task = await loadTask(pollId).catch(() => null);
-        const data = finishedDataFromTask(task, queued?.turnId || turnId);
+        const data = finishedDataFromTask(task, queued?.turnId || turnId, notBeforeMs);
         if (data) { settle(data); break; }
       }
     })();
@@ -296,10 +305,10 @@ export async function resumeActiveChatTurn({ task, repo, afterSeq = 0, onStreamE
 // Approval decision follow-up (segment 2): keep the subscription
 // open until this turn's chat.turn.finished, then render the final
 // reply. A settled explicit turn settles from its snapshot at once.
-export async function waitChatTurn({ repo, threadId, turnId, task = null, afterSeq = 0, onStreamEvent, onStreamWarning, pollMs } = {}) {
-  const settled = finishedDataFromTask(task, turnId);
+export async function waitChatTurn({ repo, threadId, turnId, task = null, afterSeq = 0, notBeforeMs = 0, onStreamEvent, onStreamWarning, pollMs } = {}) {
+  const settled = finishedDataFromTask(task, turnId, notBeforeMs);
   if (settled) return chatTurnFinishedResult({ threadId, taskId: threadId, turnId, task }, settled, task);
-  const waiter = createChatTurnWaiter({ repo, threadId, turnId, afterSeq, onStreamEvent, onStreamWarning, pollMs });
+  const waiter = createChatTurnWaiter({ repo, threadId, turnId, afterSeq, notBeforeMs, onStreamEvent, onStreamWarning, pollMs });
   waiter.open();
   try {
     return await waiter.wait({ kind: "queued_task", threadId, taskId: threadId, turnId, task });

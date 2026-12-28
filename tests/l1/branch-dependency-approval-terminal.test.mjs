@@ -87,7 +87,7 @@ test("铁律二 approved batch_patch ensures branch serially first, writes, read
   assert.equal(ensuredBranch, "code/task-aa6bc754a07e");
   assert.deepEqual(order, ["ensure", "batch_patch", "get_branch"]);
   assert.equal(body.verified, true);
-  assert.match(body.reply, /回读验证通过/);
+  assert.match(body.reply, /回读结果：通过/);
 });
 
 test("铁律四/七 MCP error shape and missing readback never report 已执行; copy has no raw code or 重新发送整批", async () => {
@@ -129,7 +129,7 @@ test("卡终态 resolved events collapse to one line per action, refresh-stable"
     { seq: 3, type: "tool.approval.resolved", data: { actionId: "pa-1", decision: "approved", tool: "batch_patch", branch: "code/task-x", turnId: "t1" } },
   ]);
   assert.equal(lines.length, 1);
-  assert.match(lines[0].text, /^已批准 · batch_patch · 分支 code\/task-x$/);
+  assert.match(lines[0].text, /^已批准 · 批量修改文件 · 分支 code\/task-x$/);
 });
 
 test("计时口径 approval wait never counts as work, live or replayed", () => {

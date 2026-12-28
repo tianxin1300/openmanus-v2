@@ -77,9 +77,9 @@ test("self-check runs approved-write path, records segments, cleans branch", asy
     }
     return {
       status: 200,
-      reply: "done",
+      reply: "已提交到分支「" + input.branch + "」。文件：" + input.fileWrites[0].path + "。提交 SHA：" + "b".repeat(40) + "。回读结果：通过。",
       patchBlobSha: "a".repeat(40),
-      execution: { ok: true, branch: input.branch, after_sha: "b".repeat(40), run_id: 123, run_url: "https://example.invalid/run/123", changed_paths: [input.fileWrites[0].path] },
+      execution: { ok: true, branch: input.branch, after_sha: "b".repeat(40), run_id: 123, run_url: "https://example.invalid/run/123", changed_paths: [input.fileWrites[0].path], verified: true, verification: "回读验证通过" },
     };
   };
   const callTool = (() => {
@@ -117,9 +117,9 @@ test("self-check runs approved-write path, records segments, cleans branch", asy
     "create_task_record", "explicit_template_parse", "approval_card_generation",
     "approval_card_preview_hash", "approval_binding_tamper_rejected", "instruction_file_forces_approval", "placeholder_branch_rejected", "single_file_write_rejected_regroup", "approval_card_preview_fields", "stop_voids_pending_approval", "old_conversation_model_write_batch",
     "model_tool_call_generation",
-    "mcp_branch_write_chain", "approval_terminal_timer_waiting",
+    "mcp_branch_write_chain", "approval_terminal_timer_waiting", "single_file_create_one_batch_one_card", "workspace_exec_git_branch_write_unreachable",
     "blob_upload_start", "blob_upload_append", "blob_upload_finalize",
-    "execute_confirmed_command", "verify_branch_head", "persistent_loop_enqueue_step_card_approve_persist", "long_task_read_docs_summary", "cleanup_delete_branch",
+    "execute_confirmed_command", "write_report_four_elements", "body_no_bare_tool_names", "verify_branch_head", "persistent_loop_enqueue_step_card_approve_persist", "terminal_event_reaches_subscriber", "long_task_read_docs_summary", "cleanup_delete_branch",
     "audit_record_retained",
   ]);
   const cardSeg = body.segments.find((s) => s.segment === "approval_card_generation");

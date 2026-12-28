@@ -64,6 +64,12 @@ export function hasWriteBatchIntent(message) {
   const raw = String(message || "");
   if (/写批/.test(raw)) return true;
   const writesFile = /(?:创建|新建|写入|写|修改|更新|编辑)(?:一个|个)?文件|create\s+(?:a\s+)?file|(?:创建|新建|写入|修改)\s+`?[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]+/i.test(raw);
+  // Single-file CREATE alone is one write batch (2026-12-28 14:30
+  // retest: batch_patch card failed on the missing file, then a
+  // create_file card followed — two cards for one new file). Hiding
+  // single-file tools forces one workspace_exec fileWrites card.
+  const createsFile = /(?:创建|新建)(?:一个|个)?文件|create\s+(?:a\s+)?file|(?:创建|新建)(?:一个|个)?\s*`?[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]+/i.test(raw);
+  if (createsFile) return true;
   const runsCommand = /git\s+(?:status|diff|branch)\b|然后\s*(?:执行|运行|跑)|workspace_exec|跑一下|执行一下/i.test(raw);
   if (writesFile && runsCommand) return true;
   // Branch + file write in one instruction is one dependent batch

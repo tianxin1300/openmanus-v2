@@ -211,16 +211,18 @@ test("approval uploads the patch blob via the signed channel, executes the whole
       if (name === "blob_upload_start") return mcpResult({ upload_id: "blob-upload-1" });
       if (name === "blob_upload_append") return mcpResult({ received_size: args.chunk.length });
       if (name === "blob_upload_finalize") return mcpResult({ upload_id: args.upload_id, sha: PATCH_SHA, size_bytes: 1, idempotent: false });
+      if (name === "get_branch") return mcpResult({ name: args.branch, commit: { sha: SHA } });
+      if (name === "get_file") return mcpResult({ path: args.path, content: "exec loop probe 2026-12-27\n", sha: PATCH_SHA });
       throw new Error("unexpected_tool:" + name);
     },
     executeWorkspace: async (input) => { executed.push(input); return { ok: true, status: "completed", logs: ["done"], after_sha: SHA, run_url: "https://example.test/run/1" }; },
   });
   const decidedBody = await decided.json();
   assert.equal(counter.calls, 0, "model call count stays 0 through approval, execution and report");
-  assert.deepEqual(blobCalls.map((c) => c.name), ["blob_upload_start", "blob_upload_append", "blob_upload_finalize"], "signed blob channel sequence");
+  assert.deepEqual(blobCalls.map((c) => c.name), ["blob_upload_start", "blob_upload_append", "blob_upload_finalize", "get_branch", "get_file"], "signed blob channel then readback sequence");
   assert.equal(blobCalls[0].args.purpose, "patch");
   assert.equal(blobCalls[0].args.repo, REPO);
-  for (const call of blobCalls) {
+  for (const call of blobCalls.slice(0, 3)) {
     assert.equal(call.scope.user.userId, USER.userId);
     assert.equal(call.scope.repo, REPO);
     assert.equal(call.scope.task.repo, REPO);

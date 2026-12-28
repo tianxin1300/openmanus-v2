@@ -354,7 +354,7 @@ test("Devin action labels map by tool name and thought never fabricates a durati
   const state = createTaskState({ taskId: "t-thought", repo: "o/r", status: "EXECUTING" });
   reduceTaskEvent(state, { seq: 1, type: "thought", data: { text: "thinking" } });
   assert.equal(state.steps.length, 0, "thought without durationMs creates no row");
-  reduceTaskEvent(state, { seq: 2, type: "thought", data: { durationMs: 1000 } });
+  reduceTaskEvent(state, { seq: 2, type: "thought", data: { text: "thinking", durationMs: 1000 } });
   assert.equal(formatActionLabel(state.steps[0]), "Thought for 1s");
   reduceTaskEvent(state, { seq: 3, type: "tool.call.started", data: { toolCallId: "tc-dir", tool: "list_directory", args: JSON.stringify({ path: "frontend/js" }) } });
   assert.equal(formatActionLabel(state.steps.find((s) => s.key === "tool:tc-dir")), "Read frontend/js");
