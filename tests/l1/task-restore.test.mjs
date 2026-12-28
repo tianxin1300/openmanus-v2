@@ -144,8 +144,8 @@ test("notifyTaskTransition renders DELIVERED without mergeSha, BLOCKED, TIMED_OU
   notifyTaskTransition({ task: { taskId: "p1", status: "PARTIALLY_DELIVERED", summary: "partial output" }, notifiedStates: notified, addMessage });
   assert.equal(out.length, 4);
   assert.match(out[0].text, /已完成/);
-  assert.match(out[1].text, /已阻塞.*approval missing/);
-  assert.match(out[2].text, /已超时.*budget exceeded/);
+  assert.match(out[1].text, /已阻塞：等待解除阻塞/);
+  assert.match(out[2].text, /已超时：超出执行时限/);
   assert.match(out[3].text, /(部分交付|Partially delivered).*partial output/);
 });
 

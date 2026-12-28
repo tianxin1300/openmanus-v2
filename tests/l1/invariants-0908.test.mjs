@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { parseExplicitExecIntent, parseCommandFileWrite, validateModelFileWrites, hasWriteBatchIntent } from "../../src/orchestrator/explicit-exec-intent.mjs";
 import { extractEchoFileWrites } from "../../src/orchestrator/write-batch.mjs";
 import { buildNewFilePatch } from "../../src/orchestrator/explicit-write-batch.mjs";
-import { turnBudget, budgetExceededReply, TURN_STAGE_LABELS } from "../../src/orchestrator/turn-budget.mjs";
+import { taskBudget, budgetExceeded, budgetExceededReply, TURN_STAGE_LABELS } from "../../src/orchestrator/task-budget.mjs";
 import { humanizeTransportError } from "../../frontend/js/api.mjs";
 import { buildTerminalToolSpec } from "../../src/tools/mcp-catalog.mjs";
 
@@ -66,12 +66,15 @@ test("铁律四/七 transport failures humanized with classification and retry s
   assert.equal(timeout.code, "transport_timeout");
 });
 
-test("铁律四/七 turn budget bounded with stage labels and human failure", () => {
-  assert.equal(turnBudget({}), 55000);
-  assert.equal(turnBudget({ TURN_BUDGET_MS: "1000" }), 55000, "out-of-range falls back");
+test("铁律四/七 task budget bounded with stage labels and human failure", () => {
+  assert.deepEqual(taskBudget({}), { maxRounds: 12, maxDurationMs: 900000, maxToolCalls: 40 });
+  assert.equal(taskBudget({ CHAT_TURN_MAX_ROUNDS: "0" }).maxRounds, 12, "invalid falls back");
   assert.deepEqual(Object.values(TURN_STAGE_LABELS), ["模型生成中", "校验中", "等待批准"]);
-  const reply = budgetExceededReply(74000, 55000);
-  assert.match(reply, /74 秒/);
-  assert.match(reply, /没有执行任何写操作/);
-  assert.match(reply, /重试/);
+  const check = budgetExceeded(
+    { round: 12, executedCalls: [], budgetActiveMs: 0, budgetSegmentStartedAt: null, steps: [{}, {}] },
+    taskBudget({}));
+  const reply = budgetExceededReply(check);
+  assert.match(reply, /模型轮次已达上限/);
+  assert.match(reply, /已完成 2 步/);
+  assert.match(reply, /从失败步重试/);
 });
