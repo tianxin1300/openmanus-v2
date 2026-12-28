@@ -9,7 +9,7 @@ import { executeWorkspaceTool } from "../workspace/executor.mjs";
 import { authorize } from "./principal.mjs";
 import { buildPendingAction } from "./pending-action.mjs";
 import { batchHasDeploymentCommand, commandBatchNeedsImpactConfirmation, isDeploymentCommand } from "./command-confirmation.mjs";
-import { hasWriteBatchIntent, parseExplicitExecIntent, parseCommandFileWrite, SINGLE_FILE_WRITE_TOOLS, validateModelFileWrites } from "./explicit-exec-intent.mjs";
+import { hasWriteBatchIntent, parseExplicitExecIntent, parseCommandFileWrite, SINGLE_FILE_WRITE_TOOLS, SERVER_BRANCH_TOOLS, validateModelFileWrites } from "./explicit-exec-intent.mjs";
 import { taskBudget, budgetExceeded, budgetExceededReply, emitTurnStage } from "./task-budget.mjs";
 import { isTaskLikeMessage } from "../providers/index.mjs";
 import { explicitFileAlreadyExists } from "./explicit-write-batch.mjs";
@@ -75,8 +75,8 @@ export async function runChatToolLoop({
   const writeBatchIntent = hasWriteBatchIntent(explicitMessage || message);
   const taskIntent = Boolean(explicitExec || writeBatchIntent || isTaskLikeMessage(explicitMessage || message)
     || (boundBranch && boundBranch !== "main") || boundPayload?.boundPr);
-  const visibleTools = !taskIntent ? []
-    : writeBatchIntent ? allTools.filter((t) => !SINGLE_FILE_WRITE_TOOLS.has(t.name)) : allTools;
+  // create_branch never model-visible: branch is a server fact, server-created pre-write (13:13 split).
+  const visibleTools = !taskIntent ? [] : allTools.filter((t) => !SERVER_BRANCH_TOOLS.has(t.name) && (!writeBatchIntent || !SINGLE_FILE_WRITE_TOOLS.has(t.name)));
   const toolMap = new Map(mounted.toolMap);
   toolMap.set("workspace_exec", allTools[allTools.length - 1]);
   const mountDiagnostics = mounted.diagnostics || { advertisedCount: mounted.tools.length, mountedCount: mounted.tools.length, duplicateTools: [], filteredTools: [], missingRequired: [] };

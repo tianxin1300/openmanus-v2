@@ -220,7 +220,7 @@ export function normalizePrArgs(toolName, args = {}, defaultRepo = "") {
   return clean;
 }
 
-export async function verifyMcpWriteReadback({ env, toolName, args, scope, callTool = callGithubMcpTool }) {
+export async function verifyMcpWriteReadback({ env, toolName, args, scope, callTool = callGithubMcpTool, execResult = null }) {
   const repo = String(args?.repo || "");
   if (toolName === "close_pr") {
     const prNumber = Number(args?.pr_number ?? args?.pull_number ?? 0);
@@ -250,6 +250,41 @@ export async function verifyMcpWriteReadback({ env, toolName, args, scope, callT
       summary: merged
         ? "回读验证通过：PR #" + prNumber + " 已合并（" + String(readback?.merge_commit_sha || "").slice(0, 8) + "）。"
         : "回读验证未通过：PR #" + prNumber + " 仍未处于 merged 状态。",
+    };
+  }
+  // Branch/file writes read back before anyone may say 已执行
+  // (13:13 retest: create_branch/batch_patch had no readback at all,
+  // so a write to a nonexistent branch still rendered 已批准已执行).
+  if (toolName === "create_branch" || toolName === "batch_patch") {
+    const branch = String(args?.branch || "");
+    const readback = parseMcpToolObject(await callTool(env, "get_branch", { repo, branch }, scope));
+    const headSha = String(readback?.commit?.sha || "");
+    const execObj = parseMcpToolObject(execResult);
+    const expectedSha = String(execObj?.commit_sha || execObj?.head_sha || "");
+    const verified = /^[0-9a-f]{40}$/i.test(headSha) && (!expectedSha || headSha === expectedSha);
+    return {
+      verified, verifyTool: "get_branch", verifyArgs: { repo, branch }, data: readback,
+      summary: verified
+        ? "回读验证通过：分支 " + branch + " 已存在，最新 commit " + headSha.slice(0, 12) + "。"
+        : "回读验证未通过：分支 " + branch + " 的最新 commit 与执行结果不一致（回读 " + (headSha ? headSha.slice(0, 12) : "无") + "）。",
+    };
+  }
+  if (["create_file", "update_file", "patch_file", "move_file"].includes(toolName)) {
+    const branch = String(args?.branch || "main");
+    const path = String(toolName === "move_file" ? (args?.to_path || "") : (args?.path || ""));
+    const raw = await callTool(env, "get_file", { repo, path, branch }, scope);
+    const readback = parseMcpToolObject(raw);
+    const text = typeof readback?.content === "string" ? readback.content
+      : (raw?.content?.find((item) => item?.type === "text")?.text || "");
+    const expected = toolName === "patch_file"
+      ? [args?.replace].flat().filter((v) => typeof v === "string" && v)
+      : (typeof args?.content === "string" && args.content ? [args.content] : []);
+    const verified = Boolean(text) && expected.every((chunk) => text.includes(chunk.replace(/\n$/, "")) || text.replace(/\n$/, "") === chunk.replace(/\n$/, ""));
+    return {
+      verified, verifyTool: "get_file", verifyArgs: { repo, path, branch }, data: readback,
+      summary: verified
+        ? "回读验证通过：分支 " + branch + " 上的文件 " + path + " 已是写入后的内容。"
+        : "回读验证未通过：分支 " + branch + " 上的文件 " + path + " 与写入内容不一致。",
     };
   }
   if (toolName === "delete_branch") {
@@ -346,7 +381,9 @@ export function assertWriteCompletionEvidence({ toolName, execResult, verificati
   if (!execResult || execResult.isError) {
     return { ok: false, reason: "write_execution_missing_or_failed:" + toolName };
   }
-  if (HIGH_IMPACT_WRITE_TOOLS.has(toolName) && !verification?.verified) {
+  const readbackRequired = HIGH_IMPACT_WRITE_TOOLS.has(toolName)
+    || ["create_branch", "create_file", "update_file", "patch_file", "batch_patch", "move_file"].includes(toolName);
+  if (readbackRequired && !verification?.verified) {
     return { ok: false, reason: "write_readback_verification_failed:" + toolName };
   }
   return { ok: true };
