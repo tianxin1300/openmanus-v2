@@ -10,7 +10,7 @@ import { commandBatchNeedsImpactConfirmation, isCommandExplainIntent, isCommandE
 import { executeConfirmedCommand } from "./command-execution.mjs";
 import { inferApprovalDecision } from "./running-semantic-router.mjs";
 import { executeApprovedMcpWrite, emitThreadEvents } from "./tool-loop.mjs";
-import { buildChatTurn, chatTurnDecisionPatch, enqueueChatTurn, isTaskIntentMessage } from "./chat-loop-runner.mjs";
+import { afterApprovalDecision, buildChatTurn, chatTurnDecisionPatch, enqueueChatTurn, isTaskIntentMessage, willResumeAfterApproval } from "./chat-loop-runner.mjs";
 import { createDeltaQueue } from "./delta-queue.mjs";
 import { actor } from "./principal.mjs";
 import { humanizeToolError } from "./humanize-error.mjs";
@@ -124,6 +124,16 @@ async function emitApprovalResolved(env, task, turnId, { actionId = null, toolCa
   await emitThreadEvents(env, task, [{ type: "tool.approval.resolved", data: { turnId: turnId || task.chatTurn?.turnId || null, actionId, toolCallId, decision, branch, commands, tool } }]).catch(() => {});
 }
 
+// Segment 2: a resumed model turn answers 202 queued_task so the
+// existing frontend waiter collects chat.turn.finished for the
+// original turnId; a settled turn answers its final reply inline.
+function decisionResponse({ next, fields, progress, reply, route = "approval", status = 200 }) {
+  if (fields?.resumed) {
+    return json({ kind: "queued_task", threadId: next.taskId, taskId: next.taskId, turnId: fields.turnId, task: next, status: next.status, threadStatus: next.status, progress, route, resumed: true, chatTurnState: fields.chatTurnState }, 202);
+  }
+  return json({ kind: "running_chat", taskId: next.taskId, status: next.status, route, task: next, turnId: fields?.turnId || null, progress, pendingAction: null, pendingActionCleared: true, reply, ...(fields || {}) }, status);
+}
+
 async function resolveCommandPending({ env, user, repo, task, message, progress, provider, executeWorkspace, callTool, turnId = null }) {
   const commands = (Array.isArray(task.pendingAction.knownParams?.commands) && task.pendingAction.knownParams.commands.length
     ? task.pendingAction.knownParams.commands
@@ -160,9 +170,11 @@ async function resolveCommandPending({ env, user, repo, task, message, progress,
   });
   if (!bindingCheck.ok) {
     const reply = "批准的内容和现在要执行的不一致（" + bindingCheck.reasons.join("；") + "），整批已拒绝、没有执行任何命令。请重新发起写批，核对新审批卡后再批准。";
-    const next = await updateTaskRecord(env, task, null, { pendingAction: null, messages: appendTurn(task, turnId, message, reply), lastTurnId: turnId, ...chatTurnDecisionPatch(task, reply, null) });
+    const resume = willResumeAfterApproval(task, null);
+    const next = await updateTaskRecord(env, task, null, { pendingAction: null, messages: appendTurn(task, turnId, message, resume ? null : reply), lastTurnId: turnId, ...chatTurnDecisionPatch(task, { decision: "void", reply, toolCallIds: task.pendingAction.knownParams?.toolCallIds || [toolCallId].filter(Boolean) }) });
+    const fields = await afterApprovalDecision(env, next, { reply, deps: { provider, executeWorkspace, callTool } });
     await emitApprovalResolved(env, next, turnId, { actionId: task.pendingAction.actionId, toolCallId, decision: "void", branch: task.branch || task.boundBranch || null, commands });
-    return json({ kind: "running_chat", taskId: task.taskId, status: next.status, task: next, turnId, progress, pendingAction: null, pendingActionCleared: true, reply });
+    return decisionResponse({ next, fields, progress, reply });
   }
   const startedMs = Date.now();
   await emitThreadEvents(env, task, [
@@ -176,18 +188,23 @@ async function resolveCommandPending({ env, user, repo, task, message, progress,
     source: task.pendingAction.knownParams?.source || null, callTool,
     timeoutMs: task.pendingAction.knownParams?.timeoutMs ?? null,
     toolCallId, branch: task.branch, provider, principal: actor(user), executeWorkspace,
+    deferReport: willResumeAfterApproval(task, null),
   });
   const execTiming = executionResult.execution || {};
   await emitThreadEvents(env, task, [
     { type: "tool.call.finished", data: { toolCallId: execTiming.tool_call_id || toolCallId, tool: "workspace_exec", ok: executionResult.status < 400, commands, durationMs: execTiming.duration_ms ?? (Date.now() - startedMs), ...(Number.isFinite(execTiming.dispatch_ms) ? { dispatch_ms: execTiming.dispatch_ms } : {}), ...(Number.isFinite(execTiming.runner_ms) ? { runner_ms: execTiming.runner_ms } : {}), ...(Number.isFinite(execTiming.return_ms) ? { return_ms: execTiming.return_ms } : {}) } },
   ]).catch(() => {});
-  const reply = executionResult.reply + "\n\n" + formatProgress(progress);
-  const next = await updateTaskRecord(env, task, null, { pendingAction: null, messages: appendTurn(task, turnId, message, reply), lastTurnId: turnId, ...chatTurnDecisionPatch(task, reply, null) });
+  const resume = willResumeAfterApproval(task, null);
+  const reply = resume ? executionResult.reply : executionResult.reply + "\n\n" + formatProgress(progress);
+  const exec = executionResult.execution || {};
+  const next = await updateTaskRecord(env, task, null, { pendingAction: null, messages: appendTurn(task, turnId, message, resume ? null : reply), lastTurnId: turnId, ...chatTurnDecisionPatch(task, { decision: "approved", reply: executionResult.reply, ok: executionResult.status < 400, branch: exec.branch || task.branch || null, afterSha: exec.after_sha || null, changedPaths: exec.changed_paths || [], toolCallIds: task.pendingAction.knownParams?.toolCallIds || [toolCallId].filter(Boolean), result: { ok: executionResult.status < 400, decision: "approved", branch: exec.branch || task.branch || null, after_sha: exec.after_sha || null, changed_paths: exec.changed_paths || [], commands, message: executionResult.reply } }) });
+  const fields = await afterApprovalDecision(env, next, { reply, deps: { provider, executeWorkspace, callTool } });
   await emitApprovalResolved(env, next, turnId, { actionId: task.pendingAction.actionId, toolCallId, decision: "approved", branch: executionResult.execution?.branch || task.branch || task.boundBranch || null, commands });
+  if (fields.resumed) return decisionResponse({ next, fields, progress, reply });
   const kind = executionResult.kind === "clarify" ? "running_clarify" : "running_chat";
   return json({
     kind, taskId: task.taskId, status: next.status, task: next, turnId, progress, hasEvents: Boolean(executionResult.execution),
-    reply,
+    reply, ...fields,
   }, executionResult.status || 200);
 }
 
@@ -226,7 +243,7 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
   const pending = task.pendingAction;
   if (pending?.status === "pending" && ["CANCELLED", "FAILED", "EXPIRED", "TIMED_OUT"].includes(task.status) && !looksLikeCancelIntent(message)) {
     const reply = "任务已停止，待批卡片已作废，这次没有执行任何操作。发新消息就能开始下一轮。";
-    const next = await updateTaskRecord(env, task, null, { pendingAction: null, messages: appendTurn(task, turnId, message, reply), lastTurnId: turnId, ...chatTurnDecisionPatch(task, reply, null) }).catch(() => task);
+    const next = await updateTaskRecord(env, task, null, { pendingAction: null, messages: appendTurn(task, turnId, message, reply), lastTurnId: turnId, ...chatTurnDecisionPatch(task, { decision: "void", reply }) }).catch(() => task);
     await emitApprovalResolved(env, next, turnId, { actionId: pending.actionId, toolCallId: pending.knownParams?.toolCallId || null, decision: "void", branch: task.branch || task.boundBranch || null, commands: pending.knownParams?.commands || [], tool: pending.knownParams?.toolName || "workspace_exec" });
     return json({ kind: "running_chat", taskId, status: next.status, route: "approval_void", task: next, turnId, progress, pendingAction: null, pendingActionCleared: true, reply });
   }
@@ -239,32 +256,45 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     if (pending.actionType === "mcp_write_approval" && (decision === "approve" || decision === "reject")) {
       if (decision === "reject") {
         await emitThreadEvents(env, task, [{ type: "tool.approval.rejected", data: { toolCallId: pending.knownParams?.toolCallId || null, tool: pending.knownParams?.toolName || "" } }]);
-        const reply = "已拒绝该写操作，未对仓库做任何修改。\n\n" + formatProgress(progress);
-        const next = await updateTaskRecord(env, task, null, { pendingAction: null, messages: appendTurn(task, turnId, message, reply), lastTurnId: turnId, ...chatTurnDecisionPatch(task, reply, null) });
+        const resume = willResumeAfterApproval(task, null);
+        const reply = resume ? "已拒绝该写操作，未对仓库做任何修改。" : "已拒绝该写操作，未对仓库做任何修改。\n\n" + formatProgress(progress);
+        const next = await updateTaskRecord(env, task, null, { pendingAction: null, messages: appendTurn(task, turnId, message, resume ? null : reply), lastTurnId: turnId, ...chatTurnDecisionPatch(task, { decision: "rejected", reply, toolName: pending.knownParams?.toolName, toolCallIds: [pending.knownParams?.toolCallId].filter(Boolean) }) });
+        const fields = await afterApprovalDecision(env, next, { reply, deps: { provider, executeWorkspace: options.executeWorkspace, callTool: options.callTool } });
         await emitApprovalResolved(env, next, turnId, { actionId: pending.actionId, toolCallId: pending.knownParams?.toolCallId || null, decision: "rejected", branch: pending.knownParams?.branch || task.branch || null, commands: [], tool: pending.knownParams?.toolName || "workspace_exec" });
-        return json({ kind: "running_chat", taskId, status: next.status, route: "approval", task: next, turnId, progress, pendingAction: null, pendingActionCleared: true, reply });
+        return decisionResponse({ next, fields, progress, reply });
       }
       if (!allowed(user, "task:advance", resource)) return json({ error: "policy_denied" }, 403);
+      let mcpFields = null;
       const mcpRes = await executeApprovedMcpWrite({
         env, user, repo, task, conversationThread: task, pendingAction: pending, provider,
         boundPayload: { taskId, status: task.status, progress },
-        persist: async ({ reply, pendingAction, boundPr }) => updateTaskRecord(env, task, null, {
-          pendingAction,
-          ...(boundPr !== undefined ? { boundPr } : {}),
-          messages: appendTurn(task, turnId, message, reply),
-          lastTurnId: turnId, ...chatTurnDecisionPatch(task, reply, pendingAction),
-        }),
+        persist: async ({ reply, pendingAction, boundPr, execution = null }) => {
+          const resume = willResumeAfterApproval(task, pendingAction);
+          const saved = await updateTaskRecord(env, task, null, {
+            pendingAction,
+            ...(boundPr !== undefined ? { boundPr } : {}),
+            messages: appendTurn(task, turnId, message, resume ? null : reply),
+            lastTurnId: turnId, ...chatTurnDecisionPatch(task, { decision: "approved", reply, pendingAction, ok: execution?.ok ?? true, toolName: pending.knownParams?.toolName, toolCallIds: [pending.knownParams?.toolCallId].filter(Boolean), branch: execution?.branch || pending.knownParams?.branch || null, ...(execution?.result ? { result: execution.result } : {}) }),
+          });
+          mcpFields = await afterApprovalDecision(env, saved, { reply, deps: { provider, executeWorkspace: options.executeWorkspace, callTool: options.callTool } });
+          return saved;
+        },
         callTool: options.callTool,
+        deferReport: willResumeAfterApproval(task, null),
       });
       await emitApprovalResolved(env, task, turnId, { actionId: pending.actionId, toolCallId: pending.knownParams?.toolCallId || null, decision: "approved", branch: pending.knownParams?.branch || task.branch || null, commands: [], tool: pending.knownParams?.toolName || "workspace_exec" });
-      return mcpRes;
+      const mcpBody = await mcpRes.clone().json().catch(() => ({}));
+      if (mcpFields?.resumed) return decisionResponse({ next: mcpBody.task || task, fields: mcpFields, progress, reply: mcpBody.reply || "" });
+      return json({ ...mcpBody, ...(mcpFields || {}) }, mcpRes.status);
     }
     if (pending.actionType === "command_confirmation" && decision === "reject") {
       await emitThreadEvents(env, task, [{ type: "tool.approval.rejected", data: { toolCallId: pending.knownParams?.toolCallId || null, tool: "workspace_exec", commands: pending.knownParams?.commands || [] } }]);
-      const reply = "已拒绝执行待确认命令。\n\n" + formatProgress(progress);
-      const next = await updateTaskRecord(env, task, null, { pendingAction: null, messages: appendTurn(task, turnId, message, reply), lastTurnId: turnId, ...chatTurnDecisionPatch(task, reply, null) });
+      const resume = willResumeAfterApproval(task, null);
+      const reply = resume ? "已拒绝执行待确认命令。" : "已拒绝执行待确认命令。\n\n" + formatProgress(progress);
+      const next = await updateTaskRecord(env, task, null, { pendingAction: null, messages: appendTurn(task, turnId, message, resume ? null : reply), lastTurnId: turnId, ...chatTurnDecisionPatch(task, { decision: "rejected", reply, toolCallIds: pending.knownParams?.toolCallIds || [pending.knownParams?.toolCallId].filter(Boolean) }) });
+      const fields = await afterApprovalDecision(env, next, { reply, deps: { provider, executeWorkspace: options.executeWorkspace, callTool: options.callTool } });
       await emitApprovalResolved(env, next, turnId, { actionId: pending.actionId, toolCallId: pending.knownParams?.toolCallId || null, decision: "rejected", branch: task.branch || task.boundBranch || null, commands: pending.knownParams?.commands || [] });
-      return json({ kind: "running_chat", taskId, status: next.status, route: "approval", task: next, turnId, progress, pendingAction: null, pendingActionCleared: true, reply });
+      return decisionResponse({ next, fields, progress, reply });
     }
   }
 
@@ -332,5 +362,5 @@ export async function handleRunningTaskMessage(body, env, user, attachments = []
     env, existing: task, chatTurn,
     deps: { provider, listSpecs: options.listSpecs, callTool: options.callTool, executeWorkspace: options.executeWorkspace, runnerDispatch: options.runnerDispatch },
   });
-  return json({ kind: "queued_task", threadId: taskId, taskId, turnId, task: saved, status: saved.status, threadStatus: saved.status, progress, taskBound: true }, 202);
+  return json({ kind: "queued_task", threadId: taskId, taskId, turnId: saved.chatTurn?.turnId || turnId, task: saved, status: saved.status, threadStatus: saved.status, progress, taskBound: true }, 202);
 }

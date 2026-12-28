@@ -38,6 +38,7 @@ export async function executeApprovedMcpWrite({
   boundPayload = {},
   persist,
   callTool = callGithubMcpTool,
+  deferReport = false,
 }) {
   const targetTask = conversationThread || task;
   const toolName = String(pendingAction?.knownParams?.toolName || "").trim();
@@ -50,7 +51,7 @@ export async function executeApprovedMcpWrite({
   // a sick branch at the MCP, and say so in human words with next step.
   if (typeof args.branch === "string" && args.branch.trim() && !isValidBranchName(args.branch)) {
     const reply = "写操作「" + toolName + "」没有执行：" + humanizeToolError("non_main_branch_required").humanMessage;
-    const saved = await persist({ reply, kind: "chat", thread: targetTask, modelUsed: null, pendingAction: null });
+    const saved = await persist({ reply, kind: "chat", thread: targetTask, modelUsed: null, pendingAction: null, execution: { ok: false, toolName } });
     return json({ kind: "chat", ok: false, execStatus: 422, reply, verified: false, pendingAction: null, pendingActionCleared: true, ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}) });
   }
   const access = await githubAppAccess(env, user, targetRepo);
@@ -87,7 +88,7 @@ export async function executeApprovedMcpWrite({
       { type: "tool.call.finished", data: { toolCallId: execCallId, tool: toolName, ok: false, target: writeTarget, durationMs: Date.now() - execStartedMs, error: safeErr } },
     ]);
     const failReply = "写操作「" + toolName + "」执行失败，未完成：" + humanizeToolError(safeErr).humanMessage + "（原始错误：" + safeErr + "）下一步：按上面原因修正后重新发送整批，我会重新出卡批准后执行。";
-    const saved = await persist({ reply: failReply, kind: "chat", thread: targetTask, modelUsed: null, pendingAction: null });
+    const saved = await persist({ reply: failReply, kind: "chat", thread: targetTask, modelUsed: null, pendingAction: null, execution: { ok: false, toolName, result: { ok: false, decision: "approved", tool: toolName, error: safeErr, message: failReply } } });
     return json({
       kind: "chat", ok: false, execStatus: 502, reply: failReply, verified: false, pendingAction: null, pendingActionCleared: true,
       ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
@@ -122,7 +123,7 @@ export async function executeApprovedMcpWrite({
   const gate = assertWriteCompletionEvidence({ toolName, execResult, verification });
   if (!gate.ok) {
     const reply = "写操作已调用但未通过回读验证，不能报告完成：" + verification.summary;
-    const saved = await persist({ reply, kind: "chat", thread: targetTask, modelUsed: null, pendingAction: null });
+    const saved = await persist({ reply, kind: "chat", thread: targetTask, modelUsed: null, pendingAction: null, execution: { ok: false, toolName, result: { ok: false, decision: "approved", tool: toolName, verified: false, error: gate.reason, message: reply } } });
     return json({
       kind: "chat", ok: false, execStatus: 502, reply, verified: false, verificationError: gate.reason, pendingAction: null, pendingActionCleared: true,
       ...boundPayload, ...(saved ? { threadId: saved.taskId, threadStatus: "CHAT", repo: saved.repo, task: saved, hasEvents: true } : {}),
@@ -133,7 +134,9 @@ export async function executeApprovedMcpWrite({
     ? prObjectFromReadback(verification.data, args.pr_number)
     : null;
   let reply = "";
-  if (provider?.complete) {
+  // Segment 2: when the chat loop resumes into a report round, that
+  // round narrates from the tool result — no interim model narration.
+  if (provider?.complete && !deferReport) {
     try {
       const drafted = await provider.complete([
         { role: "system", content: "根据真实执行和回读验证证据，用简短自然中文告知用户结果。若 verified 为 false 必须明确说明未回读，不得编造或宣称已验证通过。" },
@@ -162,6 +165,8 @@ export async function executeApprovedMcpWrite({
     modelUsed: provider?.lastUsed || null,
     pendingAction: null,
     boundPr: clearedPr ? null : (readbackPr || undefined),
+    execution: { ok: true, toolName, branch: args.branch || null,
+      result: { ok: true, decision: "approved", tool: toolName, verified: isVerified, verification: verification.summary, branch: args.branch || null, pr: readbackPr, message: reply } },
   });
   return json({
     kind: "chat",

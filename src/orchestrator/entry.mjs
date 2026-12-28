@@ -228,7 +228,7 @@ export async function handleChat(request, env, user, options = {}) {
       recordPatch: isReset ? { status: "CHAT", turnReset: true } : {},
       deps: { provider, listSpecs: options.listSpecs, callTool: options.callTool, executeWorkspace: options.executeWorkspace, runnerDispatch: options.runnerDispatch },
     });
-    return json({ kind: "queued_task", threadId: saved.taskId, turnId: body.turnId || null, task: saved, repo, ...boundPayload }, 202);
+    return json({ kind: "queued_task", threadId: saved.taskId, turnId: saved.chatTurn?.turnId || body.turnId || null, task: saved, repo, ...boundPayload }, 202);
   }
 
   const plainMsgs = [

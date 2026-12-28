@@ -12,7 +12,7 @@ import { EXPLICIT_WRITE_BATCH_SOURCE, uploadExplicitPatchBlob } from "./explicit
 // Executes the whole approved batch exactly as shown on the approval card:
 // every command, the patch blob, and the timeout are carried through, and
 // the original tool_call_id is preserved so the summary row updates in place.
-export async function executeConfirmedCommand({ env, user, repo, task, commands, patchBlobSha = null, fileWrites = null, source = null, callTool = undefined, timeoutMs = null, toolCallId = null, branch, provider, principal, executeWorkspace = executeWorkspaceTool, ensureWriteBranchImpl = ensureWriteBranch }) {
+export async function executeConfirmedCommand({ env, user, repo, task, commands, patchBlobSha = null, fileWrites = null, source = null, callTool = undefined, timeoutMs = null, toolCallId = null, branch, provider, principal, executeWorkspace = executeWorkspaceTool, ensureWriteBranchImpl = ensureWriteBranch, deferReport = false }) {
   const batch = (Array.isArray(commands) ? commands : []).map((c) => String(c)).filter(Boolean);
   const command = batch.join(" && ");
   if (batchHasDeploymentCommand(batch) && (batch.length !== 1 || patchBlobSha)) {
@@ -117,7 +117,7 @@ export async function executeConfirmedCommand({ env, user, repo, task, commands,
   // never narrates submission state (it once called a committed file
   // "untracked / nothing to commit" from a stale git status line).
   const committedReport = deterministicCommitReport({ branch, beforeSha, afterSha, writePaths, changedPaths, commands: batch, ok: Boolean(execution.ok) });
-  let summarized = !explicitWriteBatch && !committedReport && provider?.complete ? String(await provider.complete([
+  let summarized = !explicitWriteBatch && !committedReport && !deferReport && provider?.complete ? String(await provider.complete([
     { role: "system", content: "用一两句自然中文向用户说明命令执行结果和判断，必须写清实际执行分支和 commit SHA（有 afterSha 时）。changedPaths 里的文件已经落盘，禁止说它们未跟踪或暂无可提交。不要使用以“命令已完成”开头引出原始输出的模板句式，不要贴原始终端输出或大段日志（完整日志已收进折叠摘要行）。" },
     { role: "user", content: JSON.stringify({ repo, branch, beforeSha, afterSha, changedPaths, commands: batch, patch_blob_sha: patchBlobSha, ok: Boolean(execution.ok), status: execution.status, error: execution.error || null, outputPreview: output.slice(0, 1200) }) },
   ], { timeoutMs: 20000 }).catch(() => "")).trim() : "";

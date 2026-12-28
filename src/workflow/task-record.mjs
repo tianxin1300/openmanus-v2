@@ -9,7 +9,8 @@ const ALARM_SKIP_STATUSES = new Set(["CHAT", "AWAITING_APPROVAL", "CANCELLED", "
 // owns the turn, so duplicate schedules never double-run a round.
 const chatLeaseFresh = (task) => Number(task?.chatTurn?.leaseUntil) > Date.now();
 async function syncChatAlarm(storage, task) {
-  if (isChatTurnActive(task?.chatTurn?.state) && !chatLeaseFresh(task)) await scheduleTaskAlarm(storage, "chat", Date.now() + 1);
+  // Step-retry backoff (retryAt) wins over the immediate schedule.
+  if (isChatTurnActive(task?.chatTurn?.state) && !chatLeaseFresh(task)) await scheduleTaskAlarm(storage, "chat", Number(task.chatTurn.retryAt) > Date.now() ? Number(task.chatTurn.retryAt) : Date.now() + 1);
   else if (!isChatTurnActive(task?.chatTurn?.state)) await clearTaskAlarm(storage, "chat");
 }
 function chatTurnPatchError(current, next) {
@@ -324,8 +325,10 @@ export class TaskRecord {
       return Response.json({ deleted: true, taskId: body.taskId });
     }
     if (url.pathname.endsWith("/chat/schedule") || url.pathname.endsWith("/start")) {
-      await scheduleTaskAlarm(this.state.storage, url.pathname.endsWith("/chat/schedule") ? "chat" : "task-start", Date.now() + 1);
-      return Response.json({ scheduled: true }, { status: 202 });
+      const body = await request.json().catch(() => ({}));
+      const delayMs = Math.min(60000, Math.max(0, Number(body?.delayMs) || 0));
+      await scheduleTaskAlarm(this.state.storage, url.pathname.endsWith("/chat/schedule") ? "chat" : "task-start", Date.now() + 1 + delayMs);
+      return Response.json({ scheduled: true, delayMs }, { status: 202 });
     }
     if (url.pathname.endsWith("/ci/schedule") || url.pathname.endsWith("/deploy/schedule")) {
       const body = await request.json().catch(() => ({}));
@@ -383,7 +386,6 @@ export class TaskRecord {
     }
     return Response.json({ error: "not_found" }, { status: 404 });
   }
-
   async alarm() {
     const branchLease = await this.state.storage.get("branchOwnerLease");
     if (branchLease && branchLease.expiresAt <= Date.now()) {
@@ -474,6 +476,7 @@ export class TaskRecord {
       task = await this.state.storage.get("task") || task;
       if (!isChatTurnActive(task.chatTurn?.state)) { await clearTaskAlarm(this.state.storage, "chat"); return; }
       if (chatLeaseFresh(task)) { await scheduleTaskAlarm(this.state.storage, "chat", Number(task.chatTurn.leaseUntil) + 1); return; }
+      if (Number(task.chatTurn.retryAt) > Date.now()) { await scheduleTaskAlarm(this.state.storage, "chat", Number(task.chatTurn.retryAt)); return; }
       const { advanceChatTurn } = await import("../orchestrator/chat-loop-runner.mjs");
       const step = await advanceChatTurn(this.env, task);
       if (Number(step?.rescheduleAt) > Date.now()) { await scheduleTaskAlarm(this.state.storage, "chat", step.rescheduleAt); return; }

@@ -309,9 +309,9 @@ export async function updateTaskRecord(env, task, status = null, patch = {}) {
 }
 
 
-export async function scheduleChatTurn(env, task) {
+export async function scheduleChatTurn(env, task, delayMs = 0) {
   if (!env?.TASKS || !task?.userId || !task?.repo || !task?.taskId) return;
-  const response = await stubFor(env, task.userId, task.repo, task.taskId).fetch("https://task.internal/chat/schedule", { method: "POST" });
+  const response = await stubFor(env, task.userId, task.repo, task.taskId).fetch("https://task.internal/chat/schedule", { method: "POST", body: JSON.stringify({ delayMs: Math.max(0, Number(delayMs) || 0) }) });
   if (!response.ok) throw new Error("task_chat_schedule_http_" + response.status);
 }
 

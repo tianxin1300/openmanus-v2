@@ -89,8 +89,8 @@ async function keepFailedTurn(env, user, repo, id, message, reply, modelUsed = n
   const keepParked = record.chatTurn?.state === "awaiting_approval" && record.chatTurn.turnId !== turnId;
   const chatTurn = keepParked ? record.chatTurn
     : record.chatTurn?.turnId === turnId && !["done", "failed", "cancelled"].includes(record.chatTurn.state)
-      ? { ...record.chatTurn, state: "failed", reply, error: reply, leaseId: null, leaseUntil: null, updatedAt: at }
-      : { ...buildChatTurn({ turnId: turnId || null, mode: "chat", message, explicitMessage: message, state: "failed", startedAt: at }), reply, error: reply, updatedAt: at };
+      ? { ...record.chatTurn, state: "failed", reply, error: reply, failedStep: { round: record.chatTurn.round || 0, state: record.chatTurn.state, errorClass: "turn_failed", at }, leaseId: null, leaseUntil: null, updatedAt: at }
+      : { ...buildChatTurn({ turnId: turnId || null, mode: "chat", message, explicitMessage: message, state: "failed", startedAt: at }), reply, error: reply, failedStep: { round: 0, state: "model_turn", errorClass: "turn_failed", at }, updatedAt: at };
   return updateTaskRecord(env, record, null, { messages, lastTurnId: turnId || null, chatTurn, lastError: reply, ...(modelUsed ? { modelUsed } : {}), updatedAt: at });
 }
 
