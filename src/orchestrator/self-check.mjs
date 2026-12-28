@@ -90,7 +90,11 @@ export async function handleWriteLoopSelfCheck(request, env, options = {}) {
       const result = await baseCallTool(e, name, args, scope);
       const parsed = toolObject(result);
       const error = result?.isError ? String(parsed?.error || "mcp_tool_error") : null;
-      record(name, !error, error ? { error } : {});
+      // ensureWriteBranch probes the throwaway branch first; its 404 is
+      // the expected absence that triggers creation, not a failure.
+      // verify_branch_head separately asserts the branch really landed.
+      const expectedAbsent = name === "get_branch" && args?.branch === branch && /404|not found/i.test(error || "");
+      record(name, !error || expectedAbsent, error ? { error, ...(expectedAbsent ? { expected_absent: true } : {}) } : {});
       return result;
     } catch (error) {
       record(name, false, { error: String(error?.message || error).slice(0, 160) });

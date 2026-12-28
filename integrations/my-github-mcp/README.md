@@ -249,3 +249,5 @@ Write-loop self-check: POST /internal/self-check/write-loop (dispatch-token auth
 <!-- source_sha alignment 2026-12-28 visibility-live-stream-2 -->
 
 <!-- source_sha alignment 2026-12-28 branch-ensure-audit-card -->
+
+<!-- source_sha alignment 2026-12-28 self-check-expected-absent -->
