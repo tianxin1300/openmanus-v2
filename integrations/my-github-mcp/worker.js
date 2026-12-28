@@ -84,14 +84,18 @@ const eq = (a, b) => {
 const isVerificationToken = (supplied, env) =>
   typeof supplied === "string" && typeof env?.MCP_VERIFY_TOKEN === "string" &&
   env.MCP_VERIFY_TOKEN.length > 0 && eq(supplied, env.MCP_VERIFY_TOKEN);
-const isAcceptedDispatchToken = (supplied, env) => {
-  if (typeof supplied !== "string" || !supplied) return false;
+const dispatchTokenSlot = (supplied, env) => {
+  if (typeof supplied !== "string" || !supplied) return "none";
   const primary = typeof env?.MCP_DISPATCH_TOKEN === "string" ? env.MCP_DISPATCH_TOKEN : "";
   const secondary = typeof env?.MCP_DISPATCH_TOKEN_SECONDARY === "string" ? env.MCP_DISPATCH_TOKEN_SECONDARY : "";
   const matchPrimary = primary ? eq(supplied, primary) : false;
   const matchSecondary = secondary ? eq(supplied, secondary) : false;
-  return matchPrimary || matchSecondary || isVerificationToken(supplied, env);
+  if (matchSecondary) return "secondary";
+  if (matchPrimary) return "primary";
+  if (isVerificationToken(supplied, env)) return "verify";
+  return "none";
 };
+const isAcceptedDispatchToken = (supplied, env) => dispatchTokenSlot(supplied, env) !== "none";
 const decode64url = value => {
   const s = String(value || "").replace(/-/g, "+").replace(/_/g, "/");
   const padded = s + "=".repeat((4 - s.length % 4) % 4);
@@ -1611,6 +1615,8 @@ export default {
       url.searchParams.get("token") || "",
     ].filter(Boolean);
     const supplied = candidates.find((candidate) => isAcceptedDispatchToken(candidate, env)) || "";
+    const slot = supplied ? dispatchTokenSlot(supplied, env) : "none";
+    console.log(JSON.stringify({ event: "mcp_auth", slot, ua: request.headers.get("User-Agent") || "", status: supplied ? "accepted" : 401 }));
     if (!supplied) return new Response("Unauthorized", { status: 401, headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "WWW-Authenticate": "Bearer" } });
     let body;
     try { body = await request.json(); } catch { return new Response("Invalid JSON", { status: 400 }); }
