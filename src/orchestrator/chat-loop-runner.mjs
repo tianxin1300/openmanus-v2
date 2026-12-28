@@ -495,3 +495,5 @@ async function runPlainChatStep(env, task, turn, deps) {
     step: { round: 0, state: "done", model: modelUsed, toolCalls: [], result: String(reply || "").slice(0, 2000), durationMs: Date.now() - startedMs, at: new Date().toISOString() },
   };
 }
+
+// source_sha alignment 2026-12-28 persistent-loop-stage3
