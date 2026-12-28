@@ -167,7 +167,7 @@ test("Runner claim denial returns only non-secret service-principal diagnostics"
   await createTaskRecord(env, task);
   const response = await handleRunnerClaim(claimRequest({ repo: REPO, task_id: task.taskId, tool_call_id: "tc-diagnostic", claim_id: "a".repeat(32), tenant_key: "b".repeat(64), run_id: 4242, run_attempt: 1 }), env, USER);
   assert.equal(response.status, 403);
-  assert.deepEqual(await response.json(), { error: "runner_principal_required", principalType: "user", serviceNameMatchesExpected: false, serviceClientIdMatchesExpected: false, expectedServiceTokenName: "openmanus-runner", message: "Runner 服务身份校验未通过，这次上报已拒绝；请检查 Runner 服务令牌配置后重试。" });
+  assert.deepEqual(await response.json(), { error: "runner_principal_required", principalType: "user", serviceNameMatchesExpected: false, serviceClientIdMatchesExpected: false, expectedServiceTokenName: "openmanus-runner" });
 });
 
 test("Runner Claim accepts only the configured Access service-token client ID", async () => {

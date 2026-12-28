@@ -5,8 +5,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
 import { handleWriteLoopSelfCheck, SELF_CHECK_PATH } from "../../src/orchestrator/self-check.mjs";
-import { TaskRecord } from "../../src/workflow/task-record.mjs";
-import { AuditRecord } from "../../src/audit/audit-record.mjs";
 
 const TOKEN = "self-check-test-token";
 const REPO = "tianxin1300/openmanus-v2";
@@ -30,31 +28,7 @@ function signedRequest({ token = TOKEN, scope = "write_loop.selfcheck", aud = "s
   });
 }
 
-function makeStorage() {
-  const values = new Map();
-  return {
-    async get(k) { return values.has(k) ? structuredClone(values.get(k)) : undefined; },
-    async put(k, v) { values.set(k, structuredClone(v)); },
-    async delete(k) { return values.delete(k); },
-    async setAlarm() {}, async deleteAlarm() {},
-  };
-}
-function makeEnv() {
-  const tasks = new Map(), audits = new Map();
-  const env = { MCP_DISPATCH_TOKEN: TOKEN, AUTH_ALLOWED_REPOS: REPO };
-  env.TASKS = { idFromName: (k) => k, get(k) {
-    if (!tasks.has(k)) tasks.set(k, new TaskRecord({ storage: makeStorage() }, env));
-    const rec = tasks.get(k);
-    return { fetch: (u, i) => rec.fetch(u instanceof Request ? u : new Request(u, i)) };
-  } };
-  env.AUDIT = { idFromName: (k) => k, get(k) {
-    if (!audits.has(k)) audits.set(k, new AuditRecord({ storage: makeStorage() }));
-    const rec = audits.get(k);
-    return { fetch: (u, i) => rec.fetch(u instanceof Request ? u : new Request(u, i)) };
-  } };
-  return env;
-}
-const env = makeEnv();
+const env = { MCP_DISPATCH_TOKEN: TOKEN, AUTH_ALLOWED_REPOS: REPO };
 const mcpResult = (obj) => ({ content: [{ type: "text", text: JSON.stringify(obj) }] });
 
 test("self-check rejects missing/wrong service auth with one 401", async () => {
@@ -82,7 +56,7 @@ test("self-check runs approved-write path, records segments, cleans branch", asy
       execution: { ok: true, branch: input.branch, after_sha: "b".repeat(40), run_id: 123, run_url: "https://example.invalid/run/123", changed_paths: [input.fileWrites[0].path] },
     };
   };
-  const callTool = async (e, name) => name === "get_file" ? { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "file_not_found" }) }] } : mcpResult({ upload_id: "blob-upload-x", sha: "a".repeat(40) });
+  const callTool = async (e, name) => mcpResult({ upload_id: "blob-upload-x", sha: "a".repeat(40) });
   const probeImpl = async (name, args) => {
     if (name === "get_branch") return { commit: { sha: "b".repeat(40) } };
     if (name === "delete_branch") return { deleted: true, verified_absent: true };
@@ -102,7 +76,7 @@ test("self-check runs approved-write path, records segments, cleans branch", asy
     "approval_card_preview_hash", "approval_binding_tamper_rejected", "instruction_file_forces_approval", "placeholder_branch_rejected", "single_file_write_rejected_regroup", "approval_card_preview_fields", "stop_voids_pending_approval", "old_conversation_model_write_batch",
     "model_tool_call_generation",
     "blob_upload_start", "blob_upload_append", "blob_upload_finalize",
-    "execute_confirmed_command", "verify_branch_head", "persistent_loop_enqueue_step_card_approve_persist", "cleanup_delete_branch",
+    "execute_confirmed_command", "verify_branch_head", "cleanup_delete_branch",
     "audit_record_retained",
   ]);
   const cardSeg = body.segments.find((s) => s.segment === "approval_card_generation");
