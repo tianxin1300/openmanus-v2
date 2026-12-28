@@ -183,7 +183,7 @@ test("existing high-impact command confirmation still requires second confirmati
 test("confirmed command handler delegates to the shared workspace executor and removes template hijack", async () => {
   const source = await readFile(new URL("../../src/orchestrator/running-message.mjs", import.meta.url), "utf8");
   const executor = await readFile(new URL("../../src/orchestrator/command-execution.mjs", import.meta.url), "utf8");
-  assert.match(source, /executeConfirmedCommand/);
+  assert.match(source, /queueApprovedExecutionPatch/);
   assert.match(source, /enqueueChatTurn/); // task turns enqueue; alarm advances the loop
   assert.doesNotMatch(source, /looksLikePastedCommand/);
   assert.doesNotMatch(source, /buildCommandConfirmationQuestion/);

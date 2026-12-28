@@ -9,7 +9,10 @@ import { AuditRecord } from "../../src/audit/audit-record.mjs";
 import { createTaskRecord, getTaskRecord, updateTaskRecord, taskRecordStub } from "../../src/workflow/task-store.mjs";
 import { handleChat } from "../../src/orchestrator/entry.mjs";
 import { advanceChatTurn } from "../../src/orchestrator/chat-loop-runner.mjs";
-import { decideTaskApproval } from "../../src/orchestrator/approval-decision.mjs";
+import { settleQueuedChat } from "../helpers/queued-chat.mjs";
+import { decideTaskApproval as decideTaskApprovalRaw } from "../../src/orchestrator/approval-decision.mjs";
+// Decision acks immediately; execution runs on the chat alarm lane.
+const decideTaskApproval = async (...args) => settleQueuedChat(args[3], await decideTaskApprovalRaw(...args));
 import { deterministicCommitReport, executeConfirmedCommand } from "../../src/orchestrator/command-execution.mjs";
 import {
   CHAT_TURN_STATES, canChatTurnTransition, assertChatTurnTransition,
@@ -323,8 +326,7 @@ test("铁律三 approval card collapses in place to one summary line, result aft
     assert.equal(conv.children[0], line, "summary keeps the card's timeline position");
     assert.equal(line.className, "approval-card-resolved-line");
     assert.match(line.textContent, /已批准/);
-    assert.match(line.textContent, /2 条命令/);
-    assert.match(line.textContent, /code\/task-1/);
+    assert.doesNotMatch(line.textContent, /条命令|code\/task-1/);
     assert.equal(conv.children[1], result, "result message stays after the line");
   } finally { globalThis.document = prevDoc; }
 });
@@ -393,7 +395,7 @@ test("铁律四 commit report is deterministic: landed files are never narrated 
     branch: "code/task-9", beforeSha: "a".repeat(40), afterSha: "b".repeat(40),
     changedPaths: ["docs/a.md"], commands: ["git status"], ok: true,
   });
-  assert.match(report, /已提交到分支「code\/task-9」/);
+  assert.match(report, /位置：任务分支 `code\/task-9`/);
   assert.match(report, new RegExp("b".repeat(40)));
   assert.equal(deterministicCommitReport({
     branch: "code/task-9", beforeSha: "a".repeat(40), afterSha: "a".repeat(40),
@@ -416,7 +418,7 @@ test("铁律四 commit report is deterministic: landed files are never narrated 
     }),
     ensureWriteBranchImpl: async () => {},
   });
-  assert.match(result.reply, /已提交到分支「code\/task-9」/);
+  assert.match(result.reply, /位置：任务分支 `code\/task-9`/);
   assert.doesNotMatch(result.reply, /未跟踪|暂无可提交/);
   assert.equal(modelCalls, 0, "deterministic report skips the narration model");
   assert.equal(result.execution.before_sha, "a".repeat(40));

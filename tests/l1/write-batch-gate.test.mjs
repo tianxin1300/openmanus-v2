@@ -64,7 +64,7 @@ test("create_file card shows path/preview/bytes/SHA-256, raw JSON folded", async
   const writes = mcpCardWrites(args);
   const card = buildApprovalCard({ toolName: "create_file", args, repo: args.repo, branch: args.branch, fileWrites: writes, fileWritePreviews: await buildFileWritePreviews(writes, {}) });
   assert.match(card.summary, /docs\/a\.md/);
-  assert.match(card.detail, /写入文件 docs\/a\.md（\d+ 字节，SHA-256 [0-9a-f]{64}）/);
+  assert.match(card.detail, /文件 docs\/a\.md（\d+ 字节，内容指纹 SHA-256 [0-9a-f]{64}）/);
   assert.match(card.detail, /内容预览：\nexec loop probe 2026-12-27/);
   assert.ok(!card.detail.trimStart().startsWith("{"), "detail is not bare JSON");
   assert.ok(card.rawDetail.includes('"path"'), "raw JSON kept for folded section");

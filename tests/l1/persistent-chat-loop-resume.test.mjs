@@ -11,7 +11,9 @@ import { AuditRecord } from "../../src/audit/audit-record.mjs";
 import { getTaskRecord, updateTaskRecord, taskRecordStub, taskObjectKey } from "../../src/workflow/task-store.mjs";
 import { handleChat } from "../../src/orchestrator/entry.mjs";
 import { advanceChatTurn, retryChatTurn } from "../../src/orchestrator/chat-loop-runner.mjs";
-import { decideTaskApproval, retryTaskChatTurn } from "../../src/orchestrator/approval-decision.mjs";
+import { settleQueuedChat } from "../helpers/queued-chat.mjs";
+import { decideTaskApproval as decideTaskApprovalRaw, retryTaskChatTurn } from "../../src/orchestrator/approval-decision.mjs";
+const decideTaskApproval = async (...args) => settleQueuedChat(args[3], await decideTaskApprovalRaw(...args));
 import { handleRunningTaskMessage } from "../../src/orchestrator/running-message.mjs";
 import { cancelTask } from "../../src/orchestrator/tasks.mjs";
 import { createApprovalCardElement, createApprovalDecisionHandler } from "../../frontend/js/approval-card.mjs";
@@ -110,7 +112,7 @@ test("铁律四/六 model approve auto-resumes report round: tool result in mess
   const branch = record.pendingAction.knownParams.branch;
   assert.match(branch, /^code\/task-/);
   const { url, req } = approvalRequest(threadId, { actionId: record.pendingAction.actionId, decision: "approve" });
-  const decided = await decideTaskApproval(threadId, req, url, env, USER, {
+  const decided = await decideTaskApprovalRaw(threadId, req, url, env, USER, {
     provider, executeWorkspace: execStub(seen), ensureWriteBranch: async () => ({}),
     callTool: async (_e, name, args) => {
       if (name === "blob_upload_start") return { content: [{ type: "text", text: JSON.stringify({ upload_id: "b1" }) }] };
@@ -119,23 +121,21 @@ test("铁律四/六 model approve auto-resumes report round: tool result in mess
       return { content: [{ type: "text", text: "{}" }] };
     },
   });
-  assert.equal(decided.status, 200, await decided.clone().text());
+  assert.equal(decided.status, 202, await decided.clone().text());
   const body = await decided.json();
-  assert.equal(body.resumed, true);
-  assert.equal(body.chatTurnState, "executing");
+  assert.equal(body.resumed, true); assert.equal(body.chatTurnState, "executing");
   assert.equal(seen.narrationCalls, 0, "no interim narration model call; report round narrates");
   let after = await getTaskRecord(env, USER.userId, REPO, threadId);
-  assert.equal(after.chatTurn.state, "executing", "awaiting -> executing on approval");
+  assert.equal(after.chatTurn.state, "executing", "awaiting -> executing on approval ack"); assert.equal(seen.execRuns, 0, "ack before execution");
+  const execStepped = await advanceChatTurn(env, after); assert.equal(execStepped.outcome, "suspended", "alarm executes, report owed");
+  after = await getTaskRecord(env, USER.userId, REPO, threadId);
   const toolMsg = after.chatTurn.messages.find((m) => m.role === "tool" && m.tool_call_id === "tc-write-1");
-  assert.ok(toolMsg, "execution result appended as tool message");
-  assert.ok(toolMsg.content.includes(SHA) && toolMsg.content.includes(branch));
-  assert.equal(after.chatTurn.executedCalls[0].awaitingApproval, false);
-  assert.equal(after.chatTurn.executedCalls[0].ok, true);
+  assert.ok(toolMsg, "execution result appended as tool message"); assert.ok(toolMsg.content.includes(SHA) && toolMsg.content.includes(branch));
+  assert.equal(after.chatTurn.executedCalls[0].awaitingApproval, false); assert.equal(after.chatTurn.executedCalls[0].ok, true);
   const schedule = env._tasks.get(taskObjectKey(USER.userId, REPO, threadId)).state.storage.values.get("alarmSchedule");
   assert.ok(Number.isFinite(schedule?.chat), "chat alarm scheduled for the report round");
   const stepped = await advanceChatTurn(env, after);
-  assert.equal(stepped.outcome, "done");
-  assert.deepEqual(seen.rounds, [1, 2], "model called again for the report round");
+  assert.equal(stepped.outcome, "done"); assert.deepEqual(seen.rounds, [1, 2], "model called again for the report round");
   assert.ok(seen.reportMessages.some((m) => m.role === "tool" && m.content.includes(SHA)));
   after = await getTaskRecord(env, USER.userId, REPO, threadId);
   assert.equal(after.chatTurn.state, "done");
@@ -160,7 +160,7 @@ test("铁律六 explicit template approve settles done with finished event, zero
   await advanceChatTurn(env, await getTaskRecord(env, USER.userId, REPO, threadId));
   const record = await getTaskRecord(env, USER.userId, REPO, threadId);
   const { url, req } = approvalRequest(threadId, { actionId: record.pendingAction.actionId, decision: "approve" });
-  const decided = await decideTaskApproval(threadId, req, url, env, USER, {
+  const decided = await decideTaskApprovalRaw(threadId, req, url, env, USER, {
     provider, executeWorkspace: execStub(seen), ensureWriteBranch: async () => ({}),
     callTool: async (_e, name, args) => {
       if (name === "blob_upload_start") return { content: [{ type: "text", text: JSON.stringify({ upload_id: "b1" }) }] };
@@ -169,10 +169,11 @@ test("铁律六 explicit template approve settles done with finished event, zero
       throw new Error("unexpected " + name);
     },
   });
-  const body = await decided.json();
-  assert.equal(body.resumed, false);
-  assert.equal(body.chatTurnState, "done");
-  assert.ok(body.reply.includes(SHA));
+  assert.equal(decided.status, 202); const ackBody = await decided.json();
+  assert.equal(ackBody.chatTurnState, "executing", "ack before execution"); assert.equal(seen.execRuns, 0);
+  const stepped = await advanceChatTurn(env, await getTaskRecord(env, USER.userId, REPO, threadId));
+  const body = { resumed: false, chatTurnState: stepped.task.chatTurn.state, reply: stepped.reply };
+  assert.equal(body.chatTurnState, "done"); assert.ok(body.reply.includes(SHA));
   const after = await getTaskRecord(env, USER.userId, REPO, threadId);
   assert.equal(after.chatTurn.state, "done");
   assert.deepEqual(seen.rounds, []);
@@ -219,9 +220,10 @@ test("铁律四/六 delayed text approval resumes from durable state after time 
   assert.equal(textBody.turnId, record.chatTurn.turnId, "waiter rebinds to the original turn");
   const after = await getTaskRecord(env, USER.userId, REPO, threadId);
   assert.equal(after.chatTurn.state, "executing");
-  const stepped = await advanceChatTurn(env, after);
+  const execStepped = await advanceChatTurn(env, after); assert.equal(execStepped.outcome, "suspended");
+  const stepped = await advanceChatTurn(env, execStepped.task);
   assert.equal(stepped.outcome, "done", "aged approval still resumes (budget clock reset)");
-  assert.match(stepped.reply, /PR #95 已关闭/);
+  assert.match(stepped.reply, /关闭 PR #95/);
 });
 test("铁律四 reject resumes report round with rejected tool result, nothing executes", async () => {
   const env = makeEnv();

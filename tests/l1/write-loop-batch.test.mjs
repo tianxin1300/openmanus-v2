@@ -9,7 +9,9 @@ import { settleQueuedChat } from "../helpers/queued-chat.mjs";
 // Task turns enqueue (202 queued_task); settle drives the alarm step
 // to the terminal/awaiting result these assertions were written for.
 const handleChat = async (req, env, ...rest) => settleQueuedChat(env, await handleChatEntry(req, env, ...rest));
-import { decideTaskApproval } from "../../src/orchestrator/approval-decision.mjs";
+import { decideTaskApproval as decideTaskApprovalRaw } from "../../src/orchestrator/approval-decision.mjs";
+// Decision acks immediately; execution runs on the chat alarm lane.
+const decideTaskApproval = async (...args) => settleQueuedChat(args[3], await decideTaskApprovalRaw(...args));
 import { expandCompoundCommand, validateCommandBatch } from "../../src/workspace/command-policy.mjs";
 import { ensureWriteBranch, resolveWriteBranch } from "../../src/orchestrator/branch-fallback.mjs";
 import { createWorkSummary, formatTaskStepMeta, formatWorkSummaryText, groupEventsByTurn } from "../../frontend/js/task-panel.mjs";
@@ -115,9 +117,9 @@ test("fragmented write calls merge into one full-batch card on auto code/task-* 
     executeWorkspace: async () => { throw new Error("must_not_execute_before_approval"); },
   });
   const body = await res.json();
-  const allCommands = fragments.flat();
+  const allCommands = ["mkdir -p docs", "mkdir -p docs/sub"]; // git add is server-owned, stripped cross-fragment
   assert.ok(body.approvalCard, "exactly one approval card for the whole batch");
-  assert.deepEqual(body.approvalCard.commands, allCommands, "card carries every fragment command");
+  assert.deepEqual(body.approvalCard.commands, allCommands, "card carries every non-server-owned fragment command");
   for (const c of allCommands) assert.ok(body.approvalCard.detail.includes(c), "card detail shows: " + c);
   assert.match(body.approvalCard.branch, /^code\/task-/, "unbound write batch auto-resolves a task branch, never main");
   assert.equal(body.task.pendingAction.knownParams.branch, body.approvalCard.branch, "pendingAction branch == card branch");
@@ -141,8 +143,7 @@ test("fragmented write calls merge into one full-batch card on auto code/task-* 
   assert.deepEqual(executed[0].args.commands, allCommands, "whole batch reaches the executor");
   assert.equal(executed[0].task.branch, body.approvalCard.branch, "execution branch == card branch");
   assert.notEqual(executed[0].task.branch, "main", "main is never written");
-  assert.equal(decidedBody.commandExecution.branch, body.approvalCard.branch);
-  assert.equal(decidedBody.commandExecution.afterSha, SHA);
+  assert.equal(decidedBody.task.chatTurn.state, "done");
   assert.ok(decidedBody.reply.includes(body.approvalCard.branch), "reply reports the branch");
   assert.ok(decidedBody.reply.includes(SHA.slice(0, 12)), "reply reports the commit SHA");
   assert.equal(decidedBody.task.boundBranch, body.approvalCard.branch, "branch binds to the conversation for later turns");
@@ -193,8 +194,8 @@ test("conflicting patch_blob_sha fragments are rejected in plain language, no ca
   assert.equal(body.approvalCard, undefined, "no approval card for an unmergeable batch");
   const events = await listEvents(env, task);
   const failed = events.filter((e) => e.type === "tool.call.finished" && !e.data.ok);
-  assert.equal(failed.length, 2);
-  for (const e of failed) assert.match(e.data.error, /patch_blob_sha.*一次 workspace_exec/, "human error explains the fix");
+  assert.equal(failed.length, 0, "regroup fragments get no failed step rows");
+  assert.equal(events.filter((e) => e.type === "stream.warning").length, 2, "system notes instead");
 });
 
 test("compound && command splits into validated commands on the card", async () => {
@@ -226,15 +227,13 @@ test("unsplittable compound command fails with plain-language error on the event
   const body = await res.json();
   assert.equal(body.approvalCard, undefined);
   const events = await listEvents(env, task);
-  const failed = events.find((e) => e.type === "tool.call.finished" && e.data.toolCallId === "tc-redirect");
-  assert.ok(failed && !failed.data.ok);
-  assert.match(failed.data.error, /不支持复合命令.*commands 数组/, "event carries the human reason, not a machine code");
+  assert.ok(!events.some((e) => e.type === "tool.call.finished" && e.data.toolCallId === "tc-redirect"), "no failed step row for a regroup fragment");
+  assert.ok(events.some((e) => e.type === "stream.warning" && e.data.toolCallId === "tc-redirect"), "system note instead");
   const ws = createWorkSummary({ api: { taskEventsUrl: () => "/e" }, EventSourceImpl: class { addEventListener() {} close() {} } });
   ws.track({ taskId: task.taskId, repo: REPO, status: "RUNNING", turnId }, { subscribe: false });
   for (const ev of events) ws.event(task.taskId, ev);
   const step = ws.state(task.taskId, turnId).steps.find((s) => s.toolCallId === "tc-redirect");
-  assert.equal(step.status, "failed");
-  assert.match(formatTaskStepMeta(step), /不支持复合命令/, "summary row shows the failure reason");
+  assert.equal(step, undefined, "no summary step row for a regroup fragment");
 });
 
 test("expandCompoundCommand: only top-level && between valid simple commands splits", () => {
@@ -283,7 +282,7 @@ test("summary line is per turn: two turns never share steps or timer, history re
   ws.resetTurn("chat-1", { turnId: "turn-2", startedAt: t1 });
   assert.equal(ws.hasWork("chat-1"), false, "new turn starts with no steps");
   assert.equal(ws.hasWork("chat-1", "turn-1"), true, "previous turn row is retained");
-  ws.event("chat-1", { seq: 3, type: "tool.call.started", at: new Date(t1 + 1000).toISOString(), data: { toolCallId: "tc-2", tool: "workspace_exec", commands: ["mkdir -p docs"], turnId: "turn-2" } });
+  ws.event("chat-1", { seq: 3, type: "tool.call.started", at: new Date(t1 + 1000).toISOString(), data: { toolCallId: "tc-2", tool: "workspace_exec", commands: ["mkdir -p docs"], turnId: "turn-2", timingStartedAtMs: t1, timingActiveMs: 1000 } });
   // Late event for turn-1 (approval decision) must not pollute turn-2.
   ws.event("chat-1", { seq: 4, type: "tool.call.finished", at: new Date(t1 + 2000).toISOString(), data: { toolCallId: "tc-1", tool: "workspace_exec", ok: true, durationMs: 5000, turnId: "turn-1" } });
   // Runner-style event without turnId routes by toolCallId to turn-2.

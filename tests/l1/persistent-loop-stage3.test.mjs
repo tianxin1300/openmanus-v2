@@ -63,14 +63,10 @@ async function seedTurn(env, turnPatch = {}, recordPatch = {}) {
   return record;
 }
 test("铁律四 event kinds: server stamps plan/action/result/model/system; legacy inferred read-only", () => {
-  assert.deepEqual(EVENT_KINDS, ["plan", "action", "result", "model", "system"]);
-  assert.equal(eventKindFor("assistant.delta"), "model");
-  assert.equal(eventKindFor("turn.stage", { stage: "model_generating" }), "plan");
-  assert.equal(eventKindFor("turn.stage", { stage: "awaiting_approval" }), "system");
-  assert.equal(eventKindFor("tool.call.started"), "action");
-  assert.equal(eventKindFor("exec.started"), "action");
-  assert.equal(eventKindFor("tool.approval.requested"), "action");
-  assert.equal(eventKindFor("tool.call.finished"), "result");
+  assert.deepEqual(EVENT_KINDS, ["plan", "action", "result", "model", "system"]); assert.equal(eventKindFor("assistant.delta"), "model");
+  assert.equal(eventKindFor("turn.stage", { stage: "model_generating" }), "plan"); assert.equal(eventKindFor("turn.stage", { stage: "awaiting_approval" }), "system");
+  assert.equal(eventKindFor("tool.call.started"), "action"); assert.equal(eventKindFor("exec.started"), "action");
+  assert.equal(eventKindFor("tool.approval.requested"), "action"); assert.equal(eventKindFor("tool.call.finished"), "result");
   assert.equal(eventKindFor("exec.finished"), "result");
   assert.equal(eventKindFor("tool.approval.resolved"), "result");
   assert.equal(eventKindFor("chat.turn.finished"), "system");
@@ -453,20 +449,21 @@ test("铁律六 self-check persistent loop leg: enqueue-step-card-approve-persis
       for (const name of ["blob_upload_start", "blob_upload_append", "blob_upload_finalize"]) {
         await input.callTool(env, name, { repo }, { task: input.task, repo });
       }
-      return { status: 200, reply: "已提交到分支「" + input.branch + "」。文件：" + input.fileWrites[0].path + "。提交 SHA：" + "b".repeat(40) + "。回读结果：通过。", patchBlobSha: "a".repeat(40),
-        execution: { ok: true, branch: input.branch, after_sha: "b".repeat(40), run_id: 7, run_url: "https://example.invalid/run/7", changed_paths: [input.fileWrites[0].path], verified: true, verification: "回读验证通过" } };
+      return { status: 200, reply: "已经写好了。\n\n- 文件：`" + input.fileWrites[0].path + "`\n- 位置：任务分支 `" + input.branch + "`，还没有合进主分支\n- 检查：我重新打开确认过，文件在，内容也对得上。\n- 提交编号：`" + "b".repeat(40) + "`", patchBlobSha: "a".repeat(40),
+        execution: { ok: true, branch: input.branch, after_sha: "b".repeat(40), run_id: 7, run_url: "https://example.invalid/run/7", changed_paths: [input.fileWrites[0].path], verified: true, verification: "重新打开确认过，文件在，内容也对得上。" } };
     },
-    callTool: (() => { const st = { created: false, patched: false }; return async (_e, name, args = {}) => {
+    callTool: (() => { const st = { created: false, patched: false, finalized: 0 }; return async (_e, name, args = {}) => {
       if (name === "get_file" && String(args.path || "").includes("self-check-chain")) { const suf = String(args.path).match(/self-check-chain-([0-9a-f]+)\.md/)?.[1] || ""; return { content: [{ type: "text", text: (st.patched ? "chain-done " : "chain ") + suf + "\n" }] }; }
-      if (name === "get_file") return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "file_not_found" }) }] };
+      if (name === "get_file") { if (!st.finalized || String(args.path).includes("reject")) return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "file_not_found" }) }] }; return { content: [{ type: "text", text: JSON.stringify({ path: args.path, content: "write-loop self-check " + String(args.path).match(/self-check-([0-9a-f]+)\.md/)?.[1] + "\n" }) }] }; }
       if (name === "get_branch" && args.branch !== "main" && !st.created) throw new Error("github_api_http_404:Branch not found");
       if (name === "get_branch") return mcpResult({ name: args.branch, commit: { sha: st.patched ? "b".repeat(40) : "a".repeat(40) } });
       if (name === "create_branch") { st.created = true; return mcpResult({ branch: args.branch, head_sha: "a".repeat(40) }); }
       if (name === "create_file") return mcpResult({ commit: { sha: "c".repeat(40) } });
       if (name === "batch_patch") { st.patched = true; return mcpResult({ commit_sha: "b".repeat(40) }); }
       if (name === "delete_branch") return mcpResult({ deleted: true, verified_absent: true });
+      if (name === "blob_upload_finalize") st.finalized += 1;
       return mcpResult({ upload_id: "blob-upload-x", sha: "a".repeat(40) }); }; })(),
-    probeImpl: async (name) => name === "get_branch"
+    executeWorkspaceImpl: async () => ({ ok: true, status: "completed", logs: ["done"], after_sha: "b".repeat(40) }), probeImpl: async (name) => name === "get_branch"
       ? { commit: { sha: "b".repeat(40) } }
       : { deleted: true, verified_absent: true },
     createTaskImpl: async () => ({}),
@@ -493,8 +490,10 @@ test("铁律六 self-check persistent loop leg: enqueue-step-card-approve-persis
   assert.equal(loop.eventKinds["tool.approval.requested"], "action");
   assert.equal(loop.eventKinds["chat.turn.finished"], "system");
   assert.deepEqual(loop.legs, {
-    enqueue: "real", step: "real", card: "real", approval: "equivalence_same_decision_patch", execution: "real_execute_confirmed_command_segment", persist: "real_verify_branch_head_segment",
+    enqueue: "real", step: "real", card: "real", approval: "equivalence_same_queue_patch_service_user_cannot_pass_human_github_auth", execution: "real_alarm_lane_same_execute_confirmed_command", persist: "real_record_and_event_log",
   }, "real vs equivalence legs labelled, no mock dressed as real");
+  assert.equal(loop.ackBeforeExecution, true); assert.equal(loop.eventOrderOk, true); assert.equal(loop.liveReplayIdentical, true);
+  assert.ok(loop.samples.successReport && loop.samples.approvalCardSummary && loop.samples.summaryLine);
   assert.ok(body.segments.some((s) => s.segment === "old_conversation_model_write_batch" && s.ok), "old-conversation model path segment retained");
   assert.ok(body.segments.every((s) => s.ok));
 });

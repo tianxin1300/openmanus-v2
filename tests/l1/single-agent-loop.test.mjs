@@ -10,7 +10,9 @@ import { settleQueuedChat } from "../helpers/queued-chat.mjs";
 // Task turns enqueue (202 queued_task); settle drives the alarm step
 // to the terminal/awaiting result these assertions were written for.
 const handleChat = async (req, env, ...rest) => settleQueuedChat(env, await handleChatEntry(req, env, ...rest));
-import { decideTaskApproval } from "../../src/orchestrator/approval-decision.mjs";
+import { decideTaskApproval as decideTaskApprovalRaw } from "../../src/orchestrator/approval-decision.mjs";
+// Decision acks immediately; execution runs on the chat alarm lane.
+const decideTaskApproval = async (...args) => settleQueuedChat(args[3], await decideTaskApprovalRaw(...args));
 import { classifyWorkspaceCommand, isReadOnlyWorkspaceCommand } from "../../src/workspace/command-policy.mjs";
 
 const REPO = "org-v2/demo-app";
@@ -227,12 +229,12 @@ test("acceptance 3: '关掉 PR #95' pops approval card, approves via API, closes
       provider: { async complete() { return "PR #95 已关闭并回读确认 state=closed。"; } },
     },
   );
-  assert.equal(approved.status, 200);
+  assert.equal(approved.status, 200, await approved.clone().text());
   const approvedBody = await approved.json();
   assert.equal(approvedBody.decision, "approve");
   assert.equal(approvedBody.approvalCard?.status, "approved");
-  assert.equal(approvedBody.verified, true);
-  assert.equal(approvedBody.boundPrCleared, true);
+  assert.match(approvedBody.reply, /关闭 PR #95/);
+  assert.doesNotMatch(approvedBody.reply, /回读|state=closed/);
   assert.deepEqual(calls.map((c) => c.name), ["close_pr", "get_pr"]);
 
   // Reject path

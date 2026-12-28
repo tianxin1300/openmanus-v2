@@ -77,25 +77,26 @@ test("self-check runs approved-write path, records segments, cleans branch", asy
     }
     return {
       status: 200,
-      reply: "已提交到分支「" + input.branch + "」。文件：" + input.fileWrites[0].path + "。提交 SHA：" + "b".repeat(40) + "。回读结果：通过。",
+      reply: "已经写好了。\n\n- 文件：`" + input.fileWrites[0].path + "`\n- 位置：任务分支 `" + input.branch + "`，还没有合进主分支\n- 检查：我重新打开确认过，文件在，内容也对得上。\n- 提交编号：`" + "b".repeat(40) + "`",
       patchBlobSha: "a".repeat(40),
-      execution: { ok: true, branch: input.branch, after_sha: "b".repeat(40), run_id: 123, run_url: "https://example.invalid/run/123", changed_paths: [input.fileWrites[0].path], verified: true, verification: "回读验证通过" },
+      execution: { ok: true, branch: input.branch, after_sha: "b".repeat(40), run_id: 123, run_url: "https://example.invalid/run/123", changed_paths: [input.fileWrites[0].path], verified: true, verification: "重新打开确认过，文件在，内容也对得上。" },
     };
   };
   const callTool = (() => {
-    const state = { branchCreated: false, patched: false };
+    const state = { branchCreated: false, patched: false, finalized: 0 };
     return async (e, name, args = {}) => {
       if (name === "get_file" && String(args.path || "").includes("self-check-chain")) {
         const suffix = String(args.path).match(/self-check-chain-([0-9a-f]+)\.md/)?.[1] || "";
         return { content: [{ type: "text", text: (state.patched ? "chain-done " : "chain ") + suffix + "\n" }] };
       }
-      if (name === "get_file") return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "file_not_found" }) }] };
+      if (name === "get_file") { if (!state.finalized || String(args.path).includes("reject")) return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "file_not_found" }) }] }; return { content: [{ type: "text", text: JSON.stringify({ path: args.path, content: "write-loop self-check " + String(args.path).match(/self-check-([0-9a-f]+)\.md/)?.[1] + "\n" }) }] }; }
       if (name === "get_branch" && args.branch !== "main" && !state.branchCreated) throw new Error("github_api_http_404:Branch not found");
       if (name === "get_branch") return mcpResult({ name: args.branch, commit: { sha: state.patched ? "b".repeat(40) : "a".repeat(40) } });
       if (name === "create_branch") { state.branchCreated = true; return mcpResult({ branch: args.branch, head_sha: "a".repeat(40) }); }
       if (name === "create_file") return mcpResult({ commit: { sha: "c".repeat(40) } });
       if (name === "batch_patch") { state.patched = true; return mcpResult({ commit_sha: "b".repeat(40) }); }
       if (name === "delete_branch") return mcpResult({ deleted: true, verified_absent: true });
+      if (name === "blob_upload_finalize") state.finalized += 1;
       return mcpResult({ upload_id: "blob-upload-x", sha: "a".repeat(40) });
     };
   })();
@@ -104,9 +105,8 @@ test("self-check runs approved-write path, records segments, cleans branch", asy
     if (name === "delete_branch") return { deleted: true, verified_absent: true };
     throw new Error("unexpected probe " + name);
   };
-  const response = await handleWriteLoopSelfCheck(signedRequest(), env, { executeImpl, callTool, probeImpl, createTaskImpl: async () => ({}), updateTaskImpl: async () => ({}), probeSummaryImpl: async () => ({ ok: true, healthyCount: 1, taskEligible: ["openrouter/z-ai/glm-5.3:free"], priority: [], results: [] }), longTaskImpl: async () => ({ ok: true, legs: { enqueue: "real", step: "real", model: "real", tools: "real", http_entry: "equivalence_service_user" }, enqueuedState: "queued", finalState: "done", toolCalls: ["list_directory"] }), externalHandshakeImpl: async () => ({ ok: true, protocolVersion: "2025-03-26", pingStatus: 200, noteStatus: 202, toolCount: 79 }), realModelImpl: async ({ delayPath }) => ({ kind: "clarify", approvalCard: { status: "pending" }, pendingAction: { knownParams: { branch: "code/task-selfcheck", commands: ["git status"], fileWrites: [{ path: delayPath, content: "delay" }] } }, modelUsed: { provider: "groq", model: "openai/gpt-oss-120b" } }), oldConversationImpl: async ({ branch, modelPath }) => ({ kind: "clarify", approvalCard: { status: "pending" }, pendingAction: { knownParams: { branch, commands: ["git status"], fileWrites: [{ path: modelPath, content: "model-path" }] } }, modelUsed: { provider: "groq", model: "openai/gpt-oss-120b" } }), providerImpl: { completeDetailed: async () => { const e = new Error("provider_all_unavailable"); e.code = "provider_all_unavailable"; e.attemptCount = 2; e.attempts = [{ provider: "groq", model: "m", ok: false, status: 429, errorCode: "429" }]; throw e; } } });
-  assert.equal(response.status, 200);
-  const body = await response.json();
+  const response = await handleWriteLoopSelfCheck(signedRequest(), env, { executeImpl, callTool, executeWorkspaceImpl: async () => ({ ok: true, status: "completed", logs: ["done"], after_sha: "b".repeat(40), run_url: "https://example.invalid/run/9" }), probeImpl, createTaskImpl: async () => ({}), updateTaskImpl: async () => ({}), probeSummaryImpl: async () => ({ ok: true, healthyCount: 1, taskEligible: ["openrouter/z-ai/glm-5.3:free"], priority: [], results: [] }), longTaskImpl: async () => ({ ok: true, legs: { enqueue: "real", step: "real", model: "real", tools: "real", http_entry: "equivalence_service_user" }, enqueuedState: "queued", finalState: "done", toolCalls: ["list_directory"] }), externalHandshakeImpl: async () => ({ ok: true, protocolVersion: "2025-03-26", pingStatus: 200, noteStatus: 202, toolCount: 79 }), realModelImpl: async ({ delayPath }) => ({ kind: "clarify", approvalCard: { status: "pending" }, pendingAction: { knownParams: { branch: "code/task-selfcheck", commands: ["git status"], fileWrites: [{ path: delayPath, content: "delay" }] } }, modelUsed: { provider: "groq", model: "openai/gpt-oss-120b" } }), oldConversationImpl: async ({ branch, modelPath }) => ({ kind: "clarify", approvalCard: { status: "pending" }, pendingAction: { knownParams: { branch, commands: ["git status"], fileWrites: [{ path: modelPath, content: "model-path" }] } }, modelUsed: { provider: "groq", model: "openai/gpt-oss-120b" } }), providerImpl: { completeDetailed: async () => { const e = new Error("provider_all_unavailable"); e.code = "provider_all_unavailable"; e.attemptCount = 2; e.attempts = [{ provider: "groq", model: "m", ok: false, status: 429, errorCode: "429" }]; throw e; } } });
+  const body = await response.json(); assert.equal(response.status, 200, JSON.stringify(body.segments?.filter((x) => !x.ok)).slice(0, 1200));
   assert.equal(body.ok, true);
   assert.equal(body.repo, REPO);
   assert.match(body.branch, /^code\/task-[0-9a-f]{12}$/);
@@ -119,7 +119,7 @@ test("self-check runs approved-write path, records segments, cleans branch", asy
     "model_tool_call_generation",
     "mcp_branch_write_chain", "approval_terminal_timer_waiting", "single_file_create_one_batch_one_card", "workspace_exec_git_branch_write_unreachable",
     "blob_upload_start", "blob_upload_append", "blob_upload_finalize",
-    "execute_confirmed_command", "write_report_four_elements", "body_no_bare_tool_names", "verify_branch_head", "persistent_loop_enqueue_step_card_approve_persist", "terminal_event_reaches_subscriber", "long_task_read_docs_summary", "cleanup_delete_branch", "external_mcp_handshake",
+    "execute_confirmed_command", "write_report_four_elements", "body_no_bare_tool_names", "verify_branch_head", "persistent_loop_enqueue_step_card_approve_persist", "terminal_event_reaches_subscriber", "approval_rejection_sample", "long_task_read_docs_summary", "cleanup_delete_branch", "external_mcp_handshake",
     "audit_record_retained",
   ]);
   const cardSeg = body.segments.find((s) => s.segment === "approval_card_generation");
@@ -150,7 +150,7 @@ test("self-check failure still cleans up and reports segment error", async () =>
     if (name === "delete_branch") { deleted = true; return { deleted: true, verified_absent: true }; }
     throw new Error("unexpected probe " + name);
   };
-  const response = await handleWriteLoopSelfCheck(signedRequest(), env, { executeImpl, callTool, probeImpl, createTaskImpl: async () => ({}), updateTaskImpl: async () => ({}), probeSummaryImpl: async () => ({ ok: true, healthyCount: 1, taskEligible: ["openrouter/z-ai/glm-5.3:free"], priority: [], results: [] }), longTaskImpl: async () => ({ ok: true, legs: { enqueue: "real", step: "real", model: "real", tools: "real", http_entry: "equivalence_service_user" }, enqueuedState: "queued", finalState: "done", toolCalls: ["list_directory"] }), realModelImpl: async ({ delayPath }) => ({ kind: "clarify", approvalCard: { status: "pending" }, pendingAction: { knownParams: { branch: "code/task-selfcheck", commands: ["git status"], fileWrites: [{ path: delayPath, content: "delay" }] } }, modelUsed: { provider: "groq", model: "openai/gpt-oss-120b" } }), oldConversationImpl: async ({ branch, modelPath }) => ({ kind: "clarify", approvalCard: { status: "pending" }, pendingAction: { knownParams: { branch, commands: ["git status"], fileWrites: [{ path: modelPath, content: "model-path" }] } }, modelUsed: { provider: "groq", model: "openai/gpt-oss-120b" } }), providerImpl: { completeDetailed: async () => { const e = new Error("provider_all_unavailable"); e.code = "provider_all_unavailable"; e.attemptCount = 2; e.attempts = [{ provider: "groq", model: "m", ok: false, status: 429, errorCode: "429" }]; throw e; } } });
+  const response = await handleWriteLoopSelfCheck(signedRequest(), env, { executeImpl, callTool, executeWorkspaceImpl: async () => ({ ok: true, status: "completed", logs: ["done"], after_sha: "b".repeat(40), run_url: "https://example.invalid/run/9" }), probeImpl, createTaskImpl: async () => ({}), updateTaskImpl: async () => ({}), probeSummaryImpl: async () => ({ ok: true, healthyCount: 1, taskEligible: ["openrouter/z-ai/glm-5.3:free"], priority: [], results: [] }), longTaskImpl: async () => ({ ok: true, legs: { enqueue: "real", step: "real", model: "real", tools: "real", http_entry: "equivalence_service_user" }, enqueuedState: "queued", finalState: "done", toolCalls: ["list_directory"] }), realModelImpl: async ({ delayPath }) => ({ kind: "clarify", approvalCard: { status: "pending" }, pendingAction: { knownParams: { branch: "code/task-selfcheck", commands: ["git status"], fileWrites: [{ path: delayPath, content: "delay" }] } }, modelUsed: { provider: "groq", model: "openai/gpt-oss-120b" } }), oldConversationImpl: async ({ branch, modelPath }) => ({ kind: "clarify", approvalCard: { status: "pending" }, pendingAction: { knownParams: { branch, commands: ["git status"], fileWrites: [{ path: modelPath, content: "model-path" }] } }, modelUsed: { provider: "groq", model: "openai/gpt-oss-120b" } }), providerImpl: { completeDetailed: async () => { const e = new Error("provider_all_unavailable"); e.code = "provider_all_unavailable"; e.attemptCount = 2; e.attempts = [{ provider: "groq", model: "m", ok: false, status: 429, errorCode: "429" }]; throw e; } } });
   assert.equal(response.status, 502);
   const body = await response.json();
   assert.equal(body.ok, false);
